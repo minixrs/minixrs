@@ -2,7 +2,7 @@
 
 **Status:** draft 2026-11-27, awaiting approval. **Phase file:**
 [`phase-6-virtio.md`](../../plans/phase-6-virtio.md#slice-68-virtio-input-keyboard--sub-milestone-non-headless-boot).
-Decisions here are labelled `K1…K16`; the phase's `H1…H12`, 6.2's `T1…T14`, 6.5's `R1…R12`, 6.6's
+Decisions here are labelled `K1…K17`; the phase's `H1…H12`, 6.2's `T1…T14`, 6.5's `R1…R12`, 6.6's
 `C1…C14` and 6.7's `F1…F13` stay in force and are cited by their own labels.
 
 **Goal:** a key pressed on a virtio keyboard becomes a byte from `read(0)` and a character on the
@@ -28,7 +28,7 @@ Verified against `main` at `db91602`.
 | `kernel-shared`                         | `VINPUT_PROC_NR`, `VIRTIO_ID_INPUT`, the `vinput` driver row          | `+` `input.rs`: the 4-byte `KeyEvent` record; `+` `CDEV_MINOR_KBD`; neither emitted into the C headers (K6, K16)   |
 | `drivers/driver-rt` `transport.rs`      | `config_read_raw`: aligned 32-bit reads only (6.2's debt 2)           | `+` width-typed `config_read_u8` / `config_write_u8`, byte-wide on MMIO (K4)                                       |
 | `drivers/driver-rt`                     | `cookie_ok` and `reply` copied into `virtio-blk` and `virtio-console` | one copy each, used by all three virtio drivers (K5; 6.6's debt 10)                                                |
-| `drivers/tty` `main.rs`                 | a `NOTIFY` not from `HARDWARE` is dropped; no grant pool; no echo     | a keyboard arm that pulls until `EAGAIN` (K7, K8); a `GrantPool<1>`; echo of accepted input (K10)                  |
+| `drivers/tty` `main.rs`                 | a `NOTIFY` not from `HARDWARE` is dropped; no grant pool; no echo     | a keyboard arm that pulls until `EAGAIN` (K7, K8); a `GrantPool<1>`; echo of keyboard input (K10)                  |
 | `drivers/tty` library half              | `grid`, `font`, `paint`, `reply`                                      | `+` `keymap`: evdev key code and modifier state → byte, pure and host-tested (K9)                                  |
 | `userland/init`                         | the `read(0)` child reads the serial probe, prints `stdin ok`, exits  | it then prints a prompt, reads a second line — the keyboard's — prints `kbd ok n=14`, exits (K12)                  |
 | `tools/qemu-run.sh`                     | blk on bus 0, console on bus 8, `ramfb`, QMP                          | `+` `virtio-keyboard-device` on bus 16, on every boot (K1)                                                         |
@@ -73,7 +73,6 @@ Not verified, because only running the slice can — each is a measure-first ste
    and the smallest gap between keys that never drops one under a loaded TCG boot.
 5. How busy the console is in the seconds after `stdin ok`: whether a prompt and fourteen echoed
    bytes can land on one screen row with nothing else between them (K13's fallback depends on it).
-6. That echoing the serial probe (K10) moves no existing marker and leaves the screen check green.
 
 ---
 
@@ -188,7 +187,8 @@ the general fix: every other pair is as exposed as before, and the debt keeps it
 "reply-shaped messages are never answered" change.
 
 `CDEV_READ`'s `EIO` rule is unchanged: it follows the serial line alone. A boot whose PL011 line is
-dead refuses reads even with a working keyboard (recorded as a debt).
+dead refuses reads even with a working keyboard. That is the serial-primary arrangement showing
+through, and it is left for the slice that reverses it (K17).
 
 ### K9 — the keymap: US QWERTY, in TTY's library half
 
@@ -205,21 +205,24 @@ an alarm.
 *Rejected:* a loadable keymap (no consumer); arrow keys as escape sequences (Phase 7, with the line
 discipline that would interpret them).
 
-### K10 — echo: every accepted input byte, from either source
+### K10 — echo: keyboard input only
 
-A byte the input ring **accepted** — from the PL011 or the keyboard — is echoed through
+A byte that came from the keyboard and that the input ring **accepted** is echoed through
 `console_write` if it is printable ASCII (`0x20..=0x7E`) or `\n`. Nothing else is echoed: no `^X`
 notation, no erase for Backspace, no `\r`. A byte the full ring dropped is not echoed, so the screen
 never shows input no reader will get. The decision is a pure function in `input.rs`; the bytes of
-one interrupt or one pull are echoed in a single `console_write`.
+one pull are echoed in a single `console_write`, called from the keyboard arm alone.
 
-Echo is the terminal's property, not a source's, so serial input echoes too — which pays 6.5's debt
-5 as written ("typing at a hand-run boot shows nothing"). The serial probe CI feeds will appear on
-the console; K15.6 checks that nothing depends on its absence.
+**Serial input is not echoed, and the PL011 receive path is not edited.** The serial line is the CI
+and debugging path for now and the secondary console later (K17); its input is a host script's
+probe, and echoing it would put that probe on the console of every fed boot for the sake of a path
+that is due to be demoted. 6.5's debt 5 is therefore paid for the keyboard — the console somebody
+types at — and its serial half passes to the slice K17 names.
 
-*Rejected:* echo for the keyboard only (two behaviours for one ring, and a serial hand boot stays
-blind); echoing control bytes (`fbcheck` reads unprintable bytes and bare `\r` as failures, and
-their meaning belongs to Phase 7's line discipline).
+*Rejected:* echoing both sources (new console text in every fed boot's log and screen, and a
+measure-first step, to improve the temporary path); echoing control bytes (`fbcheck` reads
+unprintable bytes and bare `\r` as failures, and their meaning belongs to Phase 7's line
+discipline).
 
 ### K11 — `vinput`'s own proof lines
 
@@ -271,7 +274,7 @@ the user, recorded in the phase file with its date.
 ### K15 — measure first
 
 Task 0 of the plan boots with the device attached and no driver, then with a bring-up-only driver,
-and records the six unverified facts of §1 in the phase file before any design above is built on. A
+and records the five unverified facts of §1 in the phase file before any design above is built on. A
 measurement that contradicts a decision corrects the spec's operative text in the same branch.
 
 ### K16 — D8: additive, and the generated headers do not move
@@ -279,6 +282,20 @@ measurement that contradicts a decision corrects the spec's operative text in th
 `CDEV_MINOR_KBD`, `KeyEvent` and the evdev constants are Rust-only; no `Message` layout, call
 number, endpoint or errno changes. The generated C headers are diffed against `origin/main` and must
 be byte-identical.
+
+### K17 — serial stays primary here; nothing in this slice leans further on it
+
+The serial line being the primary console — every boot marker on it, the boot sequence shown there —
+is temporary: it holds until x86_64 lands (Phase 8), after which the framebuffer becomes primary and
+serial secondary. That reversal is deferred because it is hard to debug before both architectures
+boot. This slice does not start it and does not build against it:
+
+- nothing new is added to the PL011 path — no echo (K10), no change to its `EIO` rule (K8);
+- the new proof's durable half is on the screen and through the keyboard (`typed=yes`, K13); its
+  serial markers are the same scaffolding every other slice's are;
+- two arrangements here are serial-primary and are recorded as debts owned by the reversal: reads
+  answering `EIO` by the serial line alone (K8), and the keyboard proof running only after the
+  serial probe has been fed (K12).
 
 ---
 
@@ -334,37 +351,40 @@ The last required marker's position is measured against the merge base as
 - [`build-and-boot.md`](../../conventions/build-and-boot.md): bus 16, typing in a window boot.
 - `tools/qemu-run.sh`, `tools/screendump.sh` and the marker files' commentary.
 - `docs/plan.md` and the phase file: 6.8's box, its measurements, what it settled, its debts, the
-  dated hand check of K14, and the debts it paid (6.2's 2, 6.5's 5, 6.6's 10) struck where they are
-  listed.
+  dated hand check of K14, and the debts it paid (6.2's 2, 6.5's 5 for the keyboard, 6.6's 10)
+  struck where they are listed.
 
 ---
 
 ## 5. Rulings to check
 
-| #   | Ruling                                                                                 | If wrong                                                                                                        |
-| --- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| K3  | `statusq` is never configured                                                          | Add a second queue page and enable it; bring-up only. No LED support either way.                                |
-| K4  | A keyboard is "`EV_KEY` bits, no `EV_REL`, no `EV_ABS`"                                | A combined device is refused with `step=kind`; loosen one predicate in `bringup.rs`.                            |
-| K6  | The wire format is a new 4-byte `KeyEvent` on evdev codes                              | Rust-only and two crates wide; changing it is one PR with no ABI bump.                                          |
-| K6  | `vinput` answers only TTY (`EPERM` otherwise), with a seeded waiter                    | A second consumer (a display server) needs the gate widened and the waiter made a set.                          |
-| K6  | `CDEV_WRITE` to the keyboard is `EINVAL`                                               | Change one arm; nothing writes to it.                                                                           |
-| K7  | TTY names `vinput` by boot endpoint, not through DS                                    | When drivers can restart, the arm needs a DS lookup — as every boot-endpoint fallback then does.                |
-| K8  | The pull has no iteration cap                                                          | A device flooding events keeps TTY in the walk; add a cap plus a self-notify to resume.                         |
-| K8  | Debt 9 is narrowed for this pair, not paid                                             | The silent `ENOSYS` exchange stays one misplaced arm away in every other pair, as today.                        |
-| K8  | `EIO` on read still follows the serial line only                                       | A dead PL011 line disables keyboard reads; fold a keyboard-live flag into `can_receive`.                        |
-| K9  | US layout only; no arrows, function keys, Alt, or auto-repeat                          | Each is additive in `keymap`; auto-repeat needs an alarm source no driver has.                                  |
-| K10 | Serial input echoes too                                                                | Console text a host script sent now appears in logs and on screen; gate echo by source in one place.            |
-| K10 | Control bytes, `\r` and Backspace are not echoed                                       | Typing Backspace shows nothing until Phase 7; revisit with canonical mode.                                      |
-| K12 | The keyboard proof extends the existing `read(0)` child rather than forking a third    | A keyboard failure cannot hide `stdin ok`, but the two share one reap marker; split into a second child.        |
-| K12 | Nothing reads the console after the proof                                              | A window boot stops echoing after 256 unread bytes until Phase 7.                                               |
-| K13 | `send-key` lives in `fbcheck`, whose name says framebuffer                             | Rename or split the tool; no behaviour depends on the name.                                                     |
-| K13 | `screendump.sh` types the keys, so the dumper now *drives* the boot it used to observe | A typing fault fails the screen step rather than a feeder step; move typing into its own script and order them. |
-| K14 | The window boot is proved by hand, once                                                | A window-only input regression is invisible to CI.                                                              |
+| #   | Ruling                                                                                 | If wrong                                                                                                                            |
+| --- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| K3  | `statusq` is never configured                                                          | Add a second queue page and enable it; bring-up only. No LED support either way.                                                    |
+| K4  | A keyboard is "`EV_KEY` bits, no `EV_REL`, no `EV_ABS`"                                | A combined device is refused with `step=kind`; loosen one predicate in `bringup.rs`.                                                |
+| K6  | The wire format is a new 4-byte `KeyEvent` on evdev codes                              | Rust-only and two crates wide; changing it is one PR with no ABI bump.                                                              |
+| K6  | `vinput` answers only TTY (`EPERM` otherwise), with a seeded waiter                    | A second consumer (a display server) needs the gate widened and the waiter made a set.                                              |
+| K6  | `CDEV_WRITE` to the keyboard is `EINVAL`                                               | Change one arm; nothing writes to it.                                                                                               |
+| K7  | TTY names `vinput` by boot endpoint, not through DS                                    | When drivers can restart, the arm needs a DS lookup — as every boot-endpoint fallback then does.                                    |
+| K8  | The pull has no iteration cap                                                          | A device flooding events keeps TTY in the walk; add a cap plus a self-notify to resume.                                             |
+| K8  | Debt 9 is narrowed for this pair, not paid                                             | The silent `ENOSYS` exchange stays one misplaced arm away in every other pair, as today.                                            |
+| K8  | `EIO` on read still follows the serial line only                                       | A dead PL011 line disables keyboard reads until the primary/secondary reversal (K17); fold a keyboard-live flag into `can_receive`. |
+| K9  | US layout only; no arrows, function keys, Alt, or auto-repeat                          | Each is additive in `keymap`; auto-repeat needs an alarm source no driver has.                                                      |
+| K10 | Only keyboard input echoes                                                             | Typing at a serial hand boot still shows nothing; echo is one call in the PL011 arm away.                                           |
+| K10 | Control bytes, `\r` and Backspace are not echoed                                       | Typing Backspace shows nothing until Phase 7; revisit with canonical mode.                                                          |
+| K12 | The keyboard proof extends the existing `read(0)` child rather than forking a third    | A keyboard failure cannot hide `stdin ok`, but the two share one reap marker; split into a second child.                            |
+| K12 | Nothing reads the console after the proof                                              | A window boot stops echoing after 256 unread bytes until Phase 7.                                                                   |
+| K13 | `send-key` lives in `fbcheck`, whose name says framebuffer                             | Rename or split the tool; no behaviour depends on the name.                                                                         |
+| K13 | `screendump.sh` types the keys, so the dumper now *drives* the boot it used to observe | A typing fault fails the screen step rather than a feeder step; move typing into its own script and order them.                     |
+| K14 | The window boot is proved by hand, once                                                | A window-only input regression is invisible to CI.                                                                                  |
+| K17 | Serial-primary is treated as temporary: no new behaviour on the PL011 path             | If the reversal never comes, serial echo and a keyboard-aware `EIO` are each a small follow-up.                                     |
 
 ---
 
 ## 6. Out of scope
 
+- Making the framebuffer the primary console and serial the secondary — after Phase 8 (K17).
+- Serial echo.
 - Canonical mode, erase/kill, signals from `^C`, `ICRNL` — Phase 7.
 - A shell or any standing console reader — Phase 7.
 - Mouse and tablet devices; LEDs; auto-repeat; non-US layouts.
