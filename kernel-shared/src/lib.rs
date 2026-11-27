@@ -24,6 +24,7 @@ pub mod execstack;
 pub mod fcntl;
 pub mod framebuffer;
 pub mod grant;
+pub mod input;
 pub mod ipc_const;
 pub mod irq;
 pub mod memrange;
