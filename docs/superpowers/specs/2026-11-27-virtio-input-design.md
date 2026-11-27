@@ -1,0 +1,372 @@
+# Slice 6.8 — `virtio-input` keyboard: sub-milestone, non-headless boot
+
+**Status:** draft 2026-11-27, awaiting approval. **Phase file:**
+[`phase-6-virtio.md`](../../plans/phase-6-virtio.md#slice-68-virtio-input-keyboard--sub-milestone-non-headless-boot).
+Decisions here are labelled `K1…K16`; the phase's `H1…H12`, 6.2's `T1…T14`, 6.5's `R1…R12`, 6.6's
+`C1…C14` and 6.7's `F1…F13` stay in force and are cited by their own labels.
+
+**Goal:** a key pressed on a virtio keyboard becomes a byte from `read(0)` and a character on the
+screen. The key travels `virtio-input` driver → `NOTIFY` → TTY's `CDEV_READ` pull → TTY's keymap →
+the input ring the PL011 already fills → VFS's parked read; TTY echoes it to the console on the way.
+
+The phase file locks this much: the driver is its own process on slot 13 against a
+`virtio-keyboard-device`; delivery is H8's notify-then-pull over the existing `CDEV_READ`, with no
+new request number; the driver delivers raw key codes and TTY owns the keymap. 6.5's R12 adds where
+TTY's notification arm goes and that echo arrives here, canonical mode in Phase 7. Everything else
+below is this slice's own design.
+
+---
+
+## 1. What exists, and what 6.8 changes
+
+Verified against `main` at `db91602`.
+
+| Where                                   | Today                                                                 | After 6.8                                                                                                          |
+| --------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `drivers/virtio-input/`                 | does not exist; slot 13 has no ELF                                    | the driver: `main.rs`, pure `bringup.rs` / `events.rs`, `build.rs`, `user.ld`, branded; a workspace member (K2–K6) |
+| `kernel/build.rs`                       | 14 archive rows; `vcon` sits after `vblk`                             | `+` a `minixrs-virtio-input` row for proc 13, after `vcon` (K2)                                                    |
+| `kernel-shared`                         | `VINPUT_PROC_NR`, `VIRTIO_ID_INPUT`, the `vinput` driver row          | `+` `input.rs`: the 4-byte `KeyEvent` record; `+` `CDEV_MINOR_KBD`; neither emitted into the C headers (K6, K16)   |
+| `drivers/driver-rt` `transport.rs`      | `config_read_raw`: aligned 32-bit reads only (6.2's debt 2)           | `+` width-typed `config_read_u8` / `config_write_u8`, byte-wide on MMIO (K4)                                       |
+| `drivers/driver-rt`                     | `cookie_ok` and `reply` copied into `virtio-blk` and `virtio-console` | one copy each, used by all three virtio drivers (K5; 6.6's debt 10)                                                |
+| `drivers/tty` `main.rs`                 | a `NOTIFY` not from `HARDWARE` is dropped; no grant pool; no echo     | a keyboard arm that pulls until `EAGAIN` (K7, K8); a `GrantPool<1>`; echo of accepted input (K10)                  |
+| `drivers/tty` library half              | `grid`, `font`, `paint`, `reply`                                      | `+` `keymap`: evdev key code and modifier state → byte, pure and host-tested (K9)                                  |
+| `userland/init`                         | the `read(0)` child reads the serial probe, prints `stdin ok`, exits  | it then prints a prompt, reads a second line — the keyboard's — prints `kbd ok n=14`, exits (K12)                  |
+| `tools/qemu-run.sh`                     | blk on bus 0, console on bus 8, `ramfb`, QMP                          | `+` `virtio-keyboard-device` on bus 16, on every boot (K1)                                                         |
+| `tools/fbcheck`                         | `dump`, `check`, `dump-and-check [--scrolled]`                        | `+` `type <sock> <text>` (QMP `send-key`), `+` `--typed <row>` on the checks (K13)                                 |
+| `tools/screendump.sh`, `ci.yml`         | waits for `stdin ok`, then looks until a scrolled screen passes       | types the probe after `stdin ok`, waits for `kbd ok`, requires a `typed=yes` dump, then looks as before (K13)      |
+| kernel, `Message`, call numbers, errnos | —                                                                     | unchanged (K16)                                                                                                    |
+
+Facts the design rests on:
+
+- **Slot 13 is already wired.** `VINPUT_PROC_NR`, its `BootEntry` row, priv slot, `ipc_to` bits,
+  `VIRTIO_DRIVERS` row (`VIRTIO_ID_INPUT = 18`, name `vinput`) and DMA run all landed in 6.2 (H1).
+  Every boot server is `SRV_T` with `ipc_to` over every active slot, so the two edges H8 names —
+  `vinput` → TTY for the `NOTIFY` and the reply, TTY → `vinput` for the `SENDREC` — are already
+  open. Nothing in `kernel/src` changes.
+- **The kernel never delivers a notification as the reply to a `SENDREC`** (6.5's R9). TTY will
+  `SENDREC` a driver that notifies it; this is the second process pair with that shape.
+- **TTY drops any `NOTIFY_MESSAGE` that is not from `HARDWARE`**, ahead of its request dispatch
+  (`main.rs`, the comment naming this slice). The keyboard arm replaces that drop for one source.
+- **TTY has never been a grant-giving client.** It holds `SYS_SAFECOPY` and no `GrantPool`. A pull
+  needs one writable grant on its staging buffer.
+- **`DmaRegion::buf` hands out any number of disjoint handles from one page**, and `VirtQueue` keeps
+  up to `QUEUE_SIZE` = 8 chains in flight. Eight 8-byte event buffers need no `driver-rt` queue
+  change (6.2's debt 3 is not touched).
+- **QEMU 11.0.3 has `virtio-keyboard-device`** on the virtio bus (`-device help`).
+- **`fbcheck` already owns a QMP client** (`qmp.rs`: connect, capabilities, execute, classify).
+- **QMP serves one client at a time.** Whatever types keys and whatever takes dumps must be one
+  sequence, not two scripts.
+- **A `CDEV_WRITE` is written to the console whole before TTY receives its next message**, so echo —
+  which happens between messages — cannot split a line another process wrote in one write.
+
+Not verified, because only running the slice can — each is a measure-first step (K15):
+
+1. What edk2 and Limine do with a virtio keyboard: whether the firmware binds it (recent edk2 ships
+   a `VirtioKeyboardDxe`), and what `Status` it holds when the kernel starts.
+2. The device as QEMU presents it without negotiation beyond `VERSION_1`: `eventq` is queue 0; its
+   `QueueNumMax`; that a key is one `EV_KEY` event and one `EV_SYN`, 8 bytes each, one per buffer;
+   whether QEMU ever sends `value = 2`; what it does with an event when no buffer is posted; and
+   that leaving `statusq` (queue 1) unconfigured is tolerated.
+3. The configuration space: that `select` / `subsel` writes and `size` reads work byte-wide through
+   the MMIO transport, and what `ID_NAME` and the `EV_BITS` bitmaps hold for a keyboard.
+4. How `send-key` paces: whether a second command inside the first's hold time is queued or lost,
+   and the smallest gap between keys that never drops one under a loaded TCG boot.
+5. How busy the console is in the seconds after `stdin ok`: whether a prompt and fourteen echoed
+   bytes can land on one screen row with nothing else between them (K13's fallback depends on it).
+6. That echoing the serial probe (K10) moves no existing marker and leaves the screen check green.
+
+---
+
+## 2. Decisions
+
+### K1 — the device: one `virtio-keyboard-device` on bus 16, attached to every boot
+
+`qemu-run.sh` gains, unconditionally, `-device virtio-keyboard-device,bus=virtio-mmio-bus.16`, and
+`BUS_VINPUT=16` joins `BUS_VBLK=0` and `BUS_VCON=8` under H2's one-device-per-page rule. Every boot
+— disk, ramdisk, reboot, hand-run — has the keyboard, so `[virtio] slot=16 … drv=vinput` is a common
+required marker and there is no keyboard-less configuration to keep green. With
+`MINIXRS_DISPLAY=window` it is the machine's only keyboard, so keys typed into the window reach it;
+`-serial stdio` is untouched.
+
+*Rejected:* attaching it only for window boots (two machine shapes; CI would never run the driver);
+`usb-kbd` (no USB stack); `virtio-keyboard-pci` (no PCI until Phase 8).
+
+### K2 — the crate: `virtio-console`'s shape
+
+`drivers/virtio-input`, binary `minixrs-virtio-input`, DS name `vinput`: a `main.rs` that owns every
+device and IPC touch, and two pure host-tested modules — `bringup.rs` (the DMA layout, the
+is-it-a-keyboard verdict) and `events.rs` (decoding a used buffer, the record ring). `build.rs` and
+`user.ld` are byte copies of `virtio-console`'s. Its archive row follows `vcon`'s. The only start
+order it needs is `ds < vinput`; nothing looks it up (K7).
+
+It publishes to DS unconditionally, as `vcon` does (C4), and without a working device answers
+`ENXIO` to every request.
+
+### K3 — bring-up: no features, `eventq` only, eight buffers
+
+`negotiate(&mut t, 0)`: virtio-input defines no feature bits. Only `eventq` (queue 0) is sized and
+enabled; `statusq` carries LED state toward the device and this driver sends none. The DMA layout is
+two pages: the queue, and one page holding `min(QueueNumMax, 8)` event buffers of 8 bytes each, all
+posted device-writable before `DRIVER_OK` is followed by the first notify. One verdict line: `virtio
+ok features=… evq=… slot=… name=…`, or `virtio FAIL step=…`, or `no device`.
+
+*Rejected:* enabling `statusq` and leaving it empty (a second queue page and a second walk in the
+handler, for a queue nothing uses — to be revisited only if K15.2 finds QEMU requires it).
+
+### K4 — configuration space is read, and 6.2's debt 2 is paid here
+
+A mouse and a tablet are `DeviceID` 18 as well. The driver therefore asks the device what it is:
+`select = EV_BITS`, `subsel = EV_KEY` must report a non-empty bitmap, and `subsel = EV_REL` and
+`EV_ABS` must each report `size = 0`. Anything else is `virtio FAIL step=kind`. It also reads
+`ID_NAME` for the verdict line. `select`, `subsel` and `size` are `u8` fields, and two of them are
+*written* — so `Transport` gains `config_read_u8` and `config_write_u8`, implemented on MMIO as
+byte-wide volatile accesses, with the generation-checked retry `config_read` already has. The bitmap
+and the name are read byte by byte through the same call.
+
+This is the first driver with a sub-word field it must touch, which is what the debt was waiting
+for.
+
+*Rejected:* trusting `DeviceID` alone (a mouse on bus 16 would be driven as a keyboard and its
+button events mapped as keys); reading the bitmap with the existing 32-bit reads (virtio requires
+the access width to match the field).
+
+### K5 — `cookie_ok` and `reply` move into `driver-rt` (6.6's debt 10)
+
+This is the third virtio driver; the two helpers get one home and `virtio-blk` and `virtio-console`
+switch to it. Mechanical, behaviour-preserving, its own commit.
+
+### K6 — what the driver serves: `KeyEvent` records, to TTY alone
+
+The interrupt handler acknowledges, walks `eventq` to empty and re-arms in `driver-rt`'s order. Each
+used buffer must be exactly 8 bytes — any other length, like any `QueueFault`, breaks the device
+(`virtio FAIL step=io`, `EIO` from then on; this is also what stops a zero-length-element spin,
+6.6's debt 11, from applying here). An `EV_KEY` event becomes one record in a 64-record ring; every
+other type is discarded; the buffer is re-posted at once, with one queue notify per walk. A full
+ring drops the newest record and counts it.
+
+The record is `kernel-shared::input::KeyEvent`, 4 bytes: `code` (`u16` LE, a Linux evdev key code),
+`value` (`u8`: 0 release, 1 press, 2 repeat), one zero byte. evdev codes are the vocabulary because
+they are what the device speaks and what any later keyboard source can be translated to — H8's "a
+second keyboard source is a second driver, not a second keymap".
+
+`CDEV_READ` on minor `CDEV_MINOR_KBD` (0) follows `driver-rt::cdev`'s order with one addition: the
+copy is `min(want, buffered)` rounded **down** to whole records, peeked, copied, then consumed; a
+non-zero request shorter than one record is `EINVAL`. `CDEV_WRITE` is `EINVAL` — a keyboard takes no
+bytes. And **every request from an endpoint other than TTY's is `EPERM`**: keystrokes go to the
+terminal driver and nowhere else. The waiter is therefore always TTY, and it is **seeded** with
+TTY's endpoint at start-up, so the first key notifies without TTY having asked first.
+
+*Rejected:* the 8-byte virtio event verbatim (binds TTY to one transport's framing and ships `SYN`
+noise across IPC); bytes after a keymap in the driver (H8 locks the keymap in TTY); TTY priming the
+waiter with a start-up `CDEV_READ` (a boot-order edge `vinput < tty` that the seeded waiter makes
+unnecessary); serving any caller (the "last asker wins" waiter, 6.5's debt 6, would let any server
+divert the keyboard).
+
+### K7 — TTY identifies the keyboard by its boot endpoint
+
+The arm fires for `m_type == NOTIFY_MESSAGE && m_source == boot_endpoint(VINPUT_PROC_NR)`. No DS
+lookup: TTY starts before `vinput`, so a lookup could only happen lazily inside the notification
+arm, and no Phase 6 driver can exit or restart, so the answer could never differ.
+
+### K8 — the pull, and what TTY will not answer
+
+On the keyboard's notification TTY loops: grant its staging buffer writable to `vinput`, `SENDREC` a
+`CDEV_READ` for `CDEV_MAX_IO` bytes, revoke; feed each record through the keymap (K9) and push what
+comes out into the input ring; stop at `EAGAIN`. Any other negative answer stops the walk and prints
+`[diag tty] kbd FAIL pull rc=…` once per boot. The first successful pull prints `[diag tty] kbd ok
+n=…` once. Then, exactly as after a serial interrupt, the waiter is notified if bytes arrived. The
+grant pool is a `main`-frame `GrantPool<1>`.
+
+The walk runs to `EAGAIN` with no cap: stopping earlier would leave `vinput` owing no notification
+and the keyboard dead. It is bounded by typing speed; `vinput` never blocks, so TTY's `SENDREC`
+returns at once.
+
+**A message from `vinput` that is not a notification is dropped, never answered.** `vinput` is never
+TTY's client, so nothing it sends outside a reply can be a request — and this takes TTY's side out
+of the answer-each-other-for-ever exchange for the new pair (6.5's debt 9). That is a narrowing, not
+the general fix: every other pair is as exposed as before, and the debt keeps its owner-less
+"reply-shaped messages are never answered" change.
+
+`CDEV_READ`'s `EIO` rule is unchanged: it follows the serial line alone. A boot whose PL011 line is
+dead refuses reads even with a working keyboard (recorded as a debt).
+
+### K9 — the keymap: US QWERTY, in TTY's library half
+
+`minixrs_tty::keymap`: `Keymap::feed(code, value) -> Option<u8>`, pure, `unsafe`-free, host-tested.
+It tracks left and right Shift, left and right Ctrl, and a Caps Lock toggle. A press (or repeat) of
+a mapped key yields one byte: letters, digits and punctuation with their shifted forms; Space; Enter
+→ `\n`; Tab → `0x09`; Esc → `0x1B`; Backspace → `0x7F`; Ctrl with a letter or one of `@ [ \ ] ^ _` →
+the control code. Caps Lock inverts Shift for letters only. Releases matter only for modifiers.
+Everything else — Alt, Meta, function and arrow keys, the keypad — yields nothing.
+
+No auto-repeat is generated: QEMU sends none (to be confirmed, K15.2) and no user-space driver holds
+an alarm.
+
+*Rejected:* a loadable keymap (no consumer); arrow keys as escape sequences (Phase 7, with the line
+discipline that would interpret them).
+
+### K10 — echo: every accepted input byte, from either source
+
+A byte the input ring **accepted** — from the PL011 or the keyboard — is echoed through
+`console_write` if it is printable ASCII (`0x20..=0x7E`) or `\n`. Nothing else is echoed: no `^X`
+notation, no erase for Backspace, no `\r`. A byte the full ring dropped is not echoed, so the screen
+never shows input no reader will get. The decision is a pure function in `input.rs`; the bytes of
+one interrupt or one pull are echoed in a single `console_write`.
+
+Echo is the terminal's property, not a source's, so serial input echoes too — which pays 6.5's debt
+5 as written ("typing at a hand-run boot shows nothing"). The serial probe CI feeds will appear on
+the console; K15.6 checks that nothing depends on its absence.
+
+*Rejected:* echo for the keyboard only (two behaviours for one ring, and a serial hand boot stays
+blind); echoing control bytes (`fbcheck` reads unprintable bytes and bare `\r` as failures, and
+their meaning belongs to Phase 7's line discipline).
+
+### K11 — `vinput`'s own proof lines
+
+Beyond the bring-up verdict: `[diag vinput] key ok code=…` on the first `EV_KEY` event, once per
+boot. With TTY's `kbd ok` (K8) these are what make the userland proof causal — the bytes `read(0)`
+returned came through the driver and the pull, not down the serial line.
+
+### K12 — the userland proof: the `read(0)` child reads a second line
+
+After `stdin ok`, the same child writes the prompt `minix.rs init: kbd> ` (no newline) and reads
+until it holds 14 bytes, which must be `Minix.rs kbd!\n` — `shift-m` and `shift-1` exercise the
+modifier, the rest letters, a period, a space and Enter. It prints `minix.rs init: kbd ok n=14`
+(required in both full boots) or one `kbd FAIL …` line (forbidden), and exits as it does today. A
+host test pins the probe text to the copy the typing script holds, as for the serial probes.
+
+After that nothing reads the console until Phase 7's shell: a window boot echoes typing until 256
+unread bytes fill the ring.
+
+### K13 — the host proof: type over QMP, and find the typed row on the screen
+
+`fbcheck type <qmp-sock> <text>` sends one `send-key` per character (with `shift` where the
+character needs it), spaced by a gap that K15.4 measures. `fbcheck check` and `dump-and-check` gain
+`--typed <row>`: beyond the placement check, some decoded row of the dump must equal `<row>`
+**exactly**, trailing blanks aside — read from the pixels alone, with none of the tick-byte
+forgiveness placement allows. That is a part-payment of 6.7's debt 7 for the one row that is nothing
+but typed letters.
+
+`screendump.sh` becomes one sequence on the one QMP socket: wait for `stdin ok` (two looks, as
+today); `type` the probe; wait for `kbd ok`; `dump-and-check --typed 'minix.rs init: kbd> Minix.rs
+kbd!'` within its tries; then the existing scrolled looks. It exits 0 only with both a `typed=yes`
+and a `scrolled=yes` verdict.
+
+If K15.5 finds the console too busy after `stdin ok` for a clean row, the typing moves later — to
+the boot's last required marker — with the child parked at its prompt meanwhile; the rule itself
+does not weaken.
+
+*Rejected:* typing from `feed-console.sh` (a second QMP client); proving echo from the serial log
+(echo arrives a byte at a time with kernel trace lines between the bytes, so no `grep` finds it —
+the screen is the only place the row exists whole); a new host tool for `send-key` (`fbcheck`
+already holds the QMP client).
+
+### K14 — the non-headless boot
+
+`MINIXRS_DISPLAY=window cargo run …` is the sub-milestone: the console on the framebuffer, and keys
+typed into the window echoed there and delivered to `read(0)`. It cannot be automated beyond K13 —
+QMP `send-key` enters at the same input layer a window's key events do — so it is a hand check, by
+the user, recorded in the phase file with its date.
+
+### K15 — measure first
+
+Task 0 of the plan boots with the device attached and no driver, then with a bring-up-only driver,
+and records the six unverified facts of §1 in the phase file before any design above is built on. A
+measurement that contradicts a decision corrects the spec's operative text in the same branch.
+
+### K16 — D8: additive, and the generated headers do not move
+
+`CDEV_MINOR_KBD`, `KeyEvent` and the evdev constants are Rust-only; no `Message` layout, call
+number, endpoint or errno changes. The generated C headers are diffed against `origin/main` and must
+be byte-identical.
+
+---
+
+## 3. Verification
+
+| Behaviour                                           | Proof                                                                                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The probe assigns the keyboard to slot 13           | marker `[virtio] slot=16 … id=18 ver=2 drv=vinput` (all boots)                                                                                      |
+| Bring-up, the kind check, byte-wide config access   | marker `[diag vinput] virtio ok …` (all boots); host tests of the verdict; `driver-rt` mock-transport tests of `config_read_u8` / `config_write_u8` |
+| Event decoding, the record ring, whole-record reads | host tests in `events.rs`                                                                                                                           |
+| A key reaches the driver                            | marker `[diag vinput] key ok` (fed boots)                                                                                                           |
+| Notify-then-pull                                    | marker `[diag tty] kbd ok` (fed boots)                                                                                                              |
+| Keymap, modifiers                                   | host tests in `keymap`; the probe's `M` and `!`                                                                                                     |
+| Bytes arrive from `read(0)`                         | marker `minix.rs init: kbd ok n=14` (fed boots)                                                                                                     |
+| Echo is on the screen                               | `fbcheck: ok … typed=yes` on both full boots; host tests of the echo rule and of `--typed`                                                          |
+| `send-key` commands are well formed                 | host tests in `fbcheck`'s `qmp.rs` against its mock server                                                                                          |
+| Only TTY may read the keyboard                      | a VFS prologue probe: `CDEV_READ` to `vinput` answers `EPERM` (`[diag vfs] kbd.deny ok`)                                                            |
+| Nothing regressed                                   | all eight marker files; both full boots, the reboot, `diff-backends.sh`; `scrolled=yes` on both                                                     |
+
+Forbidden lines added: `[diag vinput] virtio FAIL`, `[diag tty] kbd FAIL`, `kbd FAIL`, `kbd.deny
+FAIL`.
+
+Mutations, each observed to move its marker or recorded as "nothing moves":
+
+1. `vinput` does not re-post event buffers → the probe stalls after 4 keys; `kbd ok n=14` absent.
+2. `vinput` does not re-arm its line → same.
+3. `vinput` never notifies (waiter unseeded) → `[diag tty] kbd ok` absent.
+4. TTY stops its pull after the first read instead of at `EAGAIN` → the keyboard goes quiet; `kbd ok
+   n=14` absent.
+5. TTY does not notify its waiter after a pull → `kbd ok n=14` absent, `[diag tty] kbd ok` present.
+6. The keymap ignores Shift → `kbd FAIL`.
+7. Echo off → `typed=yes` absent, `kbd ok n=14` present.
+8. `vinput`'s source check removed → `kbd.deny FAIL`.
+9. The kind check removed, booted by hand with `virtio-mouse-device` on bus 16 → `virtio ok` where
+   `virtio FAIL step=kind` is due.
+10. TTY answers a non-notification from `vinput` → expected "nothing moves" (no such message is
+    sent); recorded honestly.
+
+Boot budget: typing adds roughly `14 × gap` seconds of wall clock beside the boot, not inside it.
+The last required marker's position is measured against the merge base as
+[`ci.md`](../../conventions/ci.md) prescribes; no timeout is raised without that number.
+
+---
+
+## 4. Documentation owed in the same PR
+
+- `book/src/drivers/`: a `virtio-input` chapter; the TTY material gains the keyboard arm, the keymap
+  and echo; `overview.md`'s driver list; `SUMMARY.md`. Each touched chapter is re-read end to end.
+- [`servers-and-drivers.md`](../../conventions/servers-and-drivers.md): TTY as a CDEV *client*; the
+  keyboard's TTY-only rule; the narrowed Always-reply hazard.
+- [`testing-and-markers.md`](../../conventions/testing-and-markers.md): the typed check and what it
+  does and does not prove.
+- [`build-and-boot.md`](../../conventions/build-and-boot.md): bus 16, typing in a window boot.
+- `tools/qemu-run.sh`, `tools/screendump.sh` and the marker files' commentary.
+- `docs/plan.md` and the phase file: 6.8's box, its measurements, what it settled, its debts, the
+  dated hand check of K14, and the debts it paid (6.2's 2, 6.5's 5, 6.6's 10) struck where they are
+  listed.
+
+---
+
+## 5. Rulings to check
+
+| #   | Ruling                                                                                 | If wrong                                                                                                        |
+| --- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| K3  | `statusq` is never configured                                                          | Add a second queue page and enable it; bring-up only. No LED support either way.                                |
+| K4  | A keyboard is "`EV_KEY` bits, no `EV_REL`, no `EV_ABS`"                                | A combined device is refused with `step=kind`; loosen one predicate in `bringup.rs`.                            |
+| K6  | The wire format is a new 4-byte `KeyEvent` on evdev codes                              | Rust-only and two crates wide; changing it is one PR with no ABI bump.                                          |
+| K6  | `vinput` answers only TTY (`EPERM` otherwise), with a seeded waiter                    | A second consumer (a display server) needs the gate widened and the waiter made a set.                          |
+| K6  | `CDEV_WRITE` to the keyboard is `EINVAL`                                               | Change one arm; nothing writes to it.                                                                           |
+| K7  | TTY names `vinput` by boot endpoint, not through DS                                    | When drivers can restart, the arm needs a DS lookup — as every boot-endpoint fallback then does.                |
+| K8  | The pull has no iteration cap                                                          | A device flooding events keeps TTY in the walk; add a cap plus a self-notify to resume.                         |
+| K8  | Debt 9 is narrowed for this pair, not paid                                             | The silent `ENOSYS` exchange stays one misplaced arm away in every other pair, as today.                        |
+| K8  | `EIO` on read still follows the serial line only                                       | A dead PL011 line disables keyboard reads; fold a keyboard-live flag into `can_receive`.                        |
+| K9  | US layout only; no arrows, function keys, Alt, or auto-repeat                          | Each is additive in `keymap`; auto-repeat needs an alarm source no driver has.                                  |
+| K10 | Serial input echoes too                                                                | Console text a host script sent now appears in logs and on screen; gate echo by source in one place.            |
+| K10 | Control bytes, `\r` and Backspace are not echoed                                       | Typing Backspace shows nothing until Phase 7; revisit with canonical mode.                                      |
+| K12 | The keyboard proof extends the existing `read(0)` child rather than forking a third    | A keyboard failure cannot hide `stdin ok`, but the two share one reap marker; split into a second child.        |
+| K12 | Nothing reads the console after the proof                                              | A window boot stops echoing after 256 unread bytes until Phase 7.                                               |
+| K13 | `send-key` lives in `fbcheck`, whose name says framebuffer                             | Rename or split the tool; no behaviour depends on the name.                                                     |
+| K13 | `screendump.sh` types the keys, so the dumper now *drives* the boot it used to observe | A typing fault fails the screen step rather than a feeder step; move typing into its own script and order them. |
+| K14 | The window boot is proved by hand, once                                                | A window-only input regression is invisible to CI.                                                              |
+
+---
+
+## 6. Out of scope
+
+- Canonical mode, erase/kill, signals from `^C`, `ICRNL` — Phase 7.
+- A shell or any standing console reader — Phase 7.
+- Mouse and tablet devices; LEDs; auto-repeat; non-US layouts.
+- The general fix for 6.5's debt 9; TTY's one-waiter limit (6.5's debt 6); a driver exiting.
+- `virtio-net` (6.9) and `virtio-gpu` (6.10).
