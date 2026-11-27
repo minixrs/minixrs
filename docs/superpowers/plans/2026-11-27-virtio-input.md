@@ -59,9 +59,8 @@ fbcheck: ok … typed=yes                           host verdict, both full boot
 
 `KBD_PROBE` is `Minix.rs kbd!\n` (14 bytes) and `KBD_PROMPT` is `minix.rs init: kbd> `; each lives
 once in `userland/init`, and a host test there compares them with the strings `tools/screendump.sh`
-holds. `[diag tty] kbd FAIL` and `kbd.deny FAIL` both contain the substring `kbd FAIL`'s letters
-only in part — the three forbidden substrings are listed separately and each is checked to match its
-own line and no required one.
+holds. The forbidden substrings are checked, each, to match its own line and no required one: `kbd
+FAIL` is a substring of `[diag tty] kbd FAIL` but of no `ok` line.
 
 ## Review Focus
 
@@ -168,3 +167,18 @@ Focus 15 across the tree; every touched `book/` chapter read end to end.
 ## Ledger
 
 One entry per task: its commit, what was verified, and every ruling made in it.
+
+- **Task 0 (2026-11-27; no commit of its own — the device was attached through `qemu-run.sh`'s
+  pass-through arguments, so nothing was edited).** One unfed stub-free boot, QEMU 11.0.3,
+  Homebrew's edk2, macOS on Apple Silicon. `-device virtio-keyboard-device,bus=virtio-mmio-bus.16`
+  is transport slot 16 in its own page: `[virtio] slot=16 pa=0xa002000 id=18 ver=2 skip=no-module
+  for=vinput` while slot 13 has no ELF. The rest of the boot is unchanged — `vblk` and `vcon` come
+  up, the framebuffer is accepted, TTY's banner and init's first line print — so the firmware does
+  nothing with the keyboard that disturbs the boot (K15.1, first half; its `Status` at kernel entry
+  is read by the driver at Task 4). **Rulings:** (a) **K15.2 and K15.3 are measured on the real
+  driver's first boot (Task 4), not with a throwaway probe** — 6.6's ruling again: a probe that
+  reads configuration space and services a queue is most of the driver. *If wrong:* a QEMU behaviour
+  that contradicts K3, K4 or K6 is found at Task 4 and costs a rewrite of `bringup.rs` or
+  `events.rs`. (b) **K15.4 and K15.5 are measured at Task 6**, on the first fed boot that can type.
+  *If wrong:* the typing gap or the typing gate moves late in the slice; K13 already names the
+  fallback.
