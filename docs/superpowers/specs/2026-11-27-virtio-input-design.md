@@ -1,6 +1,6 @@
 # Slice 6.8 — `virtio-input` keyboard: sub-milestone, non-headless boot
 
-**Status:** draft 2026-11-27, awaiting approval. **Phase file:**
+**Status:** approved 2026-11-27. **Phase file:**
 [`phase-6-virtio.md`](../../plans/phase-6-virtio.md#slice-68-virtio-input-keyboard--sub-milestone-non-headless-boot).
 Decisions here are labelled `K1…K17`; the phase's `H1…H12`, 6.2's `T1…T14`, 6.5's `R1…R12`, 6.6's
 `C1…C14` and 6.7's `F1…F13` stay in force and are cited by their own labels.

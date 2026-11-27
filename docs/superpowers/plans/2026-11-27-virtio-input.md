@@ -1,0 +1,170 @@
+# Slice 6.8 — `virtio-input` keyboard — Implementation Plan
+
+**Goal:** a key pressed on a virtio keyboard becomes a byte from `read(0)` and a character on the
+screen: `vinput` → `NOTIFY` → TTY's `CDEV_READ` pull → keymap → input ring → VFS's parked read, with
+TTY echoing it on the way.
+
+**Spec:**
+[`../specs/2026-11-27-virtio-input-design.md`](../specs/2026-11-27-virtio-input-design.md),
+decisions `K1…K17`, under the phase decisions `H1…H12` of
+[`../../plans/phase-6-virtio.md`](../../plans/phase-6-virtio.md), 6.5's `R1…R12`, 6.6's `C1…C14` and
+6.7's `F1…F13`. Where this plan and the spec disagree, **the spec wins** and the plan gets
+corrected.
+
+## Global Constraints
+
+- **Branch `feature/6.8-virtio-input`.** Every commit `--signoff`ed and GPG-signed; never
+  `--no-gpg-sign`, never `--no-verify`. **No push, no PR, no CI trigger.** Commit with an explicit
+  pathspec.
+- **SPDX header** first in every new `.rs` file.
+- **No ABI value moves** (D8, K16). The generated C headers are diffed against `origin/main` and
+  must be byte-identical.
+- **No kernel change** beyond the archive row in `kernel/build.rs`. If a task finds one is needed,
+  that is a finding: it goes in the ledger and to the user before any kernel code.
+- **Nothing new on the PL011 path** (K17): `drivers/tty/src/irq.rs` and `pl011.rs` are not edited,
+  and the `HARDWARE` arm of TTY's loop changes only where a shared helper is factored out of it.
+- **No polling** (I12): `vinput` blocks in `receive` between messages; TTY's pull is driven by a
+  notification and ends at `EAGAIN`.
+- **`unsafe` in `virtio-input`:** the two `driver-rt` constructors in `main.rs` and nothing else.
+  New `unsafe` in `driver-rt` is the byte-wide MMIO accessors only, each with a `SAFETY` comment.
+- **Overflow-safe arithmetic** for every offset and length derived from a request or the device.
+- **Boots.** `$S` is the session scratch directory. Build first, then run fed with the dumper beside
+  it, exactly as [`build-and-boot.md`](../../conventions/build-and-boot.md) gives the command. One
+  boot at a time; nobody edits a `.rs` file while one runs. Iterate and mutation-test stub-free,
+  judging by the specific marker. Read `check-boot-log.sh`'s whole output; apply the starved-boot
+  check before believing a missing marker.
+- **Mutation discipline** per
+  [`testing-and-markers.md`](../../conventions/testing-and-markers.md#mutation-testing).
+- **Counts in markers come from constants**, never typed into a driver.
+- **Markdown** wraps at 100; `~/.dprint/bin/dprint fmt` + `check` and `python3
+  tools/check-md-links.py` on anything edited.
+
+## Marker text (the kernel's lines are read from Task 0's boot, not derived)
+
+```text
+[virtio] slot=16 pa=<…> id=18 ver=2 drv=vinput    kernel probe (exact text from Task 0 / Task 4)
+[diag vinput] virtio ok features=0x100000000 evq=<n> slot=16 name=<ID_NAME>
+[diag vinput] no device                           forbidden
+[diag vinput] virtio FAIL step=<step> …           forbidden (substring `[diag vinput] virtio FAIL`)
+[diag vinput] key ok code=<code>                  first EV_KEY event; fed boots
+[diag tty] kbd ok n=<bytes>                       first successful pull; fed boots
+[diag tty] kbd FAIL pull rc=<rc>                  forbidden (substring `[diag tty] kbd FAIL`)
+[diag vfs] kbd.deny ok                            CDEV_READ to vinput from VFS answered EPERM
+[diag vfs] kbd.deny FAIL rc=<rc>                  forbidden (substring `kbd.deny FAIL`)
+minix.rs init: kbd> Minix.rs kbd!                 the screen row `--typed` requires (prompt + echo)
+minix.rs init: kbd ok n=<KBD_PROBE.len()>         fed boots
+minix.rs init: kbd FAIL …                         forbidden (substring `kbd FAIL`)
+fbcheck: ok … typed=yes                           host verdict, both full boots
+```
+
+`KBD_PROBE` is `Minix.rs kbd!\n` (14 bytes) and `KBD_PROMPT` is `minix.rs init: kbd> `; each lives
+once in `userland/init`, and a host test there compares them with the strings `tools/screendump.sh`
+holds. `[diag tty] kbd FAIL` and `kbd.deny FAIL` both contain the substring `kbd FAIL`'s letters
+only in part — the three forbidden substrings are listed separately and each is checked to match its
+own line and no required one.
+
+## Review Focus
+
+1. **A refused copy consumes nothing** in `vinput`: peek, `SYS_SAFECOPY`, then consume — pinned by
+   `events.rs` host tests of peek/consume and by reading `do_read`.
+2. **Whole records only.** `min(want, buffered)` rounded down to a multiple of 4; a non-zero request
+   under 4 is `EINVAL`; verify the rounding by hand at 0, 3, 4, 5, 255, 256 — `events.rs` tests.
+3. **Record ring wrap and overflow**: drop-newest, counted, order preserved — `events.rs` tests.
+4. **A used element that is not exactly 8 bytes breaks the device** rather than being re-posted —
+   `events.rs` decode tests; mutation 1's neighbour.
+5. **Ack before the walk, re-arm after it, notify after the re-arm** — read `on_interrupt` against
+   `driver-rt`'s crate docs; mutation 2.
+6. **Byte-wide config access never touches a neighbouring byte**, and `select`/`subsel` are written
+   before `size` is read, inside one generation-checked attempt — `driver-rt` mock-transport tests.
+7. **The kind verdict** over the three `size` answers, including a bitmap of all zeroes with a
+   non-zero `size` — `bringup.rs` tests.
+8. **The source gate comes before everything else** in `vinput`'s dispatch, including the minor
+   check, so a foreign caller learns nothing — `kbd.deny ok`; mutation 8.
+9. **TTY's pull ends only at `EAGAIN` or an error**, revokes its grant on every path, and never
+   leaves a grant live across iterations — read the arm; mutation 4.
+10. **TTY never answers `vinput`**: the non-notification drop sits ahead of the request dispatch and
+    ahead of the `notify_probed` probe — read the loop.
+11. **Keymap**: Caps Lock xor Shift for letters only; Ctrl masks; either Shift's release does not
+    clear the other's hold; an unmapped code yields nothing in every modifier state — `keymap`
+    tests; mutation 6.
+12. **Echo is of accepted keyboard bytes only**: a byte the ring dropped is not echoed, and the
+    serial arm calls no echo — host test of the rule; grep of the `HARDWARE` arm; mutation 7.
+13. **`--typed` is exact**: a row with one letter missing, one extra, or the text at a column offset
+    fails; trailing blanks pass — `fbcheck` tests.
+14. **`send-key` JSON**: shift combos, the qcode for every character of the probe, and a character
+    with no qcode refused rather than skipped — `qmp.rs` tests.
+15. **Stale claims**: TTY's "Nothing sends TTY one today; slice 6.8's keyboard driver will", the
+    `config_read_raw` "do not exist yet" comments, `qemu-run.sh`'s "planned for buses 16 (input)",
+    6.6's "copied on purpose" comments on `cookie_ok`/`reply`, and every "no echo" claim in
+    `drivers/tty`, `book/` and `docs/conventions/`.
+
+## Tasks
+
+### Task 0: Measure first (K15)
+
+The device attached through `qemu-run.sh`'s pass-through arguments; throwaway probes never
+committed. The five items of spec §1. Results in the ledger; a finding that contradicts the spec
+rewrites the spec before Task 1.
+
+### Task 1: `driver-rt` — byte-wide config access; `cookie_ok` and `reply` get one home (K4, K5)
+
+Files: `drivers/driver-rt/src/{transport,mmio,lib}.rs`, `drivers/virtio-blk/src/main.rs`,
+`drivers/virtio-console/src/main.rs` (+ wherever `cookie_ok` lives in each). Tests first: mock
+transport tests for `config_read_u8` / `config_write_u8` (Review Focus 6). Two commits: the config
+accessors; the helper move. Proof: `cargo test -p minixrs-driver-rt`, `cargo miri test -p
+minixrs-driver-rt`, a stub-free boot with `vblk` and `vcon` verdicts unchanged.
+
+### Task 2: `kernel-shared` — `KeyEvent`, `CDEV_MINOR_KBD` (K6, K16)
+
+Files: `kernel-shared/src/input.rs` (new), `lib.rs`, `callnr.rs`. Tests first: encode/decode round
+trip, record size, the minor's per-driver-namespace test grown. Proof: `cargo test -p
+minixrs-kernel-shared`; generated headers byte-identical to `origin/main`.
+
+### Task 3: the driver's pure half (K3, K4, K6)
+
+Files: `drivers/virtio-input/{Cargo.toml,src/bringup.rs,src/events.rs}`, a `main.rs` that is enough
+to host the tests, the workspace `Cargo.toml`. Tests first: Review Focus 1–4 and 7.
+
+### Task 4: the driver, packed and attached (K1–K6, K11)
+
+Files: `drivers/virtio-input/{src/main.rs,build.rs,user.ld}`, `kernel/build.rs`,
+`tools/qemu-run.sh`, `servers/vfs` (the `kbd.deny` prologue probe), the marker files. Failing check
+first: the `virtio ok` and `kbd.deny ok` lines added to `tests/qemu-boot.expected` before the driver
+exists. Proof: a stub-free boot showing the kernel's assignment line, `virtio ok`, `kbd.deny ok`; by
+hand, a `send-key` over QMP showing `key ok`.
+
+### Task 5: TTY — keymap, echo rule, the keyboard arm (K7–K10)
+
+Files: `drivers/tty/src/{keymap.rs (lib),lib.rs,input.rs,main.rs}`, `drivers/tty/Cargo.toml` if the
+grant pool needs a dependency. Tests first: Review Focus 11 and 12. Proof: host tests; a stub-free
+boot with a hand-sent `send-key` showing `[diag tty] kbd ok` and the character on a `screendump`.
+
+### Task 6: the proofs — init's second line, `fbcheck type` and `--typed`, the dumper (K12, K13)
+
+Files: `userland/init/src/main.rs`, `tools/fbcheck/src/{main,qmp,check}.rs`, `tools/screendump.sh`,
+the marker files. Tests first: Review Focus 13 and 14; init's host test tying its strings to the
+script's. Proof: a fed stub-free boot with `kbd ok n=14` and `typed=yes`, then `scrolled=yes`.
+
+### Task 7: CI
+
+Files: `.github/workflows/ci.yml` (nothing new to build if `fbcheck` is already prebuilt; the
+verdict step must require `typed=yes`), `docs/conventions/ci.md` if the miri or clippy lists move.
+Proof: `actionlint`; the step's shell run by hand against Task 6's verdict files.
+
+### Task 8: recorded boots (spec §3)
+
+Both full boots fed and dumped, the reboot, `diff-backends.sh`, all gates `ci.md` lists as
+run-locally, and the boot-budget measurement against a merge-base worktree taken back to back.
+
+### Task 9: mutations (spec §3)
+
+The ten of the spec, one at a time, each observed and reverted, results in the ledger.
+
+### Task 10: documentation, trackers, the whole-branch sweep (spec §4)
+
+Everything §4 lists; 6.8's box in `docs/plan.md` and the phase file; the stale-claim sweep of Review
+Focus 15 across the tree; every touched `book/` chapter read end to end.
+
+## Ledger
+
+One entry per task: its commit, what was verified, and every ruling made in it.
