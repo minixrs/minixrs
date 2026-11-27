@@ -17,6 +17,7 @@ members = [
     "drivers/virtio-blk",
     "drivers/virtio-net",
     "drivers/virtio-console",
+    "drivers/virtio-input",
     "drivers/memory",
     "fs/mfs",
     "fs/pfs",
