@@ -278,6 +278,14 @@ impl Report {
     }
 }
 
+impl Report {
+    /// Is some row of this screen exactly `want`? [`has_row`], over the
+    /// decoded rows.
+    pub fn shows_row(&self, want: &str) -> bool {
+        has_row(&self.text, want.as_bytes())
+    }
+}
+
 impl fmt::Display for Report {
     /// The one-line verdict: `ok <fields> scrolled=yes` or `… scrolled=no`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1098,6 +1106,29 @@ fn refusal(console: &[u8], texts: &[&[u8]], stop: Stop) -> CheckError {
             }
         }
     }
+}
+
+/// Is some row of `rows` exactly `want`, trailing blanks aside (slice 6.8,
+/// decision K13)?
+///
+/// `rows` is a screen's decoded cells, row by row — whole rows or rows already
+/// trimmed, it makes no difference. A row matches only if its cells **from
+/// column 0** are `want`'s bytes, one for one, and every cell after them is
+/// blank. Nothing is forgiven: this reads the decoded cells alone and never
+/// the serial log, so none of the allowance step 3 makes for the kernel's
+/// tick bytes applies. A row with a letter missing, a letter extra, a letter
+/// in the other case, or the text one column to the right is not a match;
+/// neither is a row that merely contains `want`, nor a `want` longer than the
+/// screen is wide (it wrapped, and is two rows). The row may be on the screen
+/// more than once.
+///
+/// A `want` that is blank, or holds a byte the console cannot draw as itself
+/// (anything outside `0x20..=0x7E`), matches nothing.
+pub fn has_row<R: AsRef<[u8]>>(rows: &[R], want: &[u8]) -> bool {
+    let want = trimmed(want);
+    !want.is_empty()
+        && want.iter().all(|byte| (0x20..=0x7E).contains(byte))
+        && rows.iter().any(|row| trimmed(row.as_ref()) == want)
 }
 
 /// `row` without its trailing blanks.
@@ -2904,6 +2935,158 @@ mod tests {
         // Nor between two blanks.
         let body = EIGHT.replace(b"delta\n", b"delta C \n");
         assert!(check(&dump_rows(&honest), &log(W, H, &body)).is_err());
+    }
+
+    // --- a typed row (K13) --------------------------------------------------------
+
+    /// Eight lines, the third of them the row a keyboard typed.
+    const TYPED: &[u8] = b"alpha 1\nbravo 22\nkbd> Mi!\ndelta\necho 5\nfoxtrot\ngolf\nhotel 8\n";
+
+    #[test]
+    fn the_exact_row_is_found() {
+        let report = check_text(TYPED).unwrap();
+        assert_eq!(report.text[2], "kbd> Mi!");
+        assert!(report.shows_row("kbd> Mi!"));
+        // Any row of the screen can be asked for, the first and last too.
+        assert!(report.shows_row("alpha 1"));
+        assert!(report.shows_row("hotel 8"));
+        // And a screen without it does not have it.
+        assert!(!check_text(EIGHT).unwrap().shows_row("kbd> Mi!"));
+    }
+
+    #[test]
+    fn trailing_blanks_are_not_part_of_a_row() {
+        // Asked for with blanks after it.
+        let report = check_text(TYPED).unwrap();
+        assert!(report.shows_row("kbd> Mi! "));
+        assert!(report.shows_row("kbd> Mi!  "));
+        // Written by the console with blanks after it: the cells are the
+        // same cells.
+        let spaced = TYPED.replace(b"kbd> Mi!\n", b"kbd> Mi! \n");
+        assert!(check_text(&spaced).unwrap().shows_row("kbd> Mi!"));
+        // And over whole rows as they are decoded, blanks to the last column.
+        let whole: [&[u8]; 3] = [b"alpha 1   ", b"kbd> Mi!  ", b"          "];
+        assert!(has_row(&whole, b"kbd> Mi!"));
+        assert!(has_row(&whole, b"kbd> Mi!  "));
+        assert!(has_row(&whole, b"alpha 1"));
+        // A row that fills the screen's width has no blanks to trim.
+        let full: [&[u8]; 1] = [b"kbd> Minix"];
+        assert!(has_row(&full, b"kbd> Minix"));
+        assert!(!has_row(&full, b"kbd> Mini"));
+    }
+
+    #[test]
+    fn a_row_with_one_letter_missing_is_not_the_row_though_placement_forgives_it() {
+        // The console wrote `kbd> Mi!`; the screen lost the `i`. Step 3 takes
+        // the `i` for a tick byte and passes the screen — the typed row is
+        // read with no such allowance.
+        let mut rows = lines(TYPED);
+        rows[2] = b"kbd> M!";
+        let report = check(&dump_rows(&rows), &log(W, H, TYPED)).unwrap();
+        assert_eq!((report.stray, report.worst), (1, 1));
+        assert_eq!(report.text[2], "kbd> M!");
+        assert!(!report.shows_row("kbd> Mi!"));
+        // The last letter, the first letter, a letter in the middle.
+        for lost in ["kbd> Mi", "bd> Mi!", "kbd>Mi!", "kd> Mi!"] {
+            let rows: [&[u8]; 1] = [lost.as_bytes()];
+            assert!(!has_row(&rows, b"kbd> Mi!"), "{lost:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_with_one_letter_extra_is_not_the_row() {
+        // The console really wrote the longer line, so the screen is right.
+        let longer = TYPED.replace(b"kbd> Mi!\n", b"kbd> Mii!\n");
+        let report = check_text(&longer).unwrap();
+        assert_eq!(report.text[2], "kbd> Mii!");
+        assert!(!report.shows_row("kbd> Mi!"));
+        for extra in [
+            "kbd> Mi!!",
+            "kbd> Mi!x",
+            "kbd>  Mi!",
+            "kkbd> Mi!",
+            "kbd> Mi !",
+        ] {
+            let rows: [&[u8]; 1] = [extra.as_bytes()];
+            assert!(!has_row(&rows, b"kbd> Mi!"), "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn the_text_at_a_column_offset_is_not_the_row() {
+        // One blank before it.
+        let shifted = TYPED.replace(b"kbd> Mi!\n", b" kbd> Mi!\n");
+        let report = check_text(&shifted).unwrap();
+        assert_eq!(report.text[2], " kbd> Mi!");
+        assert!(!report.shows_row("kbd> Mi!"));
+        // Other text before it, on the same row.
+        let prefixed = TYPED.replace(b"kbd> Mi!\n", b"$ kbd> Mi!\n");
+        let report = check_text(&prefixed).unwrap();
+        assert_eq!(report.text[2], "$ kbd> Mi!");
+        assert!(!report.shows_row("kbd> Mi!"));
+        // Nor is a row found by its end, its middle or its beginning.
+        assert!(!report.shows_row("kbd> Mi"));
+        assert!(!report.shows_row("$ kbd>"));
+        // A leading blank that IS asked for is part of the row.
+        assert!(check_text(&shifted).unwrap().shows_row(" kbd> Mi!"));
+        assert!(!check_text(TYPED).unwrap().shows_row(" kbd> Mi!"));
+    }
+
+    #[test]
+    fn a_row_in_the_other_case_or_with_another_byte_is_not_the_row() {
+        let report = check_text(TYPED).unwrap();
+        for near in ["kbd> mi!", "KBD> MI!", "kbd> Mi?", "kbd> M1!", "kbd>_Mi!"] {
+            assert!(!report.shows_row(near), "{near:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_on_the_screen_twice_is_found() {
+        let twice = TYPED.replace(b"delta\n", b"kbd> Mi!\n");
+        let report = check_text(&twice).unwrap();
+        assert_eq!(
+            report.text.iter().filter(|row| *row == "kbd> Mi!").count(),
+            2
+        );
+        assert!(report.shows_row("kbd> Mi!"));
+    }
+
+    #[test]
+    fn a_row_longer_than_the_screen_is_wide_is_never_found() {
+        // Eleven characters on ten columns: the line wrapped, and neither
+        // row is the line.
+        let long = TYPED.replace(b"kbd> Mi!\n", b"kbd> Minix!\n");
+        let report = check_text(&long).unwrap();
+        assert_eq!(report.text[2], "kbd> Minix");
+        assert_eq!(report.text[3], "!");
+        assert!(!report.shows_row("kbd> Minix!"));
+        // Far longer, too.
+        assert!(!report.shows_row(&"kbd> Minix!".repeat(1000)));
+        assert!(report.shows_row("kbd> Minix"));
+    }
+
+    #[test]
+    fn a_blank_or_undrawable_row_is_never_found() {
+        // The screen has blank rows; asking for one finds nothing.
+        let report = check_text(TYPED).unwrap();
+        assert_eq!(report.text[9], "");
+        assert!(!report.shows_row(""));
+        assert!(!report.shows_row(" "));
+        assert!(!report.shows_row("          "));
+        let none: [&[u8]; 0] = [];
+        assert!(!has_row(&none, b"kbd> Mi!"));
+        assert!(!has_row(&none, b""));
+        // A byte no cell decodes to matches nothing, even a row holding it.
+        for bad in [
+            &b"kbd>\tMi!"[..],
+            b"kbd> Mi!\n",
+            b"kbd> M\xC3\xA9!",
+            b"\x7f",
+        ] {
+            let rows = [bad];
+            assert!(!has_row(&rows, bad), "{bad:?}");
+        }
+        assert!(!report.shows_row("kbd> M\u{fffd}!"));
     }
 
     // --- helpers -----------------------------------------------------------------

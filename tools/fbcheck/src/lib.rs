@@ -23,7 +23,17 @@
 //!   the rule exactly, and what it does not see.
 //! * [`qmp`] takes the dump from a running QEMU: `stop`, `screendump`, `cont`.
 //!
-//! The two functions here join them for the binary, which is argv and
+//! Since slice 6.8 (decision K13) it also proves a keyboard: [`qmp`] types a
+//! text into the guest, one `send-key` per character
+//! ([`qmp::type_text`]), and a check can be asked for the row that typing
+//! should have left on the screen ([`verdict`], `--typed`). That row is
+//! matched **exactly** in the decoded cells, with none of the allowance the
+//! placement step makes for tick bytes — so for that one row, a lost letter
+//! is seen.
+//!
+//! * [`cli`] reads the command line.
+//!
+//! The functions here join them for the binary, which is dispatch and
 //! printing and nothing else (`src/main.rs`, coverage-excluded by the
 //! `tools/**/src/main.rs` glob like every host tool's). `tools/screendump.sh`
 //! is the caller that knows *when* to dump and how often to retry.
@@ -34,6 +44,7 @@
 #![forbid(unsafe_code)]
 
 pub mod check;
+pub mod cli;
 pub mod ppm;
 pub mod qmp;
 
@@ -45,11 +56,13 @@ pub use check::{CheckError, MIN_ROWS, Report};
 /// What a screen that is the boot's amounts to, given what was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// A pass. The line is `ok <fields> scrolled=yes|no`.
+    /// A pass. The line is `ok <fields> scrolled=yes|no`, and from
+    /// [`verdict`] with a typed row asked for, ` typed=yes` after that.
     Pass(String),
     /// Right so far, but a scrolled screen was asked for and this one has
     /// not scrolled yet. Neither a pass nor a failure: look again later. The
-    /// line is `early <fields> (not scrolled yet)`.
+    /// line is `early <fields> (not scrolled yet)`, and from [`verdict`] with
+    /// a typed row asked for (and found), ` typed=yes` after that.
     Early(String),
 }
 
@@ -65,6 +78,39 @@ pub fn outcome(report: &Report, want_scrolled: bool) -> Outcome {
     } else {
         Outcome::Pass(report.to_string())
     }
+}
+
+/// Judge a report as [`outcome`] does, and — with `typed` — require that row
+/// on the screen too (slice 6.8, decision K13).
+///
+/// The row is looked for with [`Report::shows_row`]: exactly, from column 0,
+/// trailing blanks aside, in the decoded cells alone. Found, the verdict line
+/// gains ` typed=yes` — on a pass and on an `early` alike, so a caller
+/// waiting for a scroll can record that the row was seen. Not found, the
+/// screen is refused whether or not it has scrolled, and the reason begins
+/// `typed row not on screen`. Without `typed` this is [`outcome`], and its
+/// lines are byte for byte what they were before the flag existed.
+pub fn verdict(
+    report: &Report,
+    want_scrolled: bool,
+    typed: Option<&str>,
+) -> Result<Outcome, String> {
+    let judged = outcome(report, want_scrolled);
+    let Some(row) = typed else {
+        return Ok(judged);
+    };
+    if !report.shows_row(row) {
+        let scrolled = if report.scrolled { "yes" } else { "no" };
+        return Err(format!(
+            "typed row not on screen: {row:?} (the screen is otherwise right: {} \
+             scrolled={scrolled})",
+            report.fields()
+        ));
+    }
+    Ok(match judged {
+        Outcome::Pass(line) => Outcome::Pass(format!("{line} typed=yes")),
+        Outcome::Early(line) => Outcome::Early(format!("{line} typed=yes")),
+    })
 }
 
 /// Apply the check to a dump file and a serial-log file.
@@ -164,6 +210,148 @@ eleven 11
         let line = "ok 80x160 10x10 rows=9 wraps=0 stray=0 worst=0 scrolled=yes";
         assert_eq!(outcome(&report, true), Outcome::Pass(line.into()));
         assert_eq!(outcome(&report, false), Outcome::Pass(line.into()));
+    }
+
+    /// A screen that has not scrolled, its third row typed.
+    const TYPED: &[u8] = b"one 1\ntwo 2\nkbd> Mi!\nfour 4\nfive 5\nsix 6\nseven 7\neight 8\n";
+
+    fn report_of(scratch: &Scratch, text: &[u8]) -> Report {
+        let dump = scratch.path("screen.ppm");
+        std::fs::write(&dump, screen(text)).unwrap();
+        check_files(&dump, &log_file(scratch, text)).unwrap()
+    }
+
+    #[test]
+    fn without_a_typed_row_the_verdict_is_what_it_always_was() {
+        let scratch = Scratch::new();
+        let report = report_of(&scratch, TYPED);
+        for want_scrolled in [false, true] {
+            assert_eq!(
+                verdict(&report, want_scrolled, None),
+                Ok(outcome(&report, want_scrolled))
+            );
+        }
+        assert_eq!(
+            verdict(&report, false, None),
+            Ok(Outcome::Pass(
+                "ok 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no".into()
+            ))
+        );
+        assert_eq!(
+            verdict(&report, true, None),
+            Ok(Outcome::Early(
+                "early 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 (not scrolled yet)".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_typed_row_on_the_screen_is_said_so_on_a_pass() {
+        let scratch = Scratch::new();
+        let report = report_of(&scratch, TYPED);
+        assert_eq!(
+            verdict(&report, false, Some("kbd> Mi!")),
+            Ok(Outcome::Pass(
+                "ok 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no typed=yes".into()
+            ))
+        );
+
+        // Scrolled, with the typed row still on the screen: a pass with or
+        // without `--scrolled`.
+        let more = [TYPED, b"nine 9\nten 10\n"].concat();
+        let report = report_of(&scratch, &more);
+        assert!(report.scrolled);
+        let line = "ok 80x160 10x10 rows=9 wraps=0 stray=0 worst=0 scrolled=yes typed=yes";
+        for want_scrolled in [false, true] {
+            assert_eq!(
+                verdict(&report, want_scrolled, Some("kbd> Mi!")),
+                Ok(Outcome::Pass(line.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_typed_row_on_a_screen_that_has_not_scrolled_is_early_and_says_it_was_seen() {
+        let scratch = Scratch::new();
+        let report = report_of(&scratch, TYPED);
+        assert!(!report.scrolled);
+        assert_eq!(
+            verdict(&report, true, Some("kbd> Mi!")),
+            Ok(Outcome::Early(
+                "early 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 (not scrolled yet) typed=yes"
+                    .into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_missing_typed_row_is_a_failure_scrolled_or_not_asked_for_or_not() {
+        let scratch = Scratch::new();
+        // A right screen that has not scrolled: a pass, or `early`, until a
+        // typed row it does not show is asked for.
+        let report = report_of(&scratch, TEXT);
+        assert!(!report.scrolled);
+        for want_scrolled in [false, true] {
+            let err = verdict(&report, want_scrolled, Some("kbd> Mi!")).unwrap_err();
+            assert_eq!(
+                err,
+                "typed row not on screen: \"kbd> Mi!\" (the screen is otherwise right: \
+                 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no)"
+            );
+        }
+        // And a right screen that has: the row scrolled away, or never came.
+        let more = [TEXT, b"nine 9\nten 10\neleven 11\n"].concat();
+        let report = report_of(&scratch, &more);
+        assert!(report.scrolled);
+        for want_scrolled in [false, true] {
+            let err = verdict(&report, want_scrolled, Some("kbd> Mi!")).unwrap_err();
+            assert!(
+                err.starts_with("typed row not on screen: \"kbd> Mi!\""),
+                "{err}"
+            );
+            assert!(err.ends_with("scrolled=yes)"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_typed_row_is_matched_exactly() {
+        let scratch = Scratch::new();
+        let report = report_of(&scratch, TYPED);
+        // Trailing blanks aside.
+        assert!(verdict(&report, false, Some("kbd> Mi!   ")).is_ok());
+        for near in [
+            "kbd> M!",
+            "kbd> Mii!",
+            " kbd> Mi!",
+            "bd> Mi!",
+            "kbd> mi!",
+            "kbd> Mi",
+            "",
+        ] {
+            let err = verdict(&report, false, Some(near)).unwrap_err();
+            assert!(
+                err.starts_with("typed row not on screen"),
+                "{near:?}: {err}"
+            );
+        }
+        // Longer than the screen is wide.
+        let err = verdict(&report, false, Some("kbd> Mi! and more")).unwrap_err();
+        assert!(err.starts_with("typed row not on screen"), "{err}");
+    }
+
+    #[test]
+    fn a_screen_the_placement_check_refuses_is_refused_for_that_typed_row_or_not() {
+        // `--typed` is beyond the placement check, never instead of it: a
+        // screen showing the typed row that the log does not explain fails
+        // with the placement check's own reason.
+        let scratch = Scratch::new();
+        let dump = scratch.path("screen.ppm");
+        std::fs::write(&dump, screen(TYPED)).unwrap();
+        let err = check_files(&dump, &log_file(&scratch, TEXT)).unwrap_err();
+        assert!(
+            err.starts_with("screen row 2 is not in the serial log"),
+            "{err}"
+        );
     }
 
     #[test]
