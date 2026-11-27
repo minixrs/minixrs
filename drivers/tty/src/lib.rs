@@ -3,11 +3,13 @@
 //! The TTY driver's renderer — the pure half of `drivers/tty` (slice 6.7,
 //! decision F6).
 //!
-//! Four modules, none of which touches a framebuffer:
+//! Five modules, none of which touches a device:
 //!
 //!   * [`font`] — glyph lookup over the vendored Spleen 8×16 font (F7).
 //!   * [`grid`] — the text model: a fixed array of bytes, a cursor, and
 //!     [`grid::Grid::put`], which says what one byte does (F8).
+//!   * [`keymap`] — the keyboard's half: an evdev key code and the modifier
+//!     state become a byte (slice 6.8, K9).
 //!   * [`paint`] — turns grid cells into pixel stores through the
 //!     [`paint::Surface`] trait, and back again for the host-side screen check
 //!     (F10).
@@ -38,5 +40,6 @@
 
 pub mod font;
 pub mod grid;
+pub mod keymap;
 pub mod paint;
 pub mod reply;

@@ -26,6 +26,18 @@
 //! reader has not yet seen; dropping the newest keeps every byte already
 //! buffered, in the order it arrived, and loses only the tail of a burst
 //! nobody was reading fast enough to keep.
+//!
+//! ## The keyboard's way in, and the echo rule
+//!
+//! Keyboard bytes reach the ring through [`accept_keyboard`], which also
+//! decides what is echoed (slice 6.8, decision K10): a byte is shown only if
+//! the ring accepted it and [`echo_of`] passes it. Both halves of that are
+//! decided here, where a host test can see them, so the binary's keyboard arm
+//! is left with one call and one `console_write`. Serial input does not come
+//! this way and is not echoed.
+
+use minixrs_kernel_shared::callnr::CDEV_MAX_IO;
+use minixrs_kernel_shared::input::KEY_EVENT_SIZE;
 
 /// Capacity of the input ring in bytes.
 ///
@@ -132,9 +144,283 @@ impl Ring {
     }
 }
 
+/// The most bytes one keyboard pull can produce.
+///
+/// A pull is one `CDEV_READ` of at most `CDEV_MAX_IO` bytes of whole
+/// `KeyEvent` records, and the keymap turns each record into at most one byte.
+/// A caller that sizes its echo buffer with this constant can never have
+/// [`accept_keyboard`] truncate the echo.
+// Nothing in the binary calls the keyboard half yet: the keyboard arm that
+// does is a later task of slice 6.8.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const KBD_PULL_BYTES_MAX: usize = CDEV_MAX_IO / KEY_EVENT_SIZE;
+
+// A partial trailing record would make the bound above one too small.
+const _: () = assert!(CDEV_MAX_IO.is_multiple_of(KEY_EVENT_SIZE));
+
+/// The echo rule (slice 6.8, decision K10): the byte to show for an input
+/// byte, or `None` if it is not shown.
+///
+/// Printable ASCII (`0x20..=0x7E`) and `\n` echo as themselves. Nothing else
+/// echoes: not `\r`, not Tab, not `ESC`, not Backspace's `0x7F`, no other
+/// control byte and nothing at or above `0x80`. There is no `^X` notation and
+/// no erase — those belong to the line discipline (Phase 7).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const fn echo_of(byte: u8) -> Option<u8> {
+    match byte {
+        b'\n' | 0x20..=0x7E => Some(byte),
+        _ => None,
+    }
+}
+
+/// What [`accept_keyboard`] did with one pull's bytes.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct KbdAccepted {
+    /// How many of the bytes the ring stored. The rest were dropped, and are
+    /// counted in [`Ring::dropped`].
+    pub arrived: usize,
+    /// How many bytes were written to the front of the echo buffer.
+    pub echo_len: usize,
+}
+
+/// Push the bytes one keyboard pull produced into `ring`, and collect in
+/// `echo` the ones to show (K10).
+///
+/// Every byte of `bytes` is offered to the ring, in order. A byte is written
+/// to `echo` only if the ring **accepted** it *and* [`echo_of`] says it is
+/// shown — so the screen never shows input no reader will get. The echoed
+/// bytes are `echo[..echo_len]`, in arrival order, ready for one
+/// `console_write`.
+///
+/// **A short `echo` truncates the echo and nothing else.** Once it is full,
+/// further bytes are still offered to the ring and still counted in
+/// `arrived`; they are just not shown. Input is never refused for want of
+/// somewhere to echo it, and nothing here panics. With `echo` at least
+/// [`KBD_PULL_BYTES_MAX`] long, truncation cannot happen for one pull.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn accept_keyboard(ring: &mut Ring, bytes: &[u8], echo: &mut [u8]) -> KbdAccepted {
+    let mut arrived = 0usize;
+    let mut echo_len = 0usize;
+    for &byte in bytes {
+        // Offered whatever came before it: a refused byte is counted by the
+        // ring, and a later one may still fit only if a reader made room,
+        // which cannot happen inside this call.
+        if !ring.push(byte) {
+            continue;
+        }
+        // Bounded by `bytes.len()`, so neither count can saturate.
+        arrived = arrived.saturating_add(1);
+        if let Some(shown) = echo_of(byte)
+            && let Some(slot) = echo.get_mut(echo_len)
+        {
+            *slot = shown;
+            echo_len = echo_len.saturating_add(1);
+        }
+    }
+    KbdAccepted { arrived, echo_len }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ring with exactly `room` free slots, filled with a byte no test
+    /// pushes.
+    fn ring_with_room(room: usize) -> Ring {
+        let mut r = Ring::new();
+        for _ in 0..(TTY_INPUT_MAX - room) {
+            assert!(r.push(0xEE));
+        }
+        r
+    }
+
+    /// Review Focus 12, the rule itself, over every byte.
+    #[test]
+    fn echo_of_is_printable_ascii_and_newline_only() {
+        let mut shown = 0;
+        for byte in 0..=u8::MAX {
+            let want = match byte {
+                b'\n' => Some(b'\n'),
+                b' '..=b'~' => Some(byte),
+                _ => None,
+            };
+            assert_eq!(echo_of(byte), want, "byte {byte:#04x}");
+            if want.is_some() {
+                shown += 1;
+            }
+        }
+        // 95 printable characters and the newline.
+        assert_eq!(shown, 96);
+    }
+
+    #[test]
+    fn echo_of_refuses_each_named_control_byte() {
+        for byte in [
+            0x00u8, 0x03, 0x08, b'\t', b'\r', 0x1B, 0x1F, 0x7F, 0x80, 0xFF,
+        ] {
+            assert_eq!(echo_of(byte), None, "byte {byte:#04x}");
+        }
+        assert_eq!(echo_of(0x20), Some(0x20));
+        assert_eq!(echo_of(0x7E), Some(0x7E));
+        assert_eq!(echo_of(0x0A), Some(0x0A));
+    }
+
+    #[test]
+    fn accepted_echoable_bytes_are_collected_in_order() {
+        let mut r = Ring::new();
+        let mut echo = [0xAAu8; KBD_PULL_BYTES_MAX];
+        let got = accept_keyboard(&mut r, b"Minix.rs kbd!\n", &mut echo);
+        assert_eq!(
+            got,
+            KbdAccepted {
+                arrived: 14,
+                echo_len: 14
+            }
+        );
+        assert_eq!(&echo[..got.echo_len], b"Minix.rs kbd!\n");
+        // Nothing past the echoed bytes was written.
+        assert!(echo[got.echo_len..].iter().all(|&b| b == 0xAA));
+        assert_eq!(contents(&r), b"Minix.rs kbd!\n");
+        assert_eq!(r.dropped(), 0);
+    }
+
+    /// Review Focus 12: a byte the ring dropped is not echoed.
+    #[test]
+    fn a_full_ring_echoes_nothing_and_counts_nothing_as_arrived() {
+        let mut r = ring_with_room(0);
+        let before = contents(&r);
+        let mut echo = [0xAAu8; KBD_PULL_BYTES_MAX];
+        let got = accept_keyboard(&mut r, b"abc\n", &mut echo);
+        assert_eq!(
+            got,
+            KbdAccepted {
+                arrived: 0,
+                echo_len: 0
+            }
+        );
+        assert_eq!(echo, [0xAA; KBD_PULL_BYTES_MAX]);
+        // Each refused byte was offered, and counted.
+        assert_eq!(r.dropped(), 4);
+        assert_eq!(contents(&r), before);
+    }
+
+    #[test]
+    fn a_ring_with_room_for_k_of_n_takes_and_echoes_exactly_the_first_k() {
+        let input = b"abcdefgh";
+        for k in 0..=input.len() {
+            let mut r = ring_with_room(k);
+            let mut echo = [0xAAu8; KBD_PULL_BYTES_MAX];
+            let got = accept_keyboard(&mut r, input, &mut echo);
+            assert_eq!(got.arrived, k, "k={k}");
+            assert_eq!(&echo[..got.echo_len], &input[..k], "k={k}");
+            assert_eq!(r.dropped() as usize, input.len() - k, "k={k}");
+            assert_eq!(r.len(), TTY_INPUT_MAX);
+            let held = contents(&r);
+            assert_eq!(&held[TTY_INPUT_MAX - k..], &input[..k], "k={k}");
+        }
+    }
+
+    /// The dropped tail holds echoable bytes and the accepted head does not:
+    /// neither half of "accepted and echoable" suffices alone.
+    #[test]
+    fn a_dropped_echoable_byte_after_accepted_silent_ones_is_not_echoed() {
+        let mut r = ring_with_room(2);
+        let mut echo = [0xAAu8; KBD_PULL_BYTES_MAX];
+        let got = accept_keyboard(&mut r, &[0x7F, 0x1B, b'x', b'y'], &mut echo);
+        assert_eq!(
+            got,
+            KbdAccepted {
+                arrived: 2,
+                echo_len: 0
+            }
+        );
+        assert_eq!(echo, [0xAA; KBD_PULL_BYTES_MAX]);
+        assert_eq!(r.dropped(), 2);
+    }
+
+    #[test]
+    fn accepted_bytes_that_do_not_echo_arrive_but_are_not_shown() {
+        let mut r = Ring::new();
+        let mut echo = [0xAAu8; KBD_PULL_BYTES_MAX];
+        let input = [
+            b'a', 0x7F, b'b', b'\r', 0x03, b'\t', 0x1B, b'c', b'\n', 0x00,
+        ];
+        let got = accept_keyboard(&mut r, &input, &mut echo);
+        assert_eq!(got.arrived, input.len());
+        assert_eq!(&echo[..got.echo_len], b"abc\n");
+        // The reader gets all of it, silent bytes included.
+        assert_eq!(contents(&r), input);
+    }
+
+    #[test]
+    fn an_empty_pull_does_nothing() {
+        let mut r = Ring::new();
+        let mut echo = [0xAAu8; 4];
+        let got = accept_keyboard(&mut r, &[], &mut echo);
+        assert_eq!(
+            got,
+            KbdAccepted {
+                arrived: 0,
+                echo_len: 0
+            }
+        );
+        assert!(r.is_empty());
+        assert_eq!(echo, [0xAA; 4]);
+    }
+
+    /// A short echo buffer truncates the echo; the input still arrives.
+    #[test]
+    fn an_echo_buffer_smaller_than_the_input_truncates_and_cannot_overflow() {
+        let input = b"abcdefgh";
+        for cap in 0..=input.len() {
+            let mut r = Ring::new();
+            let mut echo = [0xAAu8; 8];
+            let got = accept_keyboard(&mut r, input, &mut echo[..cap]);
+            assert_eq!(got.arrived, input.len(), "cap={cap}");
+            assert_eq!(got.echo_len, cap, "cap={cap}");
+            assert_eq!(&echo[..cap], &input[..cap], "cap={cap}");
+            assert!(echo[cap..].iter().all(|&b| b == 0xAA), "cap={cap}");
+            assert_eq!(contents(&r), input, "cap={cap}");
+            assert_eq!(r.dropped(), 0, "cap={cap}");
+        }
+    }
+
+    /// Silent bytes take no room in the echo buffer, so they do not bring the
+    /// truncation forward.
+    #[test]
+    fn silent_bytes_use_no_echo_room() {
+        let mut r = Ring::new();
+        let mut echo = [0xAAu8; 2];
+        let got = accept_keyboard(&mut r, &[0x7F, 0x1B, b'a', 0x00, b'b', b'c'], &mut echo);
+        assert_eq!(
+            got,
+            KbdAccepted {
+                arrived: 6,
+                echo_len: 2
+            }
+        );
+        assert_eq!(&echo, b"ab");
+    }
+
+    /// The largest pull there is, into the buffer the constant sizes: every
+    /// byte echoed, none truncated.
+    #[test]
+    fn a_maximal_pull_fits_the_buffer_the_constant_sizes() {
+        assert_eq!(KBD_PULL_BYTES_MAX, 64);
+        let input = [b'x'; KBD_PULL_BYTES_MAX];
+        let mut r = Ring::new();
+        let mut echo = [0u8; KBD_PULL_BYTES_MAX];
+        let got = accept_keyboard(&mut r, &input, &mut echo);
+        assert_eq!(
+            got,
+            KbdAccepted {
+                arrived: KBD_PULL_BYTES_MAX,
+                echo_len: KBD_PULL_BYTES_MAX
+            }
+        );
+        assert_eq!(echo, input);
+    }
 
     /// A ring whose `head` sits at `at`, reached through the public API only:
     /// push `at` bytes and consume them.
