@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
 //! The pure half of virtio-console's bring-up (slice 6.6, spec C3/C5): where the
-//! two queues and the two buffers sit in the DMA run, the feature word it asks
-//! for, and the DMA cookie check. Host-tested; `main.rs` does the kernel calls
-//! and register accesses around it.
+//! two queues and the two buffers sit in the DMA run, and the feature word it
+//! asks for. Host-tested; `main.rs` does the kernel calls and register accesses
+//! around it. (The DMA cookie check is `minixrs_driver_rt::cookie_ok`.)
 
 // Only `main.rs`'s `not(test)`-gated paths reach most of this, so under
 // `cargo test` (which drops `_start` and `main`) it would read as dead code.
@@ -12,7 +12,6 @@
 use minixrs_driver_rt::{DmaBuf, DmaRegion, QueueLayout, QueueMem};
 use minixrs_kernel_shared::callnr::CDEV_MAX_IO;
 use minixrs_kernel_shared::message::USER_PAGE_SIZE;
-use minixrs_kernel_shared::uspace::DMA_COOKIE;
 
 /// The bit virtio-console's interrupt notifications carry in the pending word.
 pub const VCON_IRQ_NOTIFY_ID: u8 = 0;
@@ -101,15 +100,6 @@ pub fn vcon_layout(region: DmaRegion, rxq: QueueLayout, txq: QueueLayout) -> Opt
         rx: rest.buf(page_off(VCON_RX_PAGE)?, VCON_BUF_LEN)?,
         tx: rest.buf(page_off(VCON_TX_PAGE)?, VCON_BUF_LEN)?,
     })
-}
-
-/// Whether `word`, read at the run's start, is the kernel's stamp for `pa`
-/// (`pa ^ DMA_COOKIE`) — i.e. the VA the driver holds and the PA it was told
-/// name the same memory.
-// A copy of `virtio-blk`'s `bringup::cookie_ok`, duplicated on purpose: three
-// lines are not worth an edit to `virtio-blk` or `driver-rt` in this slice.
-pub const fn cookie_ok(word: u64, pa: u64) -> bool {
-    word == pa ^ DMA_COOKIE
 }
 
 #[cfg(test)]
@@ -312,15 +302,5 @@ mod tests {
         assert_eq!(accept(VERSION_1 | 0b111), Some(0x1_0000_0000));
         assert_eq!(accept(u64::MAX), Some(0x1_0000_0000));
         assert_eq!(accept(0b111), None);
-    }
-
-    #[test]
-    fn cookie_matches_only_its_own_pa() {
-        let pa = 0x4800_0000;
-        assert!(cookie_ok(pa ^ DMA_COOKIE, pa));
-        assert!(!cookie_ok(pa ^ DMA_COOKIE, pa + 0x1000));
-        assert!(!cookie_ok((pa + 0x1000) ^ DMA_COOKIE, pa));
-        assert!(!cookie_ok(0, pa));
-        assert!(!cookie_ok(pa, pa));
     }
 }

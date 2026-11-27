@@ -37,6 +37,10 @@
 //! request validator, the order a `CDEV_READ` is answered in and the one waiter
 //! owed a `NOTIFY` — shared by TTY and `virtio-console` (slice 6.6). It does no
 //! IPC and has no `unsafe`; each driver's `main` does what it decides.
+//!
+//! Two small helpers every virtio driver used to carry its own copy of live here
+//! too (slice 6.8): [`cookie_ok`], the check of the kernel's stamp on the DMA
+//! run, and [`reply`], the one function in the crate that sends a message.
 
 // `no_std` for the real (freestanding) build, but a normal host crate under
 // `cargo test` so the pure logic gets host-runnable unit tests (as `server-rt`).
@@ -48,13 +52,15 @@ pub mod gpt;
 pub mod irq;
 pub mod mmio;
 pub mod queue;
+pub mod reply;
 pub mod transport;
 
-pub use dma::{DmaBuf, DmaRegion, DmaRun, QueueMem};
+pub use dma::{DmaBuf, DmaRegion, DmaRun, QueueMem, cookie_ok};
 pub use irq::IrqLine;
 pub use mmio::{MmioError, MmioTransport};
 pub use queue::{
     DESC_F_NEXT, DESC_F_WRITE, QUEUE_SIZE, QueueFault, QueueLayout, VirtQueue, clamp_queue_size,
     queue_layout,
 };
+pub use reply::reply;
 pub use transport::{QueueAddrs, Transport};

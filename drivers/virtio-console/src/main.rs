@@ -146,14 +146,14 @@ mod bringup;
 mod port;
 
 use bringup::{
-    RECEIVE_QUEUE, TRANSMIT_QUEUE, VCON_IRQ_NOTIFY_ID, VCON_WANTED_FEATURES, cookie_ok, vcon_layout,
+    RECEIVE_QUEUE, TRANSMIT_QUEUE, VCON_IRQ_NOTIFY_ID, VCON_WANTED_FEATURES, vcon_layout,
 };
 use minixrs_driver_rt::transport::{NegotiateError, driver_ok, fail, negotiate};
 use minixrs_driver_rt::{
     DmaBuf, DmaRegion, DmaRun, IrqLine, MmioError, MmioTransport, Transport, VirtQueue, cdev,
-    clamp_queue_size, queue_layout,
+    clamp_queue_size, cookie_ok, queue_layout, reply,
 };
-use minixrs_ipc::{ipc_notify, ipc_receive, ipc_send};
+use minixrs_ipc::{ipc_notify, ipc_receive};
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     CDEV_MINOR_HVC0, CDEV_READ, CDEV_WRITE, GET_DMA, GET_VIRTIO_MMIO, GETINFO_DMA_LEN_OFF,
@@ -917,16 +917,6 @@ fn bring_up() -> Option<Port> {
         tx: Tx::new(),
         broken: false,
     })
-}
-
-/// Reply to a SENDREC caller: stamp `m_type`, zero `m_source` (the kernel
-/// overwrites it on delivery), and SEND the message back. A copy of TTY's, for the
-/// reason TTY's exists.
-#[cfg_attr(test, allow(dead_code))]
-fn reply(target_e: Endpoint, msg: &mut Message, m_type: i32) {
-    msg.m_type = m_type;
-    msg.m_source = 0;
-    let _ = ipc_send(target_e, msg);
 }
 
 // The freestanding panic handler; under `cargo test` std supplies its own.

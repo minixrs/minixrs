@@ -44,6 +44,7 @@
 
 use core::cell::Cell;
 use core::ptr::NonNull;
+use minixrs_kernel_shared::uspace::DMA_COOKIE;
 
 /// A DMA run: virtual address, physical address and length in bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +58,18 @@ pub struct DmaRun {
 }
 
 /// A kernel-reported DMA run, mapped in this process for its whole life.
+/// Whether `word`, read at the run's start, is the kernel's stamp for `pa`
+/// (`pa ^ DMA_COOKIE`, slice 6.2's spec T7) — i.e. the VA the driver holds and
+/// the PA it was told name the same memory.
+///
+/// Every virtio driver makes this check once, on the eight bytes
+/// [`DmaRegion::peek`] reads at offset 0, before the queue split zeroes over
+/// them. It began in `virtio-blk`, was copied into `virtio-console`, and has had
+/// its one home here since the third driver (slice 6.8, spec K5).
+pub const fn cookie_ok(word: u64, pa: u64) -> bool {
+    word == pa ^ DMA_COOKIE
+}
+
 #[derive(Debug)]
 pub struct DmaRegion {
     va: NonNull<u8>,
@@ -473,6 +486,18 @@ mod tests {
         // SAFETY: every caller passes a run `new` rejects in its documented
         // up-front checks, before the contract is relied on; nothing is accessed.
         unsafe { DmaRegion::new(run) }.is_none()
+    }
+
+    #[test]
+    fn cookie_matches_only_its_own_pa() {
+        let pa = 0x4800_0000;
+        assert!(cookie_ok(pa ^ DMA_COOKIE, pa));
+        assert!(!cookie_ok(pa ^ DMA_COOKIE, pa + 0x1000));
+        assert!(!cookie_ok((pa + 0x1000) ^ DMA_COOKIE, pa));
+        // An unstamped (zeroed) page matches only a PA equal to DMA_COOKIE, which
+        // is no RAM address.
+        assert!(!cookie_ok(0, pa));
+        assert!(!cookie_ok(pa, pa));
     }
 
     #[test]

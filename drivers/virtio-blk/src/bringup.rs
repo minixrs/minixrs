@@ -2,8 +2,9 @@
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
 //! The pure half of virtio-blk's bring-up (slice 6.2, spec T11/T12): where the
 //! queue, the request header, the status byte and the bounce buffer sit in the DMA
-//! run, how the capacity is decoded, and the DMA cookie check. Host-tested; `main.rs` does the
-//! kernel calls and register accesses around it.
+//! run, and how the capacity is decoded. Host-tested; `main.rs` does the kernel
+//! calls and register accesses around it. (The DMA cookie check that began here
+//! is `minixrs_driver_rt::cookie_ok` since slice 6.8.)
 
 // Only `main.rs`'s `not(test)`-gated paths reach most of this, so under
 // `cargo test` (which drops `_start` and `main`) it would read as dead code.
@@ -12,7 +13,6 @@
 use crate::blk::REQ_HEADER_LEN;
 use minixrs_driver_rt::{DmaBuf, DmaRegion, QueueLayout, QueueMem};
 use minixrs_kernel_shared::message::USER_PAGE_SIZE;
-use minixrs_kernel_shared::uspace::DMA_COOKIE;
 
 /// The bit virtio-blk's interrupt notifications carry in the pending word.
 pub const VBLK_IRQ_NOTIFY_ID: u8 = 0;
@@ -115,13 +115,6 @@ pub const fn read_only(accepted: u64) -> bool {
 /// The device's `capacity` field, decoded: little-endian 512-byte sectors.
 pub const fn capacity_from_config(bytes: [u8; 8]) -> u64 {
     u64::from_le_bytes(bytes)
-}
-
-/// Whether `word`, read at the run's start, is the kernel's stamp for `pa`
-/// (`pa ^ DMA_COOKIE`, spec T7) — i.e. the VA the driver holds and the PA it was
-/// told name the same memory.
-pub const fn cookie_ok(word: u64, pa: u64) -> bool {
-    word == pa ^ DMA_COOKIE
 }
 
 #[cfg(test)]
@@ -352,17 +345,5 @@ mod tests {
             capacity_from_config([1, 2, 3, 4, 5, 6, 7, 8]),
             0x0807_0605_0403_0201
         );
-    }
-
-    #[test]
-    fn cookie_matches_only_its_own_pa() {
-        let pa = 0x4800_0000;
-        assert!(cookie_ok(pa ^ DMA_COOKIE, pa));
-        assert!(!cookie_ok(pa ^ DMA_COOKIE, pa + 0x1000));
-        assert!(!cookie_ok((pa + 0x1000) ^ DMA_COOKIE, pa));
-        // An unstamped (zeroed) page matches only a PA equal to DMA_COOKIE, which
-        // is no RAM address.
-        assert!(!cookie_ok(0, pa));
-        assert!(!cookie_ok(pa, pa));
     }
 }
