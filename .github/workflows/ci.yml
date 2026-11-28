@@ -269,8 +269,10 @@ jobs:
       # opposite reason: its tests drive the virtqueue's `unsafe` ring accesses,
       # which is where Miri caught a write through a shared-borrow pointer (and
       # since slice 6.6 it also holds the CDEV parse/validate TTY used to own).
-      # `minixrs-virtio-console` is not here, like `minixrs-virtio-blk`: the
-      # tested half of each is safe code, and their `unsafe` is behind MMIO.
+      # `minixrs-virtio-console` is not here, like `minixrs-virtio-blk` and
+      # (slice 6.8) `minixrs-virtio-input`: the tested half of each is safe
+      # code, and their `unsafe` is behind MMIO -- in virtio-input the two
+      # `driver-rt` constructors in `main.rs` and nothing else.
       # `minixrs-mkimage` is pure and still NOT here: it has no `unsafe` for
       # Miri to check, and its integration tests build whole 37 MiB disk images,
       # which under an interpreter would take a very long time. Its tests run
@@ -429,7 +431,9 @@ jobs:
       # tools/screendump.sh takes QMP screendumps of each full boot and
       # fbcheck decodes each one and requires the screen, read top to bottom,
       # to be one unbroken stretch of that boot's console text in its serial
-      # log.
+      # log. Since slice 6.8 it is also what TYPES at each full boot's
+      # keyboard (`minixrs-fbcheck type`, QMP `send-key`), for the same
+      # script.
       # Built here for mkimage's reason, and handed to the script through
       # MINIXRS_FBCHECK so no cargo runs beside the boot at all.
       - name: Build the screen-check tool (host)
@@ -611,23 +615,30 @@ jobs:
           # for long. The
           # reboot is NOT fed: its reader stays parked for the whole boot.
           #
-          # The two full boots are also SCREEN-CHECKED (slice 6.7):
-          # tools/screendump.sh runs beside each one, waits for `stdin ok` in
-          # the boot's log, then pauses the guest over QMP (target/qmp.sock,
-          # made by tools/qemu-run.sh), dumps the ramfb screen and has
-          # fbcheck decode it against the same log. It looks again every few
-          # seconds until a dump passes OF A SCREEN THAT HAS SCROLLED: the
-          # gate line appears with the screen two thirds full, and a pass
-          # there would never exercise the scroll's repaint (slice 6.7,
-          # mutation 7). A dump that is fine but not yet scrolled is `early`
-          # and costs nothing; one that fails costs one of ten tries. It
-          # must have finished by the time the boot's `timeout` kills QEMU:
-          # one still running then never saw its gate line or never got a
-          # passing dump of a scrolled screen, and is killed and counted as
-          # failed
+          # The two full boots are also TYPED AT and SCREEN-CHECKED (slices
+          # 6.7, 6.8), by one script on the one QMP socket (target/qmp.sock,
+          # made by tools/qemu-run.sh): tools/screendump.sh runs beside each
+          # boot and waits, in the boot's log, for `stdin ok` and then for
+          # init's `fs.hole ok`, after which the console is quiet for a
+          # minute. It then types `Minix.rs kbd!` and return at the virtio
+          # keyboard with QMP `send-key` -- the only source of the three
+          # keyboard lines the marker files require -- waits for init's
+          # `kbd ok`, and at once pauses the guest, dumps the ramfb screen
+          # and has fbcheck decode it against the same log and find the
+          # typed row on it, exactly: `typed=yes`, the proof that TTY echoed
+          # what was typed. From there it looks again every few seconds
+          # until a dump passes OF A SCREEN THAT HAS SCROLLED: the typing
+          # happens with the screen three quarters full, and a pass there
+          # would never exercise the scroll's repaint (slice 6.7, mutation
+          # 7). A dump that is fine but not yet scrolled is `early` and
+          # costs nothing; one that fails costs one of ten tries (of three,
+          # for the typed look). It must have finished by the time the
+          # boot's `timeout` kills QEMU: one still running then never saw a
+          # line it waits for, or never got a passing dump of a scrolled
+          # screen, and is killed and counted as failed
           # (the script cannot see QEMU die). Its verdict goes to
           # fb-<boot>.rc for the check step, so all three boots still run.
-          # The reboot is not screen-checked.
+          # The reboot is neither typed at nor screen-checked.
           #
           # $1 names the boot, $2 is the script's pid.
           finish_screen() {
@@ -684,11 +695,28 @@ jobs:
           tools/check-boot-log.sh disk qemu-disk.log || rc=1
           tools/check-boot-log.sh reboot qemu-reboot.log || rc=1
           tools/check-boot-log.sh ramdisk qemu-ramdisk.log || rc=1
-          # The screen check's verdicts (slice 6.7), one per full boot.
+          # The screen check's verdicts (slices 6.7, 6.8), per full boot.
+          # The script must have exited 0, AND its output must hold both
+          # verdicts as fbcheck gave them: the typed row seen (`typed=yes`,
+          # on an `ok` or an `early` line -- the row is typed before the
+          # screen scrolls) and a scrolled screen passed (`ok ...
+          # scrolled=yes`). The two greps are not the script's exit status
+          # said twice: they are what stops a script that one day exits 0
+          # without having typed from passing here. A `FAIL typed row not on
+          # screen` line also holds the text `scrolled=yes`, which is why
+          # each pattern starts at the verdict word.
           for boot in disk ramdisk; do
             cat "fb-$boot.verdict" || true
+            why=""
             if [ "$(cat "fb-$boot.rc" 2>/dev/null)" != 0 ]; then
-              echo "::error::$boot boot: the screen check failed — see fb-$boot.ppm in the qemu-boot-log artifact"
+              why="tools/screendump.sh did not exit 0"
+            elif ! grep -Eq 'fbcheck: (ok|early) .* typed=yes' "fb-$boot.verdict"; then
+              why="no typed=yes verdict: the typed row was never seen on the screen"
+            elif ! grep -Eq 'fbcheck: ok .* scrolled=yes' "fb-$boot.verdict"; then
+              why="no scrolled=yes verdict: no dump of a scrolled screen passed"
+            fi
+            if [ -n "$why" ]; then
+              echo "::error::$boot boot: the screen check failed ($why) — see fb-$boot.ppm and fb-$boot.typed.ppm in the qemu-boot-log artifact"
               rc=1
             fi
           done
