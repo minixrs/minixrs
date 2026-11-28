@@ -1827,8 +1827,9 @@ The first turn of a boot that returns records prints `[diag tty] kbd ok n=<n>`, 
 `CDEV_READ`'s answer — the bytes of key records it moved, a multiple of 4 and never zero — not the
 number of bytes typed.** The first key of a boot is often a Shift, and a pull holding only a
 modifier's press types nothing; counted in typed bytes the line would read `n=0` on exactly the
-boots that type a capital first. It is usually `n=4`, one record, and `n=8` when two key edges
-arrived between two walks, so a marker asserts the text up to `n=` and no further.
+boots that type a capital first. It is usually `n=4`, one record, and more when further key edges
+arrived before TTY first asked — 8, and on a loaded host 12 and 16, have all been seen — so a marker
+asserts the text up to `n=` and no further.
 
 **TTY never answers `vinput`.** Its notification starts a pull; any other message from it is
 dropped, ahead of the request dispatch and of [the one-shot probe](#transmit). That is deliberate,
@@ -2041,16 +2042,16 @@ minix.rs init: kbd ok n=14
 Shift — the probe begins with a capital, and `send-key` presses the modifier before the letter. `kbd
 ok` is TTY's first pull that returned records, and what makes the proof causal: the bytes came
 through the driver and the pull, not down the serial line. Its `n=` is
-[the pull's byte count](#the-pull), 4 or 8 in the boots measured, so the marker file holds the line
-only as far as `n=`. And `kbd ok n=14` is the child reporting that the fourteen bytes it read are
-the fourteen keys typed — through the driver, the pull, the keymap (Shift for `M` and `!`, Enter to
-`\n`), the ring, TTY's `NOTIFY` and VFS's retry of the parked read, a byte or two per read since
-each key is its own interrupt. The first missing line of the three names the cause: no `key ok` is a
-key that never reached the driver; `key ok` without TTY's line is a `NOTIFY` that never went out or
-was dropped; both without init's is a pull that stopped short of `EAGAIN`, a waiter not woken, or a
-lost key. A **lost** key prints no failure at all — the child comes up one byte short and stays
-parked — while the right count of the wrong bytes, which is what a keymap that ignored Shift would
-give, is `minix.rs init: kbd FAIL`, a forbidden line.
+[the pull's byte count](#the-pull), anything from 4 to 16 in the boots measured, so the marker file
+holds the line only as far as `n=`. And `kbd ok n=14` is the child reporting that the fourteen bytes
+it read are the fourteen keys typed — through the driver, the pull, the keymap (Shift for `M` and
+`!`, Enter to `\n`), the ring, TTY's `NOTIFY` and VFS's retry of the parked read, a byte or two per
+read since each key is its own interrupt. The first missing line of the three names the cause: no
+`key ok` is a key that never reached the driver; `key ok` without TTY's line is a `NOTIFY` that
+never went out or was dropped; both without init's is a pull that stopped short of `EAGAIN`, a
+waiter not woken, or a lost key. A **lost** key prints no failure at all — the child comes up one
+byte short and stays parked — while the right count of the wrong bytes, which is what a keymap that
+ignored Shift would give, is `minix.rs init: kbd FAIL`, a forbidden line.
 
 These three depend on the dumper, as three earlier ones — `cons.other ok`, `hvc0 ok` and `stdin ok`
 — depend on the feeder. A fed boot run without `screendump.sh` beside it prints `stdin ok` and loses

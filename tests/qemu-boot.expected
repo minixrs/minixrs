@@ -1451,9 +1451,10 @@ minix.rs init: persist gen=0
 # to end (spec H8, K7, K8). Printed once, for the first pull of the boot that
 # returned any. ASSERTED AS A PREFIX: n= is the byte count of that first pull,
 # a multiple of the 4-byte record that depends on how many key edges the
-# driver had queued when TTY got round to asking -- 4 or 8 in the boots
-# measured, the shift press alone or with the letter's. The prefix cannot be
-# satisfied by a failure: that line is `[diag tty] kbd FAIL ...` (forbidden).
+# driver had queued when TTY got round to asking -- 4 or 8 in the boots first
+# measured, the shift press alone or with the letter's, and 12 and 16 on a
+# loaded host. The prefix cannot be satisfied by a failure: that line is
+# `[diag tty] kbd FAIL ...` (forbidden).
 # Absent with `key ok` present: the driver's NOTIFY never went out or TTY
 # dropped it (an unseeded waiter in vinput gives exactly this).
 [diag tty] kbd ok n=

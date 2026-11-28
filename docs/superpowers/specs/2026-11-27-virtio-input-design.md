@@ -96,11 +96,18 @@ required marker and there is no keyboard-less configuration to keep green. With
 `drivers/virtio-input`, binary `minixrs-virtio-input`, DS name `vinput`: a `main.rs` that owns every
 device and IPC touch, and two pure host-tested modules — `bringup.rs` (the DMA layout, the
 is-it-a-keyboard verdict) and `events.rs` (decoding a used buffer, the record ring). `build.rs` and
-`user.ld` are byte copies of `virtio-console`'s. Its archive row follows `vcon`'s. The only start
-order it needs is `ds < vinput`; nothing looks it up (K7).
+`user.ld` are byte copies of `virtio-console`'s. Its archive row follows `vcon`'s. It needs two
+links in the start order: `ds < vinput`, because it publishes its name at start-up, and `vinput <
+vfs`, because the denial probe §3 asks for is a blocking `CDEV_READ` from VFS's prologue to a peer
+named by boot endpoint, so the driver has to be packed before VFS. Nothing looks it up (K7), and no
+marker polices the row's place: a `vinput` packed later only keeps VFS waiting until it reaches its
+receive loop.
 
-It publishes to DS unconditionally, as `vcon` does (C4), and without a working device answers
-`ENXIO` to every request.
+It publishes to DS unconditionally, as `vcon` does (C4). What a caller hears is decided in this
+order, device or no device: `EPERM` for any caller that is not TTY (K6) — the gate is first so that
+a foreign caller learns nothing; `ENOSYS` for a request that is neither `CDEV_READ` nor
+`CDEV_WRITE`, as `vcon` answers; and only then, without a working device — none assigned, or a
+failed bring-up — `ENXIO` to every `CDEV_READ` and `CDEV_WRITE`, well-formed or not.
 
 ### K3 — bring-up: no features, `eventq` only, eight buffers
 
@@ -172,14 +179,25 @@ arm, and no Phase 6 driver can exit or restart, so the answer could never differ
 
 On the keyboard's notification TTY loops: grant its staging buffer writable to `vinput`, `SENDREC` a
 `CDEV_READ` for `CDEV_MAX_IO` bytes, revoke; feed each record through the keymap (K9) and push what
-comes out into the input ring; stop at `EAGAIN`. Any other negative answer stops the walk and prints
-`[diag tty] kbd FAIL pull rc=…` once per boot. The first successful pull prints `[diag tty] kbd ok
-n=…` once. Then, exactly as after a serial interrupt, the waiter is notified if bytes arrived. The
-grant pool is a `main`-frame `GrantPool<1>`.
+comes out into the input ring; stop at `EAGAIN`. Then, exactly as after a serial interrupt, the
+waiter is notified if bytes arrived. The grant pool is a `main`-frame `GrantPool<1>`.
+
+The first pull that returns records prints `[diag tty] kbd ok n=…`, once per boot. **`n` counts
+record bytes, not typed bytes**: it is that `CDEV_READ`'s answer, a whole number of 4-byte records
+and never zero. The probe's first key is Shift, which types nothing, so a count of typed bytes read
+`n=0` on exactly the boots that work. It was 4 or 8 in the boots first measured and 12 or 16 in
+boots on a loaded host, depending on how many key edges were queued, so the marker is asserted as a
+prefix, up to `n=`.
+
+A fault ends the walk short of `EAGAIN` and prints one `[diag tty] kbd FAIL …` line, once per boot.
+There are five spellings: `grant rc=…`, `sendrec rc=…`, `revoke rc=…`, `pull rc=…` (any answer of
+zero or below other than `EAGAIN`) and `pull count=…` (a count that is not whole records, or more
+than was asked for). Each ends the keyboard for the boot as well: nothing re-primes `vinput`'s
+waiter after a fault.
 
 The walk runs to `EAGAIN` with no cap: stopping earlier would leave `vinput` owing no notification
-and the keyboard dead. It is bounded by typing speed; `vinput` never blocks, so TTY's `SENDREC`
-returns at once.
+and the keyboard dead — which is what a fault does, and why each one prints its line. It is bounded
+by typing speed; `vinput` never blocks, so TTY's `SENDREC` returns at once.
 
 **A message from `vinput` that is not a notification is dropped, never answered.** `vinput` is never
 TTY's client, so nothing it sends outside a reply can be a request — and this takes TTY's side out
@@ -354,15 +372,35 @@ Mutations, each observed to move its marker or recorded as "nothing moves":
 5. TTY does not notify its waiter after a pull → `kbd ok n=14` absent, `[diag tty] kbd ok` present.
 6. The keymap ignores Shift → `kbd FAIL`.
 7. Echo off → `typed=yes` absent, `kbd ok n=14` present.
-8. `vinput`'s source check removed → `kbd.deny FAIL`.
+8. `vinput`'s source check removed → `kbd.deny FAIL`. Observed to move more than that: VFS's probe
+   is answered `EAGAIN` and so replaces TTY as the recorded waiter, the first key notifies VFS, and
+   `[diag tty] kbd ok` and init's `kbd ok` are absent too — the "last asker wins" hazard K6 rejects
+   serving any caller for, seen in a boot.
 9. The kind check removed, booted by hand with `virtio-mouse-device` on bus 16 → `virtio ok` where
    `virtio FAIL step=kind` is due.
 10. TTY answers a non-notification from `vinput` → expected "nothing moves" (no such message is
     sent); recorded honestly.
 
-Boot budget: typing adds about 7 s of wall clock beside the boot, not inside it. The last required
-marker's position is measured against the merge base as [`ci.md`](../../conventions/ci.md)
-prescribes; no timeout is raised without that number.
+Four more were run at Task 9, one for each of the plan's Review Focus items 1, 5, 12 and 13:
+
+11. `vinput`'s `do_read` consumes the records before it copies them (the call site, not
+    `events.rs`'s ring).
+12. `vinput` acknowledges the interrupt after the used-ring walk instead of before it.
+13. TTY's `accept_keyboard` echoes a byte the full ring refused → host tests of the echo rule.
+14. `fbcheck`'s typed-row match is a substring instead of exact → host tests of `--typed`.
+
+All fourteen results, predicted beside observed, are in the
+[phase file](../../plans/phase-6-virtio.md#slice-68-virtio-input-keyboard--sub-milestone-non-headless-boot).
+
+Boot budget: typing adds about 7 s of wall clock beside the boot, not inside it. No timeout was
+raised. The measurement [`ci.md`](../../conventions/ci.md) prescribes — the last required marker's
+byte position as a fraction of a fixed-timeout log, against the same number at the merge base — was
+**not** taken: the host was loaded for the whole of Task 8 and both fixed-timeout boots starved.
+What was taken instead is weaker: wall seconds to the last required marker, in boots with no fixed
+timeout, one at a time, against the merge base in a worktree of its own. The branch's readings sit
+inside the spread of two boots of one tree, so nothing shows the slice moving the budget; the
+numbers are in the phase file's [Boot budget](../../plans/phase-6-virtio.md#boot-budget), and the
+prescribed fraction is owed (6.8's debt 22 there).
 
 ---
 
@@ -426,9 +464,12 @@ prescribes; no timeout is raised without that number.
 ## 7. Corrections found in implementation
 
 The decisions above are as approved, apart from K12 and K13, which Task 6's measurements rewrote in
-place, and mutation 1's arithmetic, which Task 4 corrected. Everything else the built slice does
-differently is listed here; the plan's [ledger](../plans/2026-11-27-virtio-input.md#ledger) has each
-ruling with what it costs if it was wrong.
+place; K2 and K8, whose operative paragraphs were rewritten after the recorded boots to state what
+was built (their entries below keep what each first said); mutation 1's arithmetic, which Task 4
+corrected; and section 3's mutation list and budget paragraph, which Tasks 8 and 9 corrected.
+Everything else the built slice does differently is listed here; the plan's
+[ledger](../plans/2026-11-27-virtio-input.md#ledger) has each ruling with what it costs if it was
+wrong.
 
 - **K12 first had a prompt, `minix.rs init: kbd> `; there is none** (Task 6). `stdin ok` is on the
   feeder's wall clock and init's prologue on the guest's, so on any host slower than the one
@@ -455,21 +496,25 @@ ruling with what it costs if it was wrong.
   exactly those three. The table's cells now say so, and give the marker text as asserted: `key ok
   code=42` whole, `[diag tty] kbd ok n=` as a prefix.
 - **K8's `[diag tty] kbd ok n=…` counts record bytes, not typed bytes, and is asserted as a prefix**
-  (Task 5). The probe's first key is Shift, which types nothing: counted in ring bytes the line read
-  `n=0` on exactly the boots that work. It is the first pull's `CDEV_READ` answer — 4 or 8 in the
-  boots measured, depending on how many key edges were queued.
-- **K8 names one fault spelling, `kbd FAIL pull rc=…`; there are five** (Task 5): `grant rc=`,
+  (Task 5). K8 first said only that the first successful pull prints the line. The probe's first key
+  is Shift, which types nothing: counted in ring bytes the line read `n=0` on exactly the boots that
+  work. It is the first pull's `CDEV_READ` answer — 4 or 8 in the boots measured then, 12 and 16 in
+  Task 8's and Task 9's on a loaded host, depending on how many key edges were queued. K8's text
+  above says so.
+- **K8 first named one fault spelling, `kbd FAIL pull rc=…`; there are five** (Task 5): `grant rc=`,
   `sendrec rc=`, `revoke rc=` and `pull count=` (a count that is not whole records, or more than was
   asked for) beside it. Each ends the walk, and with it the keyboard for the boot: nothing re-primes
-  `vinput`'s waiter after a fault.
-- **K2 says the only start order is `ds < vinput`; there is a second link, `vinput < vfs`** (Task
-  4). The denial probe section 3 asks for is a blocking `CDEV_READ` from VFS's prologue to a peer
-  named by boot endpoint, so the driver has to be packed before VFS. No marker polices the row's
-  place: a `vinput` packed later only keeps VFS waiting until it reaches its receive loop.
-- **K2 says a driver with no working device answers `ENXIO` to every request; three answers come
-  first** (Task 4). `EPERM` for any caller that is not TTY, device or no device — the gate is first
-  so that a foreign caller learns nothing; `ENOSYS` for a request that is neither `CDEV_READ` nor
-  `CDEV_WRITE`, as `vcon` answers; and only then `ENXIO`.
+  `vinput`'s waiter after a fault. K8's text above lists them.
+- **K2 first said the only start order is `ds < vinput`; there is a second link, `vinput < vfs`**
+  (Task 4). The denial probe section 3 asks for is a blocking `CDEV_READ` from VFS's prologue to a
+  peer named by boot endpoint, so the driver has to be packed before VFS. No marker polices the
+  row's place: a `vinput` packed later only keeps VFS waiting until it reaches its receive loop.
+  K2's text above has both links.
+- **K2 first said a driver with no working device answers `ENXIO` to every request; three answers
+  come in order** (Task 4). `EPERM` for any caller that is not TTY, device or no device — the gate
+  is first so that a foreign caller learns nothing; `ENOSYS` for a request that is neither
+  `CDEV_READ` nor `CDEV_WRITE`, as `vcon` answers; and only then `ENXIO`. K2's text above gives the
+  order.
 - **K6's `CDEV_WRITE` is a flat `EINVAL`, unvalidated** (Task 4): a write to a wrong minor is
   `EINVAL`, not the `ENXIO` a driver that serves writes would give, and a write to a broken keyboard
   is `EINVAL`, not `EIO`.
@@ -517,3 +562,17 @@ ruling with what it costs if it was wrong.
   slot and that the boot is undisturbed; the device's own behaviour was measured on the real
   driver's first boot rather than with a throwaway probe, and the typing gap and the quiet stretch
   on the first boot that could type. That is why K12 and K13 were corrected late.
+- **Section 3 listed ten mutations; fourteen were run** (Task 9). The four added are the call-site
+  and helper mutations of the plan's Review Focus items 1, 5, 12 and 13, and the list above now has
+  them. Which of the fourteen moved a marker, which failed a host test and which moved nothing is
+  the phase file's table.
+- **Mutation 8 moves more than section 3 predicted** (Task 9). With the source gate off VFS's probe
+  does not merely fail: it is answered `EAGAIN`, which records VFS as the waiter in TTY's place, so
+  the first key's `NOTIFY` goes to VFS and the keyboard is dead for TTY — `[diag tty] kbd ok` and
+  init's `kbd ok` absent beside `kbd.deny FAIL rc=-11`. That is the hazard K6 gives for refusing
+  every caller but TTY, observed rather than argued.
+- **Section 3 said the boot budget is measured "as `ci.md` prescribes"; it was not** (Task 8). Two
+  fixed-timeout boots on a loaded host starved and were discarded, and the recorded boots ran with
+  no fixed timeout, so there is no byte-position fraction to compare. The reading taken is wall
+  seconds to the last required marker against the merge base, which shows no movement and is weaker
+  than the one prescribed. Section 3's paragraph above says so.

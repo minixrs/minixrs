@@ -241,10 +241,11 @@ A few properties of the checker matter when you're reading its output rather tha
   boot whose first key is a Shift — which the probe `Minix.rs kbd!` makes all of them: a pull that
   holds only a modifier's press types nothing, and a healthy path was printing a count that looks
   like a failure (slice 6.8). It now counts what the pull carried, the bytes of key records, which
-  is never zero — and is still 4 or 8 depending on how many key edges were queued when TTY got round
-  to asking, so the marker file asserts the line **as a prefix, up to `n=`**. That is safe here only
-  because the failure has another spelling (`[diag tty] kbd FAIL`, forbidden); the whole-line rule
-  above still holds wherever every field is deterministic, as it is for init's `kbd ok n=14`.
+  is never zero — and is still 4, 8, 12 or 16 (all four have been seen, the last two on a loaded
+  host) depending on how many key edges were queued when TTY got round to asking, so the marker file
+  asserts the line **as a prefix, up to `n=`**. That is safe here only because the failure has
+  another spelling (`[diag tty] kbd FAIL`, forbidden); the whole-line rule above still holds
+  wherever every field is deterministic, as it is for init's `kbd ok n=14`.
 
 ## The screen check
 

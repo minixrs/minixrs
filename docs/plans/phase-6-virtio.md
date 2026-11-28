@@ -1519,8 +1519,9 @@ beside the boot, and reverted.
     expected markers together — and how large `worst=` gets on a slower host against the cap of 120.
 11. **The renderer's host tests under Miri are untimed** (owner: this branch's first CI run).
     `minixrs-tty` was already on the advisory Miri job's list, and several new tests paint whole
-    800×600 images. **Still unmeasured after 6.8, and heavier:** the keymap's tests joined the
-    library half, and a local Miri run of that half was stopped at 19 minutes (6.8's debt 17).
+    800×600 images. **Measured in 6.8: they do not finish.** With the keymap's sweeps bounded the
+    rest of the library half passes Miri; these tests ran for more than 2300 s locally without
+    ending, and CI's advisory job was cancelled at six hours on `main` (6.8's debt 17).
 12. **Tick bytes inside console lines can break `grep -F` markers** (pre-existing; owner: whoever
     takes the per-tick byte off the serial line or makes the checker tolerant). Measured here for
     the first time: a tick byte lands inside 0.13% of console lines with no painting and 0.09% with
@@ -1613,11 +1614,12 @@ dumper, not on the feeder: a boot checked against the marker files needs both sc
 
 No `Message` layout, call number, endpoint or errno value moved (K16): `CDEV_MINOR_KBD`, `KeyEvent`
 and the evdev constants are Rust-only, and the generated C headers were diffed against `origin/main`
-and are byte-identical. Nothing under `kernel/src` changed; `kernel/build.rs` gained the archive row
-and one link in the packing chain, `vinput < vfs`, for VFS's probe. The marker files hold **213**
-checks for each full boot (134 expected and 66 forbidden in the common pair, 8 and 5 per backend)
-and still 7 for the reboot: nine expected and seven forbidden lines were added to the common pair.
-The working rules are in
+and are byte-identical. No code under `kernel/src` changed — one comment did, the boot table's note
+on which driver slots have a module (`proc/table.rs`); `kernel/build.rs` gained the archive row and
+one link in the packing chain, `vinput < vfs`, for VFS's probe. The marker files hold **213** checks
+for each full boot (134 expected and 66 forbidden in the common pair, 8 and 5 per backend) and still
+7 for the reboot: nine expected and seven forbidden lines were added to the common pair. The working
+rules are in
 [`servers-and-drivers.md`](../conventions/servers-and-drivers.md#tty-is-a-cdev-client-of-the-keyboard)
 and [`testing-and-markers.md`](../conventions/testing-and-markers.md#the-typed-look); how the driver
 and TTY's keyboard arm work is in [the book](../../book/src/drivers/overview.md#virtio-input).
@@ -1689,14 +1691,77 @@ debt 9 (narrowed for the TTY↔`vinput` pair), and 6.5's debt 6 with its copy in
   thirteen-character row held 70 at a key every 79 ms, **415 at the default pace** of a key every
   half second, and 1400 at one every 1.7 s, against the 120 the checker allows inside a row.
 - *The markers.* `key ok code=42` — `KEY_LEFTSHIFT`, since the probe begins with a capital and
-  `send-key` presses the modifier first. `[diag tty] kbd ok n=` read 4 or 8 in the boots measured,
-  the Shift press alone or with the letter's, which is why it is asserted as a prefix.
+  `send-key` presses the modifier first. `[diag tty] kbd ok n=` read 4 or 8 in these boots, the
+  Shift press alone or with the letter's, and 12 and 16 in the recorded boots on a loaded host
+  (below), which is why it is asserted as a prefix.
 
-TODO(6.8-task-8/9): the recorded boots — final verdicts, budget readings vs the merge base.
+**Recorded boots (2026-11-28, tree `f2d13ad`, fed, stubs on, the musl flavour).** They were not run
+the way CI runs them, and the difference is the host's. The machine was loaded for the whole night —
+load average between 7.5 and 11.7 at every reading taken during a recorded boot — and the first two
+attempts, under fixed timeouts, starved: a 600 s disk boot of the merge base and a 1200 s disk boot
+of the branch each ended with 27 markers missing, contiguous to the end of the boot, and were
+discarded. The boots below therefore ran with **no fixed timeout**: the harness ended each one 20 s
+after the last required marker was in the log and the dumper had exited, under a limit of 4200 s
+where `ci.yml` has 1200, with `SCREENDUMP_CEILING` at 4300 where it has 1300, and 400 s for the
+reboot where it has 180.
 
-TODO(6.8-task-8/9): the mutation-results table, ten rows, predicted beside observed.
+| Boot                            | `check-boot-log.sh`                      | Screen                                                                                                                                                      | Wall to the last marker |
+| ------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------: |
+| disk                            | passed all 213 marker checks (`disk`)    | `typed=yes` at look 1; `fbcheck: ok 800x600 100x37 rows=36 wraps=12 stray=6 worst=10 scrolled=yes` at look 96; dumper exit 0                                |                  3029 s |
+| disk, an earlier boot           | passed all 213 marker checks (`disk`)    | `typed=yes` at look 1; then the dumper, left at its default ceiling, gave up after 1300 s and 55 looks, none failed, before the screen had scrolled; exit 1 |                  2716 s |
+| ramdisk                         | passed all 213 marker checks (`ramdisk`) | `typed=yes` at look 1; `fbcheck: ok 800x600 100x37 rows=37 wraps=8 stray=4 worst=10 scrolled=yes` at look 46; dumper exit 0                                 |                  1616 s |
+| reboot of the earlier disk boot | passed all 7 marker checks (`reboot`)    | not screen-checked; neither fed nor typed at                                                                                                                |                       — |
 
-TODO(6.8-task-8/9): the dated hand check of the window boot (K14), done by the user.
+`tools/diff-backends.sh` passes across the ramdisk boot and either disk boot. The earlier disk
+boot's dumper failure is read as the host's and not the slice's: the merge base's own disk boot,
+taken the same night with the higher ceiling, first passed a scrolled look 1484 s into its dumper —
+past the default ceiling too. In the branch's boots the first scrolled screen passed 59% (disk) and
+61% (ramdisk) of the way to the last required marker; in the base's, 54% and 57%. `minix.rs init:
+kbd ok` followed `fs.hole ok` by 11 to 21 s in the three boots, by the dumper's clock and the
+harness's, about 7 s of it the typing. The base's disk boot had one screen look refused and forgiven
+before the one that passed (`screen row 33 is not in the serial log's console text, even allowing
+120 tick bytes inside it`); none of the branch's looks failed.
+
+Every gate [`ci.md`](../conventions/ci.md) lists as run-locally passed on `f2d13ad`: `cargo fmt`,
+clippy for the workspace, the MFS server and both kernel feature sets, `cargo test --workspace`
+(1539 passed, 0 failed, 1 ignored), the generated C headers byte-identical to `origin/main`, `cargo
+deny`, `cargo audit`, `dprint check`, the link check (709 links, none broken), DCO (28 of 28 commits
+signed off, with good signatures) and `actionlint` (the four by-design `SC2094` notes `main` has).
+What Miri did and did not finish is debt 17.
+
+**Mutations (2026-11-28).** All fourteen were applied one at a time to `f2d13ad`, observed and
+reverted. The spec listed ten; four were added for the plan's Review Focus items 1, 5, 12 and 13.
+Unless a row says otherwise the boot is stub-free and fed, with the probe typed at the dumper's pace
+once `stdin ok` was in the log. The control — the same boot, unmutated — prints `[diag vinput] key
+ok code=42`, `[diag tty] kbd ok n=4` and `minix.rs init: kbd ok n=14`.
+
+| #  | Mutation                                                                                       | Predicted (spec §3)                                                             | Observed                                                                                                                                                                                                                                                                                                             |
+| -- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1  | `vinput` never re-posts an event buffer                                                        | the probe stalls inside its first shifted character; `kbd ok n=14` absent       | init's `kbd ok n=14` absent; `key ok code=42` and `[diag tty] kbd ok n=4` present; no `FAIL` line                                                                                                                                                                                                                    |
+| 2  | `vinput` never re-arms its line after an interrupt                                             | the same                                                                        | the same as 1                                                                                                                                                                                                                                                                                                        |
+| 3  | `vinput`'s waiter is not seeded with TTY                                                       | `[diag tty] kbd ok` absent                                                      | `[diag tty] kbd ok` and init's `kbd ok` absent; `key ok code=42` present                                                                                                                                                                                                                                             |
+| 4  | TTY's pull stops after its first successful read                                               | the keyboard goes quiet; `kbd ok n=14` absent                                   | init's `kbd ok n=14` absent; `[diag tty] kbd ok n=4` present; no `kbd FAIL`                                                                                                                                                                                                                                          |
+| 5  | TTY's keyboard arm does not wake its waiter                                                    | `kbd ok n=14` absent, `[diag tty] kbd ok` present                               | init's `kbd ok n=14` absent; `[diag tty] kbd ok n=4` present                                                                                                                                                                                                                                                         |
+| 6  | the keymap ignores Shift                                                                       | `kbd FAIL`                                                                      | `minix.rs init: kbd FAIL n=14 first=6d` — the spelling that had only been reasoned when its marker was written, now booted                                                                                                                                                                                           |
+| 7  | the echo's `console_write` removed; a **stubs-on** fed disk boot with the real dumper          | `typed=yes` absent, `kbd ok n=14` present                                       | three looks answer `fbcheck: FAIL typed row not on screen: "Minix.rs kbd!" (the screen is otherwise right: …)`, then `screendump: FAIL 3 looks did not show the typed row`, dumper exit 1; all three serial keyboard lines present                                                                                   |
+| 8  | `vinput`'s source gate (`may_read`) disabled                                                   | `kbd.deny FAIL`                                                                 | `[diag vfs] kbd.deny FAIL rc=-11` — **and** `[diag tty] kbd ok` and init's `kbd ok` absent: VFS's probe was answered `EAGAIN`, which made VFS the recorded waiter in TTY's place, so the first key notified VFS and the keyboard was dead for TTY. K6's "last asker wins" hazard, in a boot; more than was predicted |
+| 9  | the keyboard-kind check disabled; unfed, a `virtio-mouse-device` on bus 16 by a throwaway edit | `virtio ok` where `virtio FAIL step=kind` is due                                | control: `[diag vinput] virtio FAIL step=kind why=rel-axes key=43 rel=2 abs=0`; mutated: `[diag vinput] virtio ok features=0x100000000 evq=8 slot=16 name=QEMU_Virtio_Mouse`                                                                                                                                         |
+| 10 | TTY's arm narrowed, so a non-notification from `vinput` falls through and is answered          | nothing moves (no such message is sent)                                         | **nothing moves**: all three lines print as in the control. `vinput` never sends TTY one, and no host test drives TTY's loop (debt 21)                                                                                                                                                                               |
+| 11 | `vinput`'s `do_read` consumes the records before the safecopy                                  | not listed; Review Focus 1 names `events.rs`'s peek/consume tests and a reading | **nothing moved at Task 9**: the driver's 82 host tests pass and the boot prints all three lines — no boot can make that copy fail, and the tests hold the ring, not `do_read`'s order (debt 14)                                                                                                                     |
+| 12 | `vinput` acknowledges the interrupt after the used-ring walk                                   | not listed; Review Focus 5 holds the order by reading                           | **nothing moves**: the window is one walk wide, and fourteen keys half a second apart never land in it (debt 21)                                                                                                                                                                                                     |
+| 13 | TTY's `accept_keyboard` echoes a byte the ring refused; host tests                             | not listed; Review Focus 12: a host test of the echo rule                       | three of `minixrs-tty`'s tests fail: `input::tests::a_dropped_echoable_byte_after_accepted_silent_ones_is_not_echoed`, `input::tests::a_full_ring_echoes_nothing_and_counts_nothing_as_arrived`, `input::tests::a_ring_with_room_for_k_of_n_takes_and_echoes_exactly_the_first_k`                                    |
+| 14 | `fbcheck`'s `has_row` matches a substring instead of the whole row; host tests                 | not listed; Review Focus 13: `fbcheck`'s tests                                  | four of `minixrs-fbcheck`'s tests fail: `check::tests::a_row_with_one_letter_extra_is_not_the_row`, `check::tests::the_text_at_a_column_offset_is_not_the_row`, `check::tests::trailing_blanks_are_not_part_of_a_row`, `tests::a_typed_row_is_matched_exactly`                                                       |
+
+Three things the runs showed beside the table. `[diag tty] kbd ok n=` read 4 on every stub-free
+boot; with the stubs on, on the loaded host, it read 4 in the recorded disk boot, 12 in the earlier
+one and in the ramdisk boot, and 16 in mutation 7's — up to four key edges queued before TTY first
+asked, where the boots measured earlier had shown one or two — so the prefix assertion is the right
+one. Mutation 3's first boot was lost to the feeder, not to the mutation, and was run again (debt
+20). And mutation 8 is the first boot to show why the driver answers TTY alone: with one waiter
+slot, any second caller that is told `EAGAIN` takes the keyboard away.
+
+*Pending — the dated hand check of the window boot (K14) is the user's to do and to date, and has
+not been done yet. Nothing here stands in for it.*
 
 **Rulings made during the run** — the spec's §5 table has twenty-two, four of them added when Task
 6's measurements corrected K12 and K13; these are the ledger's, each with what it costs if it was
@@ -1731,6 +1796,23 @@ wrong.
   1.6x of margin on each side, measured on one machine, and CI's runner is slower. It was replaced
   by exempting the typed row from the cap and typing ten times slower. If wrong: that one row is
   placed in the log by order alone (debt 12).
+- *The recorded boots ran with no fixed timeout, and the budget was read in wall seconds* (Task 8).
+  If wrong: nothing here says the boots fit CI's timeouts on CI's runner (debt 16), and a slowdown
+  smaller than the spread between two boots of one tree is invisible (debt 22).
+- *The earlier disk boot's dumper, which ran out its default ceiling before the screen scrolled, is
+  the host's* (Task 8). If wrong: a slice-caused delay of the first scroll is hidden; the base's own
+  disk boot first scrolled past that ceiling too, 1484 s into its dumper.
+- *The keymap's whole-range sweeps visit 261 codes under Miri* (Task 8). If wrong: a defect confined
+  to key codes above 255 is unseen by Miri; `cargo test` still sweeps all 65 536.
+- *Four mutations were added to the spec's ten; the stub-free ones were typed by the harness, not by
+  the dumper; each was reverted with `git checkout` on a clean, committed tree* (Task 9). If wrong:
+  nothing for the first two; the third would have lost a concurrent uncommitted edit, and there was
+  none.
+- *The trackers were committed before Tasks 8 and 9, with four placeholders; K2's and K8's spec
+  paragraphs were rewritten in place; one kernel comment was corrected; `fbcheck`'s fixtures still
+  type a row with a prompt in it* (Task 10). If wrong: the slice's box is checked while the window
+  boot's hand check is owed; §7 has what K2 and K8 first said; four comment lines; a reader takes
+  the fixture for the probe.
 
 **Debt carried from 6.8.**
 
@@ -1785,12 +1867,17 @@ wrong.
     between them; and `--was-typed` requires nothing of the screen at all.
 13. **TTY's refusal to answer `vinput` has no boot behind it, and its pull has no cap** (owner: with
     6.5's debt 9, and whoever hardens a driver against a hostile host). No message that is not a
-    notification is ever sent, so the drop is held by reading; and a device flooding events keeps
-    TTY in its walk for as long as it does.
-14. **`vinput`'s failure paths are host-tested and read, not booted** (owner: with 6.6's debts 4 and
-    5). A copy the kernel refuses must consume nothing, and a broken device must answer `EIO` and
-    wake TTY; TTY never passes a bad grant and QEMU never breaks the queue, so no boot reaches
-    either.
+    notification is ever sent, so the drop is held by reading — mutation 10 moved nothing (debt 21);
+    and a device flooding events keeps TTY in its walk for as long as it does.
+14. **`vinput`'s failure paths are host-tested and read, not booted — and one of them was not even
+    host-tested** (owner: with 6.6's debts 4 and 5). A copy the kernel refuses must consume nothing,
+    and a broken device must answer `EIO` and wake TTY; TTY never passes a bad grant and QEMU never
+    breaks the queue, so no boot reaches either. Mutation 11 found the gap in the first: with
+    `do_read` consuming *before* the copy, all 82 of the driver's host tests passed and the boot
+    printed every keyboard line. The tests hold `events.rs`'s peek and consume; the order `main.rs`
+    calls them in was held by reading alone, which is the call-site-against-helper distinction
+    [`testing-and-markers.md`](../conventions/testing-and-markers.md#mutation-testing) draws.
+    TODO(6.8-final): what was done about it, and whether mutation 11 now fails a named test.
 15. **The kind check is held by host tests and a hand-run boot** (owner: a slice that gives CI a
     boot with device options — 6.4's debt 9 is its neighbour). No CI boot attaches a mouse on bus
     16. And a combined device — keys *and* an axis — is refused outright.
@@ -1798,19 +1885,44 @@ wrong.
     device name and `QueueNumMax`, its firmware's treatment of the keyboard, the length of the quiet
     stretch, and above all whether 100 ms down and 400 apart is slow enough on a host whose boots
     take twice as long.
-17. **Miri has not finished TTY's library half** (owner: this branch's first CI run, with 6.7's debt
-    11). It ran on the binary half only (47 tests); the library half was stopped at 19 minutes.
-    `minixrs-virtio-input` is not on the advisory Miri list: its tested half is safe code.
-18. **`kernel/src/proc/table.rs` still says `vinput` has no boot module** (owner: the next slice
-    that touches the kernel). Left alone to keep `kernel/src` unchanged by this slice, as 6.6 left
-    the same comment for 6.7.
-19. **`vinput` is named by boot endpoint and has one consumer** (owner: with 6.2's debt 1, the slice
+17. **`cargo miri test -p minixrs-tty` does not finish** (owner: with 6.7's debt 11). Two things
+    stood in its way and this slice removed the one it added. The keymap's tests swept all 65 536
+    key codes in every modifier state, which Miri could not get through; under `cfg(miri)` they now
+    visit 261 codes — the first 256 and five from the rest of the range — and pass, and with them
+    the library half passes Miri when the renderer's tests are left out (`--skip paint::`: 83 tests,
+    1527 s on the loaded host). The binary half passes too (47 tests). What is left is 6.7's: its
+    whole-screen paint tests ran for more than 2300 s without finishing here, and CI's advisory
+    `miri` job was cancelled at six hours on `main`'s run of `db91602`. `minixrs-virtio-input` is
+    not on that list: its tested half is safe code. TODO(6.8-final): what was done about the paint
+    tests under Miri, and the job's state after it.
+18. **`vinput` is named by boot endpoint and has one consumer** (owner: with 6.2's debt 1, the slice
     that first lets a driver restart; and whoever adds a second consumer, such as a display server).
     TTY and VFS's probe both skip DS, which is right only while no driver can exit; a second reader
-    needs the `EPERM` gate widened and the waiter made a set.
-20. **No marker polices `vinput < vfs`** (owner: none unless the probe moves; 6.6's debt 15 is the
+    needs the `EPERM` gate widened and the waiter made a set — mutation 8 showed what one waiter
+    slot does with two askers.
+19. **No marker polices `vinput < vfs`** (owner: none unless the probe moves; 6.6's debt 15 is the
     same for `vcon`). Packed after VFS, the driver would only keep VFS waiting in its probe until it
     reached its receive loop.
+20. **A tick byte can split the feeder's gate, and the boot then loses `stdin ok`** (pre-existing,
+    since 6.6; owner: with 6.7's debt 12 — whoever takes the per-tick byte off the serial line or
+    makes the host scripts tolerant of it). `tools/feed-console.sh` waits for `minix.rs init: hvc0
+    ok` with `grep -F`. One stub-free fed boot logged `minix.trs init: hvc0 ok n=17`; the feeder
+    never matched, never wrote the serial probe, and the boot lost `stdin ok` and, since 6.8, the
+    keyboard's three lines behind it. About one boot in fourteen during Task 9. The boot is healthy
+    and `check-boot-log.sh` fails it; run it again.
+21. **Two orderings have no mutation that moves anything** (mutations 10 and 12; owner: with debt 13
+    and 6.5's debt 9 for the first, and whoever gives `driver-rt` a device model that can raise an
+    interrupt mid-walk for the second). TTY answering a non-notification from `vinput` changes
+    nothing, because none is ever sent and no host test drives TTY's loop. `vinput` acknowledging
+    the interrupt *after* its walk changes nothing either: the event that would be lost has to
+    arrive inside one walk of the ring, and fourteen keys half a second apart never do. Both orders
+    are held by reading against `driver-rt`'s crate documentation.
+22. **The budget reading `ci.md` prescribes was not taken** (owner: this branch, on a quiet host, or
+    its first CI run). It needs two fixed-timeout boots, the branch's and the merge base's, and the
+    last required marker's byte position in each. The host starved both attempts, so what
+    [Boot budget](#boot-budget) records is wall seconds from boots that ran to completion — good
+    enough to say nothing moved by more than the spread between two boots of one tree, about 12%,
+    and no better.
 
 ### Slice 6.9: `virtio-net`, packet I/O only — milestone
 
@@ -1858,7 +1970,24 @@ and no timeout moved. During the slice the fed disk boot's last required marker 
 s log, then 66.08% an hour after a reading of 55.10% — and a control boot of the commit before,
 taken in that same hour, read 65.99%, so the spread is the host's and not the slice's.
 
-TODO(6.8-task-8/9): the back-to-back reading against the merge base, both backends.
+The reading against the merge base is **weaker than the one prescribed above**. The host was loaded
+all through the slice's recorded boots and both fixed-timeout boots starved, so there is no
+byte-position fraction of a fixed-timeout log to compare. What was taken instead is wall seconds to
+`[diag vfs] pm-exit reset closed=1`, in boots that ran until that line, one boot at a time, the
+merge base (`db91602`) in a worktree of its own:
+
+| Backend | Branch (`f2d13ad`) | Merge base (`db91602`) |
+| ------- | -----------------: | ---------------------: |
+| disk    |     2716 s, 3029 s |                 2729 s |
+| ramdisk |             1616 s |                 1768 s |
+
+The branch's two disk boots are 313 s apart and the base's falls between them; the branch's ramdisk
+boot is the faster of that pair. So the branch sits inside the spread of two boots of one tree, and
+nothing shows the slice moving the budget — which is all this says. The prescribed reading, two 600
+s boots on a quiet host, is owed (6.8's debt 22). No `ci.yml` timeout needed to move on this
+evidence: the full boots keep 1200 s, the feeder's and the dumper's ceilings 1300 s, the typing is
+fourteen keys at 500 ms, and the job's three boots are 1200 + 180 + 1200 = 2580 s under
+`timeout-minutes: 90`.
 
 ## Non-goals for Phase 6
 

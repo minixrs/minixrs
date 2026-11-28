@@ -30,9 +30,13 @@ corrected.
 - **Overflow-safe arithmetic** for every offset and length derived from a request or the device.
 - **Boots.** `$S` is the session scratch directory. Build first, then run fed with the dumper beside
   it, exactly as [`build-and-boot.md`](../../conventions/build-and-boot.md) gives the command. One
-  boot at a time; nobody edits a `.rs` file while one runs. Iterate and mutation-test stub-free,
-  judging by the specific marker. Read `check-boot-log.sh`'s whole output; apply the starved-boot
-  check before believing a missing marker.
+  boot at a time; nobody edits a `.rs` file while one runs. Iterate stub-free, judging by the
+  specific marker, and mutation-test stub-free wherever the marker is a serial line — with the probe
+  typed at the fed boot for any line a key causes. **The typed look is the exception** (corrected at
+  Task 6; spec K13): a stub-free console is never quiet, so `typed=yes` needs a fed stubs-on boot
+  with the real dumper beside it, and a mutation judged by the screen — mutation 7 — is run that
+  way. Read `check-boot-log.sh`'s whole output; apply the starved-boot check before believing a
+  missing marker.
 - **Mutation discipline** per
   [`testing-and-markers.md`](../../conventions/testing-and-markers.md#mutation-testing).
 - **Counts in markers come from constants**, never typed into a driver.
@@ -158,7 +162,8 @@ run-locally, and the boot-budget measurement against a merge-base worktree taken
 
 ### Task 9: mutations (spec §3)
 
-The ten of the spec, one at a time, each observed and reverted, results in the ledger.
+The fourteen of the spec — ten as approved, and four added here for Review Focus 1, 5, 12 and 13 —
+one at a time, each observed and reverted, results in the ledger and the phase file.
 
 ### Task 10: documentation, trackers, the whole-branch sweep (spec §4)
 
@@ -260,3 +265,91 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   checker. *If wrong:* that one row is placed by order alone. **The disk boot's last required marker
   read 66.08%**, against 55.10% an hour earlier; a control boot of the pre-task commit in the same
   hour read 65.99%, so it is the host. Task 8 measures back to back.
+
+- **The stray-cap exemption (`36f1eb0`, `87f6ccb`), after the review of Tasks 6 and 7.** `fbcheck`
+  places a row that is exactly the text named with `--typed` with no cap on the tick bytes inside
+  it; `--was-typed` is the same exemption with no requirement, for the looks after the typed one;
+  the dumper's default pace becomes 100 ms down and 400 ms apart, and its stage 7 passes
+  `--was-typed`. Fed stubs-on disk and ramdisk boots at that pace: 213/213, `typed=yes` at look 1,
+  `scrolled=yes`, 415 tick bytes in the typed row; a disk boot typed at 200/1500 ms (1400 tick
+  bytes) passed both verdicts too. **Rulings:** (a) the exemption is for the named row alone, and
+  that row counts in `stray=` and never in `worst=`. *If wrong:* that one row is placed in the log
+  by order alone (the phase file's debt 12). (b) `--was-typed` requires nothing of the screen. *If
+  wrong:* a later look cannot tell a typed row that vanished early from one that scrolled off; only
+  the typed look itself requires it. (c) The pace is ten times the slowest period that lost nothing
+  on one machine, not a number measured on CI's. *If wrong:* a runner slow enough to drop keys at a
+  key every 500 ms loses `kbd ok` with no `FAIL` line; the two `SCREENDUMP_KEY_*` overrides are the
+  remedy (debt 16).
+
+- **Task 8 (2026-11-27 to 28; `7b71611`, `f2d13ad` for the two Miri fixes it found; the boots
+  themselves are recorded in the phase file by Task 10's last commit).** Final tree `f2d13ad`. The
+  host was loaded all night (load average between 7.5 and 11.7 at every reading the harness took
+  during a recorded boot). Two fixed-timeout boots starved — a 600 s merge-base disk boot and a 1200
+  s branch disk boot, 27 markers missing from each, contiguous to the end — and were discarded.
+  Recorded: disk 213/213 with `typed=yes` at look 1 and `scrolled=yes` at look 96; ramdisk 213/213
+  with `typed=yes` at look 1 and `scrolled=yes` at look 46; the reboot 7/7; `diff-backends.sh` PASS;
+  every gate `ci.md` lists as run-locally (`cargo test --workspace` 1539 passed, 0 failed, 1
+  ignored; generated C headers byte-identical to `origin/main`; DCO 28/28). Budget, wall seconds to
+  the last required marker: disk 2716 and 3029 against the base's 2729, ramdisk 1616 against 1768.
+  **Rulings:** (a) **the recorded boots ran with no fixed timeout**: the harness ended each 20 s
+  after the last required marker with the dumper exited, under a 4200 s limit rather than `ci.yml`'s
+  1200, `SCREENDUMP_CEILING` 4300 rather than 1300, and 400 s for the reboot rather than 180. *If
+  wrong:* the boots prove the markers and the screen on this tree and say nothing about fitting CI's
+  timeouts on CI's runner — this branch's first CI run is that measurement (debt 16). (b) **The
+  budget reading is wall seconds, not the byte-position fraction `ci.md` prescribes**, which needs
+  fixed-timeout boots on a quiet host. *If wrong:* a slowdown smaller than the spread between two
+  boots of one tree — 2716 against 3029, about 12% — is invisible in it; the prescribed reading is
+  owed (debt 22). (c) An earlier disk boot of the same tree passed its 213 markers and `typed=yes`
+  and then lost its dumper to the default 1300 s ceiling, 55 looks and none failed, before the
+  screen had scrolled; it is recorded as the host's, because the merge base's own disk boot first
+  passed a scrolled look 1484 s into its dumper. *If wrong:* a slice-caused delay of the first
+  scroll is hidden — the ramdisk boot and the second disk boot scrolled at 61% and 59% of the way to
+  the last marker, the base's at 57% and 54%. (d) The reboot checked is of the earlier disk boot's
+  image, not of the one whose screen passed. *If wrong:* nothing — both are disk boots of `f2d13ad`.
+  (e) No `ci.yml` timeout was moved. (f) The keymap's whole-`u16` sweeps visit 261 codes under
+  `cfg(miri)` and all 65 536 natively. *If wrong:* a keymap defect confined to codes above 255 and
+  outside the five sampled is unseen by Miri — the library half forbids `unsafe`, and `cargo test`
+  still sweeps the range. **Owed:** `cargo miri test -p minixrs-tty` still does not finish, for
+  6.7's whole-screen paint tests (the library half passes with `--skip paint::`, 83 tests; debt 17).
+
+- **Task 9 (2026-11-28; no commit — every mutation was reverted).** Fourteen mutations on `f2d13ad`,
+  results in the phase file's table. Eleven are boots: nine stub-free and fed, with the probe typed
+  at the dumper's pace; mutation 7 stubs-on with the real dumper; mutation 9 unfed, with a mouse on
+  bus 16 and a control boot beside it. Two are host-test runs (13, 14). Seven moved the marker
+  predicted (1 to 7), 8 moved its marker and two more, 9 printed `virtio ok` where its control
+  printed `virtio FAIL step=kind`, 13 and 14 failed three and four named host tests, and 10, 11 and
+  12 moved nothing. **Rulings:** (a) **four mutations were added to the spec's ten** (11 to 14), one
+  per Review Focus item that had a call site or a helper no listed mutation touched. *If wrong:*
+  nothing; the spec's list was corrected. (b) The stub-free boots were typed by the harness —
+  `minixrs-fbcheck type --hold-ms 100 --gap-ms 400`, two seconds after `stdin ok` — not by
+  `tools/screendump.sh` run for its typing as `testing-and-markers.md` describes. *If wrong:*
+  nothing for the three serial lines, which is all those boots were read for; the dumper's gates
+  were not exercised by them. (c) The mutations were applied to the committed tree and reverted with
+  `git checkout -- <file>`, then proved gone by `git status` and a `grep` for `MUTATION`. The
+  convention forbids that revert for an **uncommitted** tree; this one was clean. *If wrong:* a
+  concurrent uncommitted edit to a mutated file would have been lost — none existed. (d) Mutation
+  3's first boot lost `stdin ok` to the feeder's gate (below) and was run again. (e) **10 and 12 are
+  recorded as "nothing moves"**, and 11 moved nothing at this task: no boot can make TTY's grant
+  fail a copy, and the 82 host tests of the driver's crate reach `events.rs`'s ring but not
+  `do_read`'s order. *If wrong:* each names an ordering held by reading alone (debts 14 and 21).
+  **Found on the way:** a tick byte inside a console line can split the feeder's stage 3 gate
+  (`minix.trs init: hvc0 ok n=17`), which then never feeds the serial probe — one boot in about
+  fourteen, and older than this slice (debt 20).
+
+- **Task 10 (`aec02b1`, `6274b75`, `0701253`; then, after Tasks 8 and 9, the source comments in
+  `28ac691` and the commit that adds this entry).** The conventions, the book, `docs/plan.md` and
+  the phase file, the spec's §7; then the recorded boots, the mutation table, the budget reading and
+  this ledger. `dprint check` and `tools/check-md-links.py` pass. **Rulings:** (a) **the trackers
+  were committed before Tasks 8 and 9 ran**, with four `TODO(6.8-task-8/9)` lines where their
+  results belong; three are filled and the fourth — the dated hand check of the window boot (K14) —
+  is the user's and is marked pending, not invented. *If wrong:* the slice's box is checked while
+  one line of its record is still owed. (b) **K2's and K8's operative paragraphs were rewritten in
+  place** to state what was built, their §7 entries keeping what each first said, as
+  `docs-and-workflow.md` requires of an amended spec. *If wrong:* §7 has the history. (c) One
+  comment under `kernel/src` was corrected (`proc/table.rs`, which still said `vinput` has no boot
+  module), although the Global Constraint above allows no kernel change beyond the archive row: it
+  is a comment, and leaving it was the phase file's debt 18, now deleted. *If wrong:* revert four
+  comment lines. (d) `tools/fbcheck`'s test fixtures still type `kbd> Mi!` — a row with a prompt in
+  it, from before K12 lost its prompt. They were left: the string is an arbitrary eight-character
+  row to the checker, and some eighty assertions are positional variants of it. *If wrong:* a reader
+  takes the fixture for the probe; nothing tests less.
