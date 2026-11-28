@@ -31,12 +31,15 @@
 # bottom, to be ONE UNBROKEN STRETCH of what is left: each row where the row
 # above leaves off, a line ending where a row stops short of the last column,
 # a line wrapping where it does not. Between the bytes of a row only tick
-# bytes are forgiven -- ASCII letters or `?`, at most 120 per row. A row cut
-# short, shifted, repeated, out of order or left over from before a scroll
-# breaks the stretch. The verdict's `stray=<n>` counts the rows that needed
-# tick bytes allowed and `worst=<n>` is the most one row needed -- watch it
-# against the 120. The rule in full, and what it still does not see (letters
-# lost from a row, above all), is in tools/fbcheck/src/check.rs.
+# bytes are forgiven -- ASCII letters or `?`, at most 120 per row, and any
+# number in the one row this script names as typed (stage 4 says why). A row
+# cut short, shifted, repeated, out of order or left over from before a
+# scroll breaks the stretch. The verdict's `stray=<n>` counts the rows that
+# needed tick bytes allowed and `worst=<n>` is the most one row needed of the
+# rows held to the 120 -- watch it against that; the typed row counts in
+# `stray=` and never in `worst=`. The rule in full, and what it still does
+# not see (letters lost from a row, above all), is in
+# tools/fbcheck/src/check.rs.
 #
 # WHY SCROLLED. Until the screen has scrolled, nothing has exercised the
 # scroll path: the grid shifting up and the screen being repainted from it.
@@ -138,10 +141,10 @@
 #      line that init prints itself, that ends a row (leaving the cursor at
 #      column 0), and that begins a long silence whatever the host's speed:
 #      `fs.hole ok` is the last thing init prints before its leak battery,
-#      256 doomed writes with nothing printed until `fs.leak ok` -- 72 s later
-#      in two default disk boots, more than 50 s with the ramdisk root (that
-#      boot was stopped there), and longer on a slower host, against about a
-#      second of typing (measured, slice 6.8, K15.5). The two proof children
+#      256 doomed writes with nothing printed until `fs.leak ok` -- 59 to
+#      76 s later in the default disk and ramdisk boots measured, and longer
+#      on a slower host, against seven seconds of typing (measured, slice
+#      6.8, K15.5; stage 4 has the margin). The two proof children
 #      have said their lines by then and the rotation has not started, so
 #      init is the only console writer there is. userland/init holds the
 #      line and the leak battery together; its host test holds this script's
@@ -168,7 +171,7 @@
 #      dump-and-check --scrolled` by hand.
 #   4. TYPES the probe, once:
 #
-#          minixrs-fbcheck type --hold-ms 35 --gap-ms 35 <qmp-sock> $'Minix.rs kbd!\n'
+#          minixrs-fbcheck type --hold-ms 100 --gap-ms 400 <qmp-sock> $'Minix.rs kbd!\n'
 #
 #      fourteen keys, one QMP `send-key` each, `M` and `!` with shift held;
 #      the final newline is the return key. The text is init's KBD_PROBE --
@@ -177,38 +180,62 @@
 #      not the probe, so there is no second attempt. The guest is not
 #      stopped while it types.
 #
-#      THE PACE IS SQUEEZED FROM BOTH SIDES, and neither side is this
-#      script's to move (measured, slice 6.8, K15.4):
+#      THE PACE: SLOW, ON PURPOSE. Each key is held 100 ms and the next
+#      pressed 400 ms after its release -- a key every half second, seven
+#      seconds for the fourteen. Three things bound it (measured, slice 6.8,
+#      K15.4), and only the first is tight:
 #
-#        * NOT FASTER, or keys are lost. The keyboard's driver has eight
-#          event buffers, a key edge takes two (four with shift), and QEMU
-#          drops, silently, an event that finds none free. With the stubs on
-#          the driver gets the CPU once per scheduling round -- 50 ms of
-#          guest time, stub C's quantum; an interrupt does not preempt it --
-#          so no 50 ms may hold more than eight buffers' worth of edges.
-#          20/20 (a key every 49 ms) lost nothing in 90 keys; 15/15 (every
-#          38 ms) lost one key in 21 and a shift, 10/10 four or five in 21,
-#          and faster than that most of them. A lost key is fatal: the child
-#          comes up short and `kbd ok` never prints.
-#        * NOT SLOWER, or the screen check refuses the row. The echo reaches
+#        * NOT FASTER THAN THE DRIVER CAN TAKE, or keys are lost. The
+#          keyboard's driver has eight event buffers, a key edge takes two
+#          (four with shift), and QEMU drops, silently, an event that finds
+#          none free. With the stubs on the driver gets the CPU once per
+#          scheduling round -- 50 ms of guest time, stub C's quantum; an
+#          interrupt does not preempt it -- so no round may hold more than
+#          eight buffers' worth of edges. On the machine this was measured
+#          on, a key every 49 ms (20/20) lost nothing in 90 keys; every
+#          38 ms (15/15) lost one key in 21 and a shift, 10/10 four or five
+#          in 21, and faster than that most of them. A lost key is fatal:
+#          the child comes up short and `kbd ok` never prints. And the floor
+#          MOVES WITH THE HOST: the round is guest time but QEMU delivers
+#          keys on the host's clock, so a QEMU starved of host CPU fits
+#          more keys into one round -- throttled tenfold, even a key every
+#          200 ms (100/100) lost some. CI's runner is that kind of host
+#          (its boots get 1200 s where this machine's take 600). Half a
+#          second is ten times the slowest period that lost nothing here.
+#        * NO SLOWER LIMIT FROM THE SCREEN CHECK -- there was one, and it is
+#          why this script once typed a key every 79 ms. The echo reaches
 #          the serial log a character per round with five of the kernel's
-#          tick bytes after it, and the checker allows 120 stray bytes
-#          inside one row (tools/fbcheck/src/check.rs, MAX_STRAY). The
-#          probe's twelve gaps held 50-60 at 25/25 and 30/30, 70 at 35/35,
-#          75-80 at 40/40; fbcheck's own default pace, 100/400, puts about
-#          480 there and can never pass.
-#
-#      35/35 is a key every 79 ms: 1.6 times the slowest pace that lost
-#      nothing, and 70 stray bytes against the 120. Both limits are counted
-#      in GUEST time, so a host that is merely slower does not move them --
-#      but a QEMU starved of host CPU does (throttled tenfold, even 100/100
-#      lost keys). The typing itself takes about 1.1 s.
+#          tick bytes behind it, and goes on collecting them until the next
+#          key: the probe's row held 70 at a key every 79 ms and holds 415
+#          at this pace (1400 at a key every 1.7 s), against the 120 the checker allows inside a row
+#          (tools/fbcheck/src/check.rs, MAX_STRAY). So the pace had a wall
+#          on each side, 1.6 times away either way on one machine. The cap
+#          is there so that a row cannot be read into the log by calling
+#          its missing letters tick bytes; the typed row's letters are not
+#          taken from the log at all -- stage 6 compares its cells with
+#          KBD_ROW exactly -- so the checker now places the row it is told
+#          was typed with no cap on the tick bytes inside it (`--typed` in
+#          stage 6, `--was-typed` in stage 7, where the row is still on the
+#          screen, moving up it). Every other row keeps the 120.
+#        * INSIDE THE QUIET STRETCH. Nothing else may write to the console
+#          between the first key and stage 6's dump, and what guarantees
+#          that is the silence stage 3 waits for: `fs.hole ok` to `fs.leak
+#          ok`, 59 to 76 s in the boots measured. The typing takes 7 s of
+#          it -- `kbd ok` prints as the return key lands, and the dump is
+#          taken within the second -- so 7 s in at least 59; typed at a key
+#          every 1.7 s (24 s) it still passed, with 50 s to spare. Both are guest-paced apart from the typing itself,
+#          which is host-paced, so a slower host only widens the margin. A
+#          pace set from the environment has to keep (hold + gap) x 14 well
+#          inside that minute; nothing checks it but stage 6, which fails
+#          when a line lands in the row.
 #   5. POLLS the log for init's verdict on what it read from fd 0:
 #
 #          minix.rs init: kbd ok
 #
-#      for at most SCREENDUMP_KBD_WAIT seconds from the end of the typing.
-#      Not there by then: a key was lost on the way (the driver, TTY's pull,
+#      for at most SCREENDUMP_KBD_WAIT seconds from the end of the typing
+#      (`type` returns one gap after the last key's release, so every key
+#      has been sent by then, however slow the pace; the line follows within
+#      a second or two). Not there by then: a key was lost on the way (the driver, TTY's pull,
 #      the keymap's modifier state) and the child is parked one byte short --
 #      exit 1. `minix.rs init: kbd FAIL` instead: the count was right and
 #      the bytes were not -- exit 1 at once. The line says the keys became
@@ -233,10 +260,14 @@
 #      differ from the next one.
 #   7. LOOKS, every SCREENDUMP_GAP seconds:
 #
-#          minixrs-fbcheck dump-and-check --scrolled <qmp-sock> <out.ppm> <qemu-log>
+#          minixrs-fbcheck dump-and-check --scrolled --was-typed 'Minix.rs kbd!' \
+#              <qmp-sock> <out.ppm> <qemu-log>
 #
-#      (no `--typed` now: the typed row is on its way off the top) which over
-#      QMP stops the guest, has QEMU write the screen to <out.ppm> as a PPM,
+#      (not `--typed` now: the typed row is on its way off the top, and is
+#      no longer required. It is still THERE when the screen first scrolls,
+#      though -- ten rows from the bottom at `fs.hole ok` -- so the checker
+#      is told which row it was, or it would hold that row to the 120 and
+#      refuse every screen until it had gone) which over QMP stops the guest, has QEMU write the screen to <out.ppm> as a PPM,
 #      lets the guest run again -- always, whatever the dump did -- and then
 #      checks the dump against the log. Every look, stage 6's included,
 #      therefore PAUSES THE GUEST for as long as QEMU takes to write the
@@ -294,10 +325,12 @@
 #   SCREENDUMP_TYPED_TRIES=<n>    FAILed looks allowed in stage 6 (default 3)
 #   SCREENDUMP_GAP=<seconds>      between stage 7's looks (default 10; may be
 #                                 fractional)
-#   SCREENDUMP_KEY_HOLD_MS=<ms>   how long each key is held (default 35)
+#   SCREENDUMP_KEY_HOLD_MS=<ms>   how long each key is held (default 100)
 #   SCREENDUMP_KEY_GAP_MS=<ms>    from a key's release to the next key
-#                                 (default 35). Stage 4 says what bounds the
-#                                 pair; change them together, and measure.
+#                                 (default 400). Stage 4 says what bounds
+#                                 the pair: slower is safe while fourteen
+#                                 keys still fit the quiet minute, faster
+#                                 loses keys.
 #   SCREENDUMP_KBD_WAIT=<seconds> how long stage 5 waits for `kbd ok` after
 #                                 the typing (default 60)
 #   SCREENDUMP_CEILING=<seconds>  give up this long after starting (default
@@ -374,8 +407,8 @@ TRIES="$(whole SCREENDUMP_TRIES "${SCREENDUMP_TRIES:-10}")"
 TYPED_TRIES="$(whole SCREENDUMP_TYPED_TRIES "${SCREENDUMP_TYPED_TRIES:-3}")"
 CEILING="$(whole SCREENDUMP_CEILING "${SCREENDUMP_CEILING:-1300}")"
 KBD_WAIT="$(whole SCREENDUMP_KBD_WAIT "${SCREENDUMP_KBD_WAIT:-60}")"
-KEY_HOLD_MS="$(whole SCREENDUMP_KEY_HOLD_MS "${SCREENDUMP_KEY_HOLD_MS:-35}")"
-KEY_GAP_MS="$(whole SCREENDUMP_KEY_GAP_MS "${SCREENDUMP_KEY_GAP_MS:-35}")"
+KEY_HOLD_MS="$(whole SCREENDUMP_KEY_HOLD_MS "${SCREENDUMP_KEY_HOLD_MS:-100}")"
+KEY_GAP_MS="$(whole SCREENDUMP_KEY_GAP_MS "${SCREENDUMP_KEY_GAP_MS:-400}")"
 if ((TRIES < 1)); then
     echo "screendump: SCREENDUMP_TRIES must be at least 1" >&2
     exit 64
@@ -566,7 +599,9 @@ while :; do
     looks=$((looks + 1))
     # One line either way: `ok` and `early` on stdout, `FAIL` on stderr.
     status=0
-    verdict="$("$FBCHECK" dump-and-check --scrolled "$SOCK" "$OUT" "$LOG" 2>&1)" || status=$?
+    # `--was-typed`: the typed row, while it is still on the screen, is
+    # placed without the cap on tick bytes. It asks for nothing.
+    verdict="$("$FBCHECK" dump-and-check --scrolled --was-typed "$KBD_ROW" "$SOCK" "$OUT" "$LOG" 2>&1)" || status=$?
     if ((status == 0)); then
         echo "screendump: look $looks passed after ${SECONDS}s: $verdict ($OUT)" >&2
         echo "screendump: PASS typed=yes at look $typed_look ($TYPED_OUT) and scrolled=yes at look $looks ($OUT)" >&2

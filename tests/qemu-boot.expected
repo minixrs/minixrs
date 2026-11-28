@@ -1419,8 +1419,8 @@ minix.rs init: persist gen=0
 # one client at a time and the typing and the looking have to be one sequence.
 # Once it has seen `stdin ok` (above) and init's `fs.hole ok` -- after which
 # init's leak battery keeps the console quiet for a minute -- it sends the
-# fourteen keys of `Minix.rs kbd!` and return to the virtio keyboard, 79 ms
-# apart (the script's header says what bounds the pace). The disk and ramdisk
+# fourteen keys of `Minix.rs kbd!` and return to the virtio keyboard, half a
+# second apart (the script's header says what bounds the pace). The disk and ramdisk
 # full boots are typed at, and need the demo stubs on. A fed boot run WITHOUT
 # the script loses exactly these three and nothing else: the read(0) child
 # prints `stdin ok` and then stays parked in its second read for the rest of
