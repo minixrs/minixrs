@@ -41,6 +41,9 @@
 //!    echoed (decision K10): a byte is shown only if the ring accepted it and
 //!    [`echo_of`] passes it.
 //!
+//! And one more, over the first: [`pull_turn`] — what a whole turn of the walk
+//! comes to, given that answer and whether the turn's grant was revoked.
+//!
 //! That leaves the binary's keyboard arm with the grant, the `SENDREC`, and
 //! one `console_write` per pull. Serial input does not come this way and is
 //! not echoed.
@@ -218,6 +221,101 @@ pub const fn pull_reply(rc: i32) -> PullReply {
     }
 }
 
+/// The fault that ends a keyboard walk short of a quiet `EAGAIN`, as one
+/// turn of it found it. `Display` is the tail of TTY's `kbd FAIL …` line, so
+/// the spellings the forbidden marker's comment lists are held by a host
+/// test.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PullFault {
+    /// The `SENDREC` itself failed; there was no reply to read.
+    Sendrec(i32),
+    /// [`PullReply::Refused`], with the driver's answer.
+    Refused(i32),
+    /// [`PullReply::BadCount`], with the driver's answer.
+    BadCount(i32),
+    /// The grant on the staging buffer could not be revoked. It may still be
+    /// live, and the pool's one slot is still taken, so the next turn's grant
+    /// would be refused: the keyboard is over for the boot.
+    Revoke(i32),
+}
+
+impl core::fmt::Display for PullFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::Sendrec(rc) => write!(f, "sendrec rc={rc}"),
+            Self::Refused(rc) => write!(f, "pull rc={rc}"),
+            Self::BadCount(rc) => write!(f, "pull count={rc}"),
+            Self::Revoke(rc) => write!(f, "revoke rc={rc}"),
+        }
+    }
+}
+
+/// What one turn of the keyboard walk comes to. See [`pull_turn`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PullTurn {
+    /// The bytes of whole records in the staging buffer, if the driver
+    /// answered with any. They are taken whatever `fault` says: the driver
+    /// has already consumed them on its side.
+    pub records: Option<usize>,
+    /// The fault to report, if the turn had one.
+    pub fault: Option<PullFault>,
+    /// Whether to go round again. Never with a `fault`, and never without
+    /// `records`.
+    pub again: bool,
+}
+
+/// Decide one turn of the keyboard walk from its two results: `answer`, the
+/// `SENDREC`'s (`Ok` is the reply `m_type`, read through [`pull_reply`];
+/// `Err` is the trap's own failure), and `revoked`, the result of revoking
+/// the turn's grant afterwards.
+///
+/// The second matters on **every** answer, the quiet one included. A walk
+/// that ends at `EAGAIN` with its grant still in the pool's one slot looks
+/// healthy and is not: the next key's notification starts a walk whose first
+/// grant is refused. So a failed revoke is a fault whatever the driver said,
+/// and it always ends the walk.
+///
+/// When the answer is itself a fault, that one is reported and the revoke's
+/// is not: a walk reports one fault, the first, and the pull's came first.
+pub const fn pull_turn(answer: Result<i32, i32>, revoked: Result<(), i32>) -> PullTurn {
+    let reply = match answer {
+        Ok(rc) => pull_reply(rc),
+        Err(rc) => {
+            return PullTurn {
+                records: None,
+                fault: Some(PullFault::Sendrec(rc)),
+                again: false,
+            };
+        }
+    };
+    let revoke_fault = match revoked {
+        Ok(()) => None,
+        Err(rc) => Some(PullFault::Revoke(rc)),
+    };
+    match reply {
+        PullReply::Records(n) => PullTurn {
+            records: Some(n),
+            fault: revoke_fault,
+            again: revoke_fault.is_none(),
+        },
+        PullReply::Drained => PullTurn {
+            records: None,
+            fault: revoke_fault,
+            again: false,
+        },
+        PullReply::Refused(rc) => PullTurn {
+            records: None,
+            fault: Some(PullFault::Refused(rc)),
+            again: false,
+        },
+        PullReply::BadCount(rc) => PullTurn {
+            records: None,
+            fault: Some(PullFault::BadCount(rc)),
+            again: false,
+        },
+    }
+}
+
 /// Run one pull's records through the keymap; returns how many bytes they
 /// typed, written to the front of `out` in order.
 ///
@@ -380,6 +478,127 @@ mod tests {
             assert_ne!(rc, EAGAIN);
             assert_eq!(pull_reply(rc), PullReply::Refused(rc), "rc={rc}");
         }
+    }
+
+    /// Every answer the driver can give, one of each kind and the edges.
+    const ANSWERS: [Result<i32, i32>; 12] = [
+        Ok(4),
+        Ok(8),
+        Ok(CDEV_MAX_IO as i32),
+        Ok(EAGAIN),
+        Ok(0),
+        Ok(EIO),
+        Ok(EPERM),
+        Ok(3),
+        Ok(4096),
+        Err(EIO),
+        Err(-1),
+        Err(EAGAIN),
+    ];
+
+    #[test]
+    fn a_turn_with_a_clean_revoke_is_what_the_answer_says() {
+        let turn = |answer| pull_turn(answer, Ok(()));
+        let quiet = PullTurn {
+            records: None,
+            fault: None,
+            again: false,
+        };
+        let faulted = |fault| PullTurn {
+            fault: Some(fault),
+            ..quiet
+        };
+        for n in [4, 8, CDEV_MAX_IO] {
+            let want = PullTurn {
+                records: Some(n),
+                fault: None,
+                again: true,
+            };
+            assert_eq!(turn(Ok(n as i32)), want, "n={n}");
+        }
+        assert_eq!(turn(Ok(EAGAIN)), quiet);
+        assert_eq!(turn(Ok(0)), faulted(PullFault::Refused(0)));
+        assert_eq!(turn(Ok(EIO)), faulted(PullFault::Refused(EIO)));
+        assert_eq!(turn(Ok(3)), faulted(PullFault::BadCount(3)));
+        assert_eq!(turn(Ok(4096)), faulted(PullFault::BadCount(4096)));
+        // The trap's own failure is never read as a reply: `Err(EAGAIN)` is
+        // not the quiet end.
+        assert_eq!(turn(Err(EIO)), faulted(PullFault::Sendrec(EIO)));
+        assert_eq!(turn(Err(EAGAIN)), faulted(PullFault::Sendrec(EAGAIN)));
+    }
+
+    /// The review finding this function exists for: the walk's last turn —
+    /// `EAGAIN`, on every healthy walk — left the loop before the revoke's
+    /// result was looked at, so a grant left in the pool's one slot was
+    /// silent until the next key.
+    #[test]
+    fn a_failed_revoke_is_a_fault_on_every_answer_and_ends_the_walk() {
+        for answer in ANSWERS {
+            for rc in [EINVAL, EPERM, -1] {
+                let turn = pull_turn(answer, Err(rc));
+                assert!(turn.fault.is_some(), "{answer:?} revoke rc={rc}");
+                assert!(!turn.again, "{answer:?} revoke rc={rc}");
+            }
+        }
+        // The quiet end is not quiet.
+        assert_eq!(
+            pull_turn(Ok(EAGAIN), Err(EINVAL)),
+            PullTurn {
+                records: None,
+                fault: Some(PullFault::Revoke(EINVAL)),
+                again: false,
+            }
+        );
+        // Records the driver has already consumed are still taken.
+        assert_eq!(
+            pull_turn(Ok(8), Err(EINVAL)),
+            PullTurn {
+                records: Some(8),
+                fault: Some(PullFault::Revoke(EINVAL)),
+                again: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_turn_reports_the_pulls_fault_ahead_of_the_revokes() {
+        assert_eq!(
+            pull_turn(Ok(EIO), Err(EINVAL)).fault,
+            Some(PullFault::Refused(EIO))
+        );
+        assert_eq!(
+            pull_turn(Ok(3), Err(EINVAL)).fault,
+            Some(PullFault::BadCount(3))
+        );
+        assert_eq!(
+            pull_turn(Err(EIO), Err(EINVAL)).fault,
+            Some(PullFault::Sendrec(EIO))
+        );
+    }
+
+    #[test]
+    fn a_turn_goes_round_only_with_records_and_no_fault() {
+        for answer in ANSWERS {
+            for revoked in [Ok(()), Err(EINVAL)] {
+                let turn = pull_turn(answer, revoked);
+                assert_eq!(
+                    turn.again,
+                    turn.records.is_some() && turn.fault.is_none(),
+                    "{answer:?} {revoked:?}"
+                );
+            }
+        }
+    }
+
+    /// The tails of `[diag tty] kbd FAIL …` as `tests/qemu-boot.forbidden`
+    /// and the conventions list them.
+    #[test]
+    fn a_fault_is_spelled_as_the_fail_line_has_it() {
+        assert_eq!(format!("{}", PullFault::Sendrec(-5)), "sendrec rc=-5");
+        assert_eq!(format!("{}", PullFault::Refused(0)), "pull rc=0");
+        assert_eq!(format!("{}", PullFault::Refused(-1)), "pull rc=-1");
+        assert_eq!(format!("{}", PullFault::BadCount(4096)), "pull count=4096");
+        assert_eq!(format!("{}", PullFault::Revoke(-22)), "revoke rc=-22");
     }
 
     #[test]

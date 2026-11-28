@@ -485,9 +485,10 @@ fn main() -> ! {
     // the keymap five flags. `kbd_pull` is inlined here, so its locals — two
     // `KBD_PULL_BYTES_MAX` (64-byte) arrays and one request `Message` — are
     // this frame's too. Read from the prologue at slice 6.8, the frame is
-    // 21 728 bytes (five probed pages and `0x4e0`), 352 more than the 21 376
+    // 21 696 bytes (five probed pages and `0x4c0`), 320 more than the 21 376
     // of slice 6.7: still a third of the 64 KiB stack, and still the grid and
-    // its shadow almost entirely.
+    // its shadow almost entirely. (It was 21 728, `0x4e0`, until the turn's
+    // decision moved into `input::pull_turn`.)
     let vinput = boot_endpoint(VINPUT_PROC_NR);
     let mut kbd = Kbd::new();
 
@@ -730,13 +731,23 @@ fn kbd_read(vinput: Endpoint, gid: i32) -> Result<i32, i32> {
 ///    returns at once. A key that arrives meanwhile makes no notification —
 ///    `vinput`'s waiter is empty until it next says `EAGAIN` — and is simply
 ///    found by a later turn.
-/// 3. **Revoke**, before the answer is looked at: whatever it was, no path out
+/// 3. **Revoke**, before the answer is looked at and whatever it was. A
+///    revoke that succeeds — every one, on a healthy boot — means no path out
 ///    of this turn carries a live grant, and none is live across two turns.
-/// 4. Decide on the answer (`input::pull_reply`). Whole records: through the
+///    One that fails is the single exception: the grant may still be live,
+///    the pool's one slot is still taken, and that is a fault of the turn
+///    whatever `vinput` answered.
+/// 4. Decide on the two results together (`input::pull_turn`, which reads
+///    the answer through `input::pull_reply`). Whole records: through the
 ///    keymap (`input::keys_to_bytes`), into the ring and the echo buffer
 ///    (`input::accept_keyboard`), one [`console_write`] of the echo, and
 ///    round again. `EAGAIN`: done — `vinput` has recorded TTY and will notify
-///    at the next key. Anything else: `kbd FAIL …` once, and done.
+///    at the next key. Anything else: `kbd FAIL …` once, and done. A failed
+///    revoke is `kbd FAIL revoke rc=…` on **every** answer, `EAGAIN`
+///    included, after any records the turn carried have been taken; when the
+///    answer was itself a fault, that one is the line. It ends the keyboard
+///    for the boot: the next walk's grant finds the slot taken and stops
+///    there, and its `grant rc=` is not printed, the one line being spent.
 ///
 /// There is no cap on the turns: `EAGAIN` is the only answer that leaves the
 /// driver owing a notification, so it is the only safe place to stop (spec
@@ -783,50 +794,46 @@ fn kbd_pull(
             }
         };
         let answer = kbd_read(vinput, gid);
-        // Before anything else. The result is kept and acted on last: records
-        // already copied are consumed on `vinput`'s side and must not be lost
-        // to a bookkeeping fault here.
+        // Before anything else, and whatever the answer was.
         let revoked = kbd.grants.revoke(gid);
+        // The two results are decided on together, so that no answer — the
+        // `EAGAIN` that ends every healthy walk least of all — leaves the
+        // loop with the revoke's result unread.
+        let turn = input::pull_turn(answer, revoked);
 
-        let n = match answer.map(input::pull_reply) {
-            Ok(input::PullReply::Records(n)) => n,
-            Ok(input::PullReply::Drained) => break,
-            Ok(input::PullReply::Refused(rc)) => {
-                kbd.fail(format_args!("pull rc={rc}"));
-                break;
+        // Records first, even on a turn whose revoke failed: they are already
+        // consumed on `vinput`'s side and must not be lost to a bookkeeping
+        // fault here.
+        if let Some(n) = turn.records {
+            // Before the echo, so that the line starts at the left margin of
+            // the serial log rather than after an echoed character.
+            if !kbd.ok_printed {
+                kbd.ok_printed = true;
+                diag_fmt(format_args!("kbd ok n={n}"));
             }
-            Ok(input::PullReply::BadCount(rc)) => {
-                kbd.fail(format_args!("pull count={rc}"));
-                break;
-            }
-            Err(rc) => {
-                kbd.fail(format_args!("sendrec rc={rc}"));
-                break;
-            }
-        };
 
-        // Before the echo, so that the line starts at the left margin of the
-        // serial log rather than after an echoed character.
-        if !kbd.ok_printed {
-            kbd.ok_printed = true;
-            diag_fmt(format_args!("kbd ok n={n}"));
+            // Records to bytes to the ring, and the echo of the bytes it
+            // took. `n <= CDEV_MAX_IO` (`pull_reply`), so the slice exists.
+            let mut typed = [0u8; input::KBD_PULL_BYTES_MAX];
+            let typed_len = input::keys_to_bytes(&mut kbd.keymap, &staging[..n], &mut typed);
+            let mut echo = [0u8; input::KBD_PULL_BYTES_MAX];
+            let got = input::accept_keyboard(ring, &typed[..typed_len], &mut echo);
+            // The one echo call in the driver (spec K10): keyboard bytes the
+            // ring accepted, once per pull, before the reader is woken.
+            console_write(console, &echo[..got.echo_len]);
+            any_arrived |= got.arrived > 0;
         }
 
-        // Records to bytes to the ring, and the echo of the bytes it took.
-        // `n <= CDEV_MAX_IO` (`pull_reply`), so the slice exists.
-        let mut typed = [0u8; input::KBD_PULL_BYTES_MAX];
-        let typed_len = input::keys_to_bytes(&mut kbd.keymap, &staging[..n], &mut typed);
-        let mut echo = [0u8; input::KBD_PULL_BYTES_MAX];
-        let got = input::accept_keyboard(ring, &typed[..typed_len], &mut echo);
-        // The one echo call in the driver (spec K10): keyboard bytes the ring
-        // accepted, once per pull, before the reader is woken.
-        console_write(console, &echo[..got.echo_len]);
-        any_arrived |= got.arrived > 0;
-
-        if let Err(rc) = revoked {
-            // The grant may still be live, and the pool's one slot is still
-            // taken: stop rather than go round into an `ENOMEM`.
-            kbd.fail(format_args!("revoke rc={rc}"));
+        // `pull rc=`, `pull count=`, `sendrec rc=` or `revoke rc=`
+        // (`PullFault`'s `Display`). After a failed revoke the grant may
+        // still be live and the pool's one slot is still taken, so the walk
+        // stops rather than go round into an `ENOMEM` — and the next
+        // notification's walk ends at its grant, silently, the one line
+        // having been printed here.
+        if let Some(fault) = turn.fault {
+            kbd.fail(format_args!("{fault}"));
+        }
+        if !turn.again {
             break;
         }
     }
