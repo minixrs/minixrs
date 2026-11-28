@@ -176,16 +176,16 @@ use minixrs_ipc::{ipc_send, ipc_sendrec};
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     BDEV_MINOR_RAMDISK, CDEV_GRANT_OFF, CDEV_LEN_OFF, CDEV_MAX_IO, CDEV_MINOR_CONSOLE,
-    CDEV_MINOR_OFF, CDEV_MINOR_ZERO, CDEV_OFFSET_OFF, CDEV_READ, CDEV_WRITE, FS_CREATE,
-    FS_GRANT_OFF, FS_INO_OFF, FS_LEN_OFF, FS_LOOKUP, FS_MAX_IO, FS_MODE_OFF, FS_PATH_MAX,
-    FS_PATH_OFF, FS_POS_OFF, FS_READ, FS_READSUPER, FS_RQ_BASE, FS_SIZE_OFF,
+    CDEV_MINOR_KBD, CDEV_MINOR_OFF, CDEV_MINOR_ZERO, CDEV_OFFSET_OFF, CDEV_READ, CDEV_WRITE,
+    FS_CREATE, FS_GRANT_OFF, FS_INO_OFF, FS_LEN_OFF, FS_LOOKUP, FS_MAX_IO, FS_MODE_OFF,
+    FS_PATH_MAX, FS_PATH_OFF, FS_POS_OFF, FS_READ, FS_READSUPER, FS_RQ_BASE, FS_SIZE_OFF,
     FS_SUPER_BLOCK_SIZE_OFF, FS_SUPER_BLOCKS_OFF, FS_SUPER_MINOR_OFF, FS_SUPER_ROOT_OFF, FS_TRUNC,
     FS_WRITE, NR_FS_MSGS, PM_GRANT_TEST, SYS_GETINFO_NAME_LEN, VFS_CLOSE, VFS_EXEC_GRANT_OFF,
     VFS_EXEC_MAX, VFS_EXEC_STAGE, VFS_FD_OFF, VFS_LSEEK, VFS_OFFSET_OFF, VFS_OPEN, VFS_PM_EXIT,
     VFS_PM_EXIT_PROC_OFF, VFS_POS_OFF, VFS_READ, VFS_WHENCE_OFF, VFS_WRITE,
 };
 use minixrs_kernel_shared::com::{
-    MEM_PROC_NR, MFS_PROC_NR, PM_PROC_NR, TTY_PROC_NR, VCON_PROC_NR, boot_endpoint,
+    MEM_PROC_NR, MFS_PROC_NR, PM_PROC_NR, TTY_PROC_NR, VCON_PROC_NR, VINPUT_PROC_NR, boot_endpoint,
 };
 use minixrs_kernel_shared::endpoint::{Endpoint, SELF, endpoint_proc};
 use minixrs_kernel_shared::error::{
@@ -193,6 +193,7 @@ use minixrs_kernel_shared::error::{
     EPERM, OK,
 };
 use minixrs_kernel_shared::grant::{CPF_READ, CPF_WRITE, GRANT_INVALID};
+use minixrs_kernel_shared::input::KEY_EVENT_SIZE;
 use minixrs_kernel_shared::ipc_const::NOTIFY_MESSAGE;
 use minixrs_kernel_shared::rootfs::{
     ROOTFS_DENY_DIR, ROOTFS_DENY_PATH, ROOTFS_MOTD_PATH, ROOTFS_PATTERN_LEN, ROOTFS_PATTERN_PATH,
@@ -503,6 +504,10 @@ fn main() -> ! {
     fs_denials(&mut grants, mfs, mount);
     // Slice 5.11: the memory driver's CDEV refusals, last for the same reason.
     mem_denials(&mut grants, peers.mem);
+    // Slice 6.8: the keyboard's refusal of anybody but TTY — the newest
+    // battery, so the last. It is a blocking call on a fifth peer, which
+    // `kernel/build.rs` therefore packs before VFS.
+    kbd_denial(&mut grants);
 
     let mut msg = Message {
         m_source: 0,
@@ -2169,6 +2174,45 @@ fn mem_denials(grants: &mut GrantPool<GRANT_SLOTS>, mem: Endpoint) {
     }
     let _ = grants.revoke(readable);
     let _ = grants.revoke(writable);
+}
+
+/// Bytes granted to the keyboard driver by [`kbd_denial`]: room for eight key
+/// records, so a whole number of them and well inside `CDEV_MAX_IO`.
+const KBD_DENY_LEN: usize = 8 * KEY_EVENT_SIZE;
+
+/// Probe that the keyboard answers nobody but TTY (slice 6.8, spec K6).
+///
+/// One `CDEV_READ` to `virtio-input`, **well-formed in every respect**: the
+/// driver's one minor, a writable grant issued to that driver over a real
+/// buffer, a length that holds whole key records. Sent by TTY it would be
+/// served — `EAGAIN` with no key waiting, records otherwise. Sent by VFS it
+/// must be `EPERM`, and nothing but the driver's check of the kernel-stamped
+/// `m_source` can make it so: that is what makes this a denial that fails
+/// loudly. Drop the gate and the reply becomes `EAGAIN` (`kbd.deny FAIL
+/// rc=-11`), or a count with VFS holding keystrokes.
+///
+/// The target is the driver's **boot endpoint**, with no DS lookup: VFS is not
+/// a client of the keyboard and routes no node to it, so there is no peer to
+/// resolve and keep — and the driver's only real caller, TTY, names it the same
+/// way (spec K7). A `virtio-input` with no device still answers `EPERM`: its
+/// gate comes before it looks for one.
+///
+/// Best-effort, like every battery here: a failure must not stop VFS serving.
+#[cfg_attr(test, allow(dead_code))]
+fn kbd_denial(grants: &mut GrantPool<GRANT_SLOTS>) {
+    let vinput = boot_endpoint(VINPUT_PROC_NR);
+    let mut buf = [0u8; KBD_DENY_LEN];
+    let addr = buf_addr(&mut buf);
+    let Ok(gid) = grants.grant_direct(vinput, addr, KBD_DENY_LEN as u64, CPF_WRITE) else {
+        return diag_fmt(format_args!("kbd.deny FAIL setup"));
+    };
+    let rc = cdev_read(vinput, CDEV_MINOR_KBD, gid, KBD_DENY_LEN as i32, 0);
+    if rc == EPERM {
+        diag_fmt(format_args!("kbd.deny ok"));
+    } else {
+        diag_fmt(format_args!("kbd.deny FAIL rc={rc}"));
+    }
+    let _ = grants.revoke(gid);
 }
 
 /// Issue one CDEV request to `driver` and return the reply `m_type` — the byte
