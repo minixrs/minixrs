@@ -406,6 +406,42 @@ mod tests {
             || code == KEY_CAPSLOCK
     }
 
+    /// The codes a sweep "over all of `u16`" visits. Natively, all 65 536.
+    ///
+    /// Under Miri, the first 256 — every code `kernel-shared` names and the
+    /// whole of the keymap's table lie below 128 — and five from the rest of
+    /// the range, its two ends among them. Measured (slice 6.8, Task 8):
+    /// interpreted, the 256-code sweeps in this module cost up to ten minutes
+    /// each, and the first of the two 65 536-code ones was stopped unfinished
+    /// after 45 — together they are some 17 million calls, more than CI's
+    /// Miri job has hours for, and since `cargo miri test` runs its packages
+    /// in order they would take the packages after this one down with them.
+    /// The library half is `#![forbid(unsafe_code)]`, so the full range has
+    /// nothing to show Miri that 261 codes do not; `cargo test` and the
+    /// coverage job still sweep it all.
+    fn sweep_codes() -> impl Iterator<Item = u16> {
+        (0..=u16::MAX).filter(|&c| {
+            !cfg!(miri) || c < 256 || matches!(c, 256 | 0x7FFF | 0x8000 | 0xFFFE | 0xFFFF)
+        })
+    }
+
+    #[test]
+    fn the_sweep_is_the_whole_range_natively_and_a_named_part_under_miri() {
+        let codes: Vec<u16> = sweep_codes().collect();
+        assert_eq!(codes.len(), if cfg!(miri) { 261 } else { 65536 });
+        // Whichever it is, it holds every code the keymap gives a meaning to,
+        // and both ends of the range.
+        for (code, _) in LETTERS {
+            assert!(codes.contains(&code), "{code}");
+        }
+        for (code, _, _) in SYMBOLS {
+            assert!(codes.contains(&code), "{code}");
+        }
+        for code in [KEY_CAPSLOCK, 0, 255, 256, u16::MAX] {
+            assert!(codes.contains(&code), "{code}");
+        }
+    }
+
     #[test]
     fn the_test_tables_cover_the_whole_shared_table() {
         // 26 letters, 21 symbols, 5 specials, 4 held modifiers, Caps Lock: the
@@ -727,11 +763,13 @@ mod tests {
     }
 
     /// Review Focus 11: an unmapped code yields nothing in every modifier
-    /// state — all 2^5 of them, over all of `u16`, for every named value.
+    /// state — all 2^5 of them, over every code of [`sweep_codes`] (all of
+    /// `u16` natively), for every named value.
     #[test]
     fn an_unmapped_code_yields_nothing_in_every_modifier_state() {
-        let unmapped: Vec<u16> = (0..=u16::MAX).filter(|&c| !is_mapped(c)).collect();
-        assert_eq!(unmapped.len(), 65536 - 57);
+        let unmapped: Vec<u16> = sweep_codes().filter(|&c| !is_mapped(c)).collect();
+        // All 57 mapped codes are in the sweep, whichever sweep it is.
+        assert_eq!(unmapped.len(), sweep_codes().count() - 57);
         // Alt, Meta, F1, the arrows, the keypad: the ones a person would press.
         for named in [0u16, 55, 56, 59, 71, 96, 100, 103, 105, 106, 108, 125, 126] {
             assert!(unmapped.contains(&named), "{named}");
@@ -756,7 +794,7 @@ mod tests {
         for bits in 0..32u8 {
             for value in [KEY_PRESS, KEY_REPEAT, KEY_RELEASE, 3, 0xFF] {
                 let mut k = in_state(bits);
-                for code in 0..=u16::MAX {
+                for code in sweep_codes() {
                     if let Some(b) = k.feed(code, value) {
                         assert_eq!(b & 0x80, 0, "{code}/{value} gave {b:#x}");
                         bytes += 1;
