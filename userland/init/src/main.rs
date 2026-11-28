@@ -46,11 +46,19 @@
 //! `tools/feed-console.sh` types a fixed line at the boot, and says what it
 //! read. See [`fork_stdin_probe`].
 //!
+//! Slice 6.8 gives the machine a keyboard, and that same child a second line
+//! to read: once it has said `stdin ok` it reads fd 0 again, this time for the
+//! line `tools/screendump.sh` types on the virtio keyboard over QMP, and says
+//! `kbd ok`. Same descriptor, same input ring in TTY, another source — and
+//! what was typed is echoed on the console by TTY on its way here. See
+//! [`stdin_probe_child`] and [`KBD_PROBE`].
+//!
 //! Slice 6.6 adds a second console, `/dev/hvc0`, and a second such child
 //! straight after the first: it writes a line out through the node, parks a
 //! read on it, and reads back what the same feeder sends in answer. See
 //! [`fork_hvc0_probe`]. So two of init's children are not the rotation's, and
-//! both can outlive the whole boot.
+//! both can outlive the whole boot: each until its console is fed, and the
+//! first, since slice 6.8, until the keyboard has been typed at as well.
 //!
 //! Built as a freestanding aarch64 ELF (`userland/init/user.ld`). It uses
 //! `minixrs-ipc` directly — no `server-rt`/SEF, because it is a plain user program,
@@ -497,7 +505,42 @@ const CONSOLE_PROBE: &[u8] = b"minix.rs stdin\n";
 // marker and is written whole — so this is what pins it to the probe's length.
 const _: () = assert!(CONSOLE_PROBE.len() == 15);
 
-/// Bytes the proof child asks for. **More than the probe holds**, the
+/// The child's verdict on the serial probe. `tools/screendump.sh` waits for
+/// this line (up to the count) before it does anything to the boot;
+/// [`tests::the_dumper_and_init_agree_on_the_keyboard`] holds the two together.
+#[cfg_attr(feature = "idle-probe", allow(dead_code))]
+const STDIN_OK_LINE: &[u8] = b"minix.rs init: stdin ok n=15\n";
+
+/// The bytes `tools/screendump.sh` types on the virtio keyboard — one QMP
+/// `send-key` per character, through `minixrs-fbcheck type` — and so the
+/// bytes the proof child must read from fd 0 after the serial probe (slice
+/// 6.8, spec K12): what TTY's keymap made of the key codes the `vinput`
+/// driver handed it. `M` and `!` need Shift, so the modifier is exercised;
+/// the rest are letters, a period, a space, and Enter, which the keymap turns
+/// into `\n`.
+///
+/// The script holds its own copy, as shell.
+/// [`tests::the_dumper_and_init_agree_on_the_keyboard`] reads the script and
+/// compares the two, so neither can move alone.
+#[cfg_attr(feature = "idle-probe", allow(dead_code))]
+const KBD_PROBE: &[u8] = b"Minix.rs kbd!\n";
+
+/// The child's verdict on the keyboard's line. The script waits for it (up to
+/// the count) before it looks at the screen for what was typed; the same test
+/// holds the two together.
+#[cfg_attr(feature = "idle-probe", allow(dead_code))]
+const KBD_OK_LINE: &[u8] = b"minix.rs init: kbd ok n=14\n";
+
+// The `n=14` in that line is a literal, like `stdin ok n=15`'s.
+const _: () = assert!(KBD_PROBE.len() == 14);
+// One newline, and it is the last byte: everything before it is what TTY
+// echoes onto ONE console row, which is the row the screen check asks for.
+const _: () = assert!(KBD_PROBE[KBD_PROBE.len() - 1] == b'\n');
+// The two probes come in on one descriptor, one after the other. Different
+// lengths, so that neither can be taken for the other by a count alone.
+const _: () = assert!(KBD_PROBE.len() != CONSOLE_PROBE.len());
+
+/// Bytes the proof child asks for. **More than either probe holds**, the
 /// [`BOOTS_BUF_LEN`] reasoning: input that runs past the probe in the same
 /// batch comes back as a longer count and is refused, instead of being left
 /// unread behind a verdict that says `ok`.
@@ -505,6 +548,7 @@ const _: () = assert!(CONSOLE_PROBE.len() == 15);
 const STDIN_BUF_LEN: usize = 64;
 
 const _: () = assert!(STDIN_BUF_LEN > CONSOLE_PROBE.len());
+const _: () = assert!(STDIN_BUF_LEN > KBD_PROBE.len());
 
 /// A proof child's exit status when what it read was its probe. Both proof
 /// children — this slice's and slice 6.6's [`hvc0_probe_child`] — use the pair.
@@ -537,7 +581,8 @@ const _: () = assert!(PROOF_CHILD_PASS != PROOF_CHILD_FAIL);
 /// would never come back and `idle.park` would never print.
 ///
 /// What the fork costs the rotation: one fork-pool slot for as long as the
-/// child lives (the whole boot when unfed), out of the pool's thirteen, of
+/// child lives (the whole boot when unfed, or when fed and never typed at),
+/// out of the pool's thirteen, of
 /// which the rotation uses about five with the boot stubs on and one without.
 /// Slice 6.6's [`fork_hvc0_probe`] costs a second, on the same terms.
 #[cfg(not(feature = "idle-probe"))]
@@ -576,14 +621,16 @@ fn fork_proof_child(
     }
 }
 
-/// The proof child: read the probe from fd 0, say what came back, exit.
+/// The proof child: read the serial probe from fd 0 and say what came back;
+/// then read the keyboard's line from the same descriptor, say what came
+/// back, and exit.
 ///
-/// The first `read` finds the console empty, so VFS parks it (`[diag vfs]
-/// cons.park`) and this process stays blocked in its `SENDREC` while VFS goes
-/// on serving everyone else (`[diag vfs] cons.beside ok`). Only then does the
-/// feeder write, TTY's receive interrupt fill the ring, and TTY's `NOTIFY`
-/// make VFS retry the read — so the `ok` line cannot print unless every one
-/// of those happened.
+/// **The serial line** (slice 6.5). The first `read` finds the console empty,
+/// so VFS parks it (`[diag vfs] cons.park`) and this process stays blocked in
+/// its `SENDREC` while VFS goes on serving everyone else (`[diag vfs]
+/// cons.beside ok`). Only then does the feeder write, TTY's receive interrupt
+/// fill the ring, and TTY's `NOTIFY` make VFS retry the read — so the `ok`
+/// line cannot print unless every one of those happened.
 ///
 /// **It loops**, because the bytes arrive across several interrupts — on a
 /// fed boot always at least two, since the feeder sends the probe in two
@@ -591,10 +638,10 @@ fn fork_proof_child(
 /// whatever is buffered: until it holds the
 /// probe's length, or an answer that is not a positive count that fits.
 ///
-/// Exactly one line, on fd 1:
+/// One line, on fd 1:
 ///
-/// - `minix.rs init: stdin ok n=15` — the bytes read are [`CONSOLE_PROBE`],
-///   no more and no fewer;
+/// - `minix.rs init: stdin ok n=15` ([`STDIN_OK_LINE`]) — the bytes read are
+///   [`CONSOLE_PROBE`], no more and no fewer;
 /// - `minix.rs init: stdin FAIL n=<count> first=<hex|none>`, then `rc=-N` if a
 ///   read answered an errno (`rc=-11` is VFS relaying `EAGAIN` instead of
 ///   parking), `eof` if one answered 0 (a console has no EOF), `over` if one
@@ -603,39 +650,135 @@ fn fork_proof_child(
 ///
 /// On a hand-run boot the first thing typed lands here and almost certainly
 /// prints `stdin FAIL`. That is correct: the marker files describe fed boots.
+/// After `stdin FAIL` the child exits; there is no keyboard line.
+///
+/// **The keyboard's line** (slice 6.8, spec K12), only after `stdin ok`. The
+/// same loop on the same descriptor, for [`KBD_PROBE`]: fd 0 is TTY's one
+/// input ring, which the serial line and the keyboard both fill. Nothing is
+/// in it, so the read parks exactly as the first did, and it stays parked
+/// until somebody types — `tools/screendump.sh`, over QMP, a key at a time.
+/// Each key is an interrupt in the `vinput` driver, a `NOTIFY` to TTY, TTY's
+/// pull of the key records, its keymap, a byte in the ring, an echo on the
+/// console, and TTY's `NOTIFY` to VFS; so the reads here return a byte or two
+/// at a time and the loop goes round about as often as the probe is long.
+/// A second line, on fd 1:
+///
+/// - `minix.rs init: kbd ok n=14` ([`KBD_OK_LINE`]) — the bytes read are
+///   [`KBD_PROBE`];
+/// - `minix.rs init: kbd FAIL n=<count> first=<hex|none>` and the same tail
+///   as `stdin FAIL`. A keymap that ignored Shift gives the right count of
+///   the wrong bytes, `first=6d` (`m`) — and nothing after `first=`.
+///
+/// A key that was LOST prints neither: the child comes up one byte short and
+/// stays parked, and the failure is the missing `kbd ok`.
+///
+/// **There is no prompt, and the echo is not this process's.** TTY echoes
+/// each keyboard byte as it accepts it (spec K10), so what was typed appears
+/// on the console at the cursor, a character at a time, before this child has
+/// read it; the echoed `\n` ends that row, and `kbd ok` therefore starts on a
+/// fresh one. The screen check asks for the row `Minix.rs kbd!` **exactly**,
+/// from column 0, so the cursor has to be at the start of a row when the
+/// typing begins and nothing else may write to the console until it ends.
+/// A prompt written here cannot provide that: this child does not know when
+/// the typing will come, and whatever another process printed in between
+/// would carry on along the prompt's row (measured — the spec's first design
+/// had a prompt, `minix.rs init: kbd> `; with the stubs on, init's own
+/// prologue prints between `stdin ok` and the typing on any host slower than
+/// the one that was measured). The script picks the moment instead: it types
+/// when init's `fs.hole ok` line ([`FS_HOLE_OK_LINE`]) has just ended a row
+/// and the leak battery behind it keeps init silent for a minute.
+///
+/// **The exit status is the last verdict given.** [`PROOF_CHILD_PASS`] after
+/// `kbd ok`; [`PROOF_CHILD_FAIL`] after `stdin FAIL` or after `stdin ok` and
+/// `kbd FAIL` — either way the child printed the failing line itself, so the
+/// parent's reap ([`report_proof_reap`]) prints nothing. A child that dies in
+/// between is reaped with neither sentinel and the parent prints `stdin FAIL
+/// no-verdict`, as before: that line names the CHILD, not the phase, and
+/// `stdin ok` above it in the log says the keyboard read is where it died.
+///
+/// Three boots, then. **Unfed:** the child never gets past its first read —
+/// no line, no exit, one fork slot held for the whole boot; nothing about
+/// that changed in 6.8. **Fed but not typed at** (the feeder without the
+/// screen check beside it): `stdin ok`, and then the same, parked on the
+/// second read instead of the first. **Fed and typed at:** both lines, and
+/// the exit the rotation reaps.
 #[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn stdin_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
-    let mut buf = [0u8; STDIN_BUF_LEN];
-    let mut got = 0usize;
-    // The answer that ended the loop early, if one did.
-    let mut stop: Option<i32> = None;
+    let serial = read_probe(vfs, CONSOLE_PROBE.len());
+    if !serial.is(CONSOLE_PROBE) {
+        probe_fail(pm, vfs, b"stdin", &serial)
+    }
+    let _ = vfs_write(vfs, STDOUT, STDIN_OK_LINE);
 
-    while got < CONSOLE_PROBE.len() {
-        let room = &mut buf[got..];
+    let typed = read_probe(vfs, KBD_PROBE.len());
+    if !typed.is(KBD_PROBE) {
+        probe_fail(pm, vfs, b"kbd", &typed)
+    }
+    let _ = vfs_write(vfs, STDOUT, KBD_OK_LINE);
+    exit_request(pm, PROOF_CHILD_PASS)
+}
+
+/// What one of [`stdin_probe_child`]'s read loops came back with.
+#[cfg(not(feature = "idle-probe"))]
+struct ProbeRead {
+    buf: [u8; STDIN_BUF_LEN],
+    /// Bytes read into `buf`.
+    got: usize,
+    /// The answer that ended the loop early, if one did.
+    stop: Option<i32>,
+}
+
+#[cfg(not(feature = "idle-probe"))]
+impl ProbeRead {
+    /// Whether every read was answered properly and the bytes are `probe`,
+    /// no more and no fewer.
+    fn is(&self, probe: &[u8]) -> bool {
+        self.stop.is_none() && &self.buf[..self.got] == probe
+    }
+}
+
+/// `read(0)` until `want` bytes are held, or an answer that is not a positive
+/// count that fits. Each read asks for all the room left in a buffer larger
+/// than `want`, so input that runs past the probe comes back and is counted.
+#[cfg(not(feature = "idle-probe"))]
+#[cfg_attr(test, allow(dead_code))]
+fn read_probe(vfs: Endpoint, want: usize) -> ProbeRead {
+    let mut r = ProbeRead {
+        buf: [0u8; STDIN_BUF_LEN],
+        got: 0,
+        stop: None,
+    };
+    while r.got < want {
+        let room = &mut r.buf[r.got..];
         let n = vfs_read(vfs, STDIN, room);
         if n <= 0 || n as usize > room.len() {
-            stop = Some(n);
+            r.stop = Some(n);
             break;
         }
         // Cannot overflow: `n` fits the room left, so the sum fits the buffer.
-        got = got.saturating_add(n as usize);
+        r.got = r.got.saturating_add(n as usize);
     }
+    r
+}
 
-    if stop.is_none() && &buf[..got] == CONSOLE_PROBE {
-        let _ = vfs_write(vfs, STDOUT, b"minix.rs init: stdin ok n=15\n");
-        exit_request(pm, PROOF_CHILD_PASS)
-    }
-
+/// Print `minix.rs init: <marker> FAIL n=<count> first=<hex|none>` and its
+/// tail — [`stdin_probe_child`] lists the spellings — on fd 1, and exit with
+/// [`PROOF_CHILD_FAIL`]. `marker` is `stdin` or `kbd`.
+#[cfg(not(feature = "idle-probe"))]
+#[cfg_attr(test, allow(dead_code))]
+fn probe_fail(pm: Endpoint, vfs: Endpoint, marker: &[u8], r: &ProbeRead) -> ! {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: stdin FAIL n=");
-    n = append_dec(&mut line, n, got as u64);
+    let mut n = append(&mut line, 0, b"minix.rs init: ");
+    n = append(&mut line, n, marker);
+    n = append(&mut line, n, b" FAIL n=");
+    n = append_dec(&mut line, n, r.got as u64);
     n = append(&mut line, n, b" first=");
-    n = match buf[..got].first() {
+    n = match r.buf[..r.got].first() {
         Some(&b) => append_hex2(&mut line, n, b),
         None => append(&mut line, n, b"none"),
     };
-    match stop {
+    match r.stop {
         Some(rc) if rc < 0 => {
             n = append(&mut line, n, b" rc=-");
             n = append_dec(&mut line, n, u64::from(rc.unsigned_abs()));
@@ -658,7 +801,9 @@ fn stdin_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
 /// and that gets a `no-verdict` spelling of the forbidden marker (`stdin FAIL
 /// no-verdict`, `hvc0 FAIL no-verdict`) rather than silence: a missing `ok`
 /// line alone would not say whether the child was never fed or never
-/// survived.
+/// survived. The `stdin` child gives two verdicts since slice 6.8 and exits
+/// after the second; `stdin FAIL no-verdict` below a `stdin ok` is that child
+/// dying in its keyboard read ([`stdin_probe_child`]).
 #[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn report_proof_reap(vfs: Endpoint, marker: &[u8], status: i32) {
@@ -2027,8 +2172,20 @@ fn hole_demo(vfs: Endpoint) {
     if eof != 0 {
         return report_step(vfs, b"fs.hole", b"eof");
     }
-    let _ = vfs_write(vfs, STDOUT, b"minix.rs init: fs.hole ok\n");
+    let _ = vfs_write(vfs, STDOUT, FS_HOLE_OK_LINE);
 }
+
+/// [`hole_demo`]'s verdict when every byte was right — and, since slice 6.8,
+/// the line `tools/screendump.sh` waits for before it types at the keyboard.
+/// It is the last thing init prints before [`leak_probe`], whose 256 doomed
+/// writes keep init silent for about a minute of a default boot: the stretch
+/// in which a typed line can be echoed onto one console row with nothing
+/// else landing in it. **Moving a console line to between this one and
+/// `fs.leak ok`, or reordering the prologue around them, breaks the screen
+/// check's typed row** — [`stdin_probe_child`] has the reasoning, and
+/// [`tests::the_dumper_and_init_agree_on_the_keyboard`] holds the script's
+/// copy of the text to this one.
+const FS_HOLE_OK_LINE: &[u8] = b"minix.rs init: fs.hole ok\n";
 
 /// Byte `i` of `/etc/holey` **after** the hole has been filled: init's text where
 /// it wrote, and the shipped contents everywhere else.
@@ -2533,19 +2690,34 @@ mod tests {
     /// bare-metal build never sees the line.
     const FEEDER: &str = include_str!("../../../tools/feed-console.sh");
 
+    /// The dumper's source, likewise: `tools/screendump.sh` types at the
+    /// keyboard (slice 6.8) and holds its own copies of what it types and of
+    /// the lines it waits for.
+    const DUMPER: &str = include_str!("../../../tools/screendump.sh");
+
     /// The value of the feeder's one `<name>='...'` assignment — e.g.
-    /// `PROBE='minix.rs stdin\n'` — as the feeder's `printf '%b'` reads it:
-    /// `\n` is a newline and any other backslash is refused, so an escape this
-    /// decoder does not know cannot pass as a match.
+    /// `PROBE='minix.rs stdin\n'` — as the feeder's `printf '%b'` reads it.
     fn feeder_bytes(name: &str) -> Vec<u8> {
+        script_bytes(FEEDER, "feed-console.sh", name)
+    }
+
+    /// The same for the dumper, which reads its typed text through `%b` too.
+    fn dumper_bytes(name: &str) -> Vec<u8> {
+        script_bytes(DUMPER, "screendump.sh", name)
+    }
+
+    /// The value of `script`'s one `<name>='...'` assignment, as `printf
+    /// '%b'` reads it: `\n` is a newline and any other backslash is refused,
+    /// so an escape this decoder does not know cannot pass as a match.
+    fn script_bytes(script: &str, file: &str, name: &str) -> Vec<u8> {
         let prefix = format!("{name}='");
-        let mut lines = FEEDER.lines().filter(|l| l.starts_with(&prefix));
+        let mut lines = script.lines().filter(|l| l.starts_with(&prefix));
         let line = lines
             .next()
-            .unwrap_or_else(|| panic!("feed-console.sh has no {name}='...' line"));
+            .unwrap_or_else(|| panic!("{file} has no {name}='...' line"));
         assert!(
             lines.next().is_none(),
-            "feed-console.sh assigns {name} more than once"
+            "{file} assigns {name} more than once"
         );
         let value = line[prefix.len()..]
             .strip_suffix('\'')
@@ -2600,6 +2772,47 @@ mod tests {
         let ok = feeder_bytes("HVC0_OK");
         assert!(HVC0_OK_LINE.starts_with(&ok));
         assert_eq!(&HVC0_OK_LINE[ok.len()..], b" n=17\n");
+    }
+
+    #[test]
+    fn the_dumper_and_init_agree_on_the_keyboard() {
+        // What the dumper types is what the child compares against, and it
+        // reaches `minixrs-fbcheck type` through `printf -v … '%b'` — the
+        // reading the decoder models, and the one form that keeps the final
+        // newline (a `$(…)` would strip it, and with it the Enter key).
+        assert_eq!(dumper_bytes("KBD_PROBE"), KBD_PROBE);
+        assert!(DUMPER.contains("printf -v KBD_TEXT '%b' \"$KBD_PROBE\"\n"));
+        assert!(DUMPER.contains("\"$SOCK\" \"$KBD_TEXT\""));
+
+        // The row it then asks the screen for is that text less the `\\n`
+        // escape: one row, which the probe's only newline — its last byte —
+        // ends.
+        assert!(DUMPER.contains("KBD_ROW=${KBD_PROBE%\\\\n}\n"));
+        assert_eq!(
+            KBD_PROBE.iter().position(|&b| b == b'\n'),
+            Some(KBD_PROBE.len() - 1)
+        );
+
+        // The three log lines it waits for are init's, each up to where the
+        // script's copy stops: the serial verdict and the keyboard's less
+        // their counts, and the line that says init has gone quiet, whole.
+        let gate = dumper_bytes("GATE");
+        assert!(STDIN_OK_LINE.starts_with(&gate));
+        assert_eq!(&STDIN_OK_LINE[gate.len()..], b" n=15\n");
+
+        let ok = dumper_bytes("KBD_OK");
+        assert!(KBD_OK_LINE.starts_with(&ok));
+        assert_eq!(&KBD_OK_LINE[ok.len()..], b" n=14\n");
+
+        let quiet = dumper_bytes("QUIET");
+        assert!(FS_HOLE_OK_LINE.starts_with(&quiet));
+        assert_eq!(&FS_HOLE_OK_LINE[quiet.len()..], b"\n");
+
+        // And the failure it gives up on at once is the keyboard's `FAIL`
+        // line as far as its count. `probe_fail` assembles that line from
+        // its marker, so the text is held to this literal and not to a
+        // constant: change the pieces there and this with them.
+        assert_eq!(dumper_bytes("KBD_FAIL"), b"minix.rs init: kbd FAIL");
     }
 
     #[test]
