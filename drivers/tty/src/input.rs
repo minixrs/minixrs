@@ -29,15 +29,26 @@
 //!
 //! ## The keyboard's way in, and the echo rule
 //!
-//! Keyboard bytes reach the ring through [`accept_keyboard`], which also
-//! decides what is echoed (slice 6.8, decision K10): a byte is shown only if
-//! the ring accepted it and [`echo_of`] passes it. Both halves of that are
-//! decided here, where a host test can see them, so the binary's keyboard arm
-//! is left with one call and one `console_write`. Serial input does not come
-//! this way and is not echoed.
+//! The ring has a second source since slice 6.8: the keyboard. TTY pulls key
+//! records from the keyboard driver with `CDEV_READ` (decision K8; the walk is
+//! `kbd_pull` in `main.rs`), and the three decisions of one pull are made
+//! here, where a host test can see them:
+//!
+//! 1. [`pull_reply`] — what the driver's answer means: a batch of whole
+//!    records, the `EAGAIN` that ends the walk, or a fault.
+//! 2. [`keys_to_bytes`] — the records, through the keymap, as bytes.
+//! 3. [`accept_keyboard`] — the bytes into the ring, and which of them are
+//!    echoed (decision K10): a byte is shown only if the ring accepted it and
+//!    [`echo_of`] passes it.
+//!
+//! That leaves the binary's keyboard arm with the grant, the `SENDREC`, and
+//! one `console_write` per pull. Serial input does not come this way and is
+//! not echoed.
 
 use minixrs_kernel_shared::callnr::CDEV_MAX_IO;
-use minixrs_kernel_shared::input::KEY_EVENT_SIZE;
+use minixrs_kernel_shared::error::EAGAIN;
+use minixrs_kernel_shared::input::{KEY_EVENT_SIZE, KeyEvent};
+use minixrs_tty::keymap::Keymap;
 
 /// Capacity of the input ring in bytes.
 ///
@@ -150,13 +161,96 @@ impl Ring {
 /// `KeyEvent` records, and the keymap turns each record into at most one byte.
 /// A caller that sizes its echo buffer with this constant can never have
 /// [`accept_keyboard`] truncate the echo.
-// Nothing in the binary calls the keyboard half yet: the keyboard arm that
-// does is a later task of slice 6.8.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const KBD_PULL_BYTES_MAX: usize = CDEV_MAX_IO / KEY_EVENT_SIZE;
 
 // A partial trailing record would make the bound above one too small.
 const _: () = assert!(CDEV_MAX_IO.is_multiple_of(KEY_EVENT_SIZE));
+
+/// What the keyboard driver's answer to one pull means (slice 6.8, decision
+/// K8). See [`pull_reply`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PullReply {
+    /// This many bytes of whole [`KeyEvent`] records were copied to the
+    /// granted buffer: a multiple of [`KEY_EVENT_SIZE`], in
+    /// `KEY_EVENT_SIZE..=CDEV_MAX_IO`. Take them and pull again.
+    Records(usize),
+    /// `EAGAIN`: the driver has nothing more, and has recorded TTY as the
+    /// endpoint it notifies at the next key. The one quiet end of a walk.
+    Drained,
+    /// Zero or a negative errno other than `EAGAIN`, carried unchanged: the
+    /// driver will not serve this read. The walk ends and the fault is
+    /// reported.
+    Refused(i32),
+    /// A positive count no keyboard driver may answer — not a whole number of
+    /// records, or more than was asked for. Nothing in the buffer is
+    /// believed; the walk ends and the fault is reported.
+    BadCount(i32),
+}
+
+/// Decide what the reply `m_type` of one keyboard `CDEV_READ` — for
+/// `CDEV_MAX_IO` bytes — means.
+///
+/// Only two answers keep the keyboard alive: a whole batch of records, after
+/// which TTY asks again, and `EAGAIN`, after which the driver owes TTY a
+/// `NOTIFY`. Every other value ends the walk with the driver owing nothing,
+/// so each is a fault to report rather than a state to wait in:
+///
+/// * `0` is EOF on the CDEV band and is never sent for a non-zero request by
+///   a driver that can say `EAGAIN`. Reading it as "drained" would wait for a
+///   notification nobody promised; reading it as "ask again" would spin.
+/// * A count that is not a multiple of [`KEY_EVENT_SIZE`], or exceeds
+///   `CDEV_MAX_IO`, is not something the staging buffer can hold as records.
+///   That includes `NOTIFY_MESSAGE` (4096) arriving as a reply, the symptom
+///   of the kernel defect slice 6.5 fixed.
+pub const fn pull_reply(rc: i32) -> PullReply {
+    if rc == EAGAIN {
+        return PullReply::Drained;
+    }
+    if rc <= 0 {
+        return PullReply::Refused(rc);
+    }
+    // `rc > 0`, so the cast is exact.
+    let n = rc as usize;
+    if n <= CDEV_MAX_IO && n.is_multiple_of(KEY_EVENT_SIZE) {
+        PullReply::Records(n)
+    } else {
+        PullReply::BadCount(rc)
+    }
+}
+
+/// Run one pull's records through the keymap; returns how many bytes they
+/// typed, written to the front of `out` in order.
+///
+/// `records` is the pulled bytes: whole [`KeyEvent`] records, each decoded
+/// and handed to [`Keymap::feed`]. A record types at most one byte, and many
+/// type none — a release, a modifier, an unmapped key — so the result may be
+/// `0` for a pull that was perfectly good. `keymap` carries the modifier
+/// state from one pull to the next, which is why it is the caller's.
+///
+/// Total, for any slice. A trailing fragment shorter than one record is not a
+/// record and is ignored. If `records` holds more than `out` has room for —
+/// which a slice [`pull_reply`] accepted cannot — the bytes that do not fit
+/// are lost, but every record is still fed, so the modifier state stays true.
+pub fn keys_to_bytes(
+    keymap: &mut Keymap,
+    records: &[u8],
+    out: &mut [u8; KBD_PULL_BYTES_MAX],
+) -> usize {
+    let mut n = 0usize;
+    // The whole records; the remainder, a fragment, is not looked at.
+    let (whole, _fragment) = records.as_chunks::<KEY_EVENT_SIZE>();
+    for record in whole {
+        let event = KeyEvent::decode(record);
+        if let Some(byte) = keymap.feed(event.code, event.value)
+            && let Some(slot) = out.get_mut(n)
+        {
+            *slot = byte;
+            // Bounded by `out.len()`, so it cannot saturate.
+            n = n.saturating_add(1);
+        }
+    }
+    n
+}
 
 /// The echo rule (slice 6.8, decision K10): the byte to show for an input
 /// byte, or `None` if it is not shown.
@@ -165,7 +259,6 @@ const _: () = assert!(CDEV_MAX_IO.is_multiple_of(KEY_EVENT_SIZE));
 /// echoes: not `\r`, not Tab, not `ESC`, not Backspace's `0x7F`, no other
 /// control byte and nothing at or above `0x80`. There is no `^X` notation and
 /// no erase — those belong to the line discipline (Phase 7).
-#[cfg_attr(not(test), allow(dead_code))]
 pub const fn echo_of(byte: u8) -> Option<u8> {
     match byte {
         b'\n' | 0x20..=0x7E => Some(byte),
@@ -174,7 +267,6 @@ pub const fn echo_of(byte: u8) -> Option<u8> {
 }
 
 /// What [`accept_keyboard`] did with one pull's bytes.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct KbdAccepted {
     /// How many of the bytes the ring stored. The rest were dropped, and are
@@ -198,7 +290,6 @@ pub struct KbdAccepted {
 /// `arrived`; they are just not shown. Input is never refused for want of
 /// somewhere to echo it, and nothing here panics. With `echo` at least
 /// [`KBD_PULL_BYTES_MAX`] long, truncation cannot happen for one pull.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn accept_keyboard(ring: &mut Ring, bytes: &[u8], echo: &mut [u8]) -> KbdAccepted {
     let mut arrived = 0usize;
     let mut echo_len = 0usize;
@@ -224,6 +315,223 @@ pub fn accept_keyboard(ring: &mut Ring, bytes: &[u8], echo: &mut [u8]) -> KbdAcc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minixrs_kernel_shared::error::{EINVAL, EIO, ENXIO, EPERM};
+    use minixrs_kernel_shared::input::{
+        KEY_1, KEY_A, KEY_B, KEY_D, KEY_DOT, KEY_ENTER, KEY_I, KEY_K, KEY_LEFTSHIFT, KEY_M, KEY_N,
+        KEY_PRESS, KEY_Q, KEY_R, KEY_RELEASE, KEY_S, KEY_SPACE, KEY_W, KEY_X, KeyEvent,
+    };
+
+    /// The evdev records one `send-key` of `text` produces, as a keyboard
+    /// driver would serve them: press and release per key, Shift held around
+    /// a key that needs it.
+    fn records_for(keys: &[(u16, bool)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(code, shift) in keys {
+            let mut ev = |code: u16, value: u8| {
+                out.extend_from_slice(&KeyEvent { code, value }.encode());
+            };
+            if shift {
+                ev(KEY_LEFTSHIFT, KEY_PRESS);
+            }
+            ev(code, KEY_PRESS);
+            ev(code, KEY_RELEASE);
+            if shift {
+                ev(KEY_LEFTSHIFT, KEY_RELEASE);
+            }
+        }
+        out
+    }
+
+    /// Review Focus 9, the decision half: only a whole, in-range batch of
+    /// records is taken; only `EAGAIN` ends the walk quietly.
+    #[test]
+    fn pull_reply_takes_whole_record_batches_only() {
+        for rc in 1..=(CDEV_MAX_IO as i32 + 64) {
+            let whole = (rc as usize).is_multiple_of(KEY_EVENT_SIZE);
+            let fits = rc as usize <= CDEV_MAX_IO;
+            let want = if whole && fits {
+                PullReply::Records(rc as usize)
+            } else {
+                PullReply::BadCount(rc)
+            };
+            assert_eq!(pull_reply(rc), want, "rc={rc}");
+        }
+        // The named edges, by hand.
+        assert_eq!(pull_reply(4), PullReply::Records(4));
+        assert_eq!(pull_reply(256), PullReply::Records(256));
+        assert_eq!(pull_reply(3), PullReply::BadCount(3));
+        assert_eq!(pull_reply(5), PullReply::BadCount(5));
+        assert_eq!(pull_reply(255), PullReply::BadCount(255));
+        assert_eq!(pull_reply(260), PullReply::BadCount(260));
+        assert_eq!(pull_reply(i32::MAX), PullReply::BadCount(i32::MAX));
+        // `NOTIFY_MESSAGE` read as a count — a notification delivered as the
+        // reply — is a multiple of four and must still be refused.
+        assert_eq!(pull_reply(4096), PullReply::BadCount(4096));
+    }
+
+    #[test]
+    fn pull_reply_ends_the_walk_quietly_on_eagain_alone() {
+        assert_eq!(pull_reply(EAGAIN), PullReply::Drained);
+        // `0` is EOF on this band, and a keyboard has none: a fault, not an
+        // empty ring — treating it as "drained" would leave the driver owing
+        // no notification, and treating it as "ask again" would spin.
+        assert_eq!(pull_reply(0), PullReply::Refused(0));
+        for rc in [EIO, ENXIO, EPERM, EINVAL, -1, i32::MIN] {
+            assert_ne!(rc, EAGAIN);
+            assert_eq!(pull_reply(rc), PullReply::Refused(rc), "rc={rc}");
+        }
+    }
+
+    #[test]
+    fn keys_to_bytes_types_the_probe_with_its_shifts() {
+        let records = records_for(&[
+            (KEY_M, true),
+            (KEY_I, false),
+            (KEY_N, false),
+            (KEY_I, false),
+            (KEY_X, false),
+            (KEY_DOT, false),
+            (KEY_R, false),
+            (KEY_S, false),
+            (KEY_SPACE, false),
+            (KEY_K, false),
+            (KEY_B, false),
+            (KEY_D, false),
+            (KEY_1, true),
+            (KEY_ENTER, false),
+        ]);
+        assert!(records.len() <= CDEV_MAX_IO);
+        let mut keymap = Keymap::new();
+        let mut out = [0xAAu8; KBD_PULL_BYTES_MAX];
+        let n = keys_to_bytes(&mut keymap, &records, &mut out);
+        assert_eq!(&out[..n], b"Minix.rs kbd!\n");
+        assert!(out[n..].iter().all(|&b| b == 0xAA));
+        // Every Shift was released again.
+        assert_eq!(keymap, Keymap::new());
+    }
+
+    /// A pull that holds nothing but a modifier press types nothing, and the
+    /// modifier is still held for the next pull — the keymap outlives a pull.
+    #[test]
+    fn keys_to_bytes_carries_modifiers_from_one_pull_to_the_next() {
+        let mut keymap = Keymap::new();
+        let mut out = [0xAAu8; KBD_PULL_BYTES_MAX];
+        let shift_down = KeyEvent {
+            code: KEY_LEFTSHIFT,
+            value: KEY_PRESS,
+        }
+        .encode();
+        assert_eq!(keys_to_bytes(&mut keymap, &shift_down, &mut out), 0);
+        assert_eq!(out, [0xAA; KBD_PULL_BYTES_MAX]);
+        let a = records_for(&[(KEY_A, false)]);
+        assert_eq!(keys_to_bytes(&mut keymap, &a, &mut out), 1);
+        assert_eq!(out[0], b'A');
+    }
+
+    #[test]
+    fn keys_to_bytes_yields_nothing_for_releases_and_unmapped_codes() {
+        let mut keymap = Keymap::new();
+        let mut out = [0xAAu8; KBD_PULL_BYTES_MAX];
+        let mut records = Vec::new();
+        records.extend_from_slice(
+            &KeyEvent {
+                code: KEY_A,
+                value: KEY_RELEASE,
+            }
+            .encode(),
+        );
+        // No key has this code.
+        records.extend_from_slice(
+            &KeyEvent {
+                code: 0x2FF,
+                value: KEY_PRESS,
+            }
+            .encode(),
+        );
+        // Not a press, a release or a repeat.
+        records.extend_from_slice(
+            &KeyEvent {
+                code: KEY_A,
+                value: 7,
+            }
+            .encode(),
+        );
+        assert_eq!(keys_to_bytes(&mut keymap, &records, &mut out), 0);
+        assert_eq!(out, [0xAA; KBD_PULL_BYTES_MAX]);
+    }
+
+    /// The pad byte is not part of the record, and a trailing fragment is not
+    /// a record: neither types anything nor disturbs what came before.
+    #[test]
+    fn keys_to_bytes_ignores_the_pad_byte_and_a_trailing_fragment() {
+        let mut keymap = Keymap::new();
+        let mut out = [0u8; KBD_PULL_BYTES_MAX];
+        let mut records = KeyEvent {
+            code: KEY_Q,
+            value: KEY_PRESS,
+        }
+        .encode()
+        .to_vec();
+        records[3] = 0xFF;
+        for extra in 0..KEY_EVENT_SIZE {
+            let mut r = records.clone();
+            // The start of a press of `w`, cut short.
+            r.extend_from_slice(
+                &KeyEvent {
+                    code: KEY_W,
+                    value: KEY_PRESS,
+                }
+                .encode()[..extra],
+            );
+            let mut keymap = keymap.clone();
+            assert_eq!(keys_to_bytes(&mut keymap, &r, &mut out), 1, "extra={extra}");
+            assert_eq!(out[0], b'q');
+        }
+        assert_eq!(keys_to_bytes(&mut keymap, &[], &mut out), 0);
+    }
+
+    /// The largest pull there is fills the buffer the constant sizes exactly,
+    /// and a longer slice — which no pull can be — loses its tail's bytes but
+    /// not its modifiers, and cannot write past the buffer.
+    #[test]
+    fn keys_to_bytes_fills_but_never_overruns_the_buffer() {
+        let press_x = KeyEvent {
+            code: KEY_X,
+            value: KEY_PRESS,
+        }
+        .encode();
+        let mut records = Vec::new();
+        for _ in 0..KBD_PULL_BYTES_MAX {
+            records.extend_from_slice(&press_x);
+        }
+        assert_eq!(records.len(), CDEV_MAX_IO);
+        let mut keymap = Keymap::new();
+        let mut out = [0u8; KBD_PULL_BYTES_MAX];
+        assert_eq!(
+            keys_to_bytes(&mut keymap, &records, &mut out),
+            KBD_PULL_BYTES_MAX
+        );
+        assert_eq!(out, [b'x'; KBD_PULL_BYTES_MAX]);
+
+        records.extend_from_slice(&press_x);
+        records.extend_from_slice(
+            &KeyEvent {
+                code: KEY_LEFTSHIFT,
+                value: KEY_PRESS,
+            }
+            .encode(),
+        );
+        let mut out = [0u8; KBD_PULL_BYTES_MAX];
+        assert_eq!(
+            keys_to_bytes(&mut keymap, &records, &mut out),
+            KBD_PULL_BYTES_MAX
+        );
+        assert_eq!(out, [b'x'; KBD_PULL_BYTES_MAX]);
+        // The Shift after the overflow was still seen.
+        let a = records_for(&[(KEY_A, false)]);
+        assert_eq!(keys_to_bytes(&mut keymap, &a, &mut out), 1);
+        assert_eq!(out[0], b'A');
+    }
 
     /// A ring with exactly `room` free slots, filled with a byte no test
     /// pushes.

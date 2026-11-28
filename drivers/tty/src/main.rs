@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
 //! minix.rs TTY driver — the console: transmit since slice 5.3 (decision D1),
-//! receive since slice 6.5, a screen as well as the serial line since slice 6.7.
+//! receive since slice 6.5, a screen as well as the serial line since slice 6.7,
+//! a keyboard as well as the serial line since slice 6.8.
 //!
 //! The first user-space *driver* in minix.rs, and the first EL0-originated text on
 //! the serial line. Everything before it either came from the kernel's own PL011
@@ -13,8 +14,10 @@
 //! pulls the bytes across with `SYS_SAFECOPY` before transmitting them. Slice 5.4
 //! puts VFS's fd 1 and 2 on top of this; slice 5.6's musl `printf` rides the same
 //! rails. For a read the grant is writable and the copy runs the other way, out
-//! of the input ring (`input.rs`) that the PL011's receive interrupt fills
-//! (`irq.rs`).
+//! of the input ring (`input.rs`). Two sources fill that ring: the PL011's
+//! receive interrupt (`irq.rs`) and, since slice 6.8, the keyboard — whose
+//! bytes TTY fetches itself, as a CDEV *client* of the `virtio-input` driver
+//! (see "A client as well" below).
 //!
 //! Built as a freestanding aarch64 ELF (`drivers/tty/user.ld`, a byte copy of the
 //! servers'), packed into the MXBI archive by `kernel/build.rs`, and loaded into
@@ -25,16 +28,17 @@
 //!
 //! ## Two sinks, one `console_write`
 //!
-//! Every console byte — the banner and each `CDEV_WRITE` — goes through
-//! [`console_write`]: the UART first, so that no serial marker's timing depends
-//! on painting, then the screen (slice 6.7, spec F9). Kernel and `[diag]` output
-//! is not console output and stays serial-only.
+//! Every console byte — the banner, each `CDEV_WRITE` and the echo of what the
+//! keyboard typed — goes through [`console_write`]: the UART first, so that no
+//! serial marker's timing depends on painting, then the screen (slice 6.7, spec
+//! F9). Kernel and `[diag]` output is not console output and stays serial-only.
 //!
 //! This file is the **bin** half of the crate and the only one that touches a
 //! device. What a byte does to the text grid, which pixels a glyph is, and
 //! whether the kernel's description of the framebuffer may be believed are all
 //! decided in the library half (`minixrs_tty`: `grid`, `font`, `paint`,
-//! `reply`), which is pure, `unsafe`-free and host-tested. What is left here is
+//! `reply`, and `keymap` for what a key types), which is pure, `unsafe`-free
+//! and host-tested. What is left here is
 //! one kernel call ([`fb_bring_up`]), one verdict line, and one store
 //! ([`Screen`]'s `Surface::store`) — a single aligned volatile `u32` write. The
 //! framebuffer is never read, never viewed through a slice, and never copied or
@@ -80,13 +84,19 @@
 //! - The bytes are peeked, copied, and only then consumed, so a copy the kernel
 //!   refuses (`EPERM`, `EFAULT`, relayed verbatim) loses no input.
 //! - `0` stays EOF and is never sent for a non-zero request: the bytes are raw,
-//!   with no echo and no line discipline (spec R6), so a console has no EOF yet.
+//!   with no line discipline (spec R6) — no CR→LF, no erase, no line buffering
+//!   — so a console has no EOF yet. A read echoes nothing either: what echo
+//!   there is happens when a keyboard byte *arrives*, not when it is read (see
+//!   "A client as well" below).
 //! - Once no byte can ever arrive — TTY failed to claim its interrupt line, or
 //!   the line has stopped since (a proof round gone wrong, `rx FAIL storm`,
 //!   `rx FAIL enable`) — the answer is `EIO`, not an `EAGAIN` whose
 //!   notification cannot come. A reader already parked when the line stops is
 //!   sent its one `NOTIFY` then, so that its retry hears the `EIO` (slice 6.6,
-//!   spec C9).
+//!   spec C9). **The rule follows the serial line alone** (slice 6.8, spec K8):
+//!   a boot whose PL011 line is dead refuses reads even with a working
+//!   keyboard. That is the serial-primary arrangement showing through, and it
+//!   is left for the slice that reverses it (K17).
 //!
 //! The decisions in that list — the validator, the answer order, the waiter —
 //! are `driver-rt::cdev`'s, shared with `virtio-console` since slice 6.6; this
@@ -95,6 +105,53 @@
 //! The waiter is notified **after** the interrupt line is re-armed, so the line
 //! is live again before VFS can come back with a read. The order is `main`'s:
 //! `irq.rs` re-arms and reports, and the loop below sends the `NOTIFY`.
+//!
+//! ## A client as well: the keyboard (slice 6.8)
+//!
+//! Keys come from `virtio-input` (`vinput`, boot slot 13), a driver of its own
+//! that serves 4-byte `KeyEvent` records — evdev key codes, no text — over
+//! `CDEV_READ`, to TTY and to nobody else. Delivery is notify-then-pull (phase
+//! decision H8), the `CDEV_READ` contract above with TTY on the *calling*
+//! side: `vinput` sends TTY one `NOTIFY` when a key arrives, and TTY then asks
+//! until it hears `EAGAIN` ([`kbd_pull`]). So TTY is, for this one peer, what
+//! VFS is to TTY — a grant-giving client with a `GrantPool` in `main`'s frame.
+//!
+//! - **The keyboard is named by its boot endpoint** (spec K7), not through DS:
+//!   TTY starts before `vinput`, and no Phase 6 driver can exit or restart, so
+//!   a lookup could only ever return this.
+//! - **One pull is one grant, one `SENDREC`, one revoke.** The grant is
+//!   writable, direct, on the staging buffer, to `vinput` alone, and it is
+//!   revoked before the reply is so much as looked at — never live across two
+//!   pulls, never left behind by a path out of the walk.
+//! - **The walk ends at `EAGAIN` or at a fault, and has no cap** (spec K8).
+//!   `EAGAIN` is `vinput` recording TTY as its waiter; stopping anywhere short
+//!   of it would leave the driver owing no notification and the keyboard dead.
+//!   Which is exactly what a fault does — a refused grant, any other errno, a
+//!   count that is not whole records — so each prints `kbd FAIL …`, once per
+//!   boot, rather than failing silently. `vinput` never blocks, so each
+//!   `SENDREC` returns at once, and the walk is bounded by typing speed.
+//! - **Records become bytes in TTY** (`minixrs_tty::keymap`, spec K9), and the
+//!   bytes go into the same ring the PL011 fills. A reader cannot tell the two
+//!   sources apart, and is woken the same way: one `NOTIFY` after the walk if
+//!   any byte arrived ([`wake_waiter`], shared with the serial arm).
+//! - **Keyboard input is echoed; serial input is not** (spec K10). A keyboard
+//!   byte that the ring *accepted* and that is printable ASCII or `\n` is
+//!   written back through [`console_write`], one write per pull — so the
+//!   screen never shows input no reader will get, and typing with nobody
+//!   reading stops echoing once `TTY_INPUT_MAX` bytes are unread. There is no
+//!   `^X` notation and no erase; those are the line discipline's (Phase 7).
+//!   The serial line's input is not echoed and its receive path is untouched:
+//!   it is the CI and debugging path, its input is a host script's probe, and
+//!   it is due to become the secondary console (K17). The rule is decided in
+//!   `input.rs` and called from the keyboard arm alone — the `HARDWARE` arm
+//!   below reaches no echo.
+//! - **TTY never answers `vinput`.** A notification from it starts a pull; any
+//!   other message from it is dropped, ahead of the request dispatch. `vinput`
+//!   is never TTY's client, so nothing it sends outside a reply can be a
+//!   request — and a process that both calls and is notified by a peer is one
+//!   misplaced arm away from the two answering each other `ENOSYS` for ever
+//!   (6.5's debt 9). Dropping takes TTY's side out of that exchange for this
+//!   pair; it is a narrowing, not the general fix.
 
 // Freestanding for the real (bare-metal) build, but a normal host binary under
 // `cargo test` so the pure logic (`input`, `irq`'s phases) gets host-runnable
@@ -110,27 +167,31 @@ mod input;
 mod irq;
 mod pl011;
 
-// The renderer is the crate's library half, used as a dependency — never
-// `mod`-included a second time, which would compile a private copy of it.
+// The renderer and the keymap are the crate's library half, used as a
+// dependency — never `mod`-included a second time, which would compile a
+// private copy of it.
 use minixrs_tty::grid::{Damage, Grid};
+use minixrs_tty::keymap::Keymap;
 use minixrs_tty::paint::{self, Format, Shown, Surface};
 use minixrs_tty::reply::{self, Reply};
 
 use minixrs_driver_rt::cdev;
-use minixrs_ipc::{ipc_notify, ipc_send};
+use minixrs_ipc::{ipc_notify, ipc_send, ipc_sendrec};
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
-    CDEV_MAX_IO, CDEV_MINOR_CONSOLE, CDEV_READ, CDEV_WRITE, GET_DMA, GET_FRAMEBUFFER,
-    GET_VIRTIO_MMIO, NOTIFY_IRQ_PENDING_OFF, SAFECOPY_FROM, SAFECOPY_TO, SYS_GETINFO_NAME_LEN,
+    CDEV_GRANT_OFF, CDEV_LEN_OFF, CDEV_MAX_IO, CDEV_MINOR_CONSOLE, CDEV_MINOR_KBD, CDEV_MINOR_OFF,
+    CDEV_OFFSET_OFF, CDEV_READ, CDEV_WRITE, GET_DMA, GET_FRAMEBUFFER, GET_VIRTIO_MMIO,
+    NOTIFY_IRQ_PENDING_OFF, SAFECOPY_FROM, SAFECOPY_TO, SYS_GETINFO_NAME_LEN,
 };
-use minixrs_kernel_shared::com::{HARDWARE, boot_endpoint};
+use minixrs_kernel_shared::com::{HARDWARE, VINPUT_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
 use minixrs_kernel_shared::error::{EAGAIN, EIO, ENOSYS, EPERM, OK};
+use minixrs_kernel_shared::grant::CPF_WRITE;
 use minixrs_kernel_shared::ipc_const::NOTIFY_MESSAGE;
 use minixrs_kernel_shared::uspace::{FB_VA, FB_WINDOW_SIZE};
 use minixrs_server_rt::{
-    SefConfig, buf_addr, diag_fmt, rd_i32, sef_publish_to_ds, sef_startup, sys_getinfo,
-    sys_safecopy,
+    GrantPool, SefConfig, buf_addr, diag_fmt, rd_i32, sef_publish_to_ds, sef_startup, sys_getinfo,
+    sys_safecopy, wr_i32, wr_u64,
 };
 
 /// The GETINFO selectors gated to the virtio drivers; TTY is not one, so each
@@ -288,8 +349,8 @@ fn fb_bring_up() -> Option<Screen> {
 }
 
 /// Write console bytes to both sinks: the UART, then the screen (slice 6.7,
-/// spec F9). The one output path — the banner and every `CDEV_WRITE` come
-/// through here.
+/// spec F9). The one output path — the banner, every `CDEV_WRITE` and the
+/// keyboard's echo come through here.
 ///
 /// UART first and whole, so the serial log never waits on a repaint. Then each
 /// byte goes through [`Grid::put`], and what it reports changed is painted: one
@@ -395,7 +456,11 @@ fn main() -> ! {
     // reason: the kernel reads and writes it while TTY is blocked inside the
     // `SYS_SAFECOPY` SENDREC, so the frame must outlive every call that names it.
     // The stack holds it comfortably at `CDEV_MAX_IO` = 256 bytes. One buffer
-    // serves both directions: a request is finished before the next is received.
+    // serves both directions, and the keyboard pull as well (slice 6.8): a
+    // request is finished before the next message is received, and a pull is
+    // finished before it too. For a pull the roles are reversed — TTY is the
+    // granter and `vinput` the one that copies into it — and the rule is the
+    // same one: the frame outlives the `SENDREC` that names it.
     let mut staging = [0u8; CDEV_MAX_IO];
 
     // Received bytes not yet read (spec R3), and the endpoint owed a `NOTIFY`
@@ -407,6 +472,24 @@ fn main() -> ! {
     let mut notify_probed = false;
     // Whether a failed wake-up `NOTIFY` has already been reported.
     let mut notify_failed = false;
+
+    // The keyboard (slice 6.8): the driver TTY pulls key records from, named
+    // by its boot endpoint (spec K7), and what the pull keeps between
+    // notifications — the grant pool and the keymap's modifier state. A
+    // `main`-frame value like the ring, and it has to be: the kernel reads the
+    // pool's one grant entry out of this frame when `vinput` copies, and the
+    // pool re-registers itself if it is ever moved, so it is built here and
+    // only ever borrowed.
+    //
+    // What it costs the stack: the pool is one 32-byte entry and two words,
+    // the keymap five flags. `kbd_pull` is inlined here, so its locals — two
+    // `KBD_PULL_BYTES_MAX` (64-byte) arrays and one request `Message` — are
+    // this frame's too. Read from the prologue at slice 6.8, the frame is
+    // 21 728 bytes (five probed pages and `0x4e0`), 352 more than the 21 376
+    // of slice 6.7: still a third of the 64 KiB stack, and still the grid and
+    // its shadow almost entirely.
+    let vinput = boot_endpoint(VINPUT_PROC_NR);
+    let mut kbd = Kbd::new();
 
     let mut msg = Message {
         m_source: 0,
@@ -446,32 +529,48 @@ fn main() -> ! {
             // `NOTIFY` never blocks; if the waiter is busy the kernel latches
             // it until its next plain `RECEIVE` — never as the reply to a
             // SENDREC (spec R9). With nobody waiting the bytes simply
-            // stay in the ring for the next `CDEV_READ`.
-            if wake && let Some(who) = waiter.take() {
-                let rc = ipc_notify(who);
-                if rc != OK {
-                    // The only wake-up a parked reader gets did not go out.
-                    // Say so once: a reader left parked with no line in the
-                    // log would be indistinguishable from one nobody typed
-                    // at. The waiter is kept, but the retry is nominal — every
-                    // error `NOTIFY` can answer here (a dead or unknown
-                    // endpoint, no `ipc_to` edge) is permanent for that
-                    // endpoint, so it fails again until another reader's
-                    // `EAGAIN` replaces the slot.
-                    waiter.record(who);
-                    if !notify_failed {
-                        notify_failed = true;
-                        diag_fmt(format_args!("rx FAIL notify rc={rc}"));
-                    }
-                }
+            // stay in the ring for the next `CDEV_READ`. The send itself is
+            // `wake_waiter`, shared with the keyboard arm (slice 6.8) — the
+            // one thing the two arms have in common, and the only change that
+            // slice made here: nothing on this path echoes (spec K10, K17).
+            if wake {
+                wake_waiter(&mut waiter, &mut notify_failed);
+            }
+            continue;
+        }
+        // The keyboard driver (slice 6.8, spec K7 and K8), identified like
+        // `HARDWARE` by the kernel-stamped source. Everything it sends is
+        // settled here, ahead of the request dispatch and of the one-shot
+        // probe below, so that neither can ever be aimed at it:
+        //
+        // * Its notification means "keys are waiting": pull until `EAGAIN`,
+        //   then wake the reader if any byte reached the ring — exactly as
+        //   after a serial interrupt, through the same helper. No reply:
+        //   nobody is waiting on one.
+        // * **Anything else from it is dropped, never answered.** `vinput` is
+        //   never TTY's client — it holds no descriptor and sends TTY no
+        //   request — so a message from it outside a `SENDREC`'s reply can
+        //   only be a stray: a reply that missed its `SENDREC`, say. The
+        //   dispatch below would answer one `ENOSYS`, `vinput`'s would answer
+        //   that, and the two would trade replies for ever with nothing in
+        //   the log (the hazard under "Always reply" in
+        //   `docs/conventions/servers-and-drivers.md`; 6.5's debt 9). Dropping
+        //   takes TTY's side out of that exchange for this pair. It costs
+        //   nothing: no caller of TTY can be blocked on it.
+        if msg.m_source == vinput {
+            if msg.m_type == NOTIFY_MESSAGE
+                && kbd_pull(&mut kbd, vinput, &mut staging, &mut ring, &mut console)
+            {
+                wake_waiter(&mut waiter, &mut notify_failed);
             }
             continue;
         }
         // Any other notification is dropped, never answered: nobody is inside
         // a SENDREC waiting on one, and a reply would be a SEND to a process
-        // that is not receiving from TTY. Nothing sends TTY one today; slice
-        // 6.8's keyboard driver will (phase decision H8), and its arm goes
-        // here.
+        // that is not receiving from TTY. The two notifiers TTY has — the
+        // kernel on `HARDWARE`'s behalf and the keyboard driver — were both
+        // handled above, and RS's heartbeat is answered inside `sef.receive`,
+        // so this is for a stranger's.
         if msg.m_type == NOTIFY_MESSAGE {
             continue;
         }
@@ -519,6 +618,219 @@ fn main() -> ! {
             _ => reply(caller_e, &mut msg, ENOSYS),
         }
     }
+}
+
+/// What the keyboard arm keeps from one notification to the next (slice 6.8).
+///
+/// One value in `main`'s frame, borrowed by [`kbd_pull`] and never moved: the
+/// kernel reads `grants`' single entry out of that frame whenever `vinput`
+/// copies records to TTY.
+#[cfg_attr(test, allow(dead_code))]
+struct Kbd {
+    /// TTY's grant table, of one slot (spec K8): a pull holds one grant, and
+    /// revokes it before the next is issued. Registered with the kernel by its
+    /// first grant, so a boot in which no key is pressed makes no
+    /// `SYS_SETGRANT` call at all.
+    grants: GrantPool<1>,
+    /// Which modifiers are held and whether Caps Lock is on. It outlives a
+    /// pull because a chord does: Shift's press and the letter it shifts
+    /// usually arrive in different pulls.
+    keymap: Keymap,
+    /// Whether `kbd ok` has been printed this boot.
+    ok_printed: bool,
+    /// Whether a `kbd FAIL` line has been printed this boot.
+    fail_printed: bool,
+}
+
+#[cfg_attr(test, allow(dead_code))]
+impl Kbd {
+    const fn new() -> Self {
+        Self {
+            grants: GrantPool::new(),
+            keymap: Keymap::new(),
+            ok_printed: false,
+            fail_printed: false,
+        }
+    }
+
+    /// Print `kbd FAIL <why>`, the first time only. Every fault that ends a
+    /// walk short of `EAGAIN` comes through here, because every one of them
+    /// leaves `vinput` owing TTY no notification: the keyboard is dead from
+    /// then on, and a dead keyboard with nothing in the log looks exactly like
+    /// one nobody typed at. Once per boot, so a fault that recurs — a spurious
+    /// notification can start another walk — cannot flood the log.
+    fn fail(&mut self, why: core::fmt::Arguments<'_>) {
+        if !self.fail_printed {
+            self.fail_printed = true;
+            diag_fmt(format_args!("kbd FAIL {why}"));
+        }
+    }
+}
+
+/// Send the recorded waiter its one `NOTIFY` and forget it (spec R1): input
+/// arrived — from the serial line or from the keyboard — or the serial line
+/// stopped (spec C9), and whoever was refused with `EAGAIN` should ask again.
+///
+/// The one piece of the loop both input arms share. With nobody recorded it
+/// does nothing, and the bytes wait in the ring for the next `CDEV_READ`.
+#[cfg_attr(test, allow(dead_code))]
+fn wake_waiter(waiter: &mut cdev::Waiter, notify_failed: &mut bool) {
+    if let Some(who) = waiter.take() {
+        let rc = ipc_notify(who);
+        if rc != OK {
+            // The only wake-up a parked reader gets did not go out. Say so
+            // once: a reader left parked with no line in the log would be
+            // indistinguishable from one nobody typed at. The waiter is kept,
+            // but the retry is nominal — every error `NOTIFY` can answer here
+            // (a dead or unknown endpoint, no `ipc_to` edge) is permanent for
+            // that endpoint, so it fails again until another reader's `EAGAIN`
+            // replaces the slot.
+            waiter.record(who);
+            if !*notify_failed {
+                *notify_failed = true;
+                diag_fmt(format_args!("rx FAIL notify rc={rc}"));
+            }
+        }
+    }
+}
+
+/// One `CDEV_READ` to the keyboard driver for `CDEV_MAX_IO` bytes of key
+/// records, into the buffer `gid` grants. `Ok` is the driver's reply `m_type`;
+/// `Err` is the IPC trap's own failure, when no reply exists to read.
+///
+/// No granter goes in the payload — the band has no field for one: `vinput`
+/// takes it from the kernel-stamped `m_source`, which is TTY.
+#[cfg_attr(test, allow(dead_code))]
+fn kbd_read(vinput: Endpoint, gid: i32) -> Result<i32, i32> {
+    let mut m = Message {
+        m_source: 0,
+        m_type: CDEV_READ,
+        payload: [0u8; 96],
+    };
+    wr_i32(&mut m, CDEV_MINOR_OFF, CDEV_MINOR_KBD);
+    wr_i32(&mut m, CDEV_GRANT_OFF, gid);
+    wr_i32(&mut m, CDEV_LEN_OFF, CDEV_MAX_IO as i32);
+    wr_u64(&mut m, CDEV_OFFSET_OFF, 0);
+    let trap_rc = ipc_sendrec(vinput, &mut m);
+    if trap_rc != OK {
+        return Err(trap_rc);
+    }
+    Ok(m.m_type)
+}
+
+/// The keyboard pull (slice 6.8, spec K8): ask `vinput` for key records until
+/// it answers `EAGAIN`, turning each batch into bytes in `ring` and echoing
+/// the ones K10 shows. Returns whether any byte reached the ring, which is
+/// whether a parked reader is owed its `NOTIFY`.
+///
+/// Called for `vinput`'s notification and from nowhere else. Each turn:
+///
+/// 1. **Grant** `staging`, whole and writable, to `vinput` alone.
+/// 2. **`SENDREC`** a `CDEV_READ`. `vinput` never withholds a reply, so this
+///    returns at once. A key that arrives meanwhile makes no notification —
+///    `vinput`'s waiter is empty until it next says `EAGAIN` — and is simply
+///    found by a later turn.
+/// 3. **Revoke**, before the answer is looked at: whatever it was, no path out
+///    of this turn carries a live grant, and none is live across two turns.
+/// 4. Decide on the answer (`input::pull_reply`). Whole records: through the
+///    keymap (`input::keys_to_bytes`), into the ring and the echo buffer
+///    (`input::accept_keyboard`), one [`console_write`] of the echo, and
+///    round again. `EAGAIN`: done — `vinput` has recorded TTY and will notify
+///    at the next key. Anything else: `kbd FAIL …` once, and done.
+///
+/// There is no cap on the turns: `EAGAIN` is the only answer that leaves the
+/// driver owing a notification, so it is the only safe place to stop (spec
+/// K8). A fault stops too, because asking again could spin — and from then on
+/// the keyboard is silent, which is what the `FAIL` line is there to say.
+///
+/// `kbd ok n=<n>` is printed for the first turn of a boot that returned
+/// records: the proof that notify-then-pull works. **`n` is that
+/// `CDEV_READ`'s answer — the bytes of key records it moved, a multiple of
+/// `KEY_EVENT_SIZE` and never zero — not the number of bytes typed.** The
+/// first key of a boot is often a Shift, and a pull that holds only a
+/// modifier's press types nothing: counted in typed bytes the line read
+/// `kbd ok n=0` on exactly the boots that type a capital first (observed,
+/// with the probe `Minix.rs kbd!`). The line is about the pull, so it counts
+/// what the pull carried and is not held back for one that types. It is
+/// usually `n=4`, one record, but two keys between two walks make it `n=8`:
+/// a marker asserts the text up to `n=`.
+///
+/// `staging` is `main`'s buffer, for the reason `do_write` gives, with the
+/// direction reversed: here TTY is the granter and the kernel writes the
+/// buffer on `vinput`'s behalf while TTY is inside the `SENDREC`. The two
+/// 64-byte arrays below are plain locals — nothing outside TTY names them.
+#[cfg_attr(test, allow(dead_code))]
+fn kbd_pull(
+    kbd: &mut Kbd,
+    vinput: Endpoint,
+    staging: &mut [u8; CDEV_MAX_IO],
+    ring: &mut input::Ring,
+    console: &mut Console,
+) -> bool {
+    let mut any_arrived = false;
+    loop {
+        let gid = match kbd.grants.grant_direct(
+            vinput,
+            buf_addr(&mut staging[..]),
+            CDEV_MAX_IO as u64,
+            CPF_WRITE,
+        ) {
+            Ok(gid) => gid,
+            Err(rc) => {
+                // No slot (a revoke below failed) or a refused registration.
+                kbd.fail(format_args!("grant rc={rc}"));
+                break;
+            }
+        };
+        let answer = kbd_read(vinput, gid);
+        // Before anything else. The result is kept and acted on last: records
+        // already copied are consumed on `vinput`'s side and must not be lost
+        // to a bookkeeping fault here.
+        let revoked = kbd.grants.revoke(gid);
+
+        let n = match answer.map(input::pull_reply) {
+            Ok(input::PullReply::Records(n)) => n,
+            Ok(input::PullReply::Drained) => break,
+            Ok(input::PullReply::Refused(rc)) => {
+                kbd.fail(format_args!("pull rc={rc}"));
+                break;
+            }
+            Ok(input::PullReply::BadCount(rc)) => {
+                kbd.fail(format_args!("pull count={rc}"));
+                break;
+            }
+            Err(rc) => {
+                kbd.fail(format_args!("sendrec rc={rc}"));
+                break;
+            }
+        };
+
+        // Before the echo, so that the line starts at the left margin of the
+        // serial log rather than after an echoed character.
+        if !kbd.ok_printed {
+            kbd.ok_printed = true;
+            diag_fmt(format_args!("kbd ok n={n}"));
+        }
+
+        // Records to bytes to the ring, and the echo of the bytes it took.
+        // `n <= CDEV_MAX_IO` (`pull_reply`), so the slice exists.
+        let mut typed = [0u8; input::KBD_PULL_BYTES_MAX];
+        let typed_len = input::keys_to_bytes(&mut kbd.keymap, &staging[..n], &mut typed);
+        let mut echo = [0u8; input::KBD_PULL_BYTES_MAX];
+        let got = input::accept_keyboard(ring, &typed[..typed_len], &mut echo);
+        // The one echo call in the driver (spec K10): keyboard bytes the ring
+        // accepted, once per pull, before the reader is woken.
+        console_write(console, &echo[..got.echo_len]);
+        any_arrived |= got.arrived > 0;
+
+        if let Err(rc) = revoked {
+            // The grant may still be live, and the pool's one slot is still
+            // taken: stop rather than go round into an `ENOMEM`.
+            kbd.fail(format_args!("revoke rc={rc}"));
+            break;
+        }
+    }
+    any_arrived
 }
 
 /// SEF fresh-init callback: publish to DS.
