@@ -306,8 +306,8 @@ kbd.deny FAIL
 # they were not what tools/screendump.sh typed: `minix.rs init: kbd FAIL
 # n=<count> first=<hex|none>` and `stdin FAIL`'s tail (`rc=-<N>`, `eof`,
 # `over`, or nothing when the bytes were simply wrong). A keymap that ignores
-# Shift would print `kbd FAIL n=14 first=6d` (reasoned from the code, not
-# booted: the slice's mutation run is where it is observed). A typed boot's line, like the
+# Shift prints `kbd FAIL n=14 first=6d` (booted: mutation 6 of the slice's
+# table, 2026-11-28). A typed boot's line, like the
 # required `kbd ok`: type at a hand-run boot whose serial console somebody
 # fed and the first fourteen characters land in that read and print this,
 # which is correct there. Unprefixed, so it covers TTY's line above as well

@@ -1467,8 +1467,8 @@ minix.rs init: persist gen=0
 # interrupt. n=14 is KBD_PROBE.len(), pinned by a const assert, and a host
 # test in init holds the constant, and this line's text, to the copies
 # tools/screendump.sh carries. The right count of the wrong bytes is `kbd
-# FAIL` (forbidden) -- a keymap that ignores Shift would give `first=6d`
-# (reasoned, not booted). A LOST
+# FAIL` (forbidden) -- a keymap that ignores Shift gives `kbd FAIL n=14
+# first=6d` (booted: mutation 6 of the slice's table, 2026-11-28). A LOST
 # key gives neither: the child comes up short and stays parked, this line is
 # absent, and the script gives up 60 s after it typed. A TTY that stops
 # pulling before EAGAIN, or does not notify VFS after a pull, loses this line

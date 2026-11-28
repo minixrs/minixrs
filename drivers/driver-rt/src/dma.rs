@@ -57,7 +57,6 @@ pub struct DmaRun {
     pub len: u64,
 }
 
-/// A kernel-reported DMA run, mapped in this process for its whole life.
 /// Whether `word`, read at the run's start, is the kernel's stamp for `pa`
 /// (`pa ^ DMA_COOKIE`, slice 6.2's spec T7) — i.e. the VA the driver holds and
 /// the PA it was told name the same memory.
@@ -70,6 +69,7 @@ pub const fn cookie_ok(word: u64, pa: u64) -> bool {
     word == pa ^ DMA_COOKIE
 }
 
+/// A kernel-reported DMA run, mapped in this process for its whole life.
 #[derive(Debug)]
 pub struct DmaRegion {
     va: NonNull<u8>,

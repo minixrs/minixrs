@@ -666,9 +666,9 @@ fn fork_proof_child(
 /// - `minix.rs init: kbd ok n=14` ([`KBD_OK_LINE`]) — the bytes read are
 ///   [`KBD_PROBE`];
 /// - `minix.rs init: kbd FAIL n=<count> first=<hex|none>` and the same tail
-///   as `stdin FAIL`. A keymap that ignored Shift would give the right
-///   count of the wrong bytes, `first=6d` (`m`), and nothing after `first=`
-///   (reasoned from the keymap, not booted).
+///   as `stdin FAIL`. A keymap that ignores Shift gives the right count of
+///   the wrong bytes, `kbd FAIL n=14 first=6d` (`m`), and nothing after
+///   `first=` (booted: mutation 6 of the slice's table, 2026-11-28).
 ///
 /// A key that was LOST prints neither: the child comes up one byte short and
 /// stays parked, and the failure is the missing `kbd ok`.
@@ -708,17 +708,29 @@ fn fork_proof_child(
 fn stdin_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
     let serial = read_probe(vfs, CONSOLE_PROBE.len());
     if !serial.is(CONSOLE_PROBE) {
-        probe_fail(pm, vfs, b"stdin", &serial)
+        probe_fail(pm, vfs, STDIN_MARKER, &serial)
     }
     let _ = vfs_write(vfs, STDOUT, STDIN_OK_LINE);
 
     let typed = read_probe(vfs, KBD_PROBE.len());
     if !typed.is(KBD_PROBE) {
-        probe_fail(pm, vfs, b"kbd", &typed)
+        probe_fail(pm, vfs, KBD_MARKER, &typed)
     }
     let _ = vfs_write(vfs, STDOUT, KBD_OK_LINE);
     exit_request(pm, PROOF_CHILD_PASS)
 }
+
+/// The word that names the serial read in its `FAIL` line
+/// ([`probe_fail_line`]).
+#[cfg(not(feature = "idle-probe"))]
+const STDIN_MARKER: &[u8] = b"stdin";
+
+/// The same for the keyboard's read. A constant, and not a literal where
+/// [`stdin_probe_child`] calls [`probe_fail`], so that the host test which
+/// holds the line to `tools/screendump.sh`'s copy builds it from the word the
+/// child passes.
+#[cfg(not(feature = "idle-probe"))]
+const KBD_MARKER: &[u8] = b"kbd";
 
 /// What one of [`stdin_probe_child`]'s read loops came back with.
 #[cfg(not(feature = "idle-probe"))]
@@ -763,32 +775,45 @@ fn read_probe(vfs: Endpoint, want: usize) -> ProbeRead {
     r
 }
 
-/// Print `minix.rs init: <marker> FAIL n=<count> first=<hex|none>` and its
-/// tail — [`stdin_probe_child`] lists the spellings — on fd 1, and exit with
-/// [`PROOF_CHILD_FAIL`]. `marker` is `stdin` or `kbd`.
+/// Write `minix.rs init: <marker> FAIL n=<count> first=<hex|none>`, its
+/// tail and a newline to the front of `line`, and return the length —
+/// [`stdin_probe_child`] lists the spellings. `marker` is [`STDIN_MARKER`] or
+/// [`KBD_MARKER`].
+///
+/// Apart from [`probe_fail`], which prints what this writes, so that a host
+/// test can read the line itself: `tools/screendump.sh` gives up at once on
+/// the keyboard's, and `tests/qemu-boot.forbidden` forbids `kbd FAIL` and
+/// `stdin FAIL`, and none of the three sees a rewording here.
+#[cfg(not(feature = "idle-probe"))]
+fn probe_fail_line(line: &mut [u8], marker: &[u8], r: &ProbeRead) -> usize {
+    let mut n = append(line, 0, b"minix.rs init: ");
+    n = append(line, n, marker);
+    n = append(line, n, b" FAIL n=");
+    n = append_dec(line, n, r.got as u64);
+    n = append(line, n, b" first=");
+    n = match r.buf[..r.got].first() {
+        Some(&b) => append_hex2(line, n, b),
+        None => append(line, n, b"none"),
+    };
+    match r.stop {
+        Some(rc) if rc < 0 => {
+            n = append(line, n, b" rc=-");
+            n = append_dec(line, n, u64::from(rc.unsigned_abs()));
+        }
+        Some(0) => n = append(line, n, b" eof"),
+        Some(_) => n = append(line, n, b" over"),
+        None => {}
+    }
+    append(line, n, b"\n")
+}
+
+/// Print [`probe_fail_line`]'s line on fd 1, and exit with
+/// [`PROOF_CHILD_FAIL`].
 #[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn probe_fail(pm: Endpoint, vfs: Endpoint, marker: &[u8], r: &ProbeRead) -> ! {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: ");
-    n = append(&mut line, n, marker);
-    n = append(&mut line, n, b" FAIL n=");
-    n = append_dec(&mut line, n, r.got as u64);
-    n = append(&mut line, n, b" first=");
-    n = match r.buf[..r.got].first() {
-        Some(&b) => append_hex2(&mut line, n, b),
-        None => append(&mut line, n, b"none"),
-    };
-    match r.stop {
-        Some(rc) if rc < 0 => {
-            n = append(&mut line, n, b" rc=-");
-            n = append_dec(&mut line, n, u64::from(rc.unsigned_abs()));
-        }
-        Some(0) => n = append(&mut line, n, b" eof"),
-        Some(_) => n = append(&mut line, n, b" over"),
-        None => {}
-    }
-    n = append(&mut line, n, b"\n");
+    let n = probe_fail_line(&mut line, marker, r);
     let _ = vfs_write(vfs, STDOUT, &line[..n]);
     exit_request(pm, PROOF_CHILD_FAIL)
 }
@@ -2696,6 +2721,10 @@ mod tests {
     /// the lines it waits for.
     const DUMPER: &str = include_str!("../../../tools/screendump.sh");
 
+    /// The common forbidden markers, for the two lines a proof child prints
+    /// when its read is wrong.
+    const FORBIDDEN: &str = include_str!("../../../tests/qemu-boot.forbidden");
+
     /// The value of the feeder's one `<name>='...'` assignment — e.g.
     /// `PROBE='minix.rs stdin\n'` — as the feeder's `printf '%b'` reads it.
     fn feeder_bytes(name: &str) -> Vec<u8> {
@@ -2810,10 +2839,61 @@ mod tests {
         assert_eq!(&FS_HOLE_OK_LINE[quiet.len()..], b"\n");
 
         // And the failure it gives up on at once is the keyboard's `FAIL`
-        // line as far as its count. `probe_fail` assembles that line from
-        // its marker, so the text is held to this literal and not to a
-        // constant: change the pieces there and this with them.
-        assert_eq!(dumper_bytes("KBD_FAIL"), b"minix.rs init: kbd FAIL");
+        // line as far as its count — the line itself, as the child would
+        // print it, not a copy of its text kept here. The read is the one a
+        // keymap blind to Shift gives: the right count, `m` for `M`, `1` for
+        // `!`, and nothing after `first=`.
+        let mut blind = ProbeRead {
+            buf: [0u8; STDIN_BUF_LEN],
+            got: KBD_PROBE.len(),
+            stop: None,
+        };
+        blind.buf[..KBD_PROBE.len()].copy_from_slice(b"minix.rs kbd1\n");
+        assert!(!blind.is(KBD_PROBE));
+        let mut line = [0u8; 64];
+        let n = probe_fail_line(&mut line, KBD_MARKER, &blind);
+        let fail = dumper_bytes("KBD_FAIL");
+        assert!(line[..n].starts_with(&fail));
+        assert_eq!(&line[fail.len()..n], b" n=14 first=6d\n");
+
+        // `tests/qemu-boot.forbidden` forbids that line by an unprefixed
+        // `kbd FAIL`, which is in the script's copy and so in the line.
+        assert!(FORBIDDEN.lines().any(|l| l == "kbd FAIL"));
+        assert!(fail.ends_with(b"kbd FAIL"));
+    }
+
+    /// The tails of a proof child's `FAIL` line, as [`stdin_probe_child`]
+    /// lists them, and the serial read's word.
+    #[test]
+    fn a_probe_fail_line_has_its_tail() {
+        let line_for = |got: usize, stop: Option<i32>| {
+            let mut r = ProbeRead {
+                buf: [0u8; STDIN_BUF_LEN],
+                got,
+                stop,
+            };
+            r.buf[0] = b'x';
+            let mut line = [0u8; 64];
+            let n = probe_fail_line(&mut line, STDIN_MARKER, &r);
+            line[..n].to_vec()
+        };
+        assert_eq!(
+            line_for(15, None),
+            b"minix.rs init: stdin FAIL n=15 first=78\n"
+        );
+        assert_eq!(
+            line_for(0, Some(-5)),
+            b"minix.rs init: stdin FAIL n=0 first=none rc=-5\n"
+        );
+        assert_eq!(
+            line_for(3, Some(0)),
+            b"minix.rs init: stdin FAIL n=3 first=78 eof\n"
+        );
+        assert_eq!(
+            line_for(3, Some(40)),
+            b"minix.rs init: stdin FAIL n=3 first=78 over\n"
+        );
+        assert!(FORBIDDEN.lines().any(|l| l == "stdin FAIL"));
     }
 
     #[test]
