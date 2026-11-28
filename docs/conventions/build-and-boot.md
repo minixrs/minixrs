@@ -64,11 +64,17 @@ cargo kernel-aarch64
 #
 # A boot checked against the marker files is a FED boot (slice 6.5): its stdin
 # is tools/feed-console.sh, pointed at the log the same boot is writing, in
-# exactly this form -- `< <(tools/feed-console.sh <log>) > <log> 2>&1`. What the
-# feeder does, why it is a process substitution, and what an unfed boot prints
-# are under "Fed boots" below.
+# exactly this form -- `< <(tools/feed-console.sh <log>) > <log> 2>&1`. And it is
+# a TYPED boot (slice 6.8): tools/screendump.sh runs beside it as a background
+# job on the same log, types a line at the virtio keyboard over QMP, and is
+# waited for after the boot's timeout. Without the feeder the boot loses six
+# required lines, without the dumper three; with the stubs off the dumper fails.
+# What each script does, why the feeder is a process substitution, and what an
+# unfed or untyped boot prints are under "Fed boots" below.
+tools/screendump.sh disk.log disk.ppm & dumper=$!
 MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh disk.log) > disk.log 2>&1
+wait "$dumper"   # 0 only with a typed=yes and a scrolled=yes verdict
 
 # ONE DISK, THREE ROOT BACKENDS (slice 6.4; two backends since 6.3). The machine
 # boots from ONE disk: a GPT image holding a FAT32 ESP (Limine, limine.conf, the
@@ -97,8 +103,10 @@ MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch6
 # step 4, is the rule) -- the ramdisk backend stays green for the whole phase
 # (H7). Keep the logs apart; the checker and tools/diff-backends.sh each want to
 # be told which is which.
+tools/screendump.sh ramdisk.log ramdisk.ppm & dumper=$!
 MINIXRS_SDK=/nonexistent MINIXRS_ROOT=ramdisk timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh ramdisk.log) > ramdisk.log 2>&1
+wait "$dumper"
 
 # The image is BUILT ON EVERY RUN by the host tool tools/mkimage, which the
 # runner starts through a nested `cargo run -q --release -p minixrs-mkimage`
@@ -135,7 +143,8 @@ MINIXRS_SDK=/nonexistent MINIXRS_ROOT=ramdisk timeout 600 cargo run -p minixrs-k
 # BOOT: each boot of the image stores the next digit, so a second reboot of the
 # same image prints gen=2 and fails the reboot set by design; take a fresh disk
 # boot first. It needs only that one line (~34 s in locally); CI gives it 180 s.
-# The reboot is NOT fed: nothing in its marker pair depends on console input.
+# The reboot is NOT fed and NOT typed at: nothing in its marker pair depends on
+# console input, and it is not screen-checked.
 MINIXRS_VBLK_IMAGE=target/disk.img timeout 60 cargo run -p minixrs-kernel \
   --target aarch64-unknown-none --release > reboot.log 2>&1
 tools/check-boot-log.sh reboot reboot.log
@@ -143,17 +152,24 @@ tools/check-boot-log.sh reboot reboot.log
 # The runner's QEMU command line: one `-drive file=<image>,format=raw,if=none,id=vblk0`
 # plus `-device virtio-blk-device,drive=vblk0,bus=virtio-mmio-bus.0` (for `nodisk`,
 # one `-drive ...,if=virtio` instead), and `-global virtio-mmio.force-legacy=false`.
-# The runner attaches TWO other devices, on every boot whatever the root backend.
-# The second is the display, `-device ramfb`, with a QMP socket beside it
-# (slice 6.7; "The display and the QMP socket" below). The first is the second
-# console (slice 6.6): `-chardev pipe,id=hvc0,path=<base>` with
-# `-device virtio-serial-device,bus=virtio-mmio-bus.8` and
-# `-device virtconsole,chardev=hvc0` -- the second console, /dev/hvc0, whose host
-# side is the FIFO pair <base>.in / <base>.out (target/hvc0 unless MINIXRS_HVC0
-# is set; see "Fed boots" below). Every boot therefore also prints
+# The runner attaches THREE other devices, on every boot whatever the root backend.
+# The first is the second console (slice 6.6): `-chardev pipe,id=hvc0,path=<base>`
+# with `-device virtio-serial-device,bus=virtio-mmio-bus.8` and
+# `-device virtconsole,chardev=hvc0` -- /dev/hvc0, whose host side is the FIFO
+# pair <base>.in / <base>.out (target/hvc0 unless MINIXRS_HVC0 is set; see "Fed
+# boots" below). The second is the display, `-device ramfb`, with a QMP socket
+# beside it (slice 6.7; "The display and the QMP socket" below). The third is
+# the keyboard (slice 6.8): `-device virtio-keyboard-device,bus=virtio-mmio-bus.16`
+# -- transport slot 16, the first slot of the third page, PA 0xa002000 -- which
+# takes no option but its bus and is reached from the host through QEMU's input
+# layer: the window of a MINIXRS_DISPLAY=window boot, or QMP `send-key` ("The
+# keyboard" below). Every boot therefore also prints
 # `[virtio] slot=8 pa=0xa001000 id=3 ver=2 drv=vcon` and
-# `[diag vcon] virtio ok features=0x100000000 rxq=8 txq=8 slot=8`, and, for the
-# display, `[fb] ok ...`, `[devmap] tty fb ...` and `[diag tty] fb ok ...`. Nothing
+# `[diag vcon] virtio ok features=0x100000000 rxq=8 txq=8 slot=8`; for the
+# display, `[fb] ok ...`, `[devmap] tty fb ...` and `[diag tty] fb ok ...`; and for
+# the keyboard `[virtio] slot=16 pa=0xa002000 id=18 ver=2 drv=vinput` and
+# `[diag vinput] virtio ok features=0x100000000 evq=8 slot=16 name=QEMU_Virtio_Keyboard`
+# (the name is QEMU's own, read from the device). Nothing
 # else is attached (`-M virt` still creates its default devices, a virtio-net-pci
 # card among them: the runner passes no `-nodefaults`). The
 # runner prints the exact argv on stderr as one
@@ -240,8 +256,9 @@ timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
 # steps `sp` down one page at a time, touching each page, until it gets there.
 # The one-liner sees the loop's body ONCE -- one page -- and does not see the
 # scratch register's subtraction at all, because that is `sub x9, sp`, not
-# `sub sp, sp`. minixrs-tty's `main` (slice 6.7: the text grid and its shadow,
-# 10 240 bytes each) is the case in point:
+# `sub sp, sp`. minixrs-tty's `main` (the text grid and its shadow, 10 240 bytes
+# each, since slice 6.7; the keyboard's grant pool, keymap and pull buffers
+# since 6.8) is the case in point:
 #
 #     stp  x29, x30, [sp, #-0x60]!
 #     ...
@@ -250,11 +267,12 @@ timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
 #     ldr  xzr, [sp]                  <- the probe
 #     cmp  sp, x9
 #     b.ne <the `sub sp` above>
-#     sub  sp, sp, #0x380             <- the remainder
+#     sub  sp, sp, #0x4e0             <- the remainder
 #
-# The frame is 0x5000 + 0x380 = 21 376 bytes (plus the 96 of the pre-index); the
-# one-liner reports 4992 (0x1000 + 0x380) and names the right function with the
-# wrong number -- a 4.3x under-report. So after running it, look for probe loops
+# The frame is 0x5000 + 0x4e0 = 21 728 bytes (plus the 96 of the pre-index) as
+# read at slice 6.8 -- it was 21 376, a remainder of 0x380, at 6.7; the
+# one-liner reports 5344 (0x1000 + 0x4e0) and names the right function with the
+# wrong number -- a 4.1x under-report. So after running it, look for probe loops
 # and read each one by hand: the frame is N pages from `sub x9, sp, #N, lsl #12`
 # plus the `sub sp, sp, #imm` that FOLLOWS the loop's `b.ne`.
 "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-objdump -d \
@@ -286,8 +304,9 @@ timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
 cargo test -p minixrs-kernel-shared
 cargo test -p minixrs-gen-c-headers
 cargo test -p minixrs-mkimage   # the disk-image writer, read back by independent readers
-cargo test -p minixrs-tty       # TTY's renderer library (font, grid, paint, reply) and its bin's pure parts
-cargo test -p minixrs-fbcheck   # the screen check: decode, the refusals, the QMP exchange against a mock
+cargo test -p minixrs-tty       # TTY's library (font, grid, keymap, paint, reply) and its bin's pure parts
+cargo test -p minixrs-virtio-input  # the keyboard driver's pure half: the layout, the kind verdict, events, the ring
+cargo test -p minixrs-fbcheck   # the screen check: decode, the refusals, `send-key`, the QMP exchange against a mock
 
 # Regenerate the C ABI headers for the musl fork (slice 5.0). Output is a build
 # artifact under target/ and is NEVER committed; `--stdout` dumps it instead.
@@ -337,11 +356,17 @@ gates, not `build`.)
 QEMU's serial is `-serial stdio` (`tools/qemu-run.sh`), so a boot's stdin **is** the PL011's receive
 side. Since slice 6.5 the console can be read, and since slice 6.6 there is a second console,
 `/dev/hvc0`, whose host side is a pair of FIFOs. A boot that is to be checked against the marker
-files has to be given its input on **both** — by `tools/feed-console.sh`, never by hand:
+files has to be given its input on **both** — by `tools/feed-console.sh`, never by hand. Since slice
+6.8 it has a third source of input, the virtio keyboard, and that one is typed at by
+`tools/screendump.sh`, the screen check's script, running beside the boot
+([A checked boot needs the dumper too](#a-checked-boot-needs-the-dumper-too)):
 
 ```sh
+tools/screendump.sh <log> <out.ppm> &
+dumper=$!
 MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh <log>) > <log> 2>&1
+wait "$dumper"
 ```
 
 - **The form is exact: `< <(tools/feed-console.sh <log>) > <log> 2>&1`**, with the same log path
@@ -405,8 +430,10 @@ MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch6
   whether the read was parked.
 - **The coupling: a boot whose `vcon` is broken loses `stdin ok` as well as `hvc0 ok`.** Stage 4
   waits for stage 3, deliberately: keeping the serial reader parked for the whole of the `hvc0`
-  exchange is what lets VFS be seen passing over it (`[diag vfs] cons.other ok`). Read the first
-  missing line; the order is `cons.other ok`, `hvc0 ok`, `stdin ok`.
+  exchange is what lets VFS be seen passing over it (`[diag vfs] cons.other ok`). And since slice
+  6.8 the keyboard's three lines go with them, because the dumper types nothing until it has seen
+  `stdin ok`. Read the first missing line; the order of all six is in
+  [`testing-and-markers.md`](./testing-and-markers.md#markers).
 - **Each probe is written in two chunks, and the gap between them is load-bearing.** The feeder
   writes the first `SPLIT` (9) bytes, sleeps `GAP` (3) seconds, and writes the rest — to `.in` in
   stage 2 and to stdout in stage 4. For the second console the second chunk needs a second interrupt
@@ -439,13 +466,49 @@ MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch6
   the child to park first. A `cons.beside ok` that came late would only delay the feeder.
 - **The reboot is not fed**, and neither is a boot nobody is going to check. An unfed boot — stdin
   at EOF, or a terminal nobody types at, and nobody on the FIFOs — prints `cons.park` and
-  `cons.beside ok`, never `cons.other ok`, `hvc0 ok` or `stdin ok`, and so **fails
-  `check-boot-log.sh` on those three lines by design**; both reading children stay parked for the
-  whole boot, which costs the boot nothing but two fork slots. Type at a hand-run boot and the first
-  input lands in that child's read and prints `stdin FAIL`, which is correct there. Which marker
-  lines hold for which boot is in [`testing-and-markers.md`](./testing-and-markers.md#markers).
-- **Nothing is echoed.** The console delivers raw bytes with no line discipline, so typing into a
-  hand-run boot shows nothing on screen.
+  `cons.beside ok`, never `cons.other ok`, `hvc0 ok` or `stdin ok`, and never the keyboard's three
+  either (below: the dumper types nothing until it has seen `stdin ok`), and so **fails
+  `check-boot-log.sh` on those six lines by design**; both reading children stay parked for the
+  whole boot, which costs the boot nothing but two fork slots. Type at a hand-run boot's serial
+  terminal and the first input lands in the first child's read and prints `stdin FAIL`, which is
+  correct there. Which marker lines hold for which boot is in
+  [`testing-and-markers.md`](./testing-and-markers.md#markers).
+- **Keyboard input is echoed; serial input is not** (slice 6.8, K10). TTY writes back each byte that
+  came from the virtio keyboard, that its input ring accepted, and that is printable ASCII or a
+  newline — to the serial line and the screen, like any console byte. Bytes that arrive on the
+  serial line are delivered raw and shown nowhere, so typing into the terminal a hand-run boot's
+  `-serial stdio` is attached to still shows nothing. That asymmetry is deliberate: the serial line
+  is the CI and debugging path, its input is the feeder's probe, and it is the primary console only
+  until x86_64 lands (K17, in
+  [the phase file](../plans/phase-6-virtio.md#slice-68-virtio-input-keyboard--sub-milestone-non-headless-boot)).
+  There is still no line discipline on either source: no erase, no `^X` notation, nothing shown for
+  Backspace.
+
+### A checked boot needs the dumper too
+
+Since slice 6.8 `tools/screendump.sh` is no longer only an observer. QMP serves one client at a
+time, so the script that takes the screen dumps is also the one that types — and three required
+marker lines exist only because it did.
+
+- **The form is the one above**: the dumper started in the background an instant before the boot,
+  pointed at the same log, and `wait`ed for after the boot's `timeout`. It exits 0 only with both
+  verdicts, `typed=yes` and `scrolled=yes`; what they prove, the script's stages and its knobs are
+  under [The screen check](./testing-and-markers.md#the-screen-check).
+- **A fed boot without the dumper loses exactly three lines** — `[diag vinput] key ok`, `[diag tty]
+  kbd ok` and `minix.rs init: kbd ok n=14` — and nothing else: the `read(0)` child prints `stdin ok`
+  and stays parked in its second read. That is a missing dumper, not a regression.
+- **The dumper needs the feeder.** Its first gate is `stdin ok`, a fed line, so beside an unfed boot
+  it waits out its ceiling and fails.
+- **The dumper needs the demo stubs on.** The typed row is clean only in the quiet stretch of a
+  default boot; against a `--no-default-features` boot the script types, init prints `kbd ok`, and
+  the typed look then fails ([The typed look](./testing-and-markers.md#the-typed-look)). A stub-free
+  fed boot still proves the six serial lines if the script is run beside it and its exit status
+  ignored.
+- **One dumper per QMP socket**, and nothing else on that socket while it runs. Two boots at once
+  each need their own `MINIXRS_QMP`.
+- **Do not type at a boot that is being checked.** A key pressed in a window before the dumper has
+  typed lands in the proof child's read: `stdin FAIL` if the serial probe has not arrived yet, `kbd
+  FAIL` after it.
 
 Three facts about QEMU's serial input were measured before the design was fixed (2026-11-23, QEMU
 11, Homebrew's edk2, stub-free boots), and the rules above lean on them:
@@ -504,13 +567,15 @@ hold the detail; the rules:
   passes `-display none`; the framebuffer is still there and still drawn on. `window` passes
   `-display cocoa,zoom-to-fit=on` (gtk where QEMU has no cocoa; no `-display` at all where it has
   neither), so the window scales the guest's 800×600 screen to the size it is dragged to — the guest
-  draws the same pixels, and the serial console is still on stdio. Any other value is refused, exit
-  64 — a misspelt `window` would otherwise be a healthy headless boot that looks like a broken
-  display.
+  draws the same pixels, and the serial console is still on stdio. Keys typed into the window go to
+  the virtio keyboard ([The keyboard](#the-keyboard)). Any other value is refused, exit 64 — a
+  misspelt `window` would otherwise be a healthy headless boot that looks like a broken display.
 - **A QMP socket is unconditional too**: `-qmp unix:<socket>,server=on,wait=off`, at
   `target/qmp.sock`. QEMU listens and does not wait for a client, so a boot nobody connects to is
-  unchanged. It is the only way in to a display nobody shows, and the screen check
-  ([`testing-and-markers.md`](./testing-and-markers.md#the-screen-check)) is built on it.
+  unchanged. It is the only way in to a display nobody shows — and, with `send-key`, to a keyboard
+  nobody sits at — and the screen check
+  ([`testing-and-markers.md`](./testing-and-markers.md#the-screen-check)) is built on it. **QMP
+  serves one client at a time**: whatever types keys and whatever takes dumps must be one sequence.
 - **`MINIXRS_QMP=<socket>`** moves the socket — the `MINIXRS_HVC0` pattern, and for the same reason:
   two boots at once must not share one. `tools/screendump.sh` reads the same variable.
 - **The socket path must be shorter than 104 bytes, and the runner refuses a longer one (exit 64)
@@ -526,6 +591,34 @@ hold the detail; the rules:
   run refused for another reason leaves an earlier boot's socket alone.
 - **All three checks — the mode, the path's length, what is at the path — run before the image is
   built**, so a refused boot costs nothing and starts nothing.
+
+## The keyboard
+
+Since slice 6.8 `tools/qemu-run.sh` attaches one `virtio-keyboard-device` to **every** boot — disk,
+ramdisk, `nodisk`, the reboot, a hand-run one — so there is no keyboard-less machine to keep working
+and CI runs the driver a window boot uses.
+
+- **It is pinned to `virtio-mmio-bus.16`** (`BUS_VINPUT`): transport slot 16, the first slot of the
+  third register page, PA `0xa002000`, INTID 64 — measured, not inferred (6.8 Task 0). The disk is
+  bus 0 and the second console bus 8; the one-device-per-page rule that spaces them is H2's, in
+  [the phase file](../plans/phase-6-virtio.md#h2-the-kernel-probes-the-virtio-mmio-slots-at-boot--amends-i4-and-i9).
+- **Nothing has to type.** A boot nobody sends a key to brings the device up, prints its `virtio ok`
+  line, and never hears from it.
+- **Keys reach it through QEMU's input layer, which has two ways in**: QMP `send-key` on the socket
+  above (`minixrs-fbcheck type <qmp-sock> <text>`, which is what `screendump.sh` uses), and the
+  window of a `MINIXRS_DISPLAY=window` boot, where it is the machine's only keyboard. `-serial
+  stdio` is a different path altogether — the PL011 — and is untouched.
+- **Typing in a window boot.** `MINIXRS_DISPLAY=window cargo run -p minixrs-kernel --target
+  aarch64-unknown-none --release` opens the console on the framebuffer; click into the window and
+  type. Each key is echoed on the screen (and on the serial terminal behind it) and delivered to
+  `read(0)`. Three things to expect. The first fourteen bytes typed after the serial probe has been
+  fed go to init's proof child, which will print `kbd FAIL` unless they are its probe — correct on a
+  hand-run boot; on an unfed one that child is still waiting for the serial probe, and typing prints
+  `stdin FAIL`. **Echo stops after 256 unread bytes**: once the proof child has exited nothing reads
+  the console until Phase 7's shell, TTY echoes only what its input ring accepted, and the ring
+  holds 256. And the layout is US QWERTY with no auto-repeat, arrows or function keys. The window
+  boot is proved by hand only — `send-key` enters at the same input layer a window's key events do,
+  and that is as far as CI reaches.
 
 ## Feature toggles and dependency claims
 

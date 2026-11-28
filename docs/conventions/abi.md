@@ -172,6 +172,21 @@ Slice 6.6 added a second character device and, again, moved nothing:
 
 (slice 6.6 — see [the design](../superpowers/specs/2026-11-24-virtio-console-design.md))
 
+Slice 6.8 added a keyboard driver and a second kind of CDEV client, and moved nothing either:
+
+- **A third minor 0, `CDEV_MINOR_KBD`, and a new module, `kernel-shared`'s `input.rs`**: the 4-byte
+  `KeyEvent` record (`code` as a little-endian `u16`, `value`, one zero pad byte) and the Linux
+  evdev constants it is written in. The record crosses IPC between two Rust drivers in this
+  repository — `virtio-input` and TTY — and there is no device node for the minor.
+- **None of it is emitted into the generated C headers** (6.8's K16), so the record's layout is not
+  frozen by D8: changing it is one PR across two crates. The headers were diffed against
+  `origin/main` and are byte-identical.
+- **`CDEV_READ` gained a caller, not a meaning.** TTY sends it to `virtio-input` under the `EAGAIN`
+  contract 6.5 defined; what comes back is whole key records rather than text, which is a fact about
+  that driver's minor and not about the request.
+
+(slice 6.8 — see [the design](../superpowers/specs/2026-11-27-virtio-input-design.md))
+
 ## Grant ABI (D4)
 
 `kernel-shared/src/grant.rs` defines the cross-address-space copy ABI: a flat `#[repr(C)]`
