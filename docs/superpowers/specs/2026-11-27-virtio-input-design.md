@@ -21,20 +21,20 @@ below is this slice's own design.
 
 Verified against `main` at `db91602`.
 
-| Where                                   | Today                                                                 | After 6.8                                                                                                          |
-| --------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `drivers/virtio-input/`                 | does not exist; slot 13 has no ELF                                    | the driver: `main.rs`, pure `bringup.rs` / `events.rs`, `build.rs`, `user.ld`, branded; a workspace member (K2–K6) |
-| `kernel/build.rs`                       | 14 archive rows; `vcon` sits after `vblk`                             | `+` a `minixrs-virtio-input` row for proc 13, after `vcon` (K2)                                                    |
-| `kernel-shared`                         | `VINPUT_PROC_NR`, `VIRTIO_ID_INPUT`, the `vinput` driver row          | `+` `input.rs`: the 4-byte `KeyEvent` record; `+` `CDEV_MINOR_KBD`; neither emitted into the C headers (K6, K16)   |
-| `drivers/driver-rt` `transport.rs`      | `config_read_raw`: aligned 32-bit reads only (6.2's debt 2)           | `+` width-typed `config_read_u8` / `config_write_u8`, byte-wide on MMIO (K4)                                       |
-| `drivers/driver-rt`                     | `cookie_ok` and `reply` copied into `virtio-blk` and `virtio-console` | one copy each, used by all three virtio drivers (K5; 6.6's debt 10)                                                |
-| `drivers/tty` `main.rs`                 | a `NOTIFY` not from `HARDWARE` is dropped; no grant pool; no echo     | a keyboard arm that pulls until `EAGAIN` (K7, K8); a `GrantPool<1>`; echo of keyboard input (K10)                  |
-| `drivers/tty` library half              | `grid`, `font`, `paint`, `reply`                                      | `+` `keymap`: evdev key code and modifier state → byte, pure and host-tested (K9)                                  |
-| `userland/init`                         | the `read(0)` child reads the serial probe, prints `stdin ok`, exits  | it then prints a prompt, reads a second line — the keyboard's — prints `kbd ok n=14`, exits (K12)                  |
-| `tools/qemu-run.sh`                     | blk on bus 0, console on bus 8, `ramfb`, QMP                          | `+` `virtio-keyboard-device` on bus 16, on every boot (K1)                                                         |
-| `tools/fbcheck`                         | `dump`, `check`, `dump-and-check [--scrolled]`                        | `+` `type <sock> <text>` (QMP `send-key`), `+` `--typed <row>` on the checks (K13)                                 |
-| `tools/screendump.sh`, `ci.yml`         | waits for `stdin ok`, then looks until a scrolled screen passes       | types the probe after `stdin ok`, waits for `kbd ok`, requires a `typed=yes` dump, then looks as before (K13)      |
-| kernel, `Message`, call numbers, errnos | —                                                                     | unchanged (K16)                                                                                                    |
+| Where                                   | Today                                                                 | After 6.8                                                                                                            |
+| --------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `drivers/virtio-input/`                 | does not exist; slot 13 has no ELF                                    | the driver: `main.rs`, pure `bringup.rs` / `events.rs`, `build.rs`, `user.ld`, branded; a workspace member (K2–K6)   |
+| `kernel/build.rs`                       | 15 archive rows (14 ELFs); `vcon` sits after `vblk`                   | `+` a `minixrs-virtio-input` row for proc 13, after `vcon` (K2)                                                      |
+| `kernel-shared`                         | `VINPUT_PROC_NR`, `VIRTIO_ID_INPUT`, the `vinput` driver row          | `+` `input.rs`: the 4-byte `KeyEvent` record; `+` `CDEV_MINOR_KBD`; neither emitted into the C headers (K6, K16)     |
+| `drivers/driver-rt` `transport.rs`      | `config_read_raw`: aligned 32-bit reads only (6.2's debt 2)           | `+` width-typed `config_read_u8` / `config_write_u8`, byte-wide on MMIO (K4)                                         |
+| `drivers/driver-rt`                     | `cookie_ok` and `reply` copied into `virtio-blk` and `virtio-console` | one copy each, used by all three virtio drivers (K5; 6.6's debt 10)                                                  |
+| `drivers/tty` `main.rs`                 | a `NOTIFY` not from `HARDWARE` is dropped; no grant pool; no echo     | a keyboard arm that pulls until `EAGAIN` (K7, K8); a `GrantPool<1>`; echo of keyboard input (K10)                    |
+| `drivers/tty` library half              | `grid`, `font`, `paint`, `reply`                                      | `+` `keymap`: evdev key code and modifier state → byte, pure and host-tested (K9)                                    |
+| `userland/init`                         | the `read(0)` child reads the serial probe, prints `stdin ok`, exits  | it then reads a second line — the keyboard's — prints `kbd ok n=14`, exits (K12)                                     |
+| `tools/qemu-run.sh`                     | blk on bus 0, console on bus 8, `ramfb`, QMP                          | `+` `virtio-keyboard-device` on bus 16, on every boot (K1)                                                           |
+| `tools/fbcheck`                         | `dump`, `check`, `dump-and-check [--scrolled]`                        | `+` `type <sock> <text>` (QMP `send-key`), `+` `--typed <row>` on the checks (K13)                                   |
+| `tools/screendump.sh`, `ci.yml`         | waits for `stdin ok`, then looks until a scrolled screen passes       | types the probe in init's quiet stretch, waits for `kbd ok`, requires a `typed=yes` dump, then looks as before (K13) |
+| kernel, `Message`, call numbers, errnos | —                                                                     | unchanged (K16)                                                                                                      |
 
 Facts the design rests on:
 
@@ -71,8 +71,8 @@ Not verified, because only running the slice can — each is a measure-first ste
    the MMIO transport, and what `ID_NAME` and the `EV_BITS` bitmaps hold for a keyboard.
 4. How `send-key` paces: whether a second command inside the first's hold time is queued or lost,
    and the smallest gap between keys that never drops one under a loaded TCG boot.
-5. How busy the console is in the seconds after `stdin ok`: whether a prompt and fourteen echoed
-   bytes can land on one screen row with nothing else between them (K13's fallback depends on it).
+5. How busy the console is in the seconds after `stdin ok`: whether fourteen echoed bytes can land
+   on one screen row with nothing else between them (K13's fallback depends on it).
 
 ---
 
@@ -232,11 +232,13 @@ returned came through the driver and the pull, not down the serial line.
 
 ### K12 — the userland proof: the `read(0)` child reads a second line
 
-After `stdin ok`, the same child writes the prompt `minix.rs init: kbd> ` (no newline) and reads
-until it holds 14 bytes, which must be `Minix.rs kbd!\n` — `shift-m` and `shift-1` exercise the
-modifier, the rest letters, a period, a space and Enter. It prints `minix.rs init: kbd ok n=14`
-(required in both full boots) or one `kbd FAIL …` line (forbidden), and exits as it does today. A
-host test pins the probe text to the copy the typing script holds, as for the serial probes.
+After `stdin ok`, the same child reads until it holds 14 bytes, which must be `Minix.rs kbd!\n` —
+`shift-m` and `shift-1` exercise the modifier, the rest letters, a period, a space and Enter. It
+prints `minix.rs init: kbd ok n=14` (required in both full boots) or one `kbd FAIL …` line
+(forbidden), and exits as it does today. There is **no prompt**: nothing the child writes at `stdin
+ok` can be relied on to sit beside an echo that arrives later (K13), so the typed row is the typed
+text alone. A host test pins the probe text to the copy the typing script holds, as for the serial
+probes. A fed boot nobody types at leaves the child parked on this second read.
 
 After that nothing reads the console until Phase 7's shell: a window boot echoes typing until 256
 unread bytes fill the ring.
@@ -244,25 +246,45 @@ unread bytes fill the ring.
 ### K13 — the host proof: type over QMP, and find the typed row on the screen
 
 `fbcheck type <qmp-sock> <text>` sends one `send-key` per character (with `shift` where the
-character needs it), spaced by a gap that K15.4 measures. `fbcheck check` and `dump-and-check` gain
-`--typed <row>`: beyond the placement check, some decoded row of the dump must equal `<row>`
-**exactly**, trailing blanks aside — read from the pixels alone, with none of the tick-byte
-forgiveness placement allows. That is a part-payment of 6.7's debt 7 for the one row that is nothing
-but typed letters.
+character needs it). `fbcheck check` and `dump-and-check` gain `--typed <row>`: beyond the placement
+check, some decoded row of the dump must equal `<row>` **exactly**, from column 0, trailing blanks
+aside — read from the pixels alone. That is a part-payment of 6.7's debt 7 for the one row that is
+nothing but typed letters.
 
 `screendump.sh` becomes one sequence on the one QMP socket: wait for `stdin ok` (two looks, as
-today); `type` the probe; wait for `kbd ok`; `dump-and-check --typed 'minix.rs init: kbd> Minix.rs
-kbd!'` within its tries; then the existing scrolled looks. It exits 0 only with both a `typed=yes`
-and a `scrolled=yes` verdict.
+today); wait for `minix.rs init: fs.hole ok`; `type` the probe; wait for `kbd ok`; `dump-and-check
+--scrolled --typed 'Minix.rs kbd!'` at once, within its tries; then the existing scrolled looks. It
+exits 0 only with both a `typed=yes` and a `scrolled=yes` verdict.
 
-If K15.5 finds the console too busy after `stdin ok` for a clean row, the typing moves later — to
-the boot's last required marker — with the child parked at its prompt meanwhile; the rule itself
-does not weaken.
+**The typing is gated on the start of init's leak battery**, the stretch between `fs.hole ok` and
+`fs.leak ok` in which init is the console's only writer and writes nothing (59–76 s, measured). A
+typed row is clean only there. `stdin ok` is no gate: it is on the feeder's wall clock while init's
+prologue is on the guest's, so on a slower host init's next lines land in the middle of the row. And
+after the boot's last required marker the demo rotation prints for the rest of the boot, which is
+why the fallback this decision first named — typing at the last marker — does not exist. It follows
+that **the typed look needs a stubs-on boot**: stub-free, the rotation never leaves the console
+quiet. Stub-free boots still prove the three serial lines.
+
+**The pace has one lower bound and, by a rule added to the checker, no upper one.** Lower: `vinput`
+posts 8 event buffers, with the stubs on it is serviced once per 50 ms scheduling round, and QEMU
+drops silently an event that finds no buffer — a key every 49 ms lost nothing locally, every 38 ms
+lost keys. Upper, as first built: TTY echoes one character per round and the kernel writes about
+five tick bytes to the serial line per round, so the serial log holds the typed row with tick bytes
+between its letters, and placement forgives 120 per row; at one key per 500 ms the row needs
+about 480. A pace squeezed between those two bounds on one machine is not a CI gate, so **the row
+`--typed` names is exempt from the 120 cap**: its content is already compared exactly against a
+string the caller supplied, and all that placement still has to say is that it lies in the console
+stream, in order, where its neighbours put it. Every other row keeps the cap. The dumper types at
+100 ms down and 400 ms apart — ten times the slowest period that dropped nothing — which is 7 s
+inside a window of at least 59.
 
 *Rejected:* typing from `feed-console.sh` (a second QMP client); proving echo from the serial log
 (echo arrives a byte at a time with kernel trace lines between the bytes, so no `grep` finds it —
 the screen is the only place the row exists whole); a new host tool for `send-key` (`fbcheck`
-already holds the QMP client).
+already holds the QMP client); a prompt before the typed text (above); a fast pace under the
+existing cap (35 ms down and 35 apart passed locally with about 1.6x to spare on each side, and
+would drop keys on a slower runner); 64 event buffers (needs `driver-rt`'s queue depth, 6.2's debt
+3, which 6.9 owns).
 
 ### K14 — the non-headless boot
 
@@ -335,9 +357,9 @@ Mutations, each observed to move its marker or recorded as "nothing moves":
 10. TTY answers a non-notification from `vinput` → expected "nothing moves" (no such message is
     sent); recorded honestly.
 
-Boot budget: typing adds roughly `14 × gap` seconds of wall clock beside the boot, not inside it.
-The last required marker's position is measured against the merge base as
-[`ci.md`](../../conventions/ci.md) prescribes; no timeout is raised without that number.
+Boot budget: typing adds about 7 s of wall clock beside the boot, not inside it. The last required
+marker's position is measured against the merge base as [`ci.md`](../../conventions/ci.md)
+prescribes; no timeout is raised without that number.
 
 ---
 
@@ -359,26 +381,30 @@ The last required marker's position is measured against the merge base as
 
 ## 5. Rulings to check
 
-| #   | Ruling                                                                                 | If wrong                                                                                                                            |
-| --- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| K3  | `statusq` is never configured                                                          | Add a second queue page and enable it; bring-up only. No LED support either way.                                                    |
-| K4  | A keyboard is "`EV_KEY` bits, no `EV_REL`, no `EV_ABS`"                                | A combined device is refused with `step=kind`; loosen one predicate in `bringup.rs`.                                                |
-| K6  | The wire format is a new 4-byte `KeyEvent` on evdev codes                              | Rust-only and two crates wide; changing it is one PR with no ABI bump.                                                              |
-| K6  | `vinput` answers only TTY (`EPERM` otherwise), with a seeded waiter                    | A second consumer (a display server) needs the gate widened and the waiter made a set.                                              |
-| K6  | `CDEV_WRITE` to the keyboard is `EINVAL`                                               | Change one arm; nothing writes to it.                                                                                               |
-| K7  | TTY names `vinput` by boot endpoint, not through DS                                    | When drivers can restart, the arm needs a DS lookup — as every boot-endpoint fallback then does.                                    |
-| K8  | The pull has no iteration cap                                                          | A device flooding events keeps TTY in the walk; add a cap plus a self-notify to resume.                                             |
-| K8  | Debt 9 is narrowed for this pair, not paid                                             | The silent `ENOSYS` exchange stays one misplaced arm away in every other pair, as today.                                            |
-| K8  | `EIO` on read still follows the serial line only                                       | A dead PL011 line disables keyboard reads until the primary/secondary reversal (K17); fold a keyboard-live flag into `can_receive`. |
-| K9  | US layout only; no arrows, function keys, Alt, or auto-repeat                          | Each is additive in `keymap`; auto-repeat needs an alarm source no driver has.                                                      |
-| K10 | Only keyboard input echoes                                                             | Typing at a serial hand boot still shows nothing; echo is one call in the PL011 arm away.                                           |
-| K10 | Control bytes, `\r` and Backspace are not echoed                                       | Typing Backspace shows nothing until Phase 7; revisit with canonical mode.                                                          |
-| K12 | The keyboard proof extends the existing `read(0)` child rather than forking a third    | A keyboard failure cannot hide `stdin ok`, but the two share one reap marker; split into a second child.                            |
-| K12 | Nothing reads the console after the proof                                              | A window boot stops echoing after 256 unread bytes until Phase 7.                                                                   |
-| K13 | `send-key` lives in `fbcheck`, whose name says framebuffer                             | Rename or split the tool; no behaviour depends on the name.                                                                         |
-| K13 | `screendump.sh` types the keys, so the dumper now *drives* the boot it used to observe | A typing fault fails the screen step rather than a feeder step; move typing into its own script and order them.                     |
-| K14 | The window boot is proved by hand, once                                                | A window-only input regression is invisible to CI.                                                                                  |
-| K17 | Serial-primary is treated as temporary: no new behaviour on the PL011 path             | If the reversal never comes, serial echo and a keyboard-aware `EIO` are each a small follow-up.                                     |
+| #   | Ruling                                                                                 | If wrong                                                                                                                              |
+| --- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| K3  | `statusq` is never configured                                                          | Add a second queue page and enable it; bring-up only. No LED support either way.                                                      |
+| K4  | A keyboard is "`EV_KEY` bits, no `EV_REL`, no `EV_ABS`"                                | A combined device is refused with `step=kind`; loosen one predicate in `bringup.rs`.                                                  |
+| K6  | The wire format is a new 4-byte `KeyEvent` on evdev codes                              | Rust-only and two crates wide; changing it is one PR with no ABI bump.                                                                |
+| K6  | `vinput` answers only TTY (`EPERM` otherwise), with a seeded waiter                    | A second consumer (a display server) needs the gate widened and the waiter made a set.                                                |
+| K6  | `CDEV_WRITE` to the keyboard is `EINVAL`                                               | Change one arm; nothing writes to it.                                                                                                 |
+| K7  | TTY names `vinput` by boot endpoint, not through DS                                    | When drivers can restart, the arm needs a DS lookup — as every boot-endpoint fallback then does.                                      |
+| K8  | The pull has no iteration cap                                                          | A device flooding events keeps TTY in the walk; add a cap plus a self-notify to resume.                                               |
+| K8  | Debt 9 is narrowed for this pair, not paid                                             | The silent `ENOSYS` exchange stays one misplaced arm away in every other pair, as today.                                              |
+| K8  | `EIO` on read still follows the serial line only                                       | A dead PL011 line disables keyboard reads until the primary/secondary reversal (K17); fold a keyboard-live flag into `can_receive`.   |
+| K9  | US layout only; no arrows, function keys, Alt, or auto-repeat                          | Each is additive in `keymap`; auto-repeat needs an alarm source no driver has.                                                        |
+| K10 | Only keyboard input echoes                                                             | Typing at a serial hand boot still shows nothing; echo is one call in the PL011 arm away.                                             |
+| K10 | Control bytes, `\r` and Backspace are not echoed                                       | Typing Backspace shows nothing until Phase 7; revisit with canonical mode.                                                            |
+| K12 | The keyboard proof extends the existing `read(0)` child rather than forking a third    | A keyboard failure cannot hide `stdin ok`, but the two share one reap marker; split into a second child.                              |
+| K12 | Nothing reads the console after the proof                                              | A window boot stops echoing after 256 unread bytes until Phase 7.                                                                     |
+| K13 | `send-key` lives in `fbcheck`, whose name says framebuffer                             | Rename or split the tool; no behaviour depends on the name.                                                                           |
+| K13 | `screendump.sh` types the keys, so the dumper now *drives* the boot it used to observe | A typing fault fails the screen step rather than a feeder step; move typing into its own script and order them.                       |
+| K13 | The typing is gated on `fs.hole ok`, the start of init's leak battery                  | A console line added inside that stretch, or a much shorter battery, breaks the typed row; move the gate.                             |
+| K13 | The typed row is exempt from the checker's 120-stray cap                               | That one row is placed in the log by order alone; a wrong placement of it needs its exact letters, in order, elsewhere in the stream. |
+| K13 | The typed look needs a stubs-on boot                                                   | Screen mutations and a stub-free fed boot cannot use `screendump.sh`'s typed stage.                                                   |
+| K12 | No prompt before the typed line                                                        | The row proves the echo, not a prompt-then-echo; a prompt needs a handshake between init and the typist.                              |
+| K14 | The window boot is proved by hand, once                                                | A window-only input regression is invisible to CI.                                                                                    |
+| K17 | Serial-primary is treated as temporary: no new behaviour on the PL011 path             | If the reversal never comes, serial echo and a keyboard-aware `EIO` are each a small follow-up.                                       |
 
 ---
 

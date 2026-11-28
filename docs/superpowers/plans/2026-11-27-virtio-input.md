@@ -51,16 +51,16 @@ corrected.
 [diag tty] kbd FAIL pull rc=<rc>                  forbidden (substring `[diag tty] kbd FAIL`)
 [diag vfs] kbd.deny ok                            CDEV_READ to vinput from VFS answered EPERM
 [diag vfs] kbd.deny FAIL rc=<rc>                  forbidden (substring `kbd.deny FAIL`)
-minix.rs init: kbd> Minix.rs kbd!                 the screen row `--typed` requires (prompt + echo)
+Minix.rs kbd!                                     the screen row `--typed` requires (the echo alone)
 minix.rs init: kbd ok n=<KBD_PROBE.len()>         fed boots
 minix.rs init: kbd FAIL …                         forbidden (substring `kbd FAIL`)
 fbcheck: ok … typed=yes                           host verdict, both full boots
 ```
 
-`KBD_PROBE` is `Minix.rs kbd!\n` (14 bytes) and `KBD_PROMPT` is `minix.rs init: kbd> `; each lives
-once in `userland/init`, and a host test there compares them with the strings `tools/screendump.sh`
-holds. The forbidden substrings are checked, each, to match its own line and no required one: `kbd
-FAIL` is a substring of `[diag tty] kbd FAIL` but of no `ok` line.
+`KBD_PROBE` is `Minix.rs kbd!\n` (14 bytes); it lives once in `userland/init`, and a host test there
+compares it with the string `tools/screendump.sh` holds. The forbidden substrings are checked, each,
+to match its own line and no required one: `kbd FAIL` is a substring of `[diag tty] kbd FAIL` but of
+no `ok` line.
 
 ## Review Focus
 
@@ -142,7 +142,8 @@ boot with a hand-sent `send-key` showing `[diag tty] kbd ok` and the character o
 
 Files: `userland/init/src/main.rs`, `tools/fbcheck/src/{main,qmp,check}.rs`, `tools/screendump.sh`,
 the marker files. Tests first: Review Focus 13 and 14; init's host test tying its strings to the
-script's. Proof: a fed stub-free boot with `kbd ok n=14` and `typed=yes`, then `scrolled=yes`.
+script's. Proof: a fed **stubs-on** boot with `kbd ok n=14` and `typed=yes`, then `scrolled=yes`
+(corrected: a stub-free console is never quiet enough for a typed row — spec K13).
 
 ### Task 7: CI
 
@@ -231,3 +232,31 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   a key yields its control code or nothing (letters, Space, and the six of `@ [ \ ] ^ _`). *If
   wrong:* a few lines in one branch. `fbcheck` gains `cli.rs`, `type` and `--typed`; a lone `--` now
   ends its flags; Tab is not typeable.
+
+- **Task 5, device half (`fd484b1`).** TTY's keyboard arm, `GrantPool<1>`, echo of accepted keyboard
+  bytes. Typed over QMP on live boots: Shift and Caps Lock correct; echo stops at exactly 256 unread
+  bytes; fed stubs-on disk boot still 208/208 with `scrolled=yes`. `main`'s frame is 21 728 bytes
+  (was 21 376). **Rulings:** (a) `[diag tty] kbd ok n=` counts the first pull's record bytes, not
+  ring bytes — the probe's first key is Shift, which types nothing, and ring bytes read `n=0`. So
+  the marker is a prefix. (b) Any pull fault ends the keyboard for the boot, with one `kbd FAIL`
+  line. *If wrong:* a transient error is permanent; add a re-prime. (c) Fault spellings `grant`,
+  `sendrec`, `revoke`, `pull count=` beside `pull rc=`. **Owed:** Miri ran on the binary half only
+  (47 tests); the library half was stopped at 19 minutes.
+
+- **Tasks 6 and 7 (`79532db`, `6d5681e`, `90f4035`, `e74922f`, `b53c10f`).** init's second line, the
+  dumper's typing, five markers (213 checks), CI's step requiring both verdicts. Both fed stubs-on
+  boots: 213/213, `typed=yes` at look 1, `scrolled=yes`, `diff-backends.sh` clean. **Measured
+  (K15.4, K15.5):** a second `send-key` inside the first's hold is queued, not lost; keys drop below
+  a period of about 40 ms (8 buffers, a 50 ms round) and on a host-starved QEMU even at 100/100;
+  `stdin ok` is on the feeder's clock and init's prologue on the guest's, so no line written at
+  `stdin ok` stays adjacent to a later echo; after the last required marker the console is never
+  quiet; the quiet stretch is `fs.hole ok` → `fs.leak ok`, 59–76 s; stub-free there is none. **The
+  spec was corrected for all of it** (K12: no prompt; K13: the gate, the pace, the stubs-on
+  requirement; the fallback deleted). **Rulings:** (a) the gate is `fs.hole ok`; (b) no prompt; (c)
+  the three fed keyboard markers depend on the dumper, not the feeder; (d) CI greps the verdict text
+  as well as the exit status; (e) **the pace as first built, 35 ms/35 ms under the 120-stray cap,
+  was refused by the coordinator**: about 1.6x margin each side on one machine, and CI's runner is
+  slower. Replaced by exempting the typed row from the cap and typing at 100/400 — a new rule in the
+  checker. *If wrong:* that one row is placed by order alone. **The disk boot's last required marker
+  read 66.08%**, against 55.10% an hour earlier; a control boot of the pre-task commit in the same
+  hour read 65.99%, so it is the host. Task 8 measures back to back.
