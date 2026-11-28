@@ -196,13 +196,29 @@ whole-project picture.
 - **`fbcheck`'s and the TTY renderer's host tests run in `coverage`**, like `mkimage`'s, since
   `coverage` runs every host test in the workspace. `minixrs-tty` was already on the advisory `miri`
   job's `-p` list, so the renderer's tests now run under Miri as well, although the library half is
-  `#![forbid(unsafe_code)]` and gives Miri nothing new to find; several of them paint whole 800×600
-  images, and **how long that takes under Miri is unmeasured** — the job is advisory, so a slow run
-  cannot fail a PR, but look at its duration on the branch's first CI run. Slice 6.8 added the
-  keymap's tests to that library half and has the one local reading there is: `cargo miri test -p
-  minixrs-tty` finished the binary half (47 tests) and was stopped 19 minutes into the library half,
-  unfinished. `minixrs-fbcheck` is not on the list: it has no `unsafe` either, and its tests open
-  unix sockets
+  `#![forbid(unsafe_code)]` and gives Miri nothing new to find. **Six of the paint tests are
+  `#[cfg_attr(miri, ignore = …)]`**: they draw whole 800×600 screens, and the `miri` run of `main`
+  at `db91602` (the 6.7 merge) was cancelled at GitHub's six-hour limit inside them. The line was
+  0.1 s of native time (2026-11-28, `--test-threads=1`, a loaded dev machine):
+  `painting_by_diff_matches_painting_from_scratch_for_any_bytes` 31.6 s,
+  `a_painted_grid_decodes_back_to_its_text` 11.2 s,
+  `scrolling_text_repaints_exactly_the_cells_that_differ` 7.2 s,
+  `scrolling_identical_rows_repaints_only_the_row_that_goes_blank` 0.50 s,
+  `a_new_shadow_is_what_clear_leaves` 0.25 s and `scrolling_a_blank_screen_stores_nothing` 0.13 s
+  are ignored; the next slowest, at 0.06 s and 0.05 s, still run. They are ignored rather than
+  shrunk because their assertions are about the measured screen (its 37 rows, its 8-pixel margin,
+  thousands of scrolls); `cargo test` and `coverage` run all of them. With that, `cargo miri test -p
+  minixrs-tty` finishes: **library half 125 passed, 6 ignored; binary half 47 passed; 4630 s of wall
+  clock** on that machine at a load average of 8 to 10 — against 2327 s for the same two halves with
+  `--skip paint::`, so the 42 paint tests that still run cost about as much as everything else in
+  the crate. The other seven packages on the `-p` list took 1635 s there, which is where the job's
+  `timeout-minutes: 120` comes from (6265 s is 104 minutes). **The runner's own time is still
+  unmeasured** — read the job's duration on the branch's first CI run, and if it is cancelled at the
+  limit find the test it stopped in before raising the number. Do not read Miri's `finished in` for
+  any of this: its clock is virtual, and it reported 1271 s + 174 s for the 4630. A new host test
+  that takes more than about 0.1 s natively needs the same attribute, or a size that is smaller
+  under `cfg!(miri)` the way the keymap's sweeps are. `minixrs-fbcheck` is not on the list: it has
+  no `unsafe` either, and its tests open unix sockets
 - **`mkimage`'s host tests run in `coverage`, and nowhere else.** There is no `cargo test` job:
   `coverage` runs `cargo llvm-cov --workspace --exclude minixrs-kernel`, which executes every host
   test in the workspace, the image writer's included. `minixrs-mkimage` is deliberately not in the
@@ -303,7 +319,7 @@ whole-project picture.
   `--no-default-features`. Run `cargo fmt --all` to fix formatting
 - CI's `clippy` and `coverage` still pass `--exclude minixrs-kernel`, but for **runner cost, not
   correctness**: `forced-target` means they *could* build the kernel, at the price of clang
-  cross-assembling the `.S` files plus 8 nested server builds on an x86 blocking gate. So a local
+  cross-assembling the `.S` files plus 15 nested server builds on an x86 blocking gate. So a local
   `cargo clippy --workspace --all-targets` does lint kernel code, while CI delegates that to the
   **blocking** `clippy-kernel` job (`ubuntu-24.04-arm`), which runs twice — default features and
   `--no-default-features` (the stub-free config, whose two `#[allow]`s live inside `cfg(feature =

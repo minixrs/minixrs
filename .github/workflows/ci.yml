@@ -85,7 +85,7 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       # minixrs-kernel would build fine here (forced-target cross-compiles it),
       # but doing so on this x86 runner means clang cross-assembling the .S
-      # files plus 8 nested server builds on a blocking gate. Exclude it for
+      # files plus 15 nested server builds on a blocking gate. Exclude it for
       # cost, not correctness: clippy-kernel below lints it natively on arm64,
       # and a local `cargo clippy --workspace` does lint it.
       - run: cargo clippy --workspace --exclude minixrs-kernel --all-targets -- -D warnings
@@ -256,6 +256,20 @@ jobs:
     # Advisory: miri may be unavailable for the very latest nightly, and only the
     # pure crates below are testable under it (minixrs-ipc uses inline asm).
     continue-on-error: true
+    # Without a limit a slow test costs the default six hours: the run of
+    # db91602 (the 6.7 merge) was cancelled there, inside TTY's paint tests,
+    # which draw whole 800x600 screens and under an interpreter take days.
+    # Six of them are now `#[cfg_attr(miri, ignore)]`, and the whole `-p` list
+    # was then timed on a dev machine (macOS, load average 8 to 13, slice
+    # 6.8): `minixrs-tty` 77 minutes of wall clock, the other seven packages
+    # 27, so 104 in all. 120 is that plus a margin, on the reading that an
+    # idle runner is no slower than that loaded machine -- which is NOT
+    # measured: the first run of this job is. Advisory or not, a run that
+    # reaches the limit has checked nothing after the test it stopped in, so
+    # if it is cancelled here look at which test was running before raising
+    # this. Miri's own `finished in` is no guide: its clock is virtual, and
+    # read 1445 s for TTY's 4630.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - name: Install pinned toolchain + miri
