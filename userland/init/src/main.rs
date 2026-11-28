@@ -666,8 +666,9 @@ fn fork_proof_child(
 /// - `minix.rs init: kbd ok n=14` ([`KBD_OK_LINE`]) — the bytes read are
 ///   [`KBD_PROBE`];
 /// - `minix.rs init: kbd FAIL n=<count> first=<hex|none>` and the same tail
-///   as `stdin FAIL`. A keymap that ignored Shift gives the right count of
-///   the wrong bytes, `first=6d` (`m`) — and nothing after `first=`.
+///   as `stdin FAIL`. A keymap that ignored Shift would give the right
+///   count of the wrong bytes, `first=6d` (`m`), and nothing after `first=`
+///   (reasoned from the keymap, not booted).
 ///
 /// A key that was LOST prints neither: the child comes up one byte short and
 /// stays parked, and the failure is the missing `kbd ok`.
