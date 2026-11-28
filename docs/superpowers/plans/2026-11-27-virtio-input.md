@@ -182,3 +182,52 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   `events.rs`. (b) **K15.4 and K15.5 are measured at Task 6**, on the first fed boot that can type.
   *If wrong:* the typing gap or the typing gate moves late in the slice; K13 already names the
   fallback.
+
+- **Task 1 (`de72c27`, `6bc7ebb`).** `Transport` gains `config_read_u8_raw` / `config_write_u8_raw`
+  (byte-wide volatile accesses on MMIO, the only new `unsafe`); `transport` gains `config_read_u8`,
+  `config_write_u8` and `config_write_then_read_u8`. `cookie_ok` (`dma.rs`) and `reply` (`reply.rs`,
+  a new file) have one home; `virtio-blk` and `virtio-console` use them. 163 `driver-rt` tests, also
+  under Miri. **Rulings:** (a) the generation is sampled **after** the selector writes, so a device
+  that counts the driver's own write as a change still reads stably. *If wrong:* nothing breaks —
+  the reads are still covered. Task 4 measured that QEMU moves the generation on a selector write
+  only on a live device. (b) `config_write_u8` alone has no generation check: a lone write reads
+  nothing to check. (c) There is still no 16-bit accessor. *If wrong:* the next driver with a `u16`
+  field adds a pair of methods.
+
+- **Task 2 (`0994c47`).** `kernel-shared::input` (`KeyEvent`, 4 bytes; the evdev event types; 57 key
+  codes) and `CDEV_MINOR_KBD`. Generated headers byte-identical to `origin/main`. **Ruling:**
+  `decode` is infallible and carries an unknown `value` unchanged; the consumer decides. *If wrong:*
+  one `Option` and its callers.
+
+- **Task 3 (`25549e2`).** The crate and its pure half; 77 host tests. **Rulings:** (a) the read
+  plan's order is `Zero`, `Short`, `Stopped`, `Empty`, `Copy` — a too-short read is `EINVAL` before
+  the device is consulted, and must come before `Empty` so it never parks a waiter it cannot
+  satisfy. *If wrong:* swap two checks. (b) A used element of the wrong length is a fault whatever
+  its event type. (c) An `EV_KEY` value above 255 is discarded, not truncated. (d) A mouse is
+  refused as `rel-axes`; the order of the three checks decides only the reason text.
+
+- **Task 4 (`94c51bf`, `614fd8c`, `868eb9f`).** The driver's device half, the archive row, the
+  keyboard on bus 16, VFS's `kbd.deny` probe, the bring-up markers. Fed stubs-on disk boot: all 208
+  marker checks pass; last required marker at 55.41% of a 600 s log. **Measured (K15.1–K15.3, QEMU
+  11.0.3, Homebrew's edk2):** `Status` is 0 at hand-over — the firmware does not leave the keyboard
+  bound; `QueueNumMax` is 1024 for both queues, and leaving `statusq` unconfigured is tolerated;
+  `ID_NAME` is `QEMU Virtio Keyboard`, `EV_KEY` bitmap 29 bytes, `EV_REL` and `EV_ABS` size 0; a
+  selector write moves the generation and raises the line **only after `DRIVER_OK`**, which is why
+  every config read sits before it; one key edge is two used elements of 8 bytes (`EV_KEY`, then
+  `EV_SYN`), press and release in separate interrupts; `value = 2` never appears; a report that
+  needs more buffers than are posted is dropped **whole and silently** (9 events against 8 buffers),
+  but a keyboard sends one key per report and 20 keys with no gap all arrived. Nothing contradicts
+  K1–K6. **Rulings:** (a) `vinput < vfs` joins the archive order, for the probe. *If wrong:* drop
+  the probe. (b) An unknown request from TTY is `ENOSYS` before `ENXIO`, as in `vcon`. (c)
+  `CDEV_WRITE` is a flat `EINVAL`, unvalidated. (d) The `virtio ok` marker asserts the device's
+  name, so it proves the byte-wide reads. *If wrong:* a QEMU that renames the device moves one
+  marker line. (e) The driver prints no line for dropped records. *If wrong:* lost keys under a
+  stalled TTY are invisible in the log. **Correction to spec §3, mutation 1:** eight buffers hold
+  four *events*, which is two key edges, so without re-posting the probe stalls inside its first
+  shifted character, not "after 4 keys".
+
+- **Tasks 5 and 6, pure halves (`9688135`, `11dc7d3`), run early and in parallel** — a ruling: they
+  touch only `drivers/tty`'s pure files and `tools/fbcheck`. The keymap's Ctrl rule: with Ctrl held
+  a key yields its control code or nothing (letters, Space, and the six of `@ [ \ ] ^ _`). *If
+  wrong:* a few lines in one branch. `fbcheck` gains `cli.rs`, `type` and `--typed`; a lone `--` now
+  ends its flags; Tab is not typeable.

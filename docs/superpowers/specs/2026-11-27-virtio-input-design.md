@@ -320,7 +320,8 @@ FAIL`.
 
 Mutations, each observed to move its marker or recorded as "nothing moves":
 
-1. `vinput` does not re-post event buffers → the probe stalls after 4 keys; `kbd ok n=14` absent.
+1. `vinput` does not re-post event buffers → the probe stalls inside its first shifted character
+   (eight buffers hold two key edges); `kbd ok n=14` absent.
 2. `vinput` does not re-arm its line → same.
 3. `vinput` never notifies (waiter unseeded) → `[diag tty] kbd ok` absent.
 4. TTY stops its pull after the first read instead of at `EAGAIN` → the keyboard goes quiet; `kbd ok
