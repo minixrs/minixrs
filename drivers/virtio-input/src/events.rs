@@ -22,6 +22,8 @@
 //! **consume nothing** — the records are still owed to the next read — so
 //! [`KeyRing::peek`] takes `&self` and cannot remove anything, and
 //! [`KeyRing::consume_bytes`] is called with the count that was delivered.
+//! [`deliver`] is those three steps in that order with the copy passed in, so
+//! that a host test can refuse it: no boot can.
 //!
 //! ## Why a full ring drops the newest record
 //!
@@ -48,6 +50,7 @@ use crate::bringup::{EVENT_BUFS_MAX, VIRTIO_INPUT_EVENT_SIZE};
 use minixrs_driver_rt::cdev;
 use minixrs_kernel_shared::callnr::CDEV_MAX_IO;
 use minixrs_kernel_shared::endpoint::Endpoint;
+use minixrs_kernel_shared::error::OK;
 use minixrs_kernel_shared::input::{EV_KEY, KEY_EVENT_SIZE, KeyEvent};
 
 /// Capacity of the record ring, in records.
@@ -306,6 +309,48 @@ pub fn kbd_read_plan(want: usize, buffered: usize, device_ok: bool) -> KbdReadPl
             whole => KbdReadPlan::Copy(whole),
         },
     }
+}
+
+/// [`deliver`] could not fill its staging slice: the ring holds fewer whole
+/// records than the slice asks for, or the slice is not a whole number of
+/// records. Nothing was copied to anyone and nothing was consumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeekShort;
+
+/// Serve one planned read: **peek, copy, then consume** — in that order, and
+/// the last only if the copy succeeded.
+///
+/// `out` is the staging slice, exactly as long as the read
+/// ([`KbdReadPlan::Copy`]'s count). The oldest records are peeked into all of
+/// it; `copy` is then handed that same slice and answers what `SYS_SAFECOPY`
+/// answered; and the records are removed from `ring` only when that answer is
+/// `OK`. Any other answer comes back as it is with the ring untouched — the
+/// records are still owed to the next read (Review Focus 1). `Ok` carries
+/// `copy`'s answer, whatever it was.
+///
+/// [`PeekShort`] when the peek did not fill `out`: `copy` is never called and
+/// nothing is consumed. `main.rs` cannot reach it, having sized `out` from this
+/// ring's own count through [`kbd_read_plan`], and breaks the device if it
+/// does.
+///
+/// `copy` takes the slice `&mut` because `server-rt`'s `buf_addr` does: the
+/// kernel reads the buffer through its own mapping, and the exclusive borrow
+/// is what says nobody else is using it meanwhile.
+pub fn deliver(
+    ring: &mut KeyRing,
+    out: &mut [u8],
+    copy: impl FnOnce(&mut [u8]) -> i32,
+) -> Result<i32, PeekShort> {
+    // Peek, do not consume: `peek` takes `&self` and removes nothing.
+    if ring.peek(out) != out.len() {
+        return Err(PeekShort);
+    }
+    let rc = copy(out);
+    if rc == OK {
+        // Delivered: only now do the records leave the ring.
+        ring.consume_bytes(out.len());
+    }
+    Ok(rc)
 }
 
 /// The source gate (spec K6): whether `source` — the kernel-stamped `m_source`
@@ -1128,6 +1173,112 @@ mod tests {
         assert_eq!(kbd_read_plan(CDEV_MAX_IO, r.len_bytes(), true), Copy(12));
         r.consume_bytes(12);
         assert_eq!(kbd_read_plan(CDEV_MAX_IO, r.len_bytes(), true), Empty);
+    }
+
+    // ---- peek, copy, then consume (Review Focus 1) ----
+
+    /// The copy the kernel refuses: every record stays, and the read that
+    /// follows is handed the same bytes. Moving the consume ahead of the copy
+    /// fails this and nothing else in the tree — no boot can make that copy
+    /// fail.
+    #[test]
+    fn a_refused_copy_consumes_nothing_and_the_next_delivery_repeats_it() {
+        use minixrs_kernel_shared::error::{EFAULT, EPERM};
+        // The two errnos `SYS_SAFECOPY` gives a bad grant, and a positive
+        // value: only `OK` consumes, not "anything that is not negative".
+        for refusal in [EFAULT, EPERM, 1, i32::MIN, i32::MAX] {
+            assert_ne!(refusal, OK);
+            let mut r = ring_with_head_at(61);
+            for i in 0..5 {
+                r.push(ev(i));
+            }
+            let mut out = [0u8; 8];
+            let mut refused = Vec::new();
+            let got = deliver(&mut r, &mut out, |bytes| {
+                refused.extend_from_slice(bytes);
+                refusal
+            });
+            assert_eq!(got, Ok(refusal), "the copy's answer, verbatim");
+            assert_eq!(r.len_bytes(), 20, "rc {refusal}");
+            assert_eq!(contents(&r), evs(0..5), "rc {refusal}");
+            assert_eq!(r.dropped(), 0);
+
+            // The next read gets the records the refused one was shown.
+            let mut again = [0u8; 8];
+            let mut delivered = Vec::new();
+            let got = deliver(&mut r, &mut again, |bytes| {
+                delivered.extend_from_slice(bytes);
+                OK
+            });
+            assert_eq!(got, Ok(OK));
+            assert_eq!(delivered, refused);
+            assert_eq!(delivered, [ev(0).encode(), ev(1).encode()].concat());
+            assert_eq!(contents(&r), evs(2..5));
+        }
+    }
+
+    #[test]
+    fn a_copy_that_succeeds_consumes_exactly_what_it_delivered() {
+        // Across the end of the array, and for every whole count up to all
+        // of it.
+        for records in 0..=6 {
+            let mut r = ring_with_head_at(62);
+            for i in 0..6 {
+                r.push(ev(i));
+            }
+            let mut staging = [0u8; CDEV_MAX_IO];
+            let n = records * KEY_EVENT_SIZE;
+            assert_eq!(deliver(&mut r, &mut staging[..n], |_| OK), Ok(OK));
+            assert_eq!(r.len_bytes(), 24 - n, "{records} records");
+            assert_eq!(contents(&r), evs(records..6), "{records} records");
+        }
+    }
+
+    /// What reaches the copy is the peek of the ring as it stood before the
+    /// call: the oldest records, all of the slice, and nothing consumed first.
+    #[test]
+    fn the_copy_is_handed_exactly_the_peeked_bytes() {
+        let mut r = ring_with_head_at(60);
+        for i in 0..7 {
+            r.push(ev(i));
+        }
+        let mut want = [0u8; 12];
+        assert_eq!(r.peek(&mut want), 12);
+
+        // Staging holds something else beforehand; all of it is overwritten.
+        let mut out = [0xAAu8; 12];
+        let mut seen = Vec::new();
+        let got = deliver(&mut r, &mut out, |bytes| {
+            seen.extend_from_slice(bytes);
+            OK
+        });
+        assert_eq!(got, Ok(OK));
+        assert_eq!(seen, want);
+        assert_eq!(out, want);
+        assert_eq!(contents(&r), evs(3..7));
+    }
+
+    /// The branch `main.rs` cannot reach: a slice the ring cannot fill is
+    /// refused before any copy, and costs the ring nothing.
+    #[test]
+    fn a_peek_that_comes_up_short_copies_nothing_and_consumes_nothing() {
+        // (records buffered, slice length): more than is buffered; not a
+        // whole number of records; shorter than one; an empty ring.
+        for (buffered, len) in [(1, 8), (2, 6), (2, 3), (0, 4), (64, 255)] {
+            let mut r = KeyRing::new();
+            for i in 0..buffered {
+                r.push(ev(i));
+            }
+            let mut staging = [0u8; CDEV_MAX_IO];
+            let mut called = false;
+            let got = deliver(&mut r, &mut staging[..len], |_| {
+                called = true;
+                OK
+            });
+            assert_eq!(got, Err(PeekShort), "{buffered} records, {len} bytes");
+            assert!(!called, "{buffered} records, {len} bytes");
+            assert_eq!(contents(&r), evs(0..buffered));
+        }
     }
 
     // ---- the source gate (spec K6, Review Focus 8) ----

@@ -188,7 +188,10 @@ use bringup::{
     VIRTIO_INPUT_CFG_UNION_OFF, VIRTIO_INPUT_EVENT_SIZE, VIRTIO_INPUT_SUBSEL_ABS,
     VIRTIO_INPUT_SUBSEL_KEY, VIRTIO_INPUT_SUBSEL_REL, keyboard_kind, printable_name, vinput_layout,
 };
-use events::{Decoded, InFlight, KbdReadPlan, KeyRing, decode_used, kbd_read_plan, may_read};
+use events::{
+    Decoded, InFlight, KbdReadPlan, KeyRing, PeekShort, decode_used, deliver, kbd_read_plan,
+    may_read,
+};
 use minixrs_driver_rt::transport::{
     NegotiateError, config_write_then_read_u8, driver_ok, fail, negotiate,
 };
@@ -628,22 +631,25 @@ fn do_read(
         KbdReadPlan::Copy(n) => n,
     };
 
-    // Peek, do not consume: the records stay in the ring until the copy has
-    // succeeded. `n` is a whole number of buffered records no larger than
-    // `CDEV_MAX_IO`, so the slice exists and `peek` fills all of it.
-    let peeked = staging
-        .get_mut(..n)
-        .map(|out| (kbd.ring.peek(out), buf_addr(out)));
-    let Some((_, addr)) = peeked.filter(|&(got, _)| got == n) else {
+    // Peek, copy, consume — `events::deliver` holds the order, where a host
+    // test can refuse the copy: the records stay in the ring until the copy
+    // has succeeded. `n` is a whole number of buffered records no larger than
+    // `CDEV_MAX_IO`, so the slice exists and the peek fills all of it.
+    let delivered = staging.get_mut(..n).ok_or(PeekShort).and_then(|out| {
+        deliver(&mut kbd.ring, out, |bytes| {
+            // Into the caller's granted buffer. `caller_e` is the
+            // kernel-stamped source of this very message — the granter can be
+            // nothing else.
+            let addr = buf_addr(bytes);
+            sys_safecopy(SAFECOPY_TO, caller_e, req.gid, req.offset, addr, n as u64)
+        })
+    });
+    let Ok(rc) = delivered else {
         // Unreachable: `kbd_read_plan` was given this ring's own count.
         let buffered = kbd.ring.len_bytes();
         break_and_wake(kbd, wake, format_args!("peek n={n} buffered={buffered}"));
         return EIO;
     };
-
-    // Into the caller's granted buffer. `caller_e` is the kernel-stamped source
-    // of this very message — the granter can be nothing else.
-    let rc = sys_safecopy(SAFECOPY_TO, caller_e, req.gid, req.offset, addr, n as u64);
     if rc != OK {
         // Verbatim: EPERM ("your grant does not authorize this") and EFAULT
         // ("your buffer is not mapped") are different bugs on the caller's
@@ -651,7 +657,6 @@ fn do_read(
         return rc;
     }
 
-    kbd.ring.consume_bytes(n);
     n as i32
 }
 
