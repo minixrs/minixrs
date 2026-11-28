@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
 //! Driver runtime library: IRQ line, virtio transport and negotiation, typed DMA
-//! handles, split virtqueue, a GPT parser, and the character-driver read
-//! contract. (The BDEV request parse and validation a block driver needs live in
+//! handles, split virtqueue, a GPT parser, the character-driver read contract,
+//! and two helpers every virtio driver shares, [`cookie_ok`] and [`reply()`]. (The
+//! BDEV request parse and validation a block driver needs live in
 //! `server-rt::bdev`, not here.)
 //!
 //! Every virtio driver's loop follows the same order (I12): wait for
@@ -35,12 +36,14 @@
 //!
 //! So is [`cdev`]: the pure half of the character-driver read contract — the
 //! request validator, the order a `CDEV_READ` is answered in and the one waiter
-//! owed a `NOTIFY` — shared by TTY and `virtio-console` (slice 6.6). It does no
-//! IPC and has no `unsafe`; each driver's `main` does what it decides.
+//! owed a `NOTIFY` — shared by TTY, `virtio-console` (slice 6.6) and
+//! `virtio-input` (slice 6.8), which adds one check of its own to the order. It
+//! does no IPC and has no `unsafe`; each driver's `main` does what it decides.
 //!
 //! Two small helpers every virtio driver used to carry its own copy of live here
-//! too (slice 6.8): [`cookie_ok`], the check of the kernel's stamp on the DMA
-//! run, and [`reply`], the one function in the crate that sends a message.
+//! too (slice 6.8), used by `virtio-blk`, `virtio-console` and `virtio-input`:
+//! [`cookie_ok`], the check of the kernel's stamp on the DMA run, and [`reply()`],
+//! the one function in the crate that sends a message.
 
 // `no_std` for the real (freestanding) build, but a normal host crate under
 // `cargo test` so the pure logic gets host-runnable unit tests (as `server-rt`).

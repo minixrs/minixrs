@@ -144,11 +144,11 @@
 #      256 doomed writes with nothing printed until `fs.leak ok` -- 59 to
 #      76 s later in the default disk and ramdisk boots measured, and longer
 #      on a slower host, against seven seconds of typing (measured, slice
-#      6.8, K15.5; stage 4 has the margin). The two proof children
-#      have said their lines by then and the rotation has not started, so
-#      init is the only console writer there is. userland/init holds the
-#      line and the leak battery together; its host test holds this script's
-#      copy of the text to init's.
+#      6.8, K15.5; stage 4 has the margin). The two proof children have said
+#      their lines by then and the rotation has not started, so init is the
+#      only console writer there is. userland/init holds the line and the
+#      leak battery together; its host test holds this script's copy of the
+#      text to init's.
 #
 #      ONE look is enough here, and in stage 5: the two-looks rule defeats a
 #      stale log, and stage 2 has already seen this boot's own `stdin ok`
@@ -207,25 +207,27 @@
 #          the serial log a character per round with five of the kernel's
 #          tick bytes behind it, and goes on collecting them until the next
 #          key: the probe's row held 70 at a key every 79 ms and holds 415
-#          at this pace (1400 at a key every 1.7 s), against the 120 the checker allows inside a row
-#          (tools/fbcheck/src/check.rs, MAX_STRAY). So the pace had a wall
-#          on each side, 1.6 times away either way on one machine. The cap
-#          is there so that a row cannot be read into the log by calling
-#          its missing letters tick bytes; the typed row's letters are not
-#          taken from the log at all -- stage 6 compares its cells with
-#          KBD_ROW exactly -- so the checker now places the row it is told
-#          was typed with no cap on the tick bytes inside it (`--typed` in
-#          stage 6, `--was-typed` in stage 7, where the row is still on the
-#          screen, moving up it). Every other row keeps the 120.
+#          at this pace (1400 at a key every 1.7 s), against the 120 the
+#          checker allows inside a row (tools/fbcheck/src/check.rs,
+#          MAX_STRAY). So the pace had a wall on each side, 1.6 times away
+#          either way on one machine. The cap is there so that a row cannot
+#          be read into the log by calling its missing letters tick bytes;
+#          the typed row's letters are not taken from the log at all --
+#          stage 6 compares its cells with KBD_ROW exactly -- so the checker
+#          now places the row it is told was typed with no cap on the tick
+#          bytes inside it (`--typed` in stage 6, `--was-typed` in stage 7,
+#          where the row is still on the screen, moving up it). Every other
+#          row keeps the 120.
 #        * INSIDE THE QUIET STRETCH. Nothing else may write to the console
 #          between the first key and stage 6's dump, and what guarantees
 #          that is the silence stage 3 waits for: `fs.hole ok` to `fs.leak
 #          ok`, 59 to 76 s in the boots measured. The typing takes 7 s of
 #          it -- `kbd ok` prints as the return key lands, and the dump is
 #          taken within the second -- so 7 s in at least 59; typed at a key
-#          every 1.7 s (24 s) it still passed, with 50 s to spare. Both are guest-paced apart from the typing itself,
-#          which is host-paced, so a slower host only widens the margin. A
-#          pace set from the environment has to keep (hold + gap) x 14 well
+#          every 1.7 s (24 s) it still passed, with 50 s to spare. The
+#          stretch and the dump are guest-paced and only the typing itself
+#          is host-paced, so a slower host only widens the margin. A pace
+#          set from the environment has to keep (hold + gap) x 14 well
 #          inside that minute; nothing checks it but stage 6, which fails
 #          when a line lands in the row.
 #   5. POLLS the log for init's verdict on what it read from fd 0:
@@ -235,11 +237,11 @@
 #      for at most SCREENDUMP_KBD_WAIT seconds from the end of the typing
 #      (`type` returns one gap after the last key's release, so every key
 #      has been sent by then, however slow the pace; the line follows within
-#      a second or two). Not there by then: a key was lost on the way (the driver, TTY's pull,
-#      the keymap's modifier state) and the child is parked one byte short --
-#      exit 1. `minix.rs init: kbd FAIL` instead: the count was right and
-#      the bytes were not -- exit 1 at once. The line says the keys became
-#      bytes; it says nothing about the screen.
+#      a second or two). Not there by then: a key was lost on the way (the
+#      driver, TTY's pull, the keymap's modifier state) and the child is
+#      parked one byte short -- exit 1. `minix.rs init: kbd FAIL` instead:
+#      the count was right and the bytes were not -- exit 1 at once. The
+#      line says the keys became bytes; it says nothing about the screen.
 #   6. THE TYPED LOOK, at once -- nothing may scroll the row away first:
 #
 #          minixrs-fbcheck dump-and-check --scrolled --typed 'Minix.rs kbd!' \
@@ -263,16 +265,18 @@
 #          minixrs-fbcheck dump-and-check --scrolled --was-typed 'Minix.rs kbd!' \
 #              <qmp-sock> <out.ppm> <qemu-log>
 #
-#      (not `--typed` now: the typed row is on its way off the top, and is
+#      Not `--typed` now: the typed row is on its way off the top, and is
 #      no longer required. It is still THERE when the screen first scrolls,
 #      though -- ten rows from the bottom at `fs.hole ok` -- so the checker
 #      is told which row it was, or it would hold that row to the 120 and
-#      refuse every screen until it had gone) which over QMP stops the guest, has QEMU write the screen to <out.ppm> as a PPM,
-#      lets the guest run again -- always, whatever the dump did -- and then
-#      checks the dump against the log. Every look, stage 6's included,
-#      therefore PAUSES THE GUEST for as long as QEMU takes to write the
-#      dump (milliseconds for 800x600; the checker gives each QMP step 10 s
-#      before giving up). Three things can come back:
+#      refuse every screen until it had gone.
+#
+#      Each look, over QMP, stops the guest, has QEMU write the screen to
+#      <out.ppm> as a PPM, lets the guest run again -- always, whatever the
+#      dump did -- and then checks the dump against the log. Every look,
+#      stage 6's included, therefore PAUSES THE GUEST for as long as QEMU
+#      takes to write the dump (milliseconds for 800x600; the checker gives
+#      each QMP step 10 s before giving up). Three things can come back:
 #
 #        * `fbcheck: ok ... scrolled=yes` (exit 0): a scrolled screen that is
 #          the boot's. THE FIRST ONE WINS: it is printed and the script exits

@@ -85,6 +85,17 @@
 # loses `stdin ok` as well as `hvc0 ok`. Read the first missing line: `hvc0
 # ok` is listed first, and it names the cause.
 #
+# A SECOND COUPLING, since slice 6.8: tools/screendump.sh, run beside the same
+# boot, waits on three of init's lines in the same log, in this order, and the
+# first is this script's doing. `minix.rs init: stdin ok` is what stage 4
+# causes; the dumper types nothing at the keyboard until it has seen it.
+# `minix.rs init: fs.hole ok` is the guest's own, printed fed or unfed.
+# `minix.rs init: kbd ok` is caused by the dumper's typing, not by anything
+# written here. So a boot that never prints `stdin ok` -- unfed, or fed by a
+# feeder whose stage 3 gate never matched -- loses the keyboard's three
+# required lines as well: the dumper waits out its ceiling at its first gate
+# and never types.
+#
 # Why the serial probe waits for `cons.beside ok`, and not for a delay:
 #
 #   * It is what makes the proof causal. VFS prints `cons.beside ok` the first

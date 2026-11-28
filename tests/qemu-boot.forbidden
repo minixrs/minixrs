@@ -273,8 +273,10 @@ vcon.ds FAIL
 # keyboard. Like vcon's, that line is forbidden HERE, in the common set:
 # tools/qemu-run.sh attaches the keyboard to every boot, the hand-run
 # MINIXRS_ROOT=nodisk one included, so no boot this set is applied to has a
-# healthy reason to print it. After either, every read of the keyboard by TTY
-# hears ENXIO.
+# healthy reason to print it. After `no device`, or a `virtio FAIL` at a
+# bring-up step, there is no working device and every read of the keyboard by
+# TTY hears ENXIO; after `virtio FAIL step=io` -- a device that came up and
+# then broke -- it hears EIO, as above.
 [diag vinput] virtio FAIL
 [diag vinput] no device
 # `rx FAIL notify rc=<rc>`: the NOTIFY that tells TTY a key is waiting did not

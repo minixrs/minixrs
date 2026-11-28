@@ -240,10 +240,13 @@ pub fn config_write_u8<T: Transport>(t: &mut T, offset: usize, val: u8) {
 /// in the buffers (they are not to be believed).
 ///
 /// The first sample is taken *after* the writes on purpose: a device may count
-/// the driver's own selector write as a configuration change (QEMU's virtio-input
-/// does), and a sample taken before the writes would then never match. What the
-/// check has to cover is the reads — that they all saw one configuration, the one
-/// the writes selected — and every write precedes every read in every attempt.
+/// the driver's own selector write as a configuration change, and a sample taken
+/// before the writes would then never match. QEMU's virtio-input does so once it
+/// is live — measured on QEMU 11.0.3 (slice 6.8): one selector write after
+/// `DRIVER_OK` moved `ConfigGeneration` 0 → 1 and raised the line, and the same
+/// writes before `DRIVER_OK` moved nothing. What the check has to cover is the
+/// reads — that they all saw one configuration, the one the writes selected —
+/// and every write precedes every read in every attempt.
 ///
 /// Every access is byte-wide. A byte whose offset overflows `usize` reads as 0
 /// without touching the transport.
@@ -298,7 +301,9 @@ mod tests {
         /// Like virtio-input: bytes from offset 2 up read as stored only while
         /// bytes 0 and 1 hold this `(select, subsel)`; otherwise they read 0.
         selector: Option<(u8, u8)>,
-        /// Like QEMU's virtio-input: every config write bumps the generation.
+        /// Every config write bumps the generation — QEMU's virtio-input after
+        /// `DRIVER_OK` (measured on 11.0.3, slice 6.8; before `DRIVER_OK` its
+        /// generation does not move).
         bump_on_write: bool,
     }
 
