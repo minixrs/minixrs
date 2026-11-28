@@ -353,3 +353,20 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   it, from before K12 lost its prompt. They were left: the string is an arbitrary eight-character
   row to the checker, and some eighty assertions are positional variants of it. *If wrong:* a reader
   takes the fixture for the probe; nothing tests less.
+- **After Task 9: two findings paid in the branch (`d44a6f6`, `e2ea66e`).** (i) Mutation 11 moved
+  nothing, so peek, copy, then consume became one function, `events.rs`'s `deliver`, written test
+  first; the same mutation inside it fails
+  `a_refused_copy_consumes_nothing_and_the_next_delivery_repeats_it`. No boot was re-run: `do_read`
+  answers what it answered, and the kernel image was rebuilt to prove the driver links. (ii) `cargo
+  miri test -p minixrs-tty` could not finish on `main` either — CI's advisory job was cancelled at
+  six hours on `db91602` — so the six paint tests over 0.1 s native are ignored under Miri, the run
+  finishes (125 + 47 passed, 6 ignored, 4630 s on the loaded host) and the job has `timeout-minutes:
+  120`. **Rulings:** (a) **6.7's Miri failure is fixed in 6.8**, not left to its own PR: this
+  branch's CI run would otherwise sit for six hours and end cancelled. *If wrong:* one commit to
+  move to another branch. (b) **Ignore, not shrink**: Miri no longer runs those six tests, in a
+  library half that forbids `unsafe`; `cargo test` and coverage still do. (c) **120 minutes is a
+  guess for the runner**, taken from a loaded laptop. *If wrong:* the advisory job is cancelled at
+  two hours and blocks nothing. (d) `cargo miri test -p minixrs-virtio-input` fails on leaks in a
+  test helper after its 86 tests pass; no CI job runs it, and it is recorded as owed in the phase
+  file's debt 17, not fixed. (e) **The fixed-timeout budget fraction is still owed** (debt 22): the
+  host stayed loaded through the whole run.

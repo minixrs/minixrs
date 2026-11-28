@@ -1876,8 +1876,12 @@ wrong.
     `do_read` consuming *before* the copy, all 82 of the driver's host tests passed and the boot
     printed every keyboard line. The tests hold `events.rs`'s peek and consume; the order `main.rs`
     calls them in was held by reading alone, which is the call-site-against-helper distinction
-    [`testing-and-markers.md`](../conventions/testing-and-markers.md#mutation-testing) draws.
-    TODO(6.8-final): what was done about it, and whether mutation 11 now fails a named test.
+    [`testing-and-markers.md`](../conventions/testing-and-markers.md#mutation-testing) draws. **Paid
+    for the copy's order, in this slice** (`d44a6f6`): peek, copy, then consume is now one function,
+    `events.rs`'s `deliver`, which `do_read` calls with `sys_safecopy` as the copy; with the consume
+    moved ahead of the copy inside it,
+    `a_refused_copy_consumes_nothing_and_the_next_delivery_repeats_it` fails (85 of 86 pass). What
+    stays owed is the broken-device half, and that `do_read` calls `deliver` at all.
 15. **The kind check is held by host tests and a hand-run boot** (owner: a slice that gives CI a
     boot with device options — 6.4's debt 9 is its neighbour). No CI boot attaches a mouse on bus
     16. And a combined device — keys *and* an axis — is refused outright.
@@ -1893,8 +1897,13 @@ wrong.
     1527 s on the loaded host). The binary half passes too (47 tests). What is left is 6.7's: its
     whole-screen paint tests ran for more than 2300 s without finishing here, and CI's advisory
     `miri` job was cancelled at six hours on `main`'s run of `db91602`. `minixrs-virtio-input` is
-    not on that list: its tested half is safe code. TODO(6.8-final): what was done about the paint
-    tests under Miri, and the job's state after it.
+    not on that list: its tested half is safe code. **Paid here** (`e2ea66e`): the six paint tests
+    that take more than 0.1 s natively are `#[cfg_attr(miri, ignore)]`d, `cargo miri test -p
+    minixrs-tty` then finishes (125 passed and 6 ignored in the library half, 47 in the binary half,
+    4630 s of wall clock on the loaded host), and the `miri` job has `timeout-minutes: 120`. Still
+    owed: the runner's own time, which this branch's first CI run measures, and — found on the way —
+    `cargo miri test -p minixrs-virtio-input` passes its 86 tests and then fails on 28 leaks from
+    the `Pages` test helper in `bringup.rs`, which no CI job runs.
 18. **`vinput` is named by boot endpoint and has one consumer** (owner: with 6.2's debt 1, the slice
     that first lets a driver restart; and whoever adds a second consumer, such as a display server).
     TTY and VFS's probe both skip DS, which is right only while no driver can exit; a second reader

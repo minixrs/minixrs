@@ -17,8 +17,8 @@ plus `"os": "minixrs"`; regenerate on nightly bumps with `rustc -Zunstable-optio
 target-spec-json --target aarch64-unknown-none` and re-apply the `"os"` line) via
 `-Zjson-target-spec -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem`, all into
 **one shared** nested `CARGO_TARGET_DIR` (`target/minixrs-user` — separate from the outer `target/`
-root, so nested cargo can't deadlock on the kernel build's lock, but shared across the 9 crates so
-build-std compiles core/alloc once, not 9×).
+root, so nested cargo can't deadlock on the kernel build's lock, but shared across the 15 crates so
+build-std compiles core/alloc once, not 15×).
 
 The `-T<user.ld>` link arg comes from **each crate's own `build.rs`**, cfg-gated on `target_os =
 "minixrs"` (host `check`/`clippy` stay linker-flag-free); `kernel/build.rs` injects no rustflags and
