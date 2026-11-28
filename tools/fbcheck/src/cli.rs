@@ -3,9 +3,9 @@
 //! The command line, read: which subcommand, its operands, its flags.
 //!
 //! ```text
-//! check [--scrolled] [--typed <row>] <dump.ppm> <qemu-log>
+//! check [--scrolled] [--typed <row> | --was-typed <row>] <dump.ppm> <qemu-log>
 //! dump <qmp-sock> <out.ppm>
-//! dump-and-check [--scrolled] [--typed <row>] <qmp-sock> <out.ppm> <qemu-log>
+//! dump-and-check [--scrolled] [--typed <row> | --was-typed <row>] <qmp-sock> <out.ppm> <qemu-log>
 //! type [--hold-ms <n>] [--gap-ms <n>] <qmp-sock> <text>
 //! ```
 //!
@@ -19,18 +19,21 @@
 //!
 //! * The subcommand is the first argument. A flag may stand anywhere after
 //!   it, among the operands.
-//! * `--typed`, `--hold-ms` and `--gap-ms` each take the **next argument** as
-//!   their value, whatever it looks like, and may be given once. `--scrolled`
-//!   takes none.
+//! * `--typed`, `--was-typed`, `--hold-ms` and `--gap-ms` each take the **next
+//!   argument** as their value, whatever it looks like, and may be given once.
+//!   `--scrolled` takes none.
 //! * A lone `--` ends the flags: everything after it is an operand, so a text
 //!   or a file name may begin with `--`.
 //! * A flag is accepted only by a subcommand it means something to; an
-//!   argument that is not one of the four flags is an operand, and each
+//!   argument that is not one of the five flags is an operand, and each
 //!   subcommand takes an exact number of those.
 //! * `--typed`'s row must be something a screen row can be: printable ASCII
 //!   (`0x20`–`0x7E`) with at least one character that is not a blank. An
 //!   empty or blank row would "match" any empty row of any screen, so it is
-//!   refused rather than checked.
+//!   refused rather than checked. `--was-typed`'s row likewise.
+//! * `--typed` and `--was-typed` name the same thing — the row a keyboard
+//!   typed — and differ in what they ask ([`Ask`]), so one check takes one of
+//!   them, not both.
 //! * `type`'s text must be UTF-8 and not empty. Whether each of its
 //!   characters has a key is **not** decided here: that is a failure of the
 //!   typing (exit 1), reported by [`crate::qmp::type_text`].
@@ -56,6 +59,19 @@ pub struct Ask {
     pub scrolled: bool,
     /// `--typed <row>`: this row must be on the screen.
     pub typed: Option<String>,
+    /// `--was-typed <row>`: this row was typed earlier in the boot and may or
+    /// may not still be on the screen. Nothing is required and the verdict
+    /// line says nothing of it; if it is there, it is placed in the log as
+    /// `--typed`'s row is, exempt from the cap on tick bytes.
+    pub was_typed: Option<String>,
+}
+
+impl Ask {
+    /// The row the caller says a keyboard typed, under either flag: the one
+    /// row the placement check does not hold to `check::MAX_STRAY`.
+    pub fn typed_row(&self) -> Option<&str> {
+        self.typed.as_deref().or(self.was_typed.as_deref())
+    }
 }
 
 /// One invocation.
@@ -97,6 +113,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
     let mut operands: Vec<OsString> = Vec::new();
     let mut scrolled = false;
     let mut typed: Option<String> = None;
+    let mut was_typed: Option<String> = None;
     let mut hold: Option<Duration> = None;
     let mut gap: Option<Duration> = None;
     let mut flags_ended = false;
@@ -105,7 +122,12 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
         match flag {
             Some("--") => flags_ended = true,
             Some("--scrolled") => scrolled = true,
-            Some("--typed") => once(&mut typed, "--typed", typed_row(args.next())?)?,
+            Some("--typed") => once(&mut typed, "--typed", typed_row("--typed", args.next())?)?,
+            Some("--was-typed") => once(
+                &mut was_typed,
+                "--was-typed",
+                typed_row("--was-typed", args.next())?,
+            )?,
             Some("--hold-ms") => {
                 once(&mut hold, "--hold-ms", millis("--hold-ms", args.next(), 1)?)?
             }
@@ -124,6 +146,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
     for (given, allowed, name) in [
         (scrolled, checks, "--scrolled"),
         (typed.is_some(), checks, "--typed"),
+        (was_typed.is_some(), checks, "--was-typed"),
         (hold.is_some(), types, "--hold-ms"),
         (gap.is_some(), types, "--gap-ms"),
     ] {
@@ -132,7 +155,15 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, Strin
         }
     }
 
-    let ask = Ask { scrolled, typed };
+    if typed.is_some() && was_typed.is_some() {
+        return Err("--typed and --was-typed name the same row; give one of them".to_string());
+    }
+
+    let ask = Ask {
+        scrolled,
+        typed,
+        was_typed,
+    };
     let count = operands.len();
     let mut operands = operands.into_iter();
     let mut path = || operands.next().map(PathBuf::from).unwrap_or_default();
@@ -182,20 +213,21 @@ fn once<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
     Ok(())
 }
 
-/// `--typed`'s value: a row a screen can show, and not a blank one.
-fn typed_row(value: Option<OsString>) -> Result<String, String> {
+/// `--typed`'s value, or `--was-typed`'s: a row a screen can show, and not a
+/// blank one.
+fn typed_row(name: &str, value: Option<OsString>) -> Result<String, String> {
     let row = value
-        .ok_or("--typed needs a row")?
+        .ok_or_else(|| format!("{name} needs a row"))?
         .into_string()
-        .map_err(|_| "--typed's row is not UTF-8".to_string())?;
+        .map_err(|_| format!("{name}'s row is not UTF-8"))?;
     if !row.bytes().all(|byte| (0x20..=0x7E).contains(&byte)) {
         return Err(format!(
-            "--typed's row {row:?} holds a character no screen row can show \
+            "{name}'s row {row:?} holds a character no screen row can show \
              (printable ASCII only)"
         ));
     }
     if row.bytes().all(|byte| byte == b' ') {
-        return Err("--typed needs a row that is not empty or blank".to_string());
+        return Err(format!("{name} needs a row that is not empty or blank"));
     }
     Ok(row)
 }
@@ -234,6 +266,7 @@ mod tests {
         Ask {
             scrolled,
             typed: typed.map(str::to_string),
+            was_typed: None,
         }
     }
 
@@ -459,6 +492,107 @@ mod tests {
         refused(&["check", "--typed", "d.ppm", "q.log"]);
         let reason = refused(&["check", "--typed", "a", "--typed", "b", "d.ppm", "q.log"]);
         assert!(reason.contains("--typed"), "{reason}");
+    }
+
+    // --- --was-typed ------------------------------------------------------------------
+
+    fn was(scrolled: bool, row: &str) -> Ask {
+        Ask {
+            scrolled,
+            typed: None,
+            was_typed: Some(row.to_string()),
+        }
+    }
+
+    #[test]
+    fn was_typed_takes_a_row_and_asks_nothing_of_the_screen() {
+        for args in [
+            ["check", "--was-typed", "kbd> Mi!", "d.ppm", "q.log"],
+            ["check", "d.ppm", "--was-typed", "kbd> Mi!", "q.log"],
+            ["check", "d.ppm", "q.log", "--was-typed", "kbd> Mi!"],
+        ] {
+            assert_eq!(
+                parse_strs(&args),
+                Ok(Command::Check {
+                    dump: "d.ppm".into(),
+                    log: "q.log".into(),
+                    ask: was(false, "kbd> Mi!"),
+                }),
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            parse_strs(&[
+                "dump-and-check",
+                "--scrolled",
+                "--was-typed",
+                "Minix.rs kbd!",
+                "q.sock",
+                "d.ppm",
+                "q.log"
+            ]),
+            Ok(Command::DumpAndCheck {
+                sock: "q.sock".into(),
+                out: "d.ppm".into(),
+                log: "q.log".into(),
+                ask: was(true, "Minix.rs kbd!"),
+            })
+        );
+        // Either flag names the row the placement check exempts; only
+        // `--typed` requires it.
+        assert_eq!(was(true, "a b").typed_row(), Some("a b"));
+        assert_eq!(was(true, "a b").typed, None);
+        assert_eq!(ask(false, Some("a b")).typed_row(), Some("a b"));
+        assert_eq!(ask(true, None).typed_row(), None);
+    }
+
+    #[test]
+    fn was_typed_is_refused_as_typed_is_and_beside_it() {
+        for row in ["", " ", "caf\u{e9}", "a\tb", "line\n"] {
+            let reason = refused(&["check", "--was-typed", row, "d.ppm", "q.log"]);
+            assert!(reason.contains("--was-typed"), "{reason}");
+        }
+        let reason = refused(&["check", "d.ppm", "q.log", "--was-typed"]);
+        assert!(reason.contains("--was-typed"), "{reason}");
+        let reason = refused(&[
+            "check",
+            "--was-typed",
+            "a",
+            "--was-typed",
+            "b",
+            "d.ppm",
+            "q.log",
+        ]);
+        assert!(reason.contains("--was-typed"), "{reason}");
+        // One row was typed; one flag says so.
+        for args in [
+            [
+                "check",
+                "--typed",
+                "a",
+                "--was-typed",
+                "a",
+                "d.ppm",
+                "q.log",
+            ],
+            [
+                "check",
+                "--was-typed",
+                "a",
+                "--typed",
+                "b",
+                "d.ppm",
+                "q.log",
+            ],
+        ] {
+            let reason = refused(&args);
+            assert!(
+                reason.contains("--typed") && reason.contains("--was-typed"),
+                "{reason}"
+            );
+        }
+        refused(&["dump", "--was-typed", "a", "q.sock", "d.ppm"]);
+        refused(&["type", "--was-typed", "a", "q.sock", "abc"]);
     }
 
     // --- type ---------------------------------------------------------------------

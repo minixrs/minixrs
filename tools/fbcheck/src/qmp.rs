@@ -103,6 +103,14 @@ pub fn screendump_command(filename: &str) -> String {
 pub const HOLD: Duration = Duration::from_millis(100);
 /// How long after a key's release the next key is pressed unless told
 /// otherwise.
+///
+/// With [`HOLD`], a key every half second: slow on purpose. A guest whose
+/// keyboard driver is serviced once per scheduling round loses keys typed
+/// faster than it can refill its event buffers, and nothing loses keys typed
+/// slowly. What slowness does cost is in the serial log — the echo of each
+/// character is followed by the kernel's tick bytes until the next one, some
+/// 35 at this pace — and the check's `--typed` is what lets a row typed this
+/// way be placed there (`check`'s module docs, "The typed row").
 pub const GAP: Duration = Duration::from_millis(400);
 
 /// One key press: a key of QEMU's `QKeyCode` enum by name, and whether
