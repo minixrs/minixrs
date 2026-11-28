@@ -292,3 +292,23 @@ vcon.ds FAIL
 # a count is VFS holding key records -- and `kbd.deny FAIL setup` is the grant
 # the probe needs not being issued. Unprefixed, like `vcon.ds FAIL`.
 kbd.deny FAIL
+# Slice 6.8: TTY's pull of the keyboard went wrong (tests/qemu-boot.expected
+# has the path). `kbd FAIL pull rc=<rc>`: vinput answered a CDEV_READ with an
+# errno that is not EAGAIN -- EIO is a device that broke, EPERM a driver that
+# does not take TTY for TTY; `pull count=<n>`: a count that is not whole key
+# records, or more than was asked for; `grant rc=<rc>` / `revoke rc=<rc>`:
+# TTY's one grant on its staging buffer; `sendrec rc=<rc>`: the call itself.
+# Printed once per boot, for the first; the keyboard is dead from then on.
+[diag tty] kbd FAIL
+# init's read(0) child read the right NUMBER of bytes after `stdin ok` and
+# they were not what tools/screendump.sh typed: `minix.rs init: kbd FAIL
+# n=<count> first=<hex|none>` and `stdin FAIL`'s tail (`rc=-<N>`, `eof`,
+# `over`, or nothing when the bytes were simply wrong). A keymap that ignores
+# Shift prints `kbd FAIL n=14 first=6d`. A typed boot's line, like the
+# required `kbd ok`: type at a hand-run boot whose serial console somebody
+# fed and the first fourteen characters land in that read and print this,
+# which is correct there. Unprefixed, so it covers TTY's line above as well
+# -- a `[diag tty] kbd FAIL` is reported under both -- and, checked: it is a
+# substring of no required line and of no line a healthy boot prints
+# (`kbd.deny ok`, `kbd ok`), and `kbd.deny FAIL` above does not contain it.
+kbd FAIL
