@@ -637,7 +637,9 @@ tool; and a framebuffer console plus a keyboard driver inside the milestone bar.
 - [x] **6.6** `virtio-console` as a second CDEV backend: `/dev/hvc0` + a VFS retry walk per driver
 - [x] **6.7** framebuffer console: Limine framebuffer → TTY; a QMP screendump decoded against the
       serial log
-- [ ] **6.8** `virtio-input` keyboard driver — **sub-milestone: non-headless boot**
+- [x] **6.8** `virtio-input` keyboard driver: notify-then-pull into TTY's keymap, keyboard echo; a
+      line typed over QMP read back from `read(0)` and found on the screen — **sub-milestone:
+      non-headless boot**
 - [ ] **6.9** `virtio-net`, packet I/O only — **milestone; Phase 6 complete**
 - [ ] **6.10** stretch: `virtio-gpu` under the same TTY renderer
 - **Milestone:** a QEMU window boot from one virtio GPT disk — MinixFS root through virtio-blk under
@@ -662,6 +664,10 @@ tool; and a framebuffer console plus a keyboard driver inside the milestone bar.
 - VirtIO PCI transport
 - `tools/qemu-run-x86_64.sh`
 - **Milestone:** Same minix.rs boots on `qemu-system-x86_64`
+- **Debt carried in from 6.8:** once both architectures boot, the framebuffer becomes the primary
+  console and the serial line the secondary; that reversal owns serial echo, a console `EIO` rule
+  that knows about the keyboard, and a keyboard proof that does not wait for the serial probe
+  ([K17](superpowers/specs/2026-11-27-virtio-input-design.md#k17--serial-stays-primary-here-nothing-in-this-slice-leans-further-on-it))
 
 ### Phase 9: Documentation + Polish
 
