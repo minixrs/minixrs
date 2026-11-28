@@ -7,14 +7,16 @@
 //! does the kernel calls and register accesses around it. (The DMA cookie check
 //! is `minixrs_driver_rt::cookie_ok`.)
 
-// Nothing outside the tests calls any of this yet: the device half of `main.rs`
-// that does is Task 4 of slice 6.8, which narrows this to `cfg_attr(test, …)`
-// as `virtio-console`'s modules have it.
-#![allow(dead_code)]
+// Only `main.rs`'s `not(test)`-gated paths reach most of this, so under
+// `cargo test` (which drops `_start` and `main`) it would read as dead code.
+#![cfg_attr(test, allow(dead_code))]
 
 use minixrs_driver_rt::{DmaBuf, DmaRegion, QUEUE_SIZE, QueueLayout, QueueMem};
+use minixrs_kernel_shared::input::{EV_ABS, EV_KEY, EV_REL};
 use minixrs_kernel_shared::message::USER_PAGE_SIZE;
 
+/// The bit virtio-input's interrupt notifications carry in the pending word.
+pub const VINPUT_IRQ_NOTIFY_ID: u8 = 0;
 /// Optional features requested: none (spec K3). virtio-input defines no
 /// feature bits, so `negotiate` accepts `VIRTIO_F_VERSION_1` alone.
 pub const VINPUT_WANTED_FEATURES: u64 = 0;
@@ -126,6 +128,19 @@ pub const VIRTIO_INPUT_CFG_ID_NAME: u8 = 0x01;
 /// `select` value: the bitmap of event codes the device supports for the event
 /// type in `subsel` (bit `c` of the bitmap, byte `c / 8`, is code `c`).
 pub const VIRTIO_INPUT_CFG_EV_BITS: u8 = 0x11;
+
+/// `subsel` value for [`VIRTIO_INPUT_CFG_EV_BITS`]: the bitmap of key codes.
+pub const VIRTIO_INPUT_SUBSEL_KEY: u8 = EV_KEY as u8;
+/// `subsel` value for [`VIRTIO_INPUT_CFG_EV_BITS`]: the bitmap of relative
+/// axes.
+pub const VIRTIO_INPUT_SUBSEL_REL: u8 = EV_REL as u8;
+/// `subsel` value for [`VIRTIO_INPUT_CFG_EV_BITS`]: the bitmap of absolute
+/// axes.
+pub const VIRTIO_INPUT_SUBSEL_ABS: u8 = EV_ABS as u8;
+
+// `subsel` is one byte and an evdev event type is a `u16`: the three casts
+// above are exact only while the types the driver asks about fit a byte.
+const _: () = assert!(EV_KEY <= 0xFF && EV_REL <= 0xFF && EV_ABS <= 0xFF);
 
 /// Why a virtio-input device is not a keyboard (spec K4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,9 +259,7 @@ mod tests {
     use super::*;
     use minixrs_driver_rt::transport::accept_features;
     use minixrs_driver_rt::{DmaRun, VirtQueue, clamp_queue_size, queue_layout};
-    use minixrs_kernel_shared::input::{
-        EV_ABS, EV_KEY, EV_REL, KEY_A, KEY_ESC, KEY_RIGHTCTRL, KEY_SPACE,
-    };
+    use minixrs_kernel_shared::input::{KEY_A, KEY_ESC, KEY_RIGHTCTRL, KEY_SPACE};
 
     const PA: u64 = 0x4800_0000;
     const PAGE: u64 = USER_PAGE_SIZE;

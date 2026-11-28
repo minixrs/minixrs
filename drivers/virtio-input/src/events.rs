@@ -40,12 +40,11 @@
 //! [`kbd_read_plan`] rounds a read down to whole records and refuses one too
 //! short to hold any.
 
-// Nothing outside the tests calls any of this yet: the device half of `main.rs`
-// that does is Task 4 of slice 6.8, which narrows this to `cfg_attr(test, …)`
-// as `virtio-console`'s modules have it.
-#![allow(dead_code)]
+// Only `main.rs`'s `not(test)`-gated paths reach most of this, so under
+// `cargo test` (which drops `_start` and `main`) it would read as dead code.
+#![cfg_attr(test, allow(dead_code))]
 
-use crate::bringup::VIRTIO_INPUT_EVENT_SIZE;
+use crate::bringup::{EVENT_BUFS_MAX, VIRTIO_INPUT_EVENT_SIZE};
 use minixrs_driver_rt::cdev;
 use minixrs_kernel_shared::callnr::CDEV_MAX_IO;
 use minixrs_kernel_shared::endpoint::Endpoint;
@@ -185,6 +184,9 @@ impl KeyRing {
     }
 
     /// Whether nothing is buffered.
+    // The tests' reader; the driver asks `len_bytes`, which `kbd_read_plan`
+    // takes.
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -225,6 +227,9 @@ impl KeyRing {
     }
 
     /// Records refused because the ring was full, saturating at `u32::MAX`.
+    // The loss is counted, as spec K6 asks, and nothing in the driver prints
+    // the count: the spec names no line for it. The tests read it.
+    #[allow(dead_code)]
     pub fn dropped(&self) -> u32 {
         self.dropped
     }
@@ -311,6 +316,67 @@ pub fn kbd_read_plan(want: usize, buffered: usize, device_ok: bool) -> KbdReadPl
 /// check included, so a foreign caller learns nothing about the device.
 pub const fn may_read(source: Endpoint, tty: Endpoint) -> bool {
     source == tty
+}
+
+/// Which event buffer each chain in `eventq` carries (spec K6).
+///
+/// `VirtQueue::add` answers the head descriptor of the chain it published, and
+/// the device names that head when it returns the chain. Each chain here is one
+/// event buffer, so this is the map from a head to the index of the buffer
+/// that was chained under it — what tells the handler which 8 bytes a used
+/// element filled, and which buffer to chain back in.
+///
+/// It is the driver's own record, kept outside the memory shared with the
+/// device. A used element whose head has no entry is not one of this driver's
+/// buffers, and [`InFlight::complete`] says so with `None`; the caller breaks
+/// the device rather than guess. (`driver-rt`'s queue refuses such an element
+/// first, as a `QueueFault`; this is the second, independent refusal.)
+pub struct InFlight {
+    /// Indexed by head descriptor; `Some(i)` while buffer `i` is with the
+    /// device under that head.
+    by_head: [Option<usize>; EVENT_BUFS_MAX],
+}
+
+impl InFlight {
+    /// Nothing is with the device.
+    pub const fn new() -> Self {
+        Self {
+            by_head: [None; EVENT_BUFS_MAX],
+        }
+    }
+
+    /// Record that the chain headed `head` carries buffer `buf`.
+    ///
+    /// `false`, with nothing recorded, when `head` is not a descriptor of the
+    /// queue, `buf` is not a buffer index, `head` already carries a buffer, or
+    /// `buf` is already with the device under another head: each is the
+    /// driver's bookkeeping no longer adding up, and the caller stops using
+    /// the device.
+    pub fn post(&mut self, head: u16, buf: usize) -> bool {
+        if buf >= EVENT_BUFS_MAX || self.by_head.contains(&Some(buf)) {
+            return false;
+        }
+        match self.by_head.get_mut(usize::from(head)) {
+            Some(slot @ None) => {
+                *slot = Some(buf);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The buffer the chain headed `head` carried — and forget it, since the
+    /// device has returned it. `None` when `head` is not a descriptor of the
+    /// queue or carries nothing: not one of this driver's buffers.
+    pub fn complete(&mut self, head: u16) -> Option<usize> {
+        self.by_head.get_mut(usize::from(head))?.take()
+    }
+}
+
+impl Default for InFlight {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -1093,5 +1159,77 @@ mod tests {
         let tty = boot_endpoint(TTY_PROC_NR);
         assert!(may_read(vfs, vfs));
         assert!(!may_read(tty, vfs));
+    }
+
+    // ---- which buffer a used element names (spec K6) ----
+
+    #[test]
+    fn a_posted_head_completes_to_its_buffer_once() {
+        let mut f = InFlight::new();
+        assert!(f.post(3, 5));
+        assert_eq!(f.complete(3), Some(5));
+        // The device returned it; a second element naming the head is not ours.
+        assert_eq!(f.complete(3), None);
+    }
+
+    #[test]
+    fn a_head_nothing_was_posted_under_is_not_ours() {
+        let mut f = InFlight::new();
+        for head in 0..=u16::MAX {
+            assert_eq!(f.complete(head), None, "head {head}");
+        }
+        assert!(f.post(0, 0));
+        assert_eq!(f.complete(1), None);
+        // Looking under the wrong head disturbed nothing.
+        assert_eq!(f.complete(0), Some(0));
+    }
+
+    #[test]
+    fn every_buffer_can_be_in_flight_at_once_under_any_heads() {
+        let mut f = InFlight::new();
+        // Heads in reverse of the buffers, so the two are not confused.
+        for buf in 0..EVENT_BUFS_MAX {
+            let head = (EVENT_BUFS_MAX - 1 - buf) as u16;
+            assert!(f.post(head, buf), "buffer {buf}");
+        }
+        for buf in 0..EVENT_BUFS_MAX {
+            let head = (EVENT_BUFS_MAX - 1 - buf) as u16;
+            assert_eq!(f.complete(head), Some(buf));
+        }
+    }
+
+    #[test]
+    fn post_refuses_what_does_not_add_up_and_records_nothing() {
+        let mut f = InFlight::new();
+        // A head outside the queue, at the boundary and far past it.
+        assert!(!f.post(EVENT_BUFS_MAX as u16, 0));
+        assert!(!f.post(u16::MAX, 0));
+        // A buffer index outside the layout.
+        assert!(!f.post(0, EVENT_BUFS_MAX));
+        assert!(!f.post(0, usize::MAX));
+        assert_eq!(f.complete(0), None);
+
+        assert!(f.post(2, 4));
+        // The head is taken.
+        assert!(!f.post(2, 5));
+        // The buffer is already with the device.
+        assert!(!f.post(3, 4));
+        // Neither refusal changed what was recorded.
+        assert_eq!(f.complete(3), None);
+        assert_eq!(f.complete(2), Some(4));
+        // Returned, both are free again.
+        assert!(f.post(3, 4));
+    }
+
+    /// The handler's cycle: complete a head, chain the same buffer back in
+    /// under whatever head the queue hands out next.
+    #[test]
+    fn a_buffer_is_reposted_under_a_new_head() {
+        let mut f = InFlight::new();
+        assert!(f.post(0, 7));
+        let buf = f.complete(0).unwrap();
+        assert!(f.post(6, buf));
+        assert_eq!(f.complete(0), None);
+        assert_eq!(f.complete(6), Some(7));
     }
 }

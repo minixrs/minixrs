@@ -11,17 +11,22 @@
 # holds a kernel, so a kernel banner in the log is itself the proof that edk2
 # and Limine read the image (slice 6.4, spec P3/P4).
 #
-# The script attaches TWO other devices, on every boot whatever the root
+# The script attaches THREE other devices, on every boot whatever the root
 # backend. One is a virtio console (slice 6.6, spec C1/C2) -- a
 # `virtio-serial-device` on virtio-mmio-bus.8 with a single `virtconsole` port
 # -- which minix.rs's `vcon` driver serves as /dev/hvc0. Its host side is a pair
-# of FIFOs, described at the console block below. The other is a display
+# of FIFOs, described at the console block below. The second is a display
 # (slice 6.7, spec F1): `ramfb`, the framebuffer the firmware sets a mode on,
 # Limine reports to the kernel and minix.rs's TTY driver draws the console on.
 # It is not on a virtio-mmio bus. Nothing shows it unless MINIXRS_DISPLAY=window
 # is set; a QMP socket, also there on every boot, is how a script takes a
-# `screendump` of it. Both are described at the display block below. (`-M
-# virt`'s own default devices are still there: no -nodefaults.)
+# `screendump` of it. Both are described at the display block below. The third
+# is a keyboard (slice 6.8, spec K1): a `virtio-keyboard-device` on
+# virtio-mmio-bus.16, which minix.rs's `vinput` driver reads key events from
+# and hands to TTY. Its host side is QEMU's own input layer: keys typed into
+# the window of a MINIXRS_DISPLAY=window boot, or sent over the QMP socket with
+# `send-key`. It is described at the keyboard block below. (`-M virt`'s own
+# default devices are still there: no -nodefaults.)
 #
 # stdout is the guest's serial log, which callers redirect and grep. Everything
 # the runner itself says -- the nested cargo's output, mkimage's summary, and
@@ -68,11 +73,14 @@ esac
 # Bus pinning for the phase: one device per transport page (a page holds 8
 # 0x200-byte slots), eight buses apart, so each driver's registers can be mapped
 # on their own page. `virtio-mmio-bus.N` is transport slot N (measured for buses
-# 0 and 8, slice 6.2 Task 0). blk is bus 0 and the console is bus 8 -- slot 8,
-# the first slot of the second page (slice 6.6); the later devices are planned
-# for buses 16 (input) and 24 (net), inferred from that and not yet measured.
+# 0 and 8, slice 6.2 Task 0, and for bus 16, slice 6.8 Task 0). blk is bus 0,
+# the console is bus 8 -- slot 8, the first slot of the second page (slice 6.6)
+# -- and the keyboard is bus 16 -- slot 16, the first slot of the third page, PA
+# 0xa002000 (slice 6.8). The last device is planned for bus 24 (net), inferred
+# from those and not yet measured.
 BUS_VBLK=0
 BUS_VCON=8
+BUS_VINPUT=16
 
 # The display (slice 6.7, spec F1): `-device ramfb` on EVERY boot, so that CI
 # and a boot somebody watches run one code path -- a TTY with a framebuffer.
@@ -351,6 +359,19 @@ VCON_ARGS=(
     -device "virtconsole,chardev=hvc0"
 )
 
+# The keyboard (slice 6.8, spec K1): one `virtio-keyboard-device`, on EVERY
+# boot -- disk, ramdisk, the reboot, a hand-run one -- so that there is no
+# keyboard-less machine to keep working and CI runs the driver a window boot
+# uses. It takes no option but its bus. Nothing has to type: a boot nobody sends
+# a key to brings the device up and never hears from it. Keys reach it from
+# QEMU's input layer, which has two ways in: the window of a
+# MINIXRS_DISPLAY=window boot, where it is the machine's only keyboard, and
+# QMP's `send-key` on the socket below (`fbcheck type`). `-serial stdio` is a
+# different path altogether -- the PL011 -- and is untouched.
+VINPUT_ARGS=(
+    -device "virtio-keyboard-device,bus=virtio-mmio-bus.$BUS_VINPUT"
+)
+
 # The display and the QMP socket (the display block above has the why). The
 # stale socket goes now, as late as possible, so that a run refused further up
 # leaves an earlier boot's socket alone.
@@ -375,6 +396,7 @@ QEMU=(
     -global virtio-mmio.force-legacy=false
     "${DISK_ARGS[@]}"
     "${VCON_ARGS[@]}"
+    "${VINPUT_ARGS[@]}"
     "${FB_ARGS[@]}"
     ${DISPLAY_ARGS[@]+"${DISPLAY_ARGS[@]}"}
     -serial stdio
