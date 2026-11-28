@@ -646,13 +646,13 @@ the root partition's first and last blocks — each a completion interrupt the d
 Bring-up and the root check therefore run after `sef_startup`, before the receive loop.
 
 The order is the point. Publishing only after the verdict would lose a race on every boot: while the
-driver blocked for its first completion, MFS — next in
-[packing order](../boot/overview.md#boot-modules) — would ask DS for `vblk`, find nothing, and mount
-the ramdisk. Published first, the name is there when MFS looks, and MFS's first SENDREC to the
-driver then blocks in the kernel until the driver reaches its receive loop, which is after the
-verdict. So a DS entry for `vblk` means "there is a disk", not "there is a root": a driver with a
-device and no root answers every BDEV request `ENXIO`, and that answer is what
-[MFS's selection](../servers/overview.md#choosing-the-root-device) reads.
+driver blocked for its first completion, MFS — packed after it in
+[packing order](../boot/overview.md#boot-modules), behind `virtio-console` and `virtio-input` —
+would ask DS for `vblk`, find nothing, and mount the ramdisk. Published first, the name is there
+when MFS looks, and MFS's first SENDREC to the driver then blocks in the kernel until the driver
+reaches its receive loop, which is after the verdict. So a DS entry for `vblk` means "there is a
+disk", not "there is a root": a driver with a device and no root answers every BDEV request `ENXIO`,
+and that answer is what [MFS's selection](../servers/overview.md#choosing-the-root-device) reads.
 
 #### Bring-up
 
@@ -1295,7 +1295,9 @@ is serviced about once per 50 ms scheduling round. Keys that arrive faster than 
 and are lost in the device. [The screen check](../build.md#the-screen-check) types slowly for
 exactly this reason.
 
-The first `EV_KEY` event of a boot prints `[diag vinput] key ok code=<code>`, once.
+The first `EV_KEY` event of a boot that decodes to a record prints `[diag vinput] key ok
+code=<code>`, once. An `EV_KEY` whose `value` does not fit the record's `u8` is discarded before
+that, and prints nothing.
 
 #### The waiter is TTY, from the start
 
@@ -1720,7 +1722,11 @@ what the keymap made of the keys. A reader cannot tell them apart.
   pop-into-a-slice could not express that.
 - **A full ring drops the newest byte.** Overwriting the oldest would tear a hole in the front of
   what the reader has not yet seen; refusing the new byte keeps everything already buffered, in
-  order. The drop is counted, and the first of a boot prints `[diag tty] rx overflow`.
+  order. The drop is counted, whichever source the byte came from. **Only the serial drain says
+  so**: it prints `[diag tty] rx overflow` when a byte it has just lost made the count exactly 1.
+  The keyboard path (`accept_keyboard`) counts its drops in the same counter and prints nothing — so
+  if the first byte of a boot to find the ring full is a keyboard's, the count is already past 1
+  when a serial byte is first dropped, and the line never prints in that boot.
 - **The index arithmetic cannot overflow.** Advancing an index is written as a subtraction from the
   capacity, because drivers ship with overflow checks off.
 
@@ -1790,8 +1796,11 @@ On that notification TTY loops (`kbd_pull`). Each turn is one grant, one `SENDRE
 2. **`SENDREC`** a `CDEV_READ` on `CDEV_MINOR_KBD` for `CDEV_MAX_IO` bytes. No granter goes in the
    payload; `vinput` takes it from `m_source`, as every driver does. `vinput` never withholds a
    reply, so the call returns at once.
-3. **Revoke** the grant — before the reply is so much as looked at. The grant is never live across
-   two turns and no path out of the walk leaves one behind.
+3. **Revoke** the grant — before the reply is so much as looked at, so the grant is not live across
+   two turns. The one exception is a revoke that fails: the grant may then still be live and the
+   pool's one slot is still taken, so a failed revoke, on any turn — the `EAGAIN` turn included —
+   prints `kbd FAIL revoke rc=…` and ends the keyboard. (When the answer on that turn was itself a
+   fault, that fault's line is the one printed: there is one `kbd FAIL` line a boot.)
 4. **Read the answer** (`input::pull_reply`). A positive count that is a whole number of records and
    no more than was asked for: run the records through [the keymap](#the-keymap), push what comes
    out into the ring, echo, and go round again. `EAGAIN`: done.
@@ -2038,10 +2047,10 @@ one client at a time, so the typing and the looking have to be one sequence.) Th
 minix.rs init: kbd ok n=14
 ```
 
-`key ok` is the driver's: the first `EV_KEY` event of the boot, with its evdev code. 42 is the left
-Shift — the probe begins with a capital, and `send-key` presses the modifier before the letter. `kbd
-ok` is TTY's first pull that returned records, and what makes the proof causal: the bytes came
-through the driver and the pull, not down the serial line. Its `n=` is
+`key ok` is the driver's: the first `EV_KEY` event of the boot that decodes to a record, with its
+evdev code. 42 is the left Shift — the probe begins with a capital, and `send-key` presses the
+modifier before the letter. `kbd ok` is TTY's first pull that returned records, and what makes the
+proof causal: the bytes came through the driver and the pull, not down the serial line. Its `n=` is
 [the pull's byte count](#the-pull), anything from 4 to 16 in the boots measured, so the marker file
 holds the line only as far as `n=`. And `kbd ok n=14` is the child reporting that the fourteen bytes
 it read are the fourteen keys typed — through the driver, the pull, the keymap (Shift for `M` and

@@ -149,7 +149,9 @@ used buffer must be exactly 8 bytes — any other length, like any `QueueFault`,
 (`virtio FAIL step=io`, `EIO` from then on; this is also what stops a zero-length-element spin,
 6.6's debt 11, from applying here). An `EV_KEY` event becomes one record in a 64-record ring; every
 other type is discarded; the buffer is re-posted at once, with one queue notify per walk. A full
-ring drops the newest record and counts it.
+ring drops the newest record and counts it. The walk has no bound on its turns: it ends when the
+used ring is empty, so a device that completes buffers as fast as they are re-posted keeps the
+driver in it — a ruling of section 5, added at the whole-branch review.
 
 The record is `kernel-shared::input::KeyEvent`, 4 bytes: `code` (`u16` LE, a Linux evdev key code),
 `value` (`u8`: 0 release, 1 press, 2 repeat), one zero byte. evdev codes are the vocabulary because
@@ -245,9 +247,10 @@ discipline).
 
 ### K11 — `vinput`'s own proof lines
 
-Beyond the bring-up verdict: `[diag vinput] key ok code=…` on the first `EV_KEY` event, once per
-boot. With TTY's `kbd ok` (K8) these are what make the userland proof causal — the bytes `read(0)`
-returned came through the driver and the pull, not down the serial line.
+Beyond the bring-up verdict: `[diag vinput] key ok code=…` on the first `EV_KEY` event that decodes
+to a record — one whose `value` fits the record's `u8` (K6) — once per boot. With TTY's `kbd ok`
+(K8) these are what make the userland proof causal — the bytes `read(0)` returned came through the
+driver and the pull, not down the serial line.
 
 ### K12 — the userland proof: the `read(0)` child reads a second line
 
@@ -406,8 +409,10 @@ prescribed fraction is owed (6.8's debt 22 there).
 
 ## 4. Documentation owed in the same PR
 
-- `book/src/drivers/`: a `virtio-input` chapter; the TTY material gains the keyboard arm, the keymap
-  and echo; `overview.md`'s driver list; `SUMMARY.md`. Each touched chapter is re-read end to end.
+- `book/src/drivers/overview.md`: a `### virtio-input` section in the drivers chapter, beside
+  `virtio-blk`'s and `virtio-console`'s; the TTY material gains the keyboard arm, the keymap and
+  echo; the chapter's driver list. `SUMMARY.md` does not change: the drivers are one chapter. Each
+  touched chapter is re-read end to end.
 - [`servers-and-drivers.md`](../../conventions/servers-and-drivers.md): TTY as a CDEV *client*; the
   keyboard's TTY-only rule; the narrowed Always-reply hazard.
 - [`testing-and-markers.md`](../../conventions/testing-and-markers.md): the typed check and what it
@@ -431,6 +436,7 @@ prescribed fraction is owed (6.8's debt 22 there).
 | K6  | `CDEV_WRITE` to the keyboard is `EINVAL`                                               | Change one arm; nothing writes to it.                                                                                                 |
 | K7  | TTY names `vinput` by boot endpoint, not through DS                                    | When drivers can restart, the arm needs a DS lookup — as every boot-endpoint fallback then does.                                      |
 | K8  | The pull has no iteration cap                                                          | A device flooding events keeps TTY in the walk; add a cap plus a self-notify to resume.                                               |
+| K6  | `vinput`'s interrupt walk of `eventq` has no iteration cap either                      | A hostile or broken device that never lets the used ring empty stalls `vinput` and, if TTY is mid-pull, the console; add a cap.       |
 | K8  | Debt 9 is narrowed for this pair, not paid                                             | The silent `ENOSYS` exchange stays one misplaced arm away in every other pair, as today.                                              |
 | K8  | `EIO` on read still follows the serial line only                                       | A dead PL011 line disables keyboard reads until the primary/secondary reversal (K17); fold a keyboard-live flag into `can_receive`.   |
 | K9  | US layout only; no arrows, function keys, Alt, or auto-repeat                          | Each is additive in `keymap`; auto-repeat needs an alarm source no driver has.                                                        |
@@ -466,11 +472,23 @@ prescribed fraction is owed (6.8's debt 22 there).
 The decisions above are as approved, apart from K12 and K13, which Task 6's measurements rewrote in
 place; K2 and K8, whose operative paragraphs were rewritten after the recorded boots to state what
 was built (their entries below keep what each first said); mutation 1's arithmetic, which Task 4
-corrected; and section 3's mutation list and budget paragraph, which Tasks 8 and 9 corrected.
-Everything else the built slice does differently is listed here; the plan's
-[ledger](../plans/2026-11-27-virtio-input.md#ledger) has each ruling with what it costs if it was
-wrong.
+corrected; section 3's mutation list and budget paragraph, which Tasks 8 and 9 corrected; and three
+things the whole-branch review corrected — K11's sentence, section 4's first item, and a row and a
+sentence added to section 5 and K6. Everything else the built slice does differently is listed here;
+the plan's [ledger](../plans/2026-11-27-virtio-input.md#ledger) has each ruling with what it costs
+if it was wrong.
 
+- **Section 4 promised "a `virtio-input` chapter" and an edit to `SUMMARY.md`; what was built is a
+  section** (Task 10; found at the whole-branch review). The book has one drivers chapter,
+  `book/src/drivers/overview.md`, and every driver is a `###` section of it, so the keyboard got
+  `### virtio-input` there and `SUMMARY.md` was not touched. Section 4's text above says so.
+- **Section 5 gained a ruling at the whole-branch review** (2026-11-28): `vinput`'s `on_interrupt`
+  walks the used ring until it is empty, with no bound on its turns. K6 says only that the handler
+  "walks `eventq` to empty"; that this is unbounded, and what it costs against a device that never
+  lets the ring empty, was not in the approved table. The row sits beside K8's for TTY's walk.
+- **K11 said "the first `EV_KEY` event"; it is the first that decodes to a record** (Task 4; found
+  at the whole-branch review). An `EV_KEY` whose `value` does not fit a `u8` is discarded before the
+  marker is considered. K11's text above says so.
 - **K12 first had a prompt, `minix.rs init: kbd> `; there is none** (Task 6). `stdin ok` is on the
   feeder's wall clock and init's prologue on the guest's, so on any host slower than the one
   measured init's next lines land between the prompt and the echo. The typed row is the typed text

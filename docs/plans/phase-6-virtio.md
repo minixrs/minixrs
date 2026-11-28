@@ -1519,9 +1519,10 @@ beside the boot, and reverted.
     expected markers together — and how large `worst=` gets on a slower host against the cap of 120.
 11. **The renderer's host tests under Miri are untimed** (owner: this branch's first CI run).
     `minixrs-tty` was already on the advisory Miri job's list, and several new tests paint whole
-    800×600 images. **Measured in 6.8: they do not finish.** With the keymap's sweeps bounded the
+    800×600 images. **Measured in 6.8: they did not finish.** With the keymap's sweeps bounded the
     rest of the library half passes Miri; these tests ran for more than 2300 s locally without
-    ending, and CI's advisory job was cancelled at six hours on `main` (6.8's debt 17).
+    ending, and CI's advisory job was cancelled at six hours on `main`. **Paid in 6.8 (`e2ea66e`);
+    see its debt 17.**
 12. **Tick bytes inside console lines can break `grep -F` markers** (pre-existing; owner: whoever
     takes the per-tick byte off the serial line or makes the checker tolerant). Measured here for
     the first time: a tick byte lands inside 0.13% of console lines with no painting and 0.09% with
@@ -1576,8 +1577,8 @@ is full; every other event is discarded, and the buffer goes straight back to th
 (K6). The records are served over the existing `CDEV_READ`, whole records only, on `CDEV_MINOR_KBD`
 — **to TTY and to nobody else**: a request from any other endpoint is `EPERM` before anything about
 it is looked at, and the waiter is seeded with TTY's endpoint, so the first key notifies without TTY
-having asked. A `CDEV_WRITE` is `EINVAL`. The first key event of a boot prints `[diag vinput] key ok
-code=…` (K11).
+having asked. A `CDEV_WRITE` is `EINVAL`. The first `EV_KEY` event of a boot that decodes to a
+record prints `[diag vinput] key ok code=…` (K11).
 
 TTY is now a client of the contract it serves (K7, K8). It names the keyboard by its boot endpoint,
 not through DS. On `vinput`'s notification it grants its staging buffer, `SENDREC`s a `CDEV_READ`,
@@ -1705,6 +1706,11 @@ after the last required marker was in the log and the dumper had exited, under a
 where `ci.yml` has 1200, with `SCREENDUMP_CEILING` at 4300 where it has 1300, and 400 s for the
 reboot where it has 180.
 
+**These boots, and the gates listed below the table, are of `f2d13ad`, which is not the branch's
+last code.** `d44a6f6` restructured `vinput`'s `do_read` afterwards — peek, copy, then consume moved
+into `events::deliver` — with no boot re-run, and the whole-branch review's follow-up commit touched
+TTY's pull after that. The outcome of a re-run at the final HEAD: TODO(6.8-reboot).
+
 | Boot                            | `check-boot-log.sh`                      | Screen                                                                                                                                                      | Wall to the last marker |
 | ------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------: |
 | disk                            | passed all 213 marker checks (`disk`)    | `typed=yes` at look 1; `fbcheck: ok 800x600 100x37 rows=36 wraps=12 stray=6 worst=10 scrolled=yes` at look 96; dumper exit 0                                |                  3029 s |
@@ -1763,35 +1769,59 @@ slot, any second caller that is told `EAGAIN` takes the keyboard away.
 *Pending — the dated hand check of the window boot (K14) is the user's to do and to date, and has
 not been done yet. Nothing here stands in for it.*
 
-**Rulings made during the run** — the spec's §5 table has twenty-two, four of them added when Task
-6's measurements corrected K12 and K13; these are the ledger's, each with what it costs if it was
-wrong.
+**Rulings made during the run** — the spec's §5 table has twenty-three, four of them added when Task
+6's measurements corrected K12 and K13 and one at the whole-branch review; these are the ledger's,
+each with what it costs if it was wrong.
 
 - *The device's behaviour was measured on the real driver's first boot, not with a throwaway probe,
   and the typing gap and the quiet stretch on the first boot that could type* (Task 0). The cost was
   paid: K12 and K13 were rewritten late in the slice.
 - *The generation is sampled after the selector writes; a lone `config_write_u8` has no generation
-  check; there is no 16-bit accessor* (Task 1). If wrong: nothing breaks for the first two; the next
-  driver with a `u16` field adds a pair of methods.
+  check; there is no 16-bit accessor* (Task 1). If wrong: nothing breaks for the first; for the
+  second, nothing today — no driver calls it on its own — and a later caller that needs a write
+  checked against a concurrent change has to use the combined write-then-read; the next driver with
+  a `u16` field adds a pair of methods.
 - *`KeyEvent::decode` is infallible and carries an unknown `value` unchanged* (Task 2). If wrong:
   one `Option` and its callers.
 - *A read too short for one record is `EINVAL` before the device is consulted; a used element of the
   wrong length is a fault whatever its event type; an `EV_KEY` value above 255 is discarded, not
-  truncated; a mouse is refused as `rel-axes`* (Task 3). If wrong: each is a line or two in
-  `events.rs` or `bringup.rs`.
+  truncated; a mouse is refused as `rel-axes`* (Task 3). If wrong: swap two checks in the read plan;
+  a device that returns another length for an event the driver would have discarded anyway ends the
+  keyboard for the boot (`ev len=`), and tolerating it is one arm in `decode_used`; a device for
+  which a value above 255 means something loses those events without a line, and carrying it needs a
+  wider record; a device that fails two of the kind checks is logged with the less telling `why=`,
+  three lines to reorder in `bringup.rs`.
 - *`vinput < vfs` joins the archive order; an unknown request from TTY is `ENOSYS` before `ENXIO`;
   `CDEV_WRITE` is a flat `EINVAL`, unvalidated; the `virtio ok` marker asserts the device's name;
-  the driver prints no line for dropped records* (Task 4). If wrong: drop the probe; swap two arms;
+  the driver prints no line for dropped records* (Task 4). If wrong: drop the probe; swap two arms —
+  TTY asking a device-less `vinput` something it does not serve hears "unknown request" where "no
+  device" was wanted; a write to a wrong minor or to a broken keyboard reads `EINVAL` where a driver
+  that serves writes says `ENXIO` or `EIO`, one arm to change, and nothing writes to the keyboard;
   one marker line moves when QEMU renames the device (debt 11); lost keys behind a stalled TTY are
   invisible in the log (debt 5).
-- *With Ctrl held a key yields its control code or nothing* (Task 5's pure half). If wrong: a few
-  lines in one branch of the keymap.
+- *The pure halves of Tasks 5 and 6 were run early and in parallel*, since they touch only
+  `drivers/tty`'s pure files and `tools/fbcheck`. If wrong: a pure half written before its device
+  half fixes an interface the device half then has to bend to, and two tasks in one worktree can
+  take each other's edits; neither happened — the crates are disjoint, and Task 5's device half used
+  `input.rs`'s helpers as written.
+- *With Ctrl held a key yields its control code or nothing; in `fbcheck` a lone `--` ends the flags,
+  and Tab is not typeable* (the pure halves of Tasks 5 and 6). If wrong: a few lines in one branch
+  of the keymap; a caller that passed a literal `--` as a value would have it read as the
+  terminator, and none did; a probe with a tab in it is refused before any key is sent, one more row
+  in the qcode table.
 - *`[diag tty] kbd ok n=` counts the first pull's record bytes; any pull fault ends the keyboard for
-  the boot, with one of five `kbd FAIL` spellings* (Task 5). If wrong: a transient error is
-  permanent, and the fix is a re-prime (debt 4).
+  the boot, with one of five `kbd FAIL` spellings* (Task 5). If wrong: the line proves that a pull
+  returned records and not how many — init's `kbd ok n=14` is what holds the count; a transient
+  error is permanent, and the fix is a re-prime (debt 4); the spellings are text only, since the
+  marker files forbid their common prefix, but the book, the conventions and the spec each list the
+  five.
 - *The gate is `fs.hole ok`; there is no prompt; the three keyboard markers depend on the dumper; CI
   greps the verdict text as well as the exit status* (Tasks 6 and 7). If wrong: a console line added
-  inside that stretch breaks the typed row (debt 7).
+  inside that stretch, or a much shorter leak battery, breaks the typed row (debt 7); the row proves
+  the echo and not a prompt-then-echo, and a prompt needs a handshake between init and the typist; a
+  fed boot without `screendump.sh` beside it fails exactly those three lines with nothing wrong in
+  the guest (debt 10); a change to `fbcheck`'s verdict wording fails CI's screen step on a boot
+  whose check passed, two patterns in `ci.yml` to edit.
 - *The pace as first built — 35 ms down and 35 apart, under the 120-stray cap — was refused*: about
   1.6x of margin on each side, measured on one machine, and CI's runner is slower. It was replaced
   by exempting the typed row from the cap and typing ten times slower. If wrong: that one row is
@@ -1804,6 +1834,10 @@ wrong.
   disk boot first scrolled past that ceiling too, 1484 s into its dumper.
 - *The keymap's whole-range sweeps visit 261 codes under Miri* (Task 8). If wrong: a defect confined
   to key codes above 255 is unseen by Miri; `cargo test` still sweeps all 65 536.
+- *The reboot checked is of the earlier disk boot's image, not of the one whose screen passed; no
+  `ci.yml` timeout was moved* (Task 8). If wrong: nothing for the first — both are disk boots of
+  `f2d13ad`; for the second, this branch's first CI run times out in a full boot or at the dumper's
+  ceiling, and the timeout is raised then, on the runner's own figures (debt 16).
 - *Four mutations were added to the spec's ten; the stub-free ones were typed by the harness, not by
   the dumper; each was reverted with `git checkout` on a clean, committed tree* (Task 9). If wrong:
   nothing for the first two; the third would have lost a concurrent uncommitted edit, and there was
@@ -1813,6 +1847,30 @@ wrong.
   type a row with a prompt in it* (Task 10). If wrong: the slice's box is checked while the window
   boot's hand check is owed; §7 has what K2 and K8 first said; four comment lines; a reader takes
   the fixture for the probe.
+- *6.7's Miri failure was fixed in this slice rather than in a PR of its own; the six slow paint
+  tests are ignored under Miri, not shrunk; the `miri` job's 120 minutes is a guess taken from a
+  loaded laptop; `cargo miri test -p minixrs-virtio-input`'s leaks are recorded, not fixed; the
+  fixed-timeout budget fraction is still owed* (after Task 9; `d44a6f6`, `e2ea66e`). If wrong: one
+  commit to move to another branch; undefined behaviour reachable only through those six tests is
+  unseen by Miri — that half forbids `unsafe`, so it could only come from a dependency — and
+  shrinking the painted image instead changes what the tests assert; the advisory job is cancelled
+  at two hours and blocks nothing; 28 leak reports from a test helper would bury a real one in that
+  crate, and whoever adds it to the job's list gets a failing job first (debt 17); a slowdown
+  smaller than about 12% reaches `main` unmeasured (debt 22).
+- *`vinput`'s interrupt walk of the used ring has no iteration bound and gets none* (the
+  whole-branch review, 2026-11-28; spec §5, beside K8's row for TTY's walk). A device that completes
+  buffers as fast as they are re-posted keeps `vinput` in the walk and out of `receive`; QEMU's
+  keyboard cannot do it. If wrong: a hostile or broken device stalls the driver and, if TTY is
+  inside a pull at the time, the console with it; the remedy is a cap plus a self-notify to resume
+  (debt 13).
+- *Three smaller decisions of the review's fix round* (the ledger's last entry). The book and the
+  conventions say a failed revoke is reported on whichever turn it happens, which is what the
+  follow-up code commit makes true and not what `4b2d5b2` did; the architecture chapter was
+  corrected only where it speaks of drivers, file systems, interrupts and grants; and a keyboard
+  drop that suppresses TTY's `rx overflow` line is recorded, not fixed. If wrong: the two documents
+  overstate if that commit does not land; a reader of the architecture chapter still meets stale
+  statements beside corrected ones (debt 24); a boot that loses serial input after losing keyboard
+  input says nothing about either (debt 23).
 
 **Debt carried from 6.8.**
 
@@ -1868,7 +1926,11 @@ wrong.
 13. **TTY's refusal to answer `vinput` has no boot behind it, and its pull has no cap** (owner: with
     6.5's debt 9, and whoever hardens a driver against a hostile host). No message that is not a
     notification is ever sent, so the drop is held by reading — mutation 10 moved nothing (debt 21);
-    and a device flooding events keeps TTY in its walk for as long as it does.
+    and a device flooding events keeps TTY in its walk for as long as it does. **`vinput`'s own walk
+    has none either** (a ruling of the whole-branch review): `on_interrupt` pops the used ring until
+    it is empty, so a device that completes buffers as fast as they are re-posted keeps the driver
+    out of `receive` — and TTY, if it is inside a pull's `SENDREC`, waiting with it. QEMU's keyboard
+    cannot do it. The remedy is the same for both walks: a cap, and a self-notify to resume.
 14. **`vinput`'s failure paths are host-tested and read, not booted — and one of them was not even
     host-tested** (owner: with 6.6's debts 4 and 5). A copy the kernel refuses must consume nothing,
     and a broken device must answer `EIO` and wake TTY; TTY never passes a bad grant and QEMU never
@@ -1889,21 +1951,24 @@ wrong.
     device name and `QueueNumMax`, its firmware's treatment of the keyboard, the length of the quiet
     stretch, and above all whether 100 ms down and 400 apart is slow enough on a host whose boots
     take twice as long.
-17. **`cargo miri test -p minixrs-tty` does not finish** (owner: with 6.7's debt 11). Two things
-    stood in its way and this slice removed the one it added. The keymap's tests swept all 65 536
-    key codes in every modifier state, which Miri could not get through; under `cfg(miri)` they now
-    visit 261 codes — the first 256 and five from the rest of the range — and pass, and with them
-    the library half passes Miri when the renderer's tests are left out (`--skip paint::`: 83 tests,
-    1527 s on the loaded host). The binary half passes too (47 tests). What is left is 6.7's: its
-    whole-screen paint tests ran for more than 2300 s without finishing here, and CI's advisory
-    `miri` job was cancelled at six hours on `main`'s run of `db91602`. `minixrs-virtio-input` is
-    not on that list: its tested half is safe code. **Paid here** (`e2ea66e`): the six paint tests
-    that take more than 0.1 s natively are `#[cfg_attr(miri, ignore)]`d, `cargo miri test -p
-    minixrs-tty` then finishes (125 passed and 6 ignored in the library half, 47 in the binary half,
-    4630 s of wall clock on the loaded host), and the `miri` job has `timeout-minutes: 120`. Still
-    owed: the runner's own time, which this branch's first CI run measures, and — found on the way —
-    `cargo miri test -p minixrs-virtio-input` passes its 86 tests and then fails on 28 leaks from
-    the `Pages` test helper in `bringup.rs`, which no CI job runs.
+17. **`cargo miri test -p minixrs-tty` did not finish — paid here; the runner's time and
+    `virtio-input`'s Miri leaks are still owed** (owner: this branch's first CI run for the first,
+    whoever adds `minixrs-virtio-input` to the `miri` job's list for the second; with 6.7's debt
+    11). Two things stood in its way and this slice removed the one it added. The keymap's tests
+    swept all 65 536 key codes in every modifier state, which Miri could not get through; under
+    `cfg(miri)` they now visit 261 codes — the first 256 and five from the rest of the range — and
+    pass, and with them the library half passes Miri when the renderer's tests are left out (`--skip
+    paint::`: 83 tests, 1527 s on the loaded host). The binary half passes too (47 tests). What is
+    left is 6.7's: its whole-screen paint tests ran for more than 2300 s without finishing here, and
+    CI's advisory `miri` job was cancelled at six hours on `main`'s run of `db91602`.
+    `minixrs-virtio-input` is not on that list: its tested half is safe code. **Paid here**
+    (`e2ea66e`): the six paint tests that take more than 0.1 s natively are `#[cfg_attr(miri,
+    ignore)]`d, `cargo miri test -p minixrs-tty` then finishes (125 passed and 6 ignored in the
+    library half, 47 in the binary half, 4630 s of wall clock on the loaded host), and the `miri`
+    job has `timeout-minutes: 120`. Still owed: the runner's own time, which this branch's first CI
+    run measures, and — found on the way — `cargo miri test -p minixrs-virtio-input` passes its 86
+    tests and then fails on 28 leaks from the `Pages` test helper in `bringup.rs`, which no CI job
+    runs.
 18. **`vinput` is named by boot endpoint and has one consumer** (owner: with 6.2's debt 1, the slice
     that first lets a driver restart; and whoever adds a second consumer, such as a display server).
     TTY and VFS's probe both skip DS, which is right only while no driver can exit; a second reader
@@ -1932,6 +1997,30 @@ wrong.
     [Boot budget](#boot-budget) records is wall seconds from boots that ran to completion — good
     enough to say nothing moved by more than the spread between two boots of one tree, about 12%,
     and no better.
+23. **A keyboard byte dropped first suppresses `[diag tty] rx overflow` for the boot** (owner: the
+    slice that gives the console a standing reader — Phase 7's shell — or the next slice to edit
+    TTY's input path). The line is printed by the serial drain alone, and only when the ring's drop
+    count reads exactly 1 (`drivers/tty/src/irq.rs`). The keyboard path, `accept_keyboard`, counts
+    its drops in the same counter and prints nothing. So in a boot where the first byte to find the
+    ring full came from the keyboard, the count is already past 1 when a serial byte is first
+    dropped, and the forbidden line that would say so never prints. No recorded boot fills the ring;
+    a window boot typed at for 256 bytes with nobody reading does (debt 2). Found at the
+    whole-branch review and not fixed there, because the fix is on the PL011 path (K17).
+24. **The book still holds statements that were stale before this slice** (owner: a book sweep, to
+    be scheduled by the user). The whole-branch review corrected what 6.8 falsified and, in the
+    introduction, the architecture chapter and the source mapping, the lines about drivers, file
+    systems, interrupt routing and grants. It left, as the review listed them:
+    `book/src/drivers/overview.md`'s sentence on who holds `SYS_SAFECOPY` (in "There is no granter
+    field"); `book/src/reference/syscalls.md`, which marks `SYS_COPY`, `SYS_SAFECOPY` and
+    `SYS_SETGRANT` as stubs; `book/src/reference/minix3-mapping.md`'s rows for VFS I/O, for `fs/mfs`
+    and `fs/pfs` as stubs and for disk-image tooling, and its "not yet realized" sentence on grants,
+    BDEV/CDEV and `REQ_*`; `book/src/roadmap.md` on grants ("exist as stubs today") and on file
+    systems ("planned", VFS "skeletal"); `book/src/servers/overview.md`'s opening, "as they stand at
+    the end of Phase 4"; and `book/src/introduction.md`'s Status paragraph, which has Phase 5 as
+    next. To these the fix round adds the rest of `book/src/architecture/overview.md`: its "end of
+    Phase 4" framing, the "State at Phase 4" table with VFS as skeletal, the diagram's skeletal VFS,
+    musl as "planned, Phase 5" in three places, and a "Userland" row that names only `init` and
+    `worker`.
 
 ### Slice 6.9: `virtio-net`, packet I/O only — milestone
 

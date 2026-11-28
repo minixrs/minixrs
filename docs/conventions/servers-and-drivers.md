@@ -548,9 +548,9 @@ that prints nothing `tests/qemu-boot.forbidden` catches, so the failure is still
   Slice 6.8's keyboard added 352: the one-entry `GrantPool`, the keymap's five flags, and the locals
   of the inlined `kbd_pull` — two 64-byte arrays and a request `Message`. Two things follow. A third
   array of that size does not go in the same frame without a look at the budget. And **measure this
-  frame by reading its prologue, not with the one-liner**, which reports 4992 for it: a frame this
-  large is a stack-probe loop, the blind spot described beside the recipe in
-  [build-and-boot.md](./build-and-boot.md).
+  frame by reading its prologue, not with the one-liner**, which reports 5344 for it (`0x1000 +
+  0x4e0`; 4992 at 6.7's size): a frame this large is a stack-probe loop, the blind spot described
+  beside the recipe in [build-and-boot.md](./build-and-boot.md).
 - **Do not grow a server's stack for a demo.** 64 KiB rather than 256 KiB is deliberate: at 256 KiB
   a server author stops thinking about the stack budget at all, which is the discipline this
   constant exists to enforce.
@@ -892,12 +892,12 @@ kernel's half — the window, the mapping, the carve — is in
   6.3, B1, which amends phase decision H5). `vblk` publishes in `init_fresh` if `GET_VIRTIO_MMIO`
   assigned it a device, and only afterwards brings the device up and reads the blocks that say
   whether it carries a root. Publishing after the verdict cannot work: the verdict takes several
-  completion interrupts, the driver blocks for each, and MFS — next in packing order — runs
-  meanwhile, finds no `vblk`, and mounts the ramdisk. Checking for the root inside `init_fresh`
-  blocks before the publish just the same. Published first, the client's SENDREC waits in the kernel
-  until the driver reaches its receive loop, which is after the verdict, so nothing races and
-  nothing is answered early. The consequence for every client: **a DS entry for a block driver is
-  not a root** — ask it.
+  completion interrupts, the driver blocks for each, and MFS — packed after it, behind `vcon` and
+  `vinput` — runs meanwhile, finds no `vblk`, and mounts the ramdisk. Checking for the root inside
+  `init_fresh` blocks before the publish just the same. Published first, the client's SENDREC waits
+  in the kernel until the driver reaches its receive loop, which is after the verdict, so nothing
+  races and nothing is answered early. The consequence for every client: **a DS entry for a block
+  driver is not a root** — ask it.
 - **Take the client's bytes before touching the device on a write, and read before overlaying on a
   partial one.** A whole-block `BDEV_WRITE` does its `SAFECOPY_FROM` first, so a bad grant never
   reaches the device. A write of fewer than 4096 bytes replaces the start of the block and must
@@ -1138,11 +1138,14 @@ grant-giving client, with a `GrantPool<1>` in `main`'s frame. The rules of the k
   answered.** `vinput` is never TTY's client, so nothing it sends outside a reply can be a request.
   This is the narrowing recorded under [Always reply](#always-reply).
 - **One pull is one grant, one `SENDREC`, one revoke.** The grant is writable, direct, over the
-  staging buffer, to `vinput` alone, and it is **revoked before the reply is looked at** — never
-  live across two pulls, never left behind by a path out of the walk. The staging buffer is the one
-  `main`-frame buffer every request already uses, for the reason under
-  [The 64 KiB stack](#the-64-kib-stack) with the direction reversed: here TTY is the granter and the
-  kernel writes the buffer on `vinput`'s behalf while TTY is inside the `SENDREC`.
+  staging buffer, to `vinput` alone, and it is **revoked before the reply is looked at**, so it is
+  not live across two pulls. The one exception is a revoke that fails: the grant may then still be
+  live and the pool's one slot is still taken, so a failed revoke, on any turn — the `EAGAIN` turn
+  included — prints `kbd FAIL revoke rc=…` and ends the keyboard (when the answer was itself a
+  fault, that fault's line is the one printed). The staging buffer is the one `main`-frame buffer
+  every request already uses, for the reason under [The 64 KiB stack](#the-64-kib-stack) with the
+  direction reversed: here TTY is the granter and the kernel writes the buffer on `vinput`'s behalf
+  while TTY is inside the `SENDREC`.
 - **The walk ends at `EAGAIN` or at a fault, and has no cap.** `EAGAIN` is `vinput` recording TTY as
   its waiter; stopping anywhere short of it leaves the driver owing no notification and the keyboard
   dead. `vinput` never blocks, so each `SENDREC` returns at once and the walk is bounded by typing
