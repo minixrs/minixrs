@@ -165,19 +165,28 @@ target binary — the mechanism `worker` rides on.
 
 ### Boot modules
 
-The archive holds fifteen modules: fourteen ELFs (`kernel/build.rs`'s `servers` array) and one that
-is not a program at all, the `rootfs` filesystem image. Twelve of the ELFs have non-negative proc
+The archive holds sixteen modules: fifteen ELFs (`kernel/build.rs`'s `servers` array) and one that
+is not a program at all, the `rootfs` filesystem image. Thirteen of the ELFs have non-negative proc
 numbers and are loaded into a process slot at boot; `worker` and `bigprog` (a fixture for the user
 VA map) are tagged with the sentinel `EXEC_ONLY_PROC_NR = -1`, so the loader skips them — they have
 no boot slot and exist only to be resolved by name at `exec` time. `rootfs` carries `-1` too and is
 never loaded as a process: the kernel copies it into the ramdisk. The array's order is the order the
 boot log's `[as]` lines appear in, and it is load-bearing: DS first so every later publish lands,
-then each server before its first client's lookup (`ds < tty < memory < vblk < mfs < vfs < pm`, and
-`vcon < vfs`). `vblk` sits before `mfs` because MFS asks DS for it first when it
-[chooses its root device](../servers/overview.md#choosing-the-root-device), and a `vblk` that had
-not yet published would read as "no virtio-mmio disk attached". `vcon` sits directly after `vblk`;
-all its place has to satisfy is that it comes before `vfs`, which looks it up at start-up and, on a
-miss, falls back to the boot endpoint and says so.
+then each server before its first client's lookup (`ds < tty < memory < vblk < mfs < vfs < pm`,
+`vcon < vfs` and, since slice 6.8, `vinput < vfs`). `vblk` sits before `mfs` because MFS asks DS for
+it first when it [chooses its root device](../servers/overview.md#choosing-the-root-device), and a
+`vblk` that had not yet published would read as "no virtio-mmio disk attached". `vcon` sits directly
+after `vblk`; all its place has to satisfy is that it comes before `vfs`, which looks it up at
+start-up and, on a miss, falls back to the boot endpoint and says so.
+
+`vinput`, the keyboard driver, sits directly after `vcon`, and its link to `vfs` is of a different
+kind: nobody looks it up. TTY, its one client, is packed *before* it, names it by boot endpoint and
+sends it nothing until the driver's first `NOTIFY`, so there is no `vinput < tty` link. What needs
+the order is one request in VFS's start-up, the
+[`kbd.deny` probe](../servers/overview.md#the-start-up-batteries) — a blocking `SENDREC` to the
+driver's boot endpoint, with no DS lookup in front of it and so no fallback line. A `vinput` that
+had not yet reached its receive loop would simply keep VFS waiting until it had, so no marker
+polices this row's place; like `vcon`'s, it is kept for the reason the chain exists.
 
 | Module    | Proc nr | Loaded at boot?          |
 | --------- | ------: | ------------------------ |
@@ -187,6 +196,7 @@ miss, falls back to the boot endpoint and says so.
 | `memory`  |       3 | yes                      |
 | `vblk`    |      11 | yes — the virtio disk    |
 | `vcon`    |      12 | yes — the virtio console |
+| `vinput`  |      13 | yes — the keyboard       |
 | `mfs`     |       6 | yes                      |
 | `vfs`     |       1 | yes                      |
 | `sched`   |       9 | yes                      |
@@ -198,18 +208,18 @@ miss, falls back to the boot endpoint and says so.
 | `rootfs`  |      −1 | no — not an ELF          |
 
 Proc number 8 (`PFS`) is reserved in `kernel-shared/src/com.rs` for a server that does not yet
-exist, and so are the two virtio driver slots that have no ELF: 13 (`vinput`) and 14 (`vnet`). A
-reserved slot is fully wired — a `BootEntry` row, a privilege slot, `ipc_to` edges — and stays
-blocked on `RTS_NO_PRIV` until its module arrives. Kernel tasks (`ASYNCM`, `IDLE`, `CLOCK`,
-`SYSTEM`, `HARDWARE`) occupy the negative proc numbers and are internal to the kernel — they have no
-ELF binary. `NR_BOOT_PROCS` is 15: slots `0..=14`.
+exist, and so is the one virtio driver slot that has no ELF yet: 14 (`vnet`). A reserved slot is
+fully wired — a `BootEntry` row, a privilege slot, `ipc_to` edges — and stays blocked on
+`RTS_NO_PRIV` until its module arrives. Kernel tasks (`ASYNCM`, `IDLE`, `CLOCK`, `SYSTEM`,
+`HARDWARE`) occupy the negative proc numbers and are internal to the kernel — they have no ELF
+binary. `NR_BOOT_PROCS` is 15: slots `0..=14`.
 
 Alongside the boot modules, `userland_bootstrap` hand-installs four demo stubs (A–D) at proc numbers
 15–18, just past the boot image; PM's fork pool starts at 19. They are not part of the archive; they
 are small EL0 programs kept as a live regression battery for the IPC primitives, SCHED delegation,
 and the page-fault / SIGSEGV paths that `init` and `worker` do not exercise. So the boot trace shows
-sixteen address-space (`[as]`) lines — eleven servers and drivers, `init`, and the four stubs — but
-neither exec-only module, which is never loaded until an `exec` names it.
+seventeen address-space (`[as]`) lines — twelve servers and drivers, `init`, and the four stubs —
+but neither exec-only module, which is never loaded until an `exec` names it.
 
 ### The virtio probe
 
@@ -228,9 +238,9 @@ partition; the cargo runner (`tools/qemu-run.sh`) builds that image on every run
 a single virtio-blk device. The firmware reads the kernel from it, and minix.rs's
 [`virtio-blk` driver](../drivers/overview.md#virtio-blk) then brings the same device up and serves
 the root partition from it. Nothing else on the machine holds a kernel, so a kernel banner in the
-log is itself the proof that edk2 and Limine read the image. The runner attaches two other devices,
-on every boot: a virtio console, which is [a second character device](#the-second-console) and has
-nothing to boot from, and [a display](#the-display).
+log is itself the proof that edk2 and Limine read the image. The runner attaches three other
+devices, on every boot: a virtio console, which is [a second character device](#the-second-console)
+and has nothing to boot from, [a display](#the-display), and [a keyboard](#the-keyboard).
 
 ### The disk image
 
@@ -350,6 +360,7 @@ qemu-system-aarch64 \
     -chardev pipe,id=hvc0,path=target/hvc0 \
     -device virtio-serial-device,bus=virtio-mmio-bus.8 \
     -device virtconsole,chardev=hvc0 \
+    -device virtio-keyboard-device,bus=virtio-mmio-bus.16 \
     -device ramfb \
     -qmp unix:target/qmp.sock,server=on,wait=off \
     -display none -serial stdio -no-reboot
@@ -360,7 +371,8 @@ The one drive is a virtio-blk-**mmio** device pinned to transport slot 0, which 
 mmio transport modern (version 2), the only version the drivers accept, and edk2 boots from a modern
 one; a later `-global` on the command line overrides it, which is how the version-refusal boot is
 produced. The `hvc0` chardev and the two device lines after it are
-[the second console](#the-second-console); `ramfb`, the QMP socket and `-display none` are
+[the second console](#the-second-console); the `virtio-keyboard-device` line is
+[the keyboard](#the-keyboard); `ramfb`, the QMP socket and `-display none` are
 [the display](#the-display). There is no directory-as-FAT drive, and on this default command line
 the runner attaches no PCI device of its own (the `nodisk` backend below is the one case where it
 does). The machine is not PCI-free for all that: `-M virt` still creates its default devices, a
@@ -426,7 +438,10 @@ way.
 A display nobody can see still has to be inspectable, so every boot also gets a **QMP socket**:
 `-qmp unix:<socket>,server=on,wait=off`. QEMU listens without waiting for a client, so a boot nobody
 connects to runs exactly as before. Through it a script can stop the guest, ask for a `screendump`
-and let it run again, which is what [the screen check](../build.md#the-screen-check) is built on.
+and let it run again, which is what [the screen check](../build.md#the-screen-check) is built on —
+and, since slice 6.8, press keys on [the keyboard](#the-keyboard) with `send-key`. QMP serves one
+client at a time, so whatever types and whatever takes dumps have to be one sequence, not two
+scripts.
 
 The socket is `target/qmp.sock`; `MINIXRS_QMP=<socket>` moves it, so that two boots run at once do
 not share one. The runner refuses a path of 104 bytes or more (exit 64): that is all a unix socket's
@@ -436,6 +451,35 @@ too, so that a path which works in CI works on a laptop. A socket left behind by
 removed just before QEMU starts, because QEMU does not unlink it when it is killed and will not bind
 over one; anything else at that path is refused (exit 73) rather than replaced. All three checks run
 before the disk image is built, so a refused boot costs nothing.
+
+### The keyboard
+
+Since slice 6.8 every boot also has a keyboard: one `virtio-keyboard-device` pinned to
+`virtio-mmio-bus.16` — transport slot 16, the first slot of the third register page, at physical
+address `0xa002000`. It takes no option but its bus. The kernel's probe assigns it to the
+[`virtio-input` driver](../drivers/overview.md#virtio-input) (`vinput`, boot slot 13), which hands
+what is typed to TTY as key records; TTY turns them into bytes for `read(0)` and echoes them on the
+console. It is attached to **every** boot — disk, ramdisk, the reboot, the hand-run `nodisk` boot —
+for the reason the console and the display are: there is no keyboard-less machine to keep working,
+and CI runs the driver a boot somebody types at uses.
+
+Nothing has to type. A boot nobody sends a key to brings the device up and never hears from it. Keys
+reach the device from QEMU's own input layer, which has two ways in:
+
+- **The window.** With `MINIXRS_DISPLAY=window` the virtio keyboard is the machine's only keyboard,
+  so keys typed into the window go to it. What is typed appears on the screen, because TTY echoes
+  keyboard input, and is delivered to whoever reads the console.
+- **QMP.** `send-key` on [the display's socket](#the-display) enters at the same layer a window's
+  key events do. `minixrs-fbcheck type` sends a string that way, one command per character, and
+  [the screen check](../build.md#the-screen-check) uses it to type at both of CI's full boots.
+
+`-serial stdio` is a different path altogether — the PL011's receive side — and is untouched: bytes
+on the boot's standard input still reach `read(0)`,
+[fed by a script](../build.md#feeding-the-console) or typed at the terminal, and unlike keyboard
+input they are not echoed.
+
+With the disk on bus 0, the console on bus 8 and the keyboard on bus 16, three of the four transport
+pages are taken; the fourth, bus 24, is planned for the network device.
 
 ### The root backend
 

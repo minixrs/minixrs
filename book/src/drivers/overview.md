@@ -11,19 +11,21 @@ What separates a driver from a server is memory in its address space that no oth
 page of the device's memory-mapped registers and, for TTY since slice 6.7, the screen's framebuffer
 as well. Everything interesting about this chapter follows from those mappings.
 
-There are four drivers with an ELF today: **TTY** (`drivers/tty/`), the console — the serial line
-and, since slice 6.7, [a screen](#the-screen); **`memory`** (`drivers/memory/`), the boot ramdisk
-plus, since slice 5.11, the [`/dev/null` and `/dev/zero` character minors](#the-character-minors);
-since slice 6.2, **`virtio-blk`** (`drivers/virtio-blk/`), which
-[brings a virtio disk up](#virtio-drivers) and, since slice 6.3,
-[serves it as a block device](#virtio-blk) — since slice 6.4 the machine's GPT boot disk, whose
-partitions it serves as minors when the disk carries a minix.rs root partition, and none at all when
-it does not; and, since slice 6.6, **`virtio-console`** (`drivers/virtio-console/`), a
-[second character device](#virtio-console) behind `/dev/hvc0`. Two more slots (`vinput`, `vnet`) are
-wired in the kernel but hold no ELF, and `drivers/virtio-net` is still an empty placeholder.
-`drivers/driver-rt` is the runtime the drivers share: the interrupt-line helper, the virtio
-transport, the typed handles on DMA memory, the virtqueue, a GPT parser for block drivers, and the
-pure half of the character-driver read contract.
+There are five drivers with an ELF today: **TTY** (`drivers/tty/`), the console — the serial line,
+since slice 6.7 [a screen](#the-screen), and since slice 6.8 [a keyboard](#the-keyboard) it reads
+through another driver; **`memory`** (`drivers/memory/`), the boot ramdisk plus, since slice 5.11,
+the [`/dev/null` and `/dev/zero` character minors](#the-character-minors); since slice 6.2,
+**`virtio-blk`** (`drivers/virtio-blk/`), which [brings a virtio disk up](#virtio-drivers) and,
+since slice 6.3, [serves it as a block device](#virtio-blk) — since slice 6.4 the machine's GPT boot
+disk, whose partitions it serves as minors when the disk carries a minix.rs root partition, and none
+at all when it does not; since slice 6.6, **`virtio-console`** (`drivers/virtio-console/`), a
+[second character device](#virtio-console) behind `/dev/hvc0`; and, since slice 6.8,
+**`virtio-input`** (`drivers/virtio-input/`), [the keyboard](#virtio-input), which serves key
+records to TTY and to nobody else. One more slot (`vnet`) is wired in the kernel but holds no ELF,
+and `drivers/virtio-net` is still an empty placeholder. `drivers/driver-rt` is the runtime the
+drivers share: the interrupt-line helper, the virtio transport, the typed handles on DMA memory, the
+virtqueue, a GPT parser for block drivers, the pure half of the character-driver read contract, and
+two small helpers every virtio driver needs.
 
 `memory` is worth contrasting with the others up front, because it is the counter-example to the
 paragraph above: **its window is ordinary RAM, not MMIO**. It owns no hardware at all. What makes it
@@ -226,9 +228,11 @@ instead.
 **Minors are a per-driver namespace.** TTY's console is 0; the memory driver's `/dev/null` and
 `/dev/zero` are CDEV minors 3 and 5 (MINIX 3's `NULL_DEV` and `ZERO_DEV`), on the same driver as
 BDEV minor 0's ramdisk — the request band, not the minor value, tells those apart. And
-`virtio-console`'s one port is minor 0 too, `CDEV_MINOR_HVC0`: the same number as the console's on a
-different driver, with its own name so that neither is taken for the other. Which driver a request
-goes to is decided by the descriptor, in [VFS](../servers/overview.md#the-descriptor-table).
+`virtio-console`'s one port is minor 0 too, `CDEV_MINOR_HVC0`, and so is the keyboard's,
+`CDEV_MINOR_KBD`: the same number on three different drivers, each with its own name so that none is
+taken for another. Which driver a request goes to is decided by the descriptor, in
+[VFS](../servers/overview.md#the-descriptor-table) — except for the keyboard, which no descriptor
+reaches: its one client is TTY, which names it directly ([below](#the-keyboard)).
 
 ### Notify-then-pull: a read with nothing to give
 
@@ -273,29 +277,33 @@ The details that make the contract usable:
   waiter.
 - **A driver that cannot deliver the notification must not promise it.** Once no input can ever
   arrive the answer is `EIO`, not `EAGAIN`: for TTY when it failed to claim its interrupt line at
-  boot or its line has stopped since, for `virtio-console` once its device has broken. A reader left
-  waiting would hang with nothing in the log to say why.
+  boot or its line has stopped since, for `virtio-console` and `virtio-input` once the device has
+  broken. A reader left waiting would hang with nothing in the log to say why.
 - **A driver whose device stops wakes whoever is parked on it** (slice 6.6). A reader that was
   answered `EAGAIN` *before* the device stopped is waiting for a notification that input will never
   cause. So the driver sends its recorded waiter the one `NOTIFY` when the device stops; the
   waiter's retry then hears the `EIO`.
 - **One waiter, the last to ask.** A second endpoint asking while one is recorded replaces it. Every
-  reader of either console goes through VFS today, so each driver only ever has one.
+  reader of either console goes through VFS, and the keyboard answers nobody but TTY, so each driver
+  only ever has one.
 - **No value moved for this.** `EAGAIN` (11) was already an errno, and the CDEV band's only clients
-  are VFS and — when the keyboard driver lands — TTY. A C program never sees it from a console
-  `read()`: VFS [parks the read](../servers/overview.md#parking-a-console-read) instead of relaying
-  the errno.
+  are VFS and, since slice 6.8, TTY. A C program never sees it from a console `read()`: VFS
+  [parks the read](../servers/overview.md#parking-a-console-read) instead of relaying the errno.
 
-Two drivers implement the driver side today, TTY and [`virtio-console`](#virtio-console), and the
-decisions they share are code they share: `driver-rt`'s [`cdev` module](#driver-rt) holds the
-request validator, the order a read is answered in (`read_plan`) and the one waiter. VFS, which
-pulls from both, has to keep their notifications apart — a `NOTIFY` from one driver says nothing
-about the other's input — and
+Three drivers implement the driver side today — TTY, [`virtio-console`](#virtio-console) and
+[`virtio-input`](#virtio-input) — and the decisions they share are code they share: `driver-rt`'s
+[`cdev` module](#driver-rt) holds the request validator, the order a read is answered in
+(`read_plan`) and the one waiter. VFS, which pulls from the first two, has to keep their
+notifications apart — a `NOTIFY` from one driver says nothing about the other's input — and
 [retries only the notifier's readers](../servers/overview.md#parking-a-console-read).
 
-The contract runs in whichever direction a driver's input flows. The keyboard driver will implement
-the driver side too, with TTY as the *caller* — on the keyboard's `NOTIFY`, TTY will read until it
-hears `EAGAIN` and push what it got into the same input buffer its own interrupt fills.
+The contract runs in whichever direction a driver's input flows, and since slice 6.8 it runs in two.
+The keyboard driver implements the driver side with TTY as the *caller*: on the keyboard's `NOTIFY`,
+TTY reads until it hears `EAGAIN` and pushes what it got, through its keymap, into the same input
+ring its own interrupt fills ([The keyboard](#the-keyboard)). So TTY is a driver to VFS and a client
+to `virtio-input`, under one contract. The keyboard adds one thing the diagram above does not show:
+its waiter is **seeded** with TTY's endpoint at start-up, so the first `NOTIFY` needs no `EAGAIN`
+before it.
 
 ## Interrupts reach a driver as a `HARDWARE` notification
 
@@ -371,19 +379,20 @@ A virtio driver is the same kind of process as TTY, with three things delivered 
 instead of discovered: a register page, an interrupt line and a block of DMA memory. Slice 6.2 built
 that machinery around one device, `virtio-blk`; slice 6.3 put block requests through it; slice 6.4
 made that device the disk the machine boots from; slice 6.6 added a second device and a second
-driver, [`virtio-console`](#virtio-console).
+driver, [`virtio-console`](#virtio-console); slice 6.8 a third, [`virtio-input`](#virtio-input), the
+keyboard.
 
 ### Four slots, one device each
 
 `kernel-shared/src/com.rs` names four driver slots, appended after `init`: `VBLK_PROC_NR` 11
 (`vblk`, virtio `DeviceID` 2), `VCON_PROC_NR` 12 (`vcon`, 3), `VINPUT_PROC_NR` 13 (`vinput`, 18) and
 `VNET_PROC_NR` 14 (`vnet`, 1). `NR_BOOT_PROCS` is therefore 15, the demo stubs sit at 15–18 and PM's
-fork pool starts at 19. Every slot has a `BootEntry` row and a privilege slot, but only `vblk` and
-`vcon` have an ELF; the other two stay blocked on `RTS_NO_PRIV` like `PFS`. A boot process's priv id
-is its `IMAGE` index, so the four rows take priv ids 16–19 and the stubs' dedicated priv ids sit
-above the shared user slot (`USER_PRIV_ID` = 20), at 21–24; two compile-time asserts pin that
-ordering: `USER_PRIV_ID >= N_IMAGE` in `kernel/src/proc/table.rs`, and the stub assert in
-`kernel/src/arch/aarch64/userland.rs` (gated on `boot-stubs`).
+fork pool starts at 19. Every slot has a `BootEntry` row and a privilege slot, and `vblk`, `vcon`
+and `vinput` have an ELF; `vnet` has none and stays blocked on `RTS_NO_PRIV` like `PFS`. A boot
+process's priv id is its `IMAGE` index, so the four rows take priv ids 16–19 and the stubs'
+dedicated priv ids sit above the shared user slot (`USER_PRIV_ID` = 20), at 21–24; two compile-time
+asserts pin that ordering: `USER_PRIV_ID >= N_IMAGE` in `kernel/src/proc/table.rs`, and the stub
+assert in `kernel/src/arch/aarch64/userland.rs` (gated on `boot-stubs`).
 
 ### The kernel finds the device
 
@@ -415,9 +424,12 @@ does not judge `Version`: it prints it and leaves a legacy transport's refusal t
 is the one place that knows what the version means and can name the QEMU flag that fixes it. For
 that reason `tools/qemu-run.sh` passes `-global virtio-mmio.force-legacy=false` and pins every
 device with `bus=virtio-mmio-bus.N`; `N` is the transport slot, and the buses are eight apart so
-each device owns its page. The disk is on bus 0 and the console on bus 8 — slot 8, the first slot of
-the second page, `[virtio] slot=8 pa=0xa001000 id=3 ver=2 drv=vcon`. All four pages are taken by the
-four planned devices, so a fifth device would have no page of its own.
+each device owns its page. The disk is on bus 0, the console on bus 8 — slot 8, the first slot of
+the second page, `[virtio] slot=8 pa=0xa001000 id=3 ver=2 drv=vcon` — and, since slice 6.8, a
+`virtio-keyboard-device` on bus 16: slot 16, the first slot of the third page, `[virtio] slot=16
+pa=0xa002000 id=18 ver=2 drv=vinput`. Like the console, the keyboard is attached to **every** boot,
+so there is no keyboard-less machine to keep working. The fourth page is kept for the network device
+(bus 24), so a fifth device would have no page of its own.
 
 ### What the kernel hands over
 
@@ -425,26 +437,30 @@ For a driver the probe assigned, `load_boot_server` adds one arm beside TTY's an
 maps the register page `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA`, pushes the device's INTID onto
 the driver's `Priv::irqs` — so the allow-list is exactly one line long — and maps the driver's
 [DMA run](../memory/overview.md#the-dma-window) at `DMA_VA`. It logs two lines per driver, which are
-required markers of both full boots, since each attaches the boot disk and the console:
+required markers of both full boots, since each attaches the boot disk, the console and the
+keyboard:
 
 ```text
 [devmap] vblk va=0x40001000 pa=0xa000000 intid=48
 [dma] vblk va=0xc0000000 pages=16 pa=0x...
 [devmap] vcon va=0x40001000 pa=0xa001000 intid=56
 [dma] vcon va=0xc0000000 pages=16 pa=0x...
+[devmap] vinput va=0x40001000 pa=0xa002000 intid=64
+[dma] vinput va=0xc0000000 pages=16 pa=0x...
 ```
 
-The two drivers' virtual addresses are the same numbers because each has its own address space;
+The three drivers' virtual addresses are the same numbers because each has its own address space;
 `pa=` and `intid=` are what tell the lines apart.
 
 The driver learns the addresses through two more `SYS_GETINFO` selectors,
 [`GET_VIRTIO_MMIO` (65) and `GET_DMA` (66)](../reference/syscalls.md#sys_getinfo-selectors). Both
 answer `EPERM` to any process that is not one of the four driver slots, and a driver slot with no
-device gets `ENOENT` — which is how a driver is told it has no device, not an error. Either driver
-then prints `no device` and answers `ENXIO` to every request. What it does about DS differs, because
-a miss means something different to each one's client: `virtio-blk` publishes nothing, and
-`virtio-console` [publishes regardless](#always-published). The register base a driver uses is the
-reply's VA, which already includes the device's offset inside its page.
+device gets `ENOENT` — which is how a driver is told it has no device, not an error. A driver then
+prints `no device` and answers `ENXIO` to every request it would otherwise serve. What it does about
+DS differs, because a miss means something different to each one's client: `virtio-blk` publishes
+nothing, and `virtio-console` and `virtio-input` [publish regardless](#always-published). The
+register base a driver uses is the reply's VA, which already includes the device's offset inside its
+page.
 
 ### What the boundaries do not stop
 
@@ -461,16 +477,17 @@ configuration does not offer.
 
 The trust runs the other way too. The same table gives every `SRV_T` row an IPC mask covering every
 other boot process, so each server and driver — PM, VFS, RS, `memory`, TTY, DS, MFS, VM, SCHED,
-`vcon` — may send `virtio-blk` a `BDEV_WRITE`; a user process may not (its mask is PM, VFS and VM).
-Since slice 6.4 that reaches further than the root filesystem: [every minor is read-write](#minors),
-the disk behind the driver is the one the machine boots from, and so any of those servers could
-overwrite the kernel on the ESP (minor 2) or the partition table and its backup (minor 1), and the
-damage would outlast a reboot. In 6.3 the same request could reach only the root image. Nothing in
-the system sends such a write, and nothing but the IPC mask prevents it.
+`vcon`, `vinput` — may send `virtio-blk` a `BDEV_WRITE`; a user process may not (its mask is PM, VFS
+and VM). Since slice 6.4 that reaches further than the root filesystem:
+[every minor is read-write](#minors), the disk behind the driver is the one the machine boots from,
+and so any of those servers could overwrite the kernel on the ESP (minor 2) or the partition table
+and its backup (minor 1), and the damage would outlast a reboot. In 6.3 the same request could reach
+only the root image. Nothing in the system sends such a write, and nothing but the IPC mask prevents
+it.
 
 ### `driver-rt`
 
-`drivers/driver-rt/` has six pieces and no `std`:
+`drivers/driver-rt/` has seven pieces and no `std`:
 
 - **`IrqLine`** (`irq.rs`) is a claim on one interrupt line: `new(intid, notify_id)` issues
   `IRQ_SETPOLICY`, `rearm()` issues `IRQ_ENABLE`, `fired(pending)` tests the line's bit in a
@@ -489,6 +506,26 @@ the system sends such a write, and nothing but the IPC mask prevents it.
   of times. `MmioTransport::notify` issues a full barrier before its `QueueNotify` write, so the
   store that published the available index is ordered before the device is told to look, whatever
   the caller did in between. Nothing in the crate waits on a register or a ring.
+
+  **Configuration access comes in two widths** (slice 6.8). virtio requires a driver to access a
+  configuration field at the field's own width. `config_read` is built on aligned 32-bit loads, so
+  it is right for 32- and 64-bit fields — `virtio-blk`'s capacity — and for nothing narrower. The
+  8-bit fields go through a second pair of trait methods, `config_read_u8_raw` and
+  `config_write_u8_raw`, which on MMIO are one byte-wide volatile load or store each: that byte and
+  no neighbour, and an offset outside the device's slot reads as 0 or writes nothing. Three
+  functions sit on them. `config_read_u8` is `config_read`'s loop and bound around one byte.
+  `config_write_u8` is a lone write with no generation check — the generation guards what the
+  *device* changes under a read, and a write on its own reads nothing. And
+  `config_write_then_read_u8(writes, reads)` is what a configuration space with **selector** fields
+  needs, which is what `virtio-input` has: it writes every `(offset, value)` in order, samples
+  `ConfigGeneration`, fills each read buffer byte by byte, and samples the generation again; if the
+  two differ the whole attempt — writes included — is repeated, a bounded number of times. The first
+  sample is taken *after* the writes on purpose: a device may count the driver's own selector write
+  as a configuration change, and a sample taken before it would then never match. (QEMU's keyboard
+  does count it, once the device is live — which is why
+  [`virtio-input` asks its questions earlier](#bringing-the-keyboard-up).) There is still no 16-bit
+  accessor, because no driver has a 16-bit field to touch; `virtio-console` reads no configuration
+  at all.
 - **Typed DMA handles** (`dma.rs`). The device reads and writes the driver's
   [DMA run](../memory/overview.md#the-dma-window) too, so no Rust reference to that memory may ever
   exist. `DmaRegion::new` is the one `unsafe` constructor: it adopts the run the kernel reported
@@ -504,7 +541,8 @@ the system sends such a write, and nothing but the IPC mask prevents it.
   descriptor names when a transfer is shorter than the buffer it is staged in; it can only narrow.
   `DmaRegion::peek` reads the run without creating a handle. A driver with two queues calls
   `split_queue` twice, on the region and then on its remainder, and so gets two queue pages no
-  buffer can reach.
+  buffer can reach. `DmaRegion::buf` hands out any number of disjoint buffers from one page, which
+  is how `virtio-input` gets eight 8-byte event buffers out of its second.
 - **The split virtqueue** (`queue.rs`) is `queue_layout` / `clamp_queue_size` (pure arithmetic over
   a power-of-two size up to 32768; `clamp_queue_size` and `VirtQueue::new` cap it at `QUEUE_SIZE` =
   8 entries) and `VirtQueue`, the driver's half of the descriptor table and the available and used
@@ -536,19 +574,30 @@ the system sends such a write, and nothing but the IPC mask prevents it.
   four-field parse itself is `server-rt::cdev`'s). `read_plan(want, buffered, can_receive)` decides
   how a validated read is answered — `Zero`, `Stopped`, `Empty` or `Copy(n)`, in that order of
   precedence — and `Waiter` is the one endpoint owed a `NOTIFY`. No IPC, no device, no `unsafe`:
-  each driver's `main` does what these decide. TTY and `virtio-console` use it; the memory driver,
-  which never says `EAGAIN`, does not.
+  each driver's `main` does what these decide. TTY, `virtio-console` and `virtio-input` use it — the
+  keyboard wraps `read_plan` in a plan of its own that adds whole-record rounding — and the memory
+  driver, which never says `EAGAIN`, does not.
+- **Two helpers with one home** (slice 6.8). `cookie_ok` (`dma.rs`) is the check of the kernel's
+  stamp on the DMA run that every virtio driver makes in its bring-up: the run's first eight bytes
+  must read `pa ^ DMA_COOKIE`. `reply` (`reply.rs`) stamps `m_type`, zeroes `m_source` and sends the
+  message back to a `SENDREC` caller, dropping the send's result — a caller that is no longer there
+  has nothing a driver could do for it. Both were private functions in `virtio-blk` and, from slice
+  6.6, copied into `virtio-console`; the third virtio driver is where the copies were replaced by
+  one, and all three now call these. TTY keeps its own `reply`.
 
-`unsafe` is confined to `mmio.rs` (volatile register accesses) and `dma.rs` (every access to the
-memory the device shares); `queue.rs` has none, because its ring accesses go through the handle it
-holds, and neither have `gpt.rs` and `cdev.rs`. Because `VirtQueue::new`, `add` and `queue_enable`
-take handles instead of addresses, all three are safe functions, and safe driver code cannot aim the
-device at memory outside its own run through them — nor behind their backs, because the ring memory
-was split off before any buffer handle existed and no `DmaBuf` can overlap it. That is a guard
-against mistakes and not a new boundary: [the trust model above](#what-the-boundaries-do-not-stop)
-is unchanged, and two data buffers can still overlap each other. `irq.rs` is the only piece that
-traps into the kernel. The rest is host-tested against a mock transport and hand-written rings, with
-a second handle on the same memory playing the device's half; the parser's tests build headers and
+`unsafe` is confined to `mmio.rs` (volatile register accesses, 32 bits wide and, for the 8-bit
+configuration fields, one byte wide) and `dma.rs` (every access to the memory the device shares);
+`queue.rs` has none, because its ring accesses go through the handle it holds, and neither have
+`gpt.rs`, `cdev.rs` and `reply.rs`. Because `VirtQueue::new`, `add` and `queue_enable` take handles
+instead of addresses, all three are safe functions, and safe driver code cannot aim the device at
+memory outside its own run through them — nor behind their backs, because the ring memory was split
+off before any buffer handle existed and no `DmaBuf` can overlap it. That is a guard against
+mistakes and not a new boundary: [the trust model above](#what-the-boundaries-do-not-stop) is
+unchanged, and two data buffers can still overlap each other. `irq.rs` and `reply.rs` are the only
+pieces that trap into the kernel — a kernel call and a `SEND` — and no host test reaches either. The
+rest is host-tested against a mock transport and hand-written rings, with a second handle on the
+same memory playing the device's half (the mock's configuration space has selector fields and can
+bump its generation on every write, as the keyboard's does); the parser's tests build headers and
 entry arrays by hand, flipping one field at a time and recomputing the CRC so each refusal is for
 its stated reason.
 
@@ -567,7 +616,8 @@ line, and the walk, which runs afterwards, still sees everything already publish
 
 A driver with more than one queue keeps the order and adds a walk: `virtio-console` acknowledges,
 walks its receive queue to empty, walks its transmit queue to empty, and re-arms — on every
-interrupt, whichever queue caused it.
+interrupt, whichever queue caused it. `virtio-input` has one queue it uses and keeps the order as
+written.
 
 ### `virtio-blk`
 
@@ -1088,6 +1138,248 @@ The serial console is fed only after `hvc0 ok` is in the log, so [the serial pro
 this one, and a boot whose second console is broken loses `stdin ok` as well. A boot nobody feeds
 prints the five bring-up lines and neither of these two: both children stay parked.
 
+### `virtio-input`
+
+`drivers/virtio-input/` (slice 6.8) is the third consumer of `driver-rt` and the machine's keyboard.
+It publishes itself under its proc name, `vinput`, sits in boot slot 13, and serves one minor,
+`CDEV_MINOR_KBD`, **to the terminal driver and to nobody else**. What it serves is not text. Each
+key the device reports becomes one 4-byte *key record* — a key code and whether the key went down or
+came up — and [TTY, which owns the keymap](#the-keyboard), turns records into bytes. No byte of text
+exists on this side of the boundary, which is what lets a second keyboard source later be a second
+driver and not a second keymap.
+
+The device is a QEMU `virtio-keyboard-device`, attached to **every** boot on `virtio-mmio-bus.16`. A
+key reaches it through QEMU's input layer, which has two ways in: the window of a
+[`MINIXRS_DISPLAY=window` boot](../build.md#the-screen), where it is the machine's only keyboard,
+and a QMP `send-key` command, which is how
+[a checked boot is typed at](../build.md#the-screen-check). The serial line is not involved either
+way.
+
+The crate has `virtio-console`'s shape. The pure half is host-tested: where the queue and the event
+buffers sit in the DMA run, where the configuration fields are and whether what the device says
+about itself makes it a keyboard (`bringup.rs`); decoding a used buffer, the ring of records, how
+one read is answered and who may ask (`events.rs`). `main.rs` does the kernel calls, the queue and
+the interrupt around them, and holds the crate's only two `unsafe` blocks: the `driver-rt`
+constructors for the DMA run and for the register window.
+
+#### Published, and looked up by nobody
+
+`vinput_init`, the `init_fresh` callback, publishes the name to DS **unconditionally**, as
+[`virtio-console` does](#always-published) and for the reason every server's name is there: a
+process in the boot image can be found. Nothing looks it up. TTY names the keyboard by its **boot
+endpoint**, and so does the one other process that ever sends it a request, VFS, in a
+[denial probe](#what-the-boot-log-says-about-the-keyboard). TTY is packed *before* this driver in
+[the boot archive](../boot/overview.md#boot-modules), so a lookup could only ever happen lazily,
+inside TTY's notification arm — and no driver in the boot image can exit or restart, so the answer
+could never differ from the boot endpoint. The orderings the driver does need are `ds` before it,
+for the publish, and it before `vfs`, for that probe.
+
+#### Bringing the keyboard up
+
+Bring-up runs once, after `sef_startup`, in straight-line code, and prints exactly one verdict line:
+
+1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. The runner attaches the keyboard to every boot,
+   so that line is a forbidden marker, as it is for the console.
+2. `GET_DMA`, then the kernel's stamp in the run's first eight bytes ([`cookie_ok`](#driver-rt)).
+3. `MmioTransport::new`, then `DeviceID` must be 18.
+4. `negotiate`, **asking for nothing**: virtio-input defines no feature bit, so the accepted word is
+   `VIRTIO_F_VERSION_1` alone.
+5. **Ask the device what it is.** A mouse and a tablet are `DeviceID` 18 as well, so the number
+   proves nothing. The device's configuration space is a pair of selector bytes, `select` and
+   `subsel`, a `size` byte, and a payload they choose. The driver writes `select = EV_BITS` with
+   `subsel = EV_KEY`, then `EV_REL`, then `EV_ABS`, and reads back `size` — and, for the keys, the
+   bitmap — each time as one [`config_write_then_read_u8`](#driver-rt), every access one byte wide.
+   A keyboard has **at least one key bit, no relative axis and no absolute axis**
+   (`bringup::keyboard_kind`); anything else is `virtio FAIL step=kind why=<reason> …`. A mouse has
+   buttons, which are key codes, so it is refused for its relative axes and not for having no keys.
+   Then `select = ID_NAME` the same way, for the verdict line.
+6. Size `eventq` — queue 0 — under the device's `QueueNumMax`, lay the two pages out (below) and
+   enable the queue. `statusq`, queue 1, carries LED state *toward* the device; this driver sends
+   none, and the queue is never sized or enabled.
+7. Chain **every** event buffer into `eventq`, device-writable.
+8. Set `DRIVER_OK`, read it back.
+9. Claim the INTID, then claim `INTID + 1`, which must be refused with `EPERM`.
+10. Notify `eventq`, once.
+11. `[diag vinput] virtio ok features=0x100000000 evq=8 slot=16 name=QEMU_Virtio_Keyboard`.
+
+`evq=` is the queue's size and therefore the number of event buffers: `driver-rt`'s cap of 8 under a
+`QueueNumMax` of 1024 on QEMU 11. `name=` is the device's own `ID_NAME`, made one printable token (a
+space becomes `_`); it is in the line so that the marker proves the byte-wide reads returned what
+the device holds, at the price of pinning a string QEMU chose. A failing step prints `virtio FAIL
+step=<step> …` and abandons the rest without resetting the device or releasing anything; one after
+the negotiation also marks the device `FAILED`. No step waits on a register or a ring.
+
+**Why the questions come before `DRIVER_OK`.** virtio lets a driver write device configuration only
+once the features are settled, so step 5 cannot be earlier. It must not be later either: a selector
+write to a device that is already live is a configuration *change*, and the device reports it.
+Measured on QEMU 11.0.3: before `DRIVER_OK` the selector writes leave `ConfigGeneration` at 0 and
+`InterruptStatus` at 0; one selector write after it moved the generation from 0 to 1 and raised the
+interrupt line with `InterruptStatus = 0x3`. Asked where they are, the questions cost no interrupt
+and no retry.
+
+**Why steps 7 to 10 are in that order.** Populating the queues is part of the device-specific setup
+that `DRIVER_OK` ends, so the buffers go in first and the device finds all eight the moment it goes
+live. The queue notification comes after `DRIVER_OK` because a driver must not send one before it —
+and after the claim, so that whatever the notification provokes arrives on a line the driver already
+owns. (`virtio-console` posts its one buffer after its claim, chaining and notifying in one step;
+here the two halves of that step sit either side of `DRIVER_OK`.)
+
+The firmware leaves the keyboard alone: its `Status` reads 0 when the kernel starts, and the boot
+before this driver existed was unchanged by attaching the device.
+
+#### Two pages, eight buffers
+
+| DMA page | Holds                                                                |
+| -------- | -------------------------------------------------------------------- |
+| 0        | `eventq` (queue 0)                                                   |
+| 1        | the event buffers: 8 bytes each, one per queue entry, device-written |
+
+`bringup::vinput_layout` consumes the `DmaRegion`. The queue page comes off the front with
+`split_queue` before any buffer is taken, so no buffer can reach the rings; buffer *i* is then the 8
+bytes at offset `8 * i` of page 1. A run that is not page-aligned or holds fewer than two whole
+pages is refused (`virtio FAIL step=queue`). Eight is not a choice made for the keyboard: it is the
+depth `driver-rt`'s `VirtQueue` keeps its bookkeeping for.
+
+#### From an event to a record
+
+The device writes one `virtio_input_event` — `type`, `code`, a 32-bit `value`, eight bytes — into
+one buffer and returns it through `eventq`. A key edge is two of them: an `EV_KEY` event and the
+`EV_SYN` that ends the report. A press and its release are separate reports, in separate interrupts.
+
+The handler is [the driver loop](#the-driver-loop) as written: read `InterruptStatus`, acknowledge
+exactly those bits, walk `eventq` until it is empty, re-arm. For each used element it finds which
+buffer came back (`events::InFlight` maps a chain head to a buffer), reads that buffer's eight bytes
+and asks `events::decode_used`:
+
+- an **`EV_KEY`** event becomes one record in the ring;
+- **every other event** is discarded — the `EV_SYN`, any type the keyboard does not serve, and an
+  `EV_KEY` whose value does not fit a record's one byte, which is dropped whole rather than
+  truncated into a press or release the device never sent;
+- either way **the same buffer is chained straight back in**, and the queue is notified once per
+  walk, after it, if anything was;
+- a used length that is **not exactly 8** is a fault, decided before the bytes are looked at. So is
+  a chain head that is none of the driver's buffers, a buffer that will not chain back, and any
+  `QueueFault`. A fault is not skipped: the walk ends and the device is finished. That is also what
+  keeps a device from spinning the driver with zero-length elements, which a driver that re-posted
+  them would allow.
+
+The record is `kernel-shared::input::KeyEvent`, four bytes on the wire:
+
+| Bytes | Field   | Meaning                               |
+| ----- | ------- | ------------------------------------- |
+| 0–1   | `code`  | a Linux evdev key code, little-endian |
+| 2     | `value` | 0 release, 1 press, 2 repeat          |
+| 3     | pad     | written zero, ignored on decode       |
+
+evdev codes are the vocabulary because they are what the device speaks, and what any later keyboard
+source can be translated to. The driver forwards every `EV_KEY` code, named in `kernel-shared` or
+not, and carries an unknown `value` unchanged; the keymap decides what means something. The record
+is Rust-only — it crosses IPC between two drivers in this repository and nothing of it is emitted
+into the generated C headers.
+
+**There is a ring here, where `virtio-console` has none**, because this device cannot be made to
+wait. A report that does not fit the buffers posted is dropped by the device — whole, and without a
+word. Measured on QEMU 11.0.3: seven keys and their `EV_SYN` in one report filled the eight buffers
+and arrived; eight keys and theirs never did. So the buffers go back at once and the records wait on
+the driver's side, in `events::KeyRing`: 64 records, which is `CDEV_MAX_IO` bytes, so one read can
+empty a full ring. **A full ring drops the newest record**, for the reason
+[TTY's byte ring](#the-input-ring) drops the newest byte — overwriting the oldest would tear a hole
+in the front of what has not been read — and counts it. It prints nothing when it does. What can be
+lost that way is a key *release*, which would leave a modifier held in TTY's keymap until the key is
+pressed again; it takes 64 unread records, with TTY pulling on every notification.
+
+Two limits follow from eight buffers, and neither has a line in the log. A keyboard's report is one
+key and its `EV_SYN`, two buffers, so eight buffers are four key events between two walks; and an
+interrupt's notification does not preempt whatever is running, so with the demo stubs on the driver
+is serviced about once per 50 ms scheduling round. Keys that arrive faster than that find no buffer
+and are lost in the device. [The screen check](../build.md#the-screen-check) types slowly for
+exactly this reason.
+
+The first `EV_KEY` event of a boot prints `[diag vinput] key ok code=<code>`, once.
+
+#### The waiter is TTY, from the start
+
+The endpoint owed a `NOTIFY` is `driver-rt`'s `Waiter`, as in the other two character drivers, and
+here it is **seeded** with TTY's boot endpoint before the first message is received. The first key
+therefore notifies TTY without TTY ever having asked — which is what makes a start-up read from TTY,
+and with it a `vinput`-before-`tty` ordering, unnecessary.
+
+After the handler has run, and only if at least one record was stored or the device has just broken,
+the driver sends the waiter its one `NOTIFY` and forgets it — **after the re-arm**, so the line is
+live before TTY can come back with a read. TTY then pulls until it hears `EAGAIN`, and that answer
+records it again. A `NOTIFY` that fails keeps the waiter and prints `[diag vinput] rx FAIL notify
+rc=…` once per boot.
+
+#### What a caller hears
+
+In this order — the first that applies:
+
+1. A `NOTIFY_MESSAGE` from `HARDWARE` is the interrupt; any other `NOTIFY_MESSAGE` is dropped.
+   Neither is answered.
+2. **`EPERM`** for every request whose kernel-stamped `m_source` is not TTY's endpoint
+   (`events::may_read`) — whatever its type, minor, grant or length, and whether or not there is a
+   device. Keystrokes go to the terminal driver and nowhere else, and the gate is first so that a
+   foreign caller learns nothing about the keyboard, not even whether one is attached.
+3. **`ENOSYS`** for a request number that is neither `CDEV_READ` nor `CDEV_WRITE`.
+4. **`ENXIO`** for every `CDEV_READ` and `CDEV_WRITE`, well-formed or not, when there is no working
+   device — none assigned, or a failed bring-up.
+5. **`EINVAL`** for every `CDEV_WRITE`: a keyboard takes no bytes, and nothing of the request is
+   looked at.
+6. A **`CDEV_READ`** follows `driver-rt`'s [`read_plan`](#driver-rt) with one check added
+   (`events::kbd_read_plan`):
+   - the validator's errors — `ENXIO` for a minor other than `CDEV_MINOR_KBD`, `EINVAL` for a
+     negative length or an invalid grant id;
+   - `0` for a zero-length read;
+   - **`EINVAL`** for a non-zero read shorter than one record. This comes before the device and the
+     ring are consulted, so such a read never records a waiter it could not be satisfied as;
+   - **`EIO`** once the device has broken;
+   - **`EAGAIN`**, with the caller recorded as the waiter first, when no record is buffered;
+   - otherwise `min(asked, buffered)`, rounded **down** to whole records, is peeked into a staging
+     buffer and copied to the caller's grant, and consumed only once `SYS_SAFECOPY` has returned
+     `OK`. A refused copy is relayed **verbatim** and consumes nothing.
+
+Everything that crosses to TTY is therefore a multiple of four bytes. Against
+[`virtio-console`](#what-a-console-client-hears): the absent-device `ENXIO` precedes validation in
+both, and both answer `ENOSYS` to an unknown request with or without a device. Two things differ.
+The source gate, which the console does not have, comes before everything. And `CDEV_WRITE` is
+refused without being validated, so a write to a wrong minor is `EINVAL` here where a driver that
+serves writes would say `ENXIO`, and a write to a broken keyboard is `EINVAL`, not `EIO`.
+
+A device that breaks the ring contract, returns something that is not one whole event, or whose line
+can no longer be re-armed is marked `FAILED`, reported once as `[diag vinput] virtio FAIL step=io
+…`, and never used again: its line stays masked, and the recorded waiter is sent its `NOTIFY` so
+that TTY's pull hears the `EIO` instead of waiting for a key that cannot come. No healthy boot
+reaches that state, and QEMU cannot be made to produce it; it is held by host tests on `events.rs`
+and by reading.
+
+The driver never polls — it blocks in `receive` between messages — and, like every virtio driver,
+[it cannot exit](#a-virtio-driver-cannot-exit).
+
+#### What the boot log says about the keyboard
+
+Bring-up is proved on every boot, fed or not, by five lines — the probe's, the two mappings, the
+driver's verdict, and a refusal:
+
+```text
+[virtio] slot=16 pa=0xa002000 id=18 ver=2 drv=vinput
+[devmap] vinput va=0x40001000 pa=0xa002000 intid=64
+[dma] vinput va=0xc0000000 pages=16 pa=0x...
+[diag vinput] virtio ok features=0x100000000 evq=8 slot=16 name=QEMU_Virtio_Keyboard
+[diag vfs] kbd.deny ok
+```
+
+`kbd.deny ok` is the source gate, proved by somebody who is not TTY. VFS's prologue sends the
+keyboard one `CDEV_READ` that is well-formed in every respect — the driver's one minor, a writable
+grant issued to the driver over a real buffer, room for eight whole records — and requires `EPERM`.
+Sent by TTY the same request would be served; nothing but the check of `m_source` can refuse it.
+Without the gate the line reads `kbd.deny FAIL rc=-11`, the `EAGAIN` TTY would have had, or carries
+a count, with VFS holding keystrokes. The probe is a blocking call on a peer VFS names by boot
+endpoint, which is the reason for the `vinput`-before-`vfs` ordering; nothing in the log polices
+that ordering, since a `vinput` not yet in its receive loop only makes VFS wait.
+
+The data path — a key becoming a record, the record a byte, the byte a character on the screen — is
+[proved from TTY's side](#what-the-boot-log-proves), on a boot that is typed at.
+
 ### A virtio driver cannot exit
 
 The DMA run is ordinary RAM, so every address-space teardown would free it while the device may
@@ -1101,12 +1393,15 @@ guard firing.
 ## TTY
 
 `drivers/tty/` is one crate in two halves since slice 6.7: a binary, which is the driver, and a
-library, which is [the screen's renderer](#the-screen). The binary is four files. (Until slice 6.6
-there was a fifth, `cdev.rs`: the request validator, `read_plan` and `Waiter`. They are
-[`driver-rt`'s `cdev` module](#driver-rt) now, shared with `virtio-console`, and TTY passes
-`CDEV_MINOR_CONSOLE` as its one minor.)
+library, which is [the screen's renderer](#the-screen) and, since slice 6.8,
+[the keymap](#the-keymap). The binary is four files. (Until slice 6.6 there was a fifth, `cdev.rs`:
+the request validator, `read_plan` and `Waiter`. They are [`driver-rt`'s `cdev` module](#driver-rt)
+now, shared with `virtio-console` and `virtio-input`, and TTY passes `CDEV_MINOR_CONSOLE` as its one
+minor.)
 
-- **`input.rs`** — the input ring, also pure and host-tested: received bytes waiting to be read.
+- **`input.rs`** — the input ring, also pure and host-tested: bytes waiting to be read, whichever of
+  its two sources they came from. Since slice 6.8 it also holds the three decisions of a keyboard
+  pull, the echo rule among them.
 - **`irq.rs`** — the interrupt line: the claim, its denial battery, the delivery proof, and the
   receive service.
 - **`pl011.rs`** — volatile accesses to the UART's registers at `TTY_UART_VA`, and all of the
@@ -1116,11 +1411,16 @@ there was a fifth, `cdev.rs`: the request validator, `read_plan` and `Waiter`. T
   deliberately duplicated from the kernel's own PL011 writer; they cannot be shared, because the
   kernel crate is bare-metal-only and pinned by `forced-target`, so it can never be a user-space
   dependency — and a register layout is a hardware fact, not a shared ABI.
-- **`main.rs`** — the SEF loop, the two handlers, and `console_write`, the one path every console
-  byte takes out of the driver.
+- **`main.rs`** — the SEF loop, the two handlers, the keyboard pull, and `console_write`, the one
+  path every console byte takes out of the driver.
 
-The library half is `lib.rs` and four modules — `font`, `grid`, `paint` and `reply` — described
-under [The screen](#the-screen).
+The library half is `lib.rs` and five modules: `font`, `grid`, `paint` and `reply`, described under
+[The screen](#the-screen), and `keymap`, described under [The keyboard](#the-keyboard).
+
+TTY has two roles on the CDEV band. To VFS it is a driver: it serves `CDEV_WRITE` and `CDEV_READ`
+for the console. To `virtio-input` it is a **client**: it sends that driver `CDEV_READ`s of its own,
+through a grant it issues. The first role is the next five sections; the second is
+[The keyboard](#the-keyboard).
 
 ### Transmit
 
@@ -1136,25 +1436,31 @@ PL011, and only then, when TTY has a screen, draws the same bytes on it. The ord
 byte reaches the serial line later for being painted first, and adding the screen changed the text
 of no serial marker. (The boot as a whole does run slower for the painting done between writes;
 [the cost is measured below](#a-scroll-repaints-only-what-changed).) The banner goes through the
-same function, so there is one output path and not two. What does *not* go through it is everything
-the kernel prints — its own trace lines and the `[diag …]` lines servers print through `SYS_DIAGCTL`
-— because the kernel writes the UART itself. Those stay on the serial line only: the screen shows
-what user space writes to the console, and nothing else.
+same function, and so does [the echo of what the keyboard typed](#echo), so there is one output path
+and not three. What does *not* go through it is everything the kernel prints — its own trace lines
+and the `[diag …]` lines servers print through `SYS_DIAGCTL` — because the kernel writes the UART
+itself. Those stay on the serial line only: the screen shows what user space writes to the console,
+and nothing else.
 
 Two departures from the server template are worth naming. The staging buffer lives in `main`'s
 frame, never in the init callback's — the kernel reads and writes it while TTY is blocked inside the
 `SYS_SAFECOPY` SENDREC, so the frame must outlive every call that names it (the same rule
-`GrantPool` follows). One 256-byte buffer serves both directions, since a request is finished before
-the next is received. And an **unknown `m_type` gets a reply**, where DS harmlessly drops one: a
-driver's clients all SENDREC, so a dropped request blocks the caller forever.
+`GrantPool` follows). One 256-byte buffer serves both directions, and the keyboard pull as well,
+since each use is finished before the next message is received. And an **unknown `m_type` gets a
+reply**, where DS harmlessly drops one: a driver's clients all SENDREC, so a dropped request blocks
+the caller forever.
 
-A notification is the exception, because its sender is not waiting for anything. The loop looks for
-one before it dispatches: a `NOTIFY_MESSAGE` from `HARDWARE` is the interrupt line (next section),
-and a `NOTIFY_MESSAGE` from anybody else is dropped without a reply. Nothing sends TTY one today;
-the keyboard driver will, and its arm goes there.
+A notification is the exception, because its sender is not waiting for anything. The loop settles
+three sources before it dispatches a request, each identified by the kernel-stamped `m_source`. A
+`NOTIFY_MESSAGE` from `HARDWARE` is the interrupt line
+([below](#the-interrupt-line-a-proof-then-receive)). **Everything** from the keyboard driver is
+settled next: its notification starts [a pull](#the-pull), and any other message from it is dropped
+— TTY never answers `vinput`, for a reason given there. And a `NOTIFY_MESSAGE` from anybody else is
+dropped without a reply; TTY has no third notifier, so that arm is for a stranger's.
 
 The loop also does one thing that serves no client. Before it replies to the **first** request it
-ever receives, TTY sends that request's sender a `NOTIFY` — once per boot. The sender is VFS, in the
+ever receives, TTY sends that request's sender a `NOTIFY` — once per boot. (The keyboard driver's
+messages never reach this point, so the probe cannot be aimed at it.) The sender is VFS, in the
 middle of a `SENDREC` to TTY, so the kernel cannot deliver the notification and latches it; VFS's
 next request to TTY then meets a notification latched from the very process it is asking. That is
 the collision the kernel rule in
@@ -1170,8 +1476,8 @@ firmware set a mode on and
 kept its pages out of the frame allocator and mapped them into TTY — and into nothing else — at
 `FB_VA`, the base of [the framebuffer window](../memory/overview.md#the-framebuffer-window), as
 device memory. TTY draws text on it in an 8×16 bitmap font: light grey (`0xAAAAAA`) on black,
-wrapping and scrolling. There is no cursor, no colour and no escape-sequence terminal, and nothing
-echoes input yet.
+wrapping and scrolling. There is no cursor, no colour and no escape-sequence terminal. What is typed
+on [the keyboard](#echo) appears here because TTY writes it to the console like any other text.
 
 #### Asking for it
 
@@ -1243,6 +1549,9 @@ binary cannot say for itself, since its `_start` needs `unsafe(no_mangle)`:
 - **`reply`** — the `GET_FRAMEBUFFER` reply, decoded, and the accept-or-refuse decision in the table
   above.
 
+(The library's fifth module, `keymap`, has nothing to do with the screen; it lives here because it
+is pure. See [The keymap](#the-keymap).)
+
 Unlike [MFS](../servers/overview.md), whose library and binary are separated by a cargo feature,
 there is no feature gate between the two halves: nothing reaches this library from a build script.
 `tools/fbcheck` depends on it, so a screen dump is decoded by the code that painted it.
@@ -1250,8 +1559,9 @@ there is no feature gate between the two halves: nothing reaches this library fr
 What is left in `main.rs` is one kernel call, the verdict line, and `Screen` — the binary's
 implementation of `Surface`, and the only place the driver touches the framebuffer. The grid and the
 record of what has been painted (below) are locals of `main`, passed down by `&mut`; at 10 240 bytes
-each they are the largest things on TTY's stack, and `main`'s frame is 21 376 bytes of the 64 KiB a
-driver gets.
+each they are the largest things on TTY's stack, and `main`'s frame is 21 728 bytes of the 64 KiB a
+driver gets — 352 more than before slice 6.8, which added the keyboard's grant pool, the keymap's
+five flags and the pull's two 64-byte arrays to it.
 
 #### What a byte does
 
@@ -1400,7 +1710,9 @@ because the acknowledgement alone drops the line.)
 
 `input.rs`'s `Ring` is a fixed 256-byte FIFO (`TTY_INPUT_MAX`) with four operations: `push`, `peek`
 into a slice, `consume(n)` and `len`. It lives in `main`'s frame beside the staging buffer — plain
-data, no static, no `unsafe`.
+data, no static, no `unsafe`. Two sources fill it: the PL011's receive interrupt, a byte at a time
+as the bytes arrive on the wire, and since slice 6.8 [the keyboard](#the-keyboard), whose bytes are
+what the keymap made of the keys. A reader cannot tell them apart.
 
 - **`peek` and `consume` are separate on purpose.** A read copies the oldest bytes out, hands them
   to the client with `SYS_SAFECOPY`, and only then removes them. The copy can fail, and a failed
@@ -1412,9 +1724,12 @@ data, no static, no `unsafe`.
 - **The index arithmetic cannot overflow.** Advancing an index is written as a subtraction from the
   capacity, because drivers ship with overflow checks off.
 
-The bytes in the ring are exactly the bytes on the wire: no echo, no CR→LF, no erase, no line
-buffering. Typing into a hand-run boot therefore shows nothing. A line discipline belongs with the
-keyboard and the shell, and it will live in this module.
+The bytes in the ring are raw: exactly the bytes on the wire for the serial line, exactly what the
+keymap produced for the keyboard, with no CR→LF, no erase and no line buffering. A read returns them
+as they are. **Echo is not a property of the ring or of a read**: it happens when a *keyboard* byte
+arrives, and only for that source ([Echo](#echo)) — so typing into the window of a boot shows what
+is typed, and typing into the terminal a hand-run boot's serial line is attached to still shows
+nothing. A line discipline belongs with the shell, and it will live in this module.
 
 ### Receive: answering `CDEV_READ`
 
@@ -1424,7 +1739,10 @@ contract:
 1. **A zero-length read answers `0`** — before the ring is looked at, and without recording a
    waiter.
 2. **A line that can deliver nothing more answers `EIO`.** If the claim was refused at boot, or the
-   line has stopped since, no byte can ever arrive. This comes before the ring is looked at.
+   line has stopped since, no byte can ever arrive on it. This comes before the ring is looked at.
+   "The line" is the **serial** line alone: a boot whose PL011 line is dead refuses reads even with
+   a working keyboard, and a dead keyboard changes no answer here. That is the serial line being the
+   primary console, and it is left as it is until [that arrangement is reversed](#echo).
 3. **An empty ring answers `EAGAIN`**, and the caller is recorded as the waiter — see
    [notify-then-pull](#notify-then-pull-a-read-with-nothing-to-give).
 4. **Otherwise copy** `min(asked, buffered, CDEV_MAX_IO)` bytes: `peek` into the staging buffer,
@@ -1440,6 +1758,191 @@ the `EIO` too. During the proof itself receive is merely not on *yet*, so a read
 answered `EAGAIN` — its waiter is woken by the first byte, or by the proof failing. Each way of
 stopping has already printed a forbidden `FAIL` line, so no healthy boot shows any of this; it is
 held by host tests.
+
+### The keyboard
+
+Since slice 6.8 the machine has a keyboard, and it is not TTY's device. Keys come from
+[`virtio-input`](#virtio-input), a driver of its own that serves 4-byte key records — evdev key
+codes, no text — to TTY and to nobody else. Delivery is
+[notify-then-pull](#notify-then-pull-a-read-with-nothing-to-give), the contract TTY serves to VFS,
+with TTY on the *calling* side: for this one peer TTY is what VFS is to TTY, a grant-giving client
+with a `GrantPool` — one slot — in `main`'s frame.
+
+```text
+vinput ──NOTIFY──────► TTY        a key arrived (the waiter was seeded: no EAGAIN came first)
+vinput ◄──CDEV_READ─── TTY        grant on the staging buffer; SENDREC; revoke
+vinput ───── n ──────► TTY        n bytes of whole records  → keymap → ring → echo
+vinput ◄──CDEV_READ─── TTY
+vinput ───EAGAIN─────► TTY        …and vinput records TTY as its waiter again
+                       TTY ──NOTIFY──► VFS    if any byte reached the ring
+```
+
+#### The pull
+
+The arm fires for a `NOTIFY_MESSAGE` whose source is `boot_endpoint(VINPUT_PROC_NR)`. **The keyboard
+is named by its boot endpoint, not through DS**: TTY starts before `vinput`, so a lookup could only
+happen lazily inside this arm, and no driver in the boot image can exit or restart, so it could only
+ever return this.
+
+On that notification TTY loops (`kbd_pull`). Each turn is one grant, one `SENDREC`, one revoke:
+
+1. **Grant** the staging buffer, whole and writable, directly, to `vinput` alone.
+2. **`SENDREC`** a `CDEV_READ` on `CDEV_MINOR_KBD` for `CDEV_MAX_IO` bytes. No granter goes in the
+   payload; `vinput` takes it from `m_source`, as every driver does. `vinput` never withholds a
+   reply, so the call returns at once.
+3. **Revoke** the grant — before the reply is so much as looked at. The grant is never live across
+   two turns and no path out of the walk leaves one behind.
+4. **Read the answer** (`input::pull_reply`). A positive count that is a whole number of records and
+   no more than was asked for: run the records through [the keymap](#the-keymap), push what comes
+   out into the ring, echo, and go round again. `EAGAIN`: done.
+
+**The walk ends at `EAGAIN` or at a fault, and has no cap on its turns.** `EAGAIN` is `vinput`
+recording TTY as its waiter, so it is the only answer that leaves the driver owing a notification —
+the only safe place to stop. Stopping anywhere short of it would leave the keyboard dead. The walk
+is bounded by typing speed all the same, since each `SENDREC` returns at once.
+
+A fault is anything else, and each ends the walk with the driver owing nothing. So each prints one
+line rather than failing in silence — `[diag tty] kbd FAIL …`, the first of a boot only — and **the
+keyboard is dead from then on**; nothing re-primes it:
+
+| Line                       | What happened                                                          |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `kbd FAIL grant rc=<rc>`   | the grant on the staging buffer was not issued                         |
+| `kbd FAIL sendrec rc=<rc>` | the `SENDREC` itself failed                                            |
+| `kbd FAIL pull rc=<rc>`    | zero, or an errno other than `EAGAIN` (`EIO` is a keyboard that broke) |
+| `kbd FAIL pull count=<n>`  | a count that is not whole records, or more than was asked for          |
+| `kbd FAIL revoke rc=<rc>`  | the grant could not be revoked                                         |
+
+Zero is a fault because on this band `0` is EOF, which a driver that can say `EAGAIN` never sends
+for a non-zero request: read as "drained" it would wait for a notification nobody promised, read as
+"ask again" it would spin. A bad count includes 4096, `NOTIFY_MESSAGE` arriving as a reply — the
+symptom of [the kernel defect](../ipc/overview.md#a-notification-is-never-the-reply-to-a-sendrec)
+slice 6.5 fixed. TTY sends `vinput` a `SENDREC` and is notified by it, so this is the third process
+pair that relies on that kernel rule, after VFS and each of the two consoles.
+
+After the walk, if any byte reached the ring, the reader is woken exactly as after a serial
+interrupt, through the same helper: one `NOTIFY` to the recorded waiter.
+
+The first turn of a boot that returns records prints `[diag tty] kbd ok n=<n>`, once. **`n` is that
+`CDEV_READ`'s answer — the bytes of key records it moved, a multiple of 4 and never zero — not the
+number of bytes typed.** The first key of a boot is often a Shift, and a pull holding only a
+modifier's press types nothing; counted in typed bytes the line would read `n=0` on exactly the
+boots that type a capital first. It is usually `n=4`, one record, and `n=8` when two key edges
+arrived between two walks, so a marker asserts the text up to `n=` and no further.
+
+**TTY never answers `vinput`.** Its notification starts a pull; any other message from it is
+dropped, ahead of the request dispatch and of [the one-shot probe](#transmit). That is deliberate,
+and it is the one place in TTY where an unknown message is not replied to. `vinput` is never TTY's
+client — it holds no descriptor and sends TTY no request — so a message from it outside a
+`SENDREC`'s reply can only be a stray: a reply that missed its `SENDREC`, say. TTY's dispatch would
+answer a stray `ENOSYS`; `vinput`'s would answer *that*; and the two would trade replies for ever
+with nothing in the log. A process that both calls a peer and is notified by it is always one
+misplaced arm away from that exchange — slice 6.5 saw it between VFS and TTY — and dropping takes
+TTY's side out of it for this pair, at no cost, since no caller of TTY can be blocked on the dropped
+message. It is a narrowing for one pair, not the general fix: every other pair of processes that
+answer unknown messages is as exposed as before.
+
+#### The keymap
+
+`minixrs_tty::keymap` is in the library half: `Keymap::feed(code, value) -> Option<u8>` is what one
+key record means — at most one byte of input, and possibly a change to which modifiers are held. It
+is pure, so every rule below is pinned by a host test rather than by a boot. The `Keymap` itself,
+five flags, lives in `main`'s frame and carries the modifier state from one pull to the next.
+
+The layout is **US QWERTY, the main block only**. Each mapped key has a plain byte and a shifted
+one:
+
+| Keys        | Plain                  | Shifted             |
+| ----------- | ---------------------- | ------------------- |
+| letters     | `a`–`z`                | `A`–`Z`             |
+| digit row   | `1234567890-=`         | `!@#$%^&*()_+`      |
+| punctuation | `[]\;',./` and `` ` `` | `{}\|:"<>?` and `~` |
+| Space       | `0x20`                 | `0x20`              |
+| Enter       | `\n` (`0x0A`)          | `\n`                |
+| Tab         | `0x09`                 | `0x09`              |
+| Esc         | `0x1B`                 | `0x1B`              |
+| Backspace   | `0x7F`                 | `0x7F`              |
+
+Everything else — Alt, Meta, the function and arrow keys, the keypad, and any code `kernel-shared`'s
+table does not name — yields nothing, whatever is held. A byte is produced by a **press or a
+repeat** of a mapped key; a release matters only to the modifiers.
+
+The modifiers:
+
+- **Shift.** The left and right keys are tracked separately and Shift is on while *either* is held,
+  so releasing one while the other is still down leaves Shift on.
+- **Caps Lock** is a toggle that flips on each *press* of the key — not on a repeat, not on a
+  release. It inverts Shift **for letters only**: with Caps Lock on, `a` types `A` and Shift+`a`
+  types `a`, but `1` still types `1`.
+- **Ctrl.** Left and right are tracked separately, like Shift, and Ctrl is on while either is held.
+
+A press or a repeat of a modifier marks it held and a release marks it not held. A repeat therefore
+repairs a missed press, and cannot do harm: a key that repeats is, by definition, down.
+
+**The Ctrl rule.** With Ctrl on, a key yields a byte only if it has a control code, and then it
+yields that code and nothing else:
+
+1. **A letter** yields `letter & 0x1F` — `0x01` (Ctrl+A) to `0x1A` (Ctrl+Z) — whatever Shift and
+   Caps Lock say.
+2. **Space** yields `0x00`, with or without Shift.
+3. **Any other key** is first resolved with Shift exactly as it would be without Ctrl (Caps Lock
+   plays no part: these are not letters). If the resulting character is one of `@ [ \ ] ^ _`, the
+   key yields that character `& 0x1F`. That is six physical combinations and no more:
+
+   | Combination    | Character | Byte   |
+   | -------------- | --------- | ------ |
+   | Ctrl+Shift+`2` | `@`       | `0x00` |
+   | Ctrl+`[`       | `[`       | `0x1B` |
+   | Ctrl+`\`       | `\`       | `0x1C` |
+   | Ctrl+`]`       | `]`       | `0x1D` |
+   | Ctrl+Shift+`6` | `^`       | `0x1E` |
+   | Ctrl+Shift+`-` | `_`       | `0x1F` |
+
+4. **Everything else yields nothing**: Ctrl+`2` and Ctrl+`6` without Shift, Ctrl+Shift+`[` (that is
+   `{`, which has no control code), Ctrl with any other digit or punctuation key, and Ctrl with
+   Enter, Tab, Esc or Backspace. Ctrl never falls back to the byte the key would have typed without
+   it: a chord that means nothing must not type a character.
+
+Two things are not here. **No auto-repeat is generated**: a repeat is honoured when the device sends
+one, QEMU's keyboard was never seen to send one, and no user-space driver holds an alarm to invent
+them with — so a held key types once. And **no escape sequences**: the arrow keys wait for the line
+discipline that would interpret them.
+
+#### Echo
+
+A byte that came from the keyboard, that the input ring **accepted**, and that is printable ASCII
+(`0x20..=0x7E`) or `\n` is written back to the console — through `console_write`, so to the serial
+line and to the screen, and in a single write per pull. Nothing else is echoed: not `\r`, not Tab,
+not Esc, not Backspace's `0x7F`, no other control byte. There is no `^X` notation and no erase;
+typing Backspace puts `0x7F` in the ring and shows nothing. Those belong to the line discipline. The
+rule is two pure functions in `input.rs` (`echo_of`, `accept_keyboard`), called from the keyboard
+arm alone.
+
+**A byte the ring dropped is not echoed**, so the screen never shows input no reader will get. The
+consequence is visible: with nobody reading, typing stops echoing once 256 bytes are unread — at
+exactly `TTY_INPUT_MAX`, as measured — and starts again when a reader takes some. After init's
+[proof child](../servers/overview.md#init-pid-1) has read its line, nothing reads the console for
+the rest of a boot, so a window boot echoes the next 256 bytes typed and then goes quiet until there
+is a shell.
+
+Echo happens when the byte *arrives*, not when it is read: the typed character is on the screen
+before any process has it. And because a `CDEV_WRITE` is written to the console whole before TTY
+receives its next message, an echo — which happens between messages — cannot split a line another
+process wrote in one write. It can land *between* two such lines, and a typed line is echoed a
+character at a time as the keys arrive, so anything else written to the console while somebody types
+lands in the middle of it. Nothing arranges otherwise; there is no prompt.
+
+**Serial input is not echoed, and the PL011 receive path was not touched to add this.** That is a
+decision, not an omission. The serial line is the primary console today — every boot marker is on
+it, and it is the CI and debugging path — but that is temporary: once x86_64 boots, the framebuffer
+and keyboard become the primary console and the serial line the secondary one. The reversal is put
+off until then because it is hard to debug before both architectures boot. Until it happens, the
+serial line's input is a host script's probe, and echoing it would put that probe on the console of
+every fed boot for the sake of a path that is due to be demoted. So echo was built for the console
+somebody types at, and nothing new was added to the serial path. Two arrangements in this chapter
+are that serial-primary state showing through, and both are left for the reversal: a read answers
+`EIO` by the serial line's health alone ([above](#receive-answering-cdev_read)), and the keyboard's
+proof on a checked boot runs only after the serial probe has been fed.
 
 ## What the boot log proves
 
@@ -1508,10 +2011,10 @@ it. `cons.park` is VFS saying it has parked its first console read — a child o
 that read was parked*, which is the line that shows a process waiting on the console costs the rest
 of the system nothing. Only then — and once the second console's `hvc0 ok` is in the log as well —
 does the script write, and `stdin ok n=15` is the child reporting that the fifteen bytes it read are
-the fifteen that were sent, unechoed and unrewritten. Nothing but TTY's `NOTIFY` can complete that
-read, so the last line appearing at all is the proof that the interrupt, the ring, the notification
-and VFS's retry each did their part. A boot nobody feeds prints the first three and never the
-fourth.
+the fifteen that were sent, unrewritten — and unechoed, as serial input is. Nothing but TTY's
+`NOTIFY` can complete that read, so the last line appearing at all is the proof that the interrupt,
+the ring, the notification and VFS's retry each did their part. A boot nobody feeds prints the first
+three and never the fourth.
 
 The two pieces are what make that last line prove the *loop* and not just its first turn. Bytes
 written together reach TTY as one interrupt, so a probe written in one go would be delivered whole
@@ -1520,6 +2023,45 @@ did write it in one go, deleting the `IRQ_ENABLE` after the drain changed nothin
 in two, the second piece needs a second interrupt, which only a re-armed line can raise. The child
 reads the first piece, asks again, and reports only when it holds all fifteen bytes.
 
+The keyboard is proved the same way, by keys that really are pressed — and by a different script.
+The same child, having printed `stdin ok`, reads fd 0 a second time; nothing is in the ring, so the
+read parks as the first did. [`tools/screendump.sh`](../build.md#the-screen-check), which runs
+beside the two full boots to check the screen, then types `Minix.rs kbd!` and return at the virtio
+keyboard over QMP, a key every half second. (It is the dumper and not the feeder because QMP serves
+one client at a time, so the typing and the looking have to be one sequence.) Three lines follow
+`stdin ok`, in this order:
+
+```text
+[diag vinput] key ok code=42
+[diag tty] kbd ok n=4
+minix.rs init: kbd ok n=14
+```
+
+`key ok` is the driver's: the first `EV_KEY` event of the boot, with its evdev code. 42 is the left
+Shift — the probe begins with a capital, and `send-key` presses the modifier before the letter. `kbd
+ok` is TTY's first pull that returned records, and what makes the proof causal: the bytes came
+through the driver and the pull, not down the serial line. Its `n=` is
+[the pull's byte count](#the-pull), 4 or 8 in the boots measured, so the marker file holds the line
+only as far as `n=`. And `kbd ok n=14` is the child reporting that the fourteen bytes it read are
+the fourteen keys typed — through the driver, the pull, the keymap (Shift for `M` and `!`, Enter to
+`\n`), the ring, TTY's `NOTIFY` and VFS's retry of the parked read, a byte or two per read since
+each key is its own interrupt. The first missing line of the three names the cause: no `key ok` is a
+key that never reached the driver; `key ok` without TTY's line is a `NOTIFY` that never went out or
+was dropped; both without init's is a pull that stopped short of `EAGAIN`, a waiter not woken, or a
+lost key. A **lost** key prints no failure at all — the child comes up one byte short and stays
+parked — while the right count of the wrong bytes, which is what a keymap that ignored Shift would
+give, is `minix.rs init: kbd FAIL`, a forbidden line.
+
+These three depend on the dumper, as three earlier ones — `cons.other ok`, `hvc0 ok` and `stdin ok`
+— depend on the feeder. A fed boot run without `screendump.sh` beside it prints `stdin ok` and loses
+exactly these; a boot nobody feeds loses all six, since the script types nothing until it has seen
+`stdin ok`.
+
+None of the three says anything was **echoed**. The echo reaches the serial line a character at a
+time, a scheduling round apart, with the kernel's tick bytes between the characters, so no line of
+the log holds the typed text and no marker can ask for it. The screen is the only place the row
+exists whole, and that half of the proof is taken from the screen (below).
+
 What the log does *not* prove is worth stating, because the code looks more tested than it is.
 Nothing shows that acknowledging before draining is the right order — under QEMU the reverse order
 behaves identically, so that rests on the argument
@@ -1527,7 +2069,10 @@ behaves identically, so that rests on the argument
 failed copy from consuming bytes **in TTY**: `peek` and `consume` are each tested, but no boot
 refuses a console copy with bytes waiting, so their order in TTY's read handler is checked by
 reading it. (`virtio-console` has the same step and does prove it, with a read into an unmapped
-buffer.)
+buffer.) On the keyboard's side, nothing makes a pull fault, so every `kbd FAIL` spelling and the
+rule that a fault ends the keyboard for the boot are held by host tests on `pull_reply` and by
+reading; a record ring that overflows in `vinput` prints nothing anywhere; and TTY's drop of a
+non-notification from `vinput` has no boot that could show it, because no such message is ever sent.
 
 Since slice 6.7 three more lines, required of every full boot, say that the console has a screen:
 
@@ -1548,11 +2093,43 @@ the third.
 
 Those lines are serial evidence, and the most they can say is that TTY believed it had a screen and
 that its stores did not fault. **That the right pixels arrived is not something a driver can print
-about itself.** It is proved from the host: [the screen check](../build.md#the-screen-check) takes a
-dump of the running guest's display once the console has scrolled, decodes every character cell with
-the renderer's own `decode_cell`, and requires the screen, read top to bottom, to be one unbroken
-stretch of the console's text in the boot's serial log — which the UART sink wrote, not the
-renderer.
+about itself.** It is proved from the host: [the screen check](../build.md#the-screen-check) takes
+dumps of the running guest's display, decodes every character cell with the renderer's own
+`decode_cell`, and requires the screen, read top to bottom, to be one unbroken stretch of the
+console's text in the boot's serial log — which the UART sink wrote, not the renderer. A boot passes
+on two verdicts, each from such a dump.
+
+`scrolled=yes` is a dump of a screen that has scrolled, the only kind that exercises the scroll
+path.
+
+`typed=yes` (slice 6.8) is the echo. Straight after init's `kbd ok` the script takes a dump in which
+one row must be `Minix.rs kbd!` **exactly** — from column 0, character for character, read from the
+pixels alone, with none of the allowance for tick bytes that placing a row in the log makes. That
+row is on the screen only because TTY echoed what was typed, so it is the one proof that echo
+happened, and the one row of any screen whose letters are checked against something other than the
+log. Four things about how it is obtained belong to the drivers in this chapter; the rest is in
+[the build chapter](../build.md#the-screen-check):
+
+- **When it types.** Not at `stdin ok`, which arrives on the feeder's wall clock while init's
+  prologue runs on the guest's: on a slower host init's next lines would land in the middle of the
+  row. The script waits for init's `fs.hole ok`, the last line before a battery of writes during
+  which init is the console's only writer and prints nothing — 59 to 76 s in the boots measured. A
+  typed row comes out clean only there.
+- **How fast.** Each key is held 100 ms and the next pressed 400 ms after its release. The bound is
+  a lower one and it is [`virtio-input`'s](#from-an-event-to-a-record): eight event buffers,
+  serviced once per 50 ms round, and a device that drops what finds no buffer. A key every 49 ms
+  lost nothing on the machine measured, every 38 ms lost keys, and a QEMU starved of host CPU loses
+  them at slower paces still. A lost key shows as a missing `kbd ok`, never as a `FAIL`.
+- **Why slow typing is allowed.** A row typed slowly gathers tick bytes in the serial log between
+  its letters — 415 in this row at this pace — far past the 120 the check forgives inside a row. The
+  row the caller names as typed is therefore exempt from that cap: its content has just been
+  compared exactly with a string the caller supplied, so all the log still has to say is that the
+  row lies in the console stream, in order, where its neighbours put it. The later, scrolled looks
+  pass the same row as `--was-typed`, which is the exemption without the requirement, for as long as
+  the row is still on its way up the screen. Every other row keeps the cap.
+- **Which boot.** One with the demo stubs on. Stub-free, init's prologue is over before the feeder
+  has finished and the console is never quiet again, so there is no moment at which a typed row can
+  be shown: the script fails against such a boot, though the three serial lines above still print.
 
 ## The BDEV protocol and the `memory` ramdisk
 
@@ -1592,8 +2169,8 @@ block count, and never reads the minor. `validate_read(req, blocks)` is the mino
 whose only minor is the root, followed by `validate_range`; `memory` calls it with the image's block
 count, as it always has. `virtio-blk` resolves the minor to a partition's extent itself and then
 calls `validate_range` with that extent's block count. On the CDEV band every driver shares the
-parse through `server-rt::cdev`; TTY and `virtio-console` also share a validator, in `driver-rt`,
-and the memory driver keeps its own.
+parse through `server-rt::cdev`; TTY, `virtio-console` and `virtio-input` also share a validator, in
+`driver-rt`, and the memory driver keeps its own.
 
 Most of that table repeats CDEV's rules — no granter field, and the reply `m_type` *is* the byte
 count. Four things are deliberately different:

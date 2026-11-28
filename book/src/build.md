@@ -37,10 +37,16 @@ cargo kernel-aarch64
 # boot with the musl build, about 250 s when `hello` comes from an installed
 # SDK (slice 6.4's measurements) -- the SDK boot is fine for iterating, but it
 # is not the boot the marker files and the timeouts are sized for. A checked
-# boot is also FED its console input: stdin is tools/feed-console.sh, pointed
-# at the log the boot is writing (see "Feeding the console" below).
+# boot is also FED its console input -- stdin is tools/feed-console.sh, pointed
+# at the log the boot is writing (see "Feeding the console" below) -- and TYPED
+# AT: tools/screendump.sh runs beside it, types a line on the keyboard and
+# checks the screen (see "The screen check" below). Without the second script
+# the boot loses the three marker lines only a key can cause.
+tools/screendump.sh disk.log screen.ppm &
+dumper=$!
 MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh disk.log) > disk.log 2>&1
+wait "$dumper"
 
 # Clean, stub-free boot for debugging: --no-default-features disables the
 # `boot-stubs` feature, so only the servers + init/worker boot (no demo stubs
@@ -60,8 +66,9 @@ without the root partition instead, so `virtio-blk` declines it and MFS falls ba
 [The root backend](boot/overview.md#the-root-backend)). The image is rebuilt on every run; to boot
 one again as it was left — the persistence proof — see
 [Booting the same image twice](boot/overview.md#booting-the-same-image-twice). Every boot also has a
-display that nothing shows unless asked; `MINIXRS_DISPLAY=window` opens it (see
-[The screen](#the-screen)). Early serial output looks like:
+display that nothing shows unless asked, and a keyboard; `MINIXRS_DISPLAY=window` opens a window
+that shows the one and types at the other (see [The screen](#the-screen)). Early serial output looks
+like:
 
 ```text
 minix.rs booting on aarch64
@@ -72,9 +79,9 @@ HHDM offset: 0xffff000000000000
 
 The root `Cargo.toml` declares every crate as a workspace member: `kernel`, `kernel-shared`,
 `minixrs-ipc`, `minixrs-abi-note`, `server-rt`, the six `servers/*`, `drivers/{driver-rt,tty,memory,
-virtio-blk,virtio-console}` and `fs/mfs`, `userland/{init,worker,bigprog}`, the umbrella crate
-`minixrs`, and the four host tools `tools/{gen-c-headers,mkfs-mfs,mkimage,fbcheck}`. Four more
-members are still empty stubs: `drivers/virtio-net`, `fs/pfs`, `userland/sh` and
+virtio-blk,virtio-console,virtio-input}` and `fs/mfs`, `userland/{init,worker,bigprog}`, the
+umbrella crate `minixrs`, and the four host tools `tools/{gen-c-headers,mkfs-mfs,mkimage,fbcheck}`.
+Four more members are still empty stubs: `drivers/virtio-net`, `fs/pfs`, `userland/sh` and
 `userland/coreutils`. The C programs `userland/hello` and `userland/fileio` are not Cargo members;
 `kernel/build.rs` builds them.
 
@@ -197,8 +204,9 @@ Logic that can run off-target lives in `kernel-shared` and in the host-testable 
 cargo test -p minixrs-kernel-shared
 cargo test -p minixrs-gen-c-headers    # the C ABI header generator
 cargo test -p minixrs-mkimage          # the disk-image writer, read back by independent readers
-cargo test -p minixrs-tty              # the console renderer: font, grid, painter, reply check
-cargo test -p minixrs-fbcheck          # the screen check, against rendered images and a mock QMP
+cargo test -p minixrs-tty              # the console renderer and the keymap, and the input ring
+cargo test -p minixrs-virtio-input     # the keyboard driver's pure half: bring-up verdicts, events
+cargo test -p minixrs-fbcheck          # the screen check and the typist, against a mock QMP
 ```
 
 There is no `#[cfg(test)]` code under `kernel/src/` — the crate cannot be host-tested and in-QEMU
@@ -226,31 +234,36 @@ waits on `coverage`:
 | `geiger`        | advisory  | `unsafe` surface report (per package, kernel filtered out)                                                                                 |
 | `miri`          | advisory  | UB check on the host-testable crates                                                                                                       |
 | `boot-scope`    | —         | classifies the change with `tools/boot-relevant.sh`; `qemu-smoke` skips the boots when it says docs-only                                   |
-| `qemu-smoke`    | yes       | boots the kernel three times — disk, a reboot of that image, the rootless-disk fallback — greps the serial logs, and checks the screen     |
+| `qemu-smoke`    | yes       | boots the kernel three times — disk, a reboot of that image, the rootless-disk fallback — greps the serial logs, types, checks the screen  |
 | `coverage`      | yes       | `cargo-llvm-cov` → `lcov.info` (kernel excluded)                                                                                           |
 | `sonar`         | —         | feeds LCOV to SonarQube Cloud                                                                                                              |
 
 Notes: CI's `clippy` and `coverage` exclude the kernel for **runner cost, not correctness** —
 `forced-target` means they could build it, but only by having the x86 runner cross-assemble the `.S`
-files and run 8 nested server builds on a blocking gate. So **`clippy-kernel` is the only CI job
+files and run 15 nested server builds on a blocking gate. So **`clippy-kernel` is the only CI job
 that compiles kernel code** (a local `cargo clippy --workspace` does lint it) — which is why it
 blocks and runs on a native `ubuntu-24.04-arm` runner. It passes no `--all-targets`: the kernel is
 `no_std`/`no_main`, so there is no test harness to build. `qemu-smoke` (also `ubuntu-24.04-arm`)
 boots three times: `MINIXRS_ROOT=disk` for 1200 s, then a 180 s reboot of the image that boot wrote
 (`MINIXRS_VBLK_IMAGE=target/disk.img`), then `MINIXRS_ROOT=ramdisk` for 1200 s. The two full boots
-are [fed their console input](#feeding-the-console); the reboot is not. It requires exit status 124
-of all three — the `timeout(1)` status a healthy, never-exiting kernel must produce. It then runs
-`tools/check-boot-log.sh <disk|reboot|ramdisk> <log>` on each log. The two full boots are checked
-against the common marker files `tests/qemu-boot.expected` / `.forbidden` plus their backend's own
-pair (`tests/qemu-boot.disk.*` or `tests/qemu-boot.ramdisk.*`); the reboot is checked against
-`tests/qemu-boot.reboot.*` alone. `tools/diff-backends.sh` then requires the filesystem's own output
-to be the same on both full boots. Since slice 6.7 each full boot is also
-[screen-checked](#the-screen-check): `tools/screendump.sh` runs beside it, and a check that does not
-pass fails the job like a missing marker. The dump it took (`fb-disk.ppm`, `fb-ramdisk.ppm`) and its
-output are uploaded with the three logs. There is no separate `cargo test` job: the host tests run
-inside `coverage`. Keep the expectations timing-robust (first occurrences, never counts), because
-CI's TCG is slower than a local run. `Cargo.lock` is committed so `audit` / `deny` are reproducible,
-and third-party actions are pinned to commit SHAs.
+are [fed their console input](#feeding-the-console) and [typed at](#typing-and-the-typed-look); the
+reboot is neither. It requires exit status 124 of all three — the `timeout(1)` status a healthy,
+never-exiting kernel must produce. It then runs `tools/check-boot-log.sh <disk|reboot|ramdisk>
+<log>` on each log. The two full boots are checked against the common marker files
+`tests/qemu-boot.expected` / `.forbidden` plus their backend's own pair (`tests/qemu-boot.disk.*` or
+`tests/qemu-boot.ramdisk.*`); the reboot is checked against `tests/qemu-boot.reboot.*` alone.
+`tools/diff-backends.sh` then requires the filesystem's own output to be the same on both full
+boots. Since slice 6.7 each full boot is also [screen-checked](#the-screen-check), and since slice
+6.8 typed at by the same script: `tools/screendump.sh` runs beside it, and the job fails like a
+missing marker unless the script exits 0 **and** its output holds both verdicts — a `typed=yes` on
+an `ok` or `early` line and an `ok … scrolled=yes`. The two are looked for as text as well as
+through the exit status, so that a script which somehow exited 0 without having typed cannot pass.
+The dumps it took (`fb-disk.ppm` and `fb-ramdisk.ppm`, and the typed look's copies
+`fb-disk.typed.ppm` and `fb-ramdisk.typed.ppm`) and its output are uploaded with the three logs.
+There is no separate `cargo test` job: the host tests run inside `coverage`. Keep the expectations
+timing-robust (first occurrences, never counts), because CI's TCG is slower than a local run.
+`Cargo.lock` is committed so `audit` / `deny` are reproducible, and third-party actions are pinned
+to commit SHAs.
 
 ## Generated C headers
 
@@ -318,14 +331,19 @@ some sharp edges worth knowing:
   and the verdict of the `bdev.minor` probe (`ok minor=1 mbr=1` on the disk, `absent minor=1 rc=-6`
   on the ramdisk). Update the marker files in the same change when trace formats or the boot roster
   shift.
-- **Feeding the console.** See [the next section](#feeding-the-console): a full boot that was not
-  fed fails exactly three required lines — `[diag vfs] cons.other ok`, `minix.rs init: hvc0 ok n=17`
-  and `minix.rs init: stdin ok n=15` — and that is the feeder missing, not a regression.
+- **Feeding and typing.** Six required lines of a full boot depend on the host, and their absence is
+  a missing script, not a regression. See [the next section](#feeding-the-console): a boot that was
+  not fed fails all six — `[diag vfs] cons.other ok`, `minix.rs init: hvc0 ok n=17`, `minix.rs init:
+  stdin ok n=15`, and then `[diag vinput] key ok code=42`, `[diag tty] kbd ok n=` and `minix.rs
+  init: kbd ok n=14`. A boot that was fed but had no `tools/screendump.sh` beside it fails exactly
+  the last three, which only [a typed key](#typing-and-the-typed-look) can cause.
 - **Quiet the stubs.** Stub C's `SYS_GETINFO` loop dominates the `[ipc]`/`[ksys]` sample stream.
   When you're chasing a server or init/musl issue, boot `--no-default-features` to drop the demo
   stubs A–D entirely (see [Boot stubs](#boot-stubs-boot-stubs-feature)) — the trace then shows only
   the servers + init/worker. Note the `qemu-smoke` markers assume the default (stubs-on) boot, so
-  don't run `check-boot-log.sh` against a stub-free log.
+  don't run `check-boot-log.sh` against a stub-free log — and `tools/screendump.sh` fails against
+  one, because [its typed look](#typing-and-the-typed-look) needs a console that is quiet for a
+  while and a stub-free console never is.
 
 ## Feeding the console
 
@@ -341,6 +359,12 @@ pass `tools/check-boot-log.sh` is therefore given its input on both by `tools/fe
 MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh disk.log) > disk.log 2>&1
 ```
+
+Since slice 6.8 the feeder is necessary and no longer sufficient. The machine has
+[a keyboard](boot/overview.md#the-keyboard) as well, the first child reads a second line from it
+once it has said `stdin ok`, and the marker files require that line too. The keys are typed by
+`tools/screendump.sh`, not by this script, so a boot checked against the marker files needs
+[both scripts](#typing-and-the-typed-look) beside it. What follows is the feeder's half.
 
 The script is the boot's stdin and is pointed at the log the same boot is writing. It is a process
 substitution rather than a pipe so that the shell does not wait for it and the command's exit status
@@ -371,8 +395,11 @@ before the bytes arrive, which is the case the read exists to exercise.
 **The serial console is fed only after the second console's proof has passed.** That is deliberate:
 it keeps the `read(0)` reader parked for the whole of the `hvc0` exchange, so that VFS can be seen
 passing over it to answer the other reader (`[diag vfs] cons.other ok`). The price is a coupling — a
-boot whose virtio console is broken loses `stdin ok` as well as `hvc0 ok`. The three fed lines
-appear in the order `cons.other ok`, `hvc0 ok n=17`, `stdin ok n=15`; read the first one missing.
+boot whose virtio console is broken loses `stdin ok` as well as `hvc0 ok`, and the three keyboard
+lines behind it, since nothing is typed until `stdin ok` has been seen. The six host-dependent lines
+appear in a fixed order — `cons.other ok`, `hvc0 ok n=17`, `stdin ok n=15` from the feeder, then
+`[diag vinput] key ok`, `[diag tty] kbd ok` and `minix.rs init: kbd ok n=14` from the typing — so
+read the first one missing.
 
 Before stage 1 the script **empties both FIFOs** if they already exist. A pipe can still hold an
 earlier boot's bytes after QEMU has exited, and an old copy of the guest's line would make the
@@ -395,12 +422,12 @@ script an instant before truncating it.
   has written.
 - The strings the script sends and waits for and the ones `init` holds are copies; a host test in
   `userland/init` reads the script and fails if any differs.
-- An **unfed** boot is healthy and prints everything except `cons.other ok`, `hvc0 ok` and `stdin
-  ok`; both readers stay parked. The reboot of a disk image is run unfed, since its marker set needs
-  no input.
-- A boot run by hand with a terminal attached delivers whatever is typed to that same reader, which
-  will almost certainly print `stdin FAIL` — correct, and harmless outside a checked boot. Nothing
-  is echoed: the console has no line discipline yet.
+- An **unfed** boot is healthy and prints everything except those six lines; both readers stay
+  parked. The reboot of a disk image is run unfed and untyped, since its marker set needs no input.
+- A boot run by hand with a terminal attached delivers whatever is typed at the terminal to that
+  same reader, which will almost certainly print `stdin FAIL` — correct, and harmless outside a
+  checked boot. What is typed at the terminal is not echoed: it arrives on the serial line, and TTY
+  echoes [keyboard input only](drivers/overview.md#echo). The console has no line discipline yet.
 
 ## The screen
 
@@ -416,8 +443,19 @@ QEMU opens its own display window and the serial log stays on the terminal as be
 screen is 800×600, which a high-density display shows very small, so the window scales: drag it
 larger or maximise it and the picture is zoomed to fit. The window shows only what user space writes
 to the console; the kernel's trace lines and the servers' `[diag]` lines are on the serial line
-alone. `MINIXRS_DISPLAY` and the QMP socket's `MINIXRS_QMP` are described with the runner, under
-[The display](boot/overview.md#the-display).
+alone.
+
+Since slice 6.8 the window can be typed into. The machine's only keyboard is
+[a virtio keyboard](boot/overview.md#the-keyboard), so keys pressed in the window reach the
+`virtio-input` driver, TTY turns them into bytes and echoes the printable ones on the screen, and
+they are delivered to whoever reads the console. On this unfed boot nobody takes them: init's
+console reader is still waiting for the serial probe, so the first fifteen bytes typed end in a
+`stdin FAIL` line and nothing reads after that. The echo carries on regardless until 256 bytes are
+waiting unread — TTY shows only input its ring accepted — and then stops for the rest of the boot.
+US layout, Shift, Ctrl and Caps Lock; no arrow or function keys, no auto-repeat, and Backspace shows
+nothing. A reader that keeps the ring empty is Phase 7's shell. This window boot is checked by hand;
+what CI proves is the same path driven over QMP, below. `MINIXRS_DISPLAY` and the QMP socket's
+`MINIXRS_QMP` are described with the runner, under [The display](boot/overview.md#the-display).
 
 ### The screen check
 
@@ -447,9 +485,10 @@ substring search, because the serial line has two other writers. The kernel writ
 letter of the running process's name, singly or in runs. So the check cuts the log at TTY's `fb ok`
 line, removes every kernel line from the rest (a `[`, a lower-case name, then a space or `]`,
 through the end of the line), and walks the screen's rows through what is left. Between the bytes of
-a row only tick bytes are forgiven — ASCII letters or `?` — at most 120 in a row of text; between
-rows there may be any number. A row cut short, shifted, repeated, out of order or left over from
-before a scroll breaks the stretch and is refused.
+a row only tick bytes are forgiven — ASCII letters or `?` — at most 120 in a row of text (with one
+exception, [the row that was typed](#typing-and-the-typed-look)); between rows there may be any
+number. A row cut short, shifted, repeated, out of order or left over from before a scroll breaks
+the stretch and is refused.
 
 **A pass also needs a screen that has scrolled.** Until it has, nothing has exercised the scroll
 path — the text grid shifting up and the screen being repainted from it. The check can tell from the
@@ -460,49 +499,149 @@ screen that is right but has not scrolled is reported as *early*, not as a pass.
 The price of forgiving tick bytes is that a row which *lost* letters still passes; the repository's
 `docs/conventions/testing-and-markers.md` lists that and the other things the check does not see.
 
-`tools/screendump.sh <qemu-log> <out.ppm>` wraps the tool for a boot in progress. It runs **beside**
-a fed boot, as a background job pointed at the log that boot is writing:
+### Typing, and the typed look
+
+Since slice 6.8 the check also *types*. A key pressed on the machine's keyboard is supposed to
+become a byte from `read(0)` and a character on the screen, because TTY echoes keyboard input. The
+serial log can show the first — init's `kbd ok` — and cannot show the second: the echo reaches the
+UART a character at a time, a scheduling round apart, with the kernel's tick bytes between the
+characters, so no `grep` finds the line. The screen is the only place the typed line exists whole.
+So `minixrs-fbcheck` has a fourth command, `type`, which sends a string to the guest's keyboard over
+the same QMP socket, and the checks take a row to look for:
+
+- **`type <socket> <text>`** sends each character as one QMP `send-key`: a press and release of the
+  key a US keyboard has for it, with `shift` held where it needs it. Every printable ASCII character
+  has a key, and a newline is the return key; a tab, any other control character or anything outside
+  ASCII fails the whole command before a key is sent. No escapes are read, so a newline is typed by
+  passing one (`$'ok\n'` in a shell). Each key is held `--hold-ms` milliseconds (default 100) and
+  the next sent `--gap-ms` after its release (default 400). The guest is not stopped.
+- **`--typed <row>`**, on `check` and `dump-and-check`, asks for one row of the screen to be `<row>`
+  **exactly**: from column 0, character for character, with only blanks after it. It is read from
+  the decoded cells alone, with none of step 3's allowance for tick bytes — a row one letter short
+  is not the row. A screen that is right and shows it ends its verdict line ` typed=yes`; one that
+  is right and does not is `FAIL typed row not on screen`.
+- **`--was-typed <row>`** requires nothing. It tells a later check which row was typed, for the
+  reason in the next paragraph. One check takes `--typed` or `--was-typed`, not both.
+
+**The typed row is exempt from the cap of 120.** A program writes a line in one call; a typed line
+is echoed a character at a time, and between two keys the kernel goes on printing tick bytes. So the
+serial log holds the row with a run of tick bytes after every character, as long as the typist was
+slow: 415 in the thirteen-character row at the default pace, more than three times the cap. A row of
+the screen that is exactly the text named by `--typed` or `--was-typed` is therefore placed in the
+log with **no limit** on the tick bytes inside it. Nothing else about its placement changes — it
+must still lie in the console stream in order, where the rows around it put it, with nothing but
+tick bytes passed over — and every other row keeps the cap. The exemption is safe for the reason the
+cap exists: the cap stops a row's *content* being read into the log by calling its missing letters
+tick bytes, and this row's content was just compared, cell for cell, with a string the caller
+supplied. `--was-typed` exists because the typed row is still on the screen when it first scrolls:
+without the flag every later look would hold that row to 120 and refuse the screen until the row had
+gone off the top.
+
+`tools/screendump.sh <qemu-log> <out.ppm>` wraps all of it for a boot in progress. It runs
+**beside** a fed boot with the demo stubs on (the default build), as a background job pointed at the
+log that boot is writing:
 
 ```sh
 tools/screendump.sh disk.log screen.ppm &
 dumper=$!
 MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh disk.log) > disk.log 2>&1
-wait "$dumper"      # 0: a dump of a scrolled screen passed
+wait "$dumper"      # 0: the typed row was seen, and a dump of a scrolled screen passed
 ```
 
-It works in three stages:
+Typing and dumping are one script because QMP serves one client at a time. The script used only to
+observe the boot; it now drives the keyboard half of it, so a typing fault fails the screen check,
+and a boot checked against the marker files needs this script as well as the feeder. It works in
+seven stages, one sequence on the one socket:
 
-1. It builds `minixrs-fbcheck` once (`cargo build --release -p minixrs-fbcheck`) and from then on
-   runs the binary directly. `MINIXRS_FBCHECK=<binary>` names one already built and skips the build,
-   which is what CI does so that no cargo runs beside the boot.
-2. It polls the log for `minix.rs init: stdin ok` — the last line [the feeder](#feeding-the-console)
-   causes, so the pauses of stage 3 cannot disturb the feeder's timed exchanges. Like the feeder it
-   wants the line on two polls in a row, because the log is usually one an earlier boot wrote. An
-   unfed boot never prints the line, and the script then waits out its ceiling and fails.
-3. It looks, every ten seconds, with `minixrs-fbcheck dump-and-check --scrolled <socket> <out.ppm>
-   <qemu-log>`. Each look stops the guest over QMP, has QEMU write the screen to `<out.ppm>`, lets
-   the guest run again — always, whatever the dump did — and only then reads the log and checks. So
-   every look pauses the guest, for the milliseconds the dump takes. A scrolled screen that passes
-   ends the script with status 0. An *early* screen costs nothing: the script looks again. A failed
-   look uses up one of ten tries — a dump can catch a glyph half painted or a scroll half repainted,
-   and the next look is of a different instant — and when they are gone the script exits 1. A screen
-   that is actually wrong fails every try.
+1. **Build.** It builds `minixrs-fbcheck` once (`cargo build --release -p minixrs-fbcheck`) and from
+   then on runs the binary directly. `MINIXRS_FBCHECK=<binary>` names one already built and skips
+   the build, which is what CI does so that no cargo runs beside the boot.
+2. **Wait for the feeder to finish.** It polls the log for `minix.rs init: stdin ok` — the last line
+   [the feeder](#feeding-the-console) causes, so nothing the script does to the guest can disturb
+   the feeder's timed exchanges. It is also the line after which init's child reads fd 0 a second
+   time: a key typed before it would land in the read that is waiting for the serial probe and print
+   `stdin FAIL`. Like the feeder the script wants the line on two polls in a row, because the log is
+   usually one an earlier boot wrote. An unfed boot never prints it, and the script then waits out
+   its ceiling and fails.
+3. **Wait for the console to go quiet.** It polls for `minix.rs init: fs.hole ok`. The typed row has
+   to come out clean — thirteen echoed characters on one row from column 0, nothing else written
+   into it — and every other process writes whole lines, so one line from anybody during the typing
+   breaks it. `stdin ok` is no gate for that: it arrives on the *feeder's* clock, whose pauses are
+   wall-clock seconds, while init's prologue runs on the *guest's*, so on a slower host init's next
+   lines print through the seconds after it. `fs.hole ok` is a line init prints itself, it ends a
+   row, and it is the last thing init prints before its leak battery — 256 doomed writes with
+   nothing printed until `fs.leak ok`, 59 to 76 s later in the boots measured and longer on a slower
+   host. The two proof children have said their lines by then and the rotation has not started, so
+   nobody else writes to the console.
+4. **Type**, once: `minixrs-fbcheck type --hold-ms 100 --gap-ms 400 <socket> $'Minix.rs kbd!\n'` —
+   fourteen keys, `M` and `!` with Shift held, the newline as the return key. The text is init's
+   [keyboard probe](servers/overview.md#init-pid-1), and a host test in `userland/init` holds the
+   two copies together. A `type` that fails is fatal; there is no second attempt, since half a line
+   typed twice is not the probe.
+5. **Wait for init's verdict**, `minix.rs init: kbd ok`, for at most sixty seconds from the end of
+   the typing. If it does not come, a key was lost on the way and the child is parked one byte
+   short; `minix.rs init: kbd FAIL` instead means the count was right and the bytes were not. Either
+   ends the script with status 1. The line says the keys became bytes and nothing about the screen.
+6. **The typed look**, at once, before anything can scroll the row away: `minixrs-fbcheck
+   dump-and-check --scrolled --typed 'Minix.rs kbd!' <socket> <out.ppm> <qemu-log>`. One dump,
+   judged twice: it must be the boot's console and one of its rows must be the typed text exactly.
+   In a default boot the screen has not scrolled yet, so the usual answer is `early … (not scrolled
+   yet) typed=yes`, which settles this stage; `ok … scrolled=yes typed=yes` settles stage 7 as well.
+   The dump is copied to `<out>.typed.ppm`, since later looks overwrite `<out.ppm>`. Anything else
+   uses up one of three tries, a second apart.
+7. **Look until the screen has scrolled**, every ten seconds, with `dump-and-check --scrolled
+   --was-typed 'Minix.rs kbd!'`. A scrolled screen that passes ends the script. An *early* screen
+   costs nothing: the script looks again. A failed look uses up one of ten tries — a dump can catch
+   a glyph half painted or a scroll half repainted, and the next look is of a different instant —
+   and when they are gone the script exits 1. A screen that is actually wrong fails every try.
+
+Every look, stage 6's included, stops the guest over QMP, has QEMU write the screen to `<out.ppm>`,
+lets the guest run again — always, whatever the dump did — and only then reads the log and checks.
+So each one pauses the guest for the milliseconds the dump takes.
+
+**The script exits 0 only with both verdicts**: a `typed=yes` from stage 6 and a `scrolled=yes` from
+stage 6 or 7.
+
+**The pace is slow on purpose, and only its lower bound is tight.** The keyboard's driver posts
+eight event buffers, a key edge takes two of them (four with Shift), and QEMU silently drops an
+event that finds none free. With the demo stubs on, the driver gets the CPU once per scheduling
+round — 50 ms of guest time; an interrupt's notification does not preempt — so no round may hold
+more than eight buffers' worth of key edges. On the machine this was measured on, a key every 49 ms
+lost nothing in 90 keys and a key every 38 ms lost keys. That floor moves with the host: the round
+is guest time but QEMU delivers keys on the host's clock, so a QEMU starved of host CPU fits more
+keys into one round. A key every half second is ten times the slowest period that lost nothing.
+There is no upper bound from the check, because of the exemption above — before it, the pace had a
+wall on each side (keys lost below, the 120 cap above) about 1.6 times away in either direction on
+one machine, which is not something to gate CI on. The only other limit is the quiet stretch: seven
+seconds of typing inside at least fifty-nine. A lost key shows as a missing `kbd ok`, never as a
+`FAIL` line.
+
+**It needs the stubs on.** In a stub-free boot (`--no-default-features`) init's whole prologue is
+over in a fraction of a second, well before the feeder has finished, and from then on the rotation's
+programs write to the console without a pause. No moment of such a boot can show a typed row, so the
+script fails against one — at stage 6, having typed: the keys still arrive and init still prints
+`kbd ok`, so the serial half of the keyboard's proof can be read from such a boot's log. Judge its
+screen by hand, with `minixrs-fbcheck dump-and-check --scrolled`.
 
 The script writes everything to stderr. `<out.ppm>` is overwritten by each look and never deleted,
-so when the script ends it is the last dump taken. It finds the socket through `MINIXRS_QMP` as the
-runner does, and three variables adjust it:
+so when the script ends it is the last dump taken; `<out>.typed.ppm` is the typed look's. It finds
+the socket through `MINIXRS_QMP` as the runner does, and these variables adjust it:
 
-| Variable             | Default | Meaning                                                                       |
-| -------------------- | ------: | ----------------------------------------------------------------------------- |
-| `SCREENDUMP_GAP`     |      10 | seconds between looks (may be fractional)                                     |
-| `SCREENDUMP_TRIES`   |      10 | failed looks allowed; an *early* look is not one                              |
-| `SCREENDUMP_CEILING` |    1300 | seconds after its start at which the script gives up, whatever stage it is in |
+| Variable                 | Default | Meaning                                                                       |
+| ------------------------ | ------: | ----------------------------------------------------------------------------- |
+| `SCREENDUMP_GAP`         |      10 | seconds between stage 7's looks (may be fractional)                           |
+| `SCREENDUMP_TRIES`       |      10 | failed looks allowed in stage 7; an *early* look is not one                   |
+| `SCREENDUMP_TYPED_TRIES` |       3 | failed looks allowed in stage 6                                               |
+| `SCREENDUMP_KEY_HOLD_MS` |     100 | how long each key is held                                                     |
+| `SCREENDUMP_KEY_GAP_MS`  |     400 | from a key's release to the next key                                          |
+| `SCREENDUMP_KBD_WAIT`    |      60 | seconds stage 5 waits for `kbd ok` after the typing                           |
+| `SCREENDUMP_CEILING`     |    1300 | seconds after its start at which the script gives up, whatever stage it is in |
 
 It cannot see QEMU exit, so a script whose screen never scrolled waits out its ceiling; CI instead
 kills one that is still running when the boot's timeout fires, and counts it as failed. A scrolled
-screen is not long in coming: in the default disk boot the 38th console row is written about 5% of
-the way through the log.
+screen is not long in coming: in the default disk boot the 38th console row is written about a third
+of the way through a 600 s log, well before the boot's last required marker.
 
 The tool can also be used by hand, against any running boot or any dump:
 
@@ -512,6 +651,8 @@ target/release/minixrs-fbcheck dump target/qmp.sock screen.ppm            # stop
 target/release/minixrs-fbcheck check screen.ppm disk.log                  # the three steps above
 target/release/minixrs-fbcheck check --scrolled screen.ppm disk.log       # …and it must have scrolled
 target/release/minixrs-fbcheck dump-and-check --scrolled target/qmp.sock screen.ppm disk.log
+target/release/minixrs-fbcheck type target/qmp.sock $'hello\n'            # press keys on the keyboard
+target/release/minixrs-fbcheck check --typed 'hello' screen.ppm disk.log  # …and one row must be this
 ```
 
 The dump is a binary PPM (`P6`). One line says what happened:
@@ -522,16 +663,19 @@ The dump is a binary PPM (`P6`). One line says what happened:
 | `fbcheck: early <fields> (not scrolled yet)`   | stdout |    2 |
 | `fbcheck: FAIL <reason>`                       | stderr |    1 |
 | `fbcheck: dumped <file>` (`dump` only)         | stdout |    0 |
+| `fbcheck: typed n=<keys>` (`type` only)        | stdout |    0 |
 
 A usage error exits 64. Without `--scrolled`, a screen that is right but has not scrolled is `ok …
 scrolled=no`, exit 0; with it, that screen is `early`, exit 2 — look again later. A wrong screen is
-`FAIL` either way.
+`FAIL` either way. With `--typed`, the `ok` and `early` lines end ` typed=yes`; without it they are
+exactly as in the table.
 
 `<fields>` is `<w>x<h> <cols>x<rows> rows=<n> wraps=<n> stray=<n> worst=<n>`: the screen's size in
 pixels and in cells (`800x600 100x37` under QEMU), then four counts. `rows` is the non-blank rows.
 `wraps` is the rows that reached the last column and whose line carried straight on in the row below
 — wrapped lines. `stray` is the rows that matched only by allowing tick bytes inside them, and
-`worst` the most tick bytes any one row needed, to be read against the limit of 120.
+`worst` the most tick bytes any one row *held to the cap* needed, to be read against the limit of
+120: a row named with `--typed` or `--was-typed` counts in `stray` and never in `worst`.
 
 ## Debugging with GDB
 
