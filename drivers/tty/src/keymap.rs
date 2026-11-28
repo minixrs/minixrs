@@ -419,15 +419,23 @@ mod tests {
     /// The library half is `#![forbid(unsafe_code)]`, so the full range has
     /// nothing to show Miri that 261 codes do not; `cargo test` and the
     /// coverage job still sweep it all.
-    fn sweep_codes() -> impl Iterator<Item = u16> {
-        (0..=u16::MAX).filter(|&c| {
-            !cfg!(miri) || c < 256 || matches!(c, 256 | 0x7FFF | 0x8000 | 0xFFFE | 0xFFFF)
-        })
+    ///
+    /// The Miri list is built, not filtered out of the whole range: a sweep
+    /// asks for its codes once per modifier state and value, and 65 536
+    /// interpreted closure calls each time is the cost this exists to avoid.
+    fn sweep_codes() -> Vec<u16> {
+        if cfg!(miri) {
+            (0..256)
+                .chain([256, 0x7FFF, 0x8000, 0xFFFE, 0xFFFF])
+                .collect()
+        } else {
+            (0..=u16::MAX).collect()
+        }
     }
 
     #[test]
     fn the_sweep_is_the_whole_range_natively_and_a_named_part_under_miri() {
-        let codes: Vec<u16> = sweep_codes().collect();
+        let codes = sweep_codes();
         assert_eq!(codes.len(), if cfg!(miri) { 261 } else { 65536 });
         // Whichever it is, it holds every code the keymap gives a meaning to,
         // and both ends of the range.
@@ -446,7 +454,7 @@ mod tests {
     fn the_test_tables_cover_the_whole_shared_table() {
         // 26 letters, 21 symbols, 5 specials, 4 held modifiers, Caps Lock: the
         // 57 codes `kernel-shared` names.
-        let mapped = (0..=u16::MAX).filter(|&c| is_mapped(c)).count();
+        let mapped = sweep_codes().into_iter().filter(|&c| is_mapped(c)).count();
         assert_eq!(mapped, 57);
     }
 
@@ -767,9 +775,12 @@ mod tests {
     /// `u16` natively), for every named value.
     #[test]
     fn an_unmapped_code_yields_nothing_in_every_modifier_state() {
-        let unmapped: Vec<u16> = sweep_codes().filter(|&c| !is_mapped(c)).collect();
+        let unmapped: Vec<u16> = sweep_codes()
+            .into_iter()
+            .filter(|&c| !is_mapped(c))
+            .collect();
         // All 57 mapped codes are in the sweep, whichever sweep it is.
-        assert_eq!(unmapped.len(), sweep_codes().count() - 57);
+        assert_eq!(unmapped.len(), sweep_codes().len() - 57);
         // Alt, Meta, F1, the arrows, the keypad: the ones a person would press.
         for named in [0u16, 55, 56, 59, 71, 96, 100, 103, 105, 106, 108, 125, 126] {
             assert!(unmapped.contains(&named), "{named}");
