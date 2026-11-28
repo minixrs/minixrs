@@ -424,25 +424,30 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   and `vinput`'s `on_interrupt` walks the used ring with no bound on its turns. Four are fixed in
   the follow-up commit; the fifth is a ruling, below. **Documentation: no blockers, eight should-fix
   and six nits**, fixed in the commit that adds this entry except two. *S1:* the recorded boots and
-  gates are of `f2d13ad`, and `d44a6f6` restructured `do_read` afterwards; what a re-run at the
-  final HEAD showed: TODO(6.8-reboot). *N6:* statements in the book that were stale before this
-  slice and lie outside it are not fixed here; they are listed in the phase file's debt 24, owner a
-  book sweep to be scheduled by the user. Among the fixes: every ruling in this ledger that had no
-  cost now has one; the phase file's rulings gained the two entries it had left out (the pure halves
-  run in parallel; the two findings paid after Task 9); and the count of boots in Task 9's entry was
-  corrected. **Rulings:** (a) **`vinput`'s `on_interrupt` walk has no iteration bound, and gets
-  none** (spec §5, beside K8's row for TTY's walk). A device that completes buffers as fast as they
-  are re-posted keeps `vinput` in the walk and out of `receive`; QEMU's keyboard cannot do it. *If
-  wrong:* a hostile or broken device stalls the driver and, if TTY is inside a pull's `SENDREC` at
-  the time, the console with it; the remedy is a cap on the walk plus a self-notify to resume (debt
-  13). (b) **One line of the book says what the other agent's fix makes true, not what `4b2d5b2`
-  does**: that a failed revoke is reported on whichever turn it happens. *If wrong:* if that fix
-  does not land, the book and the conventions overstate — on the `EAGAIN` turn the failure would
-  surface only at the next walk, as `kbd FAIL grant rc=`. (c) **The architecture chapter was
-  corrected only where it speaks of drivers, file systems, interrupts and grants**; its Phase 4
-  framing, its "skeletal" VFS and its "planned" musl went to debt 24 with the rest of N6. *If
-  wrong:* a reader of that chapter still meets statements the tree falsifies, a few lines from ones
-  just corrected. (d) **A keyboard byte dropped first suppresses TTY's `rx overflow` line, and that
-  is recorded, not fixed** (debt 23): fixing it is a change on the PL011 path, which K17 keeps this
-  slice off. *If wrong:* a boot that loses serial input after losing keyboard input says nothing
-  about either.
+  gates are of `f2d13ad`, and `d44a6f6` restructured `do_read` afterwards; so one fed disk boot was
+  re-run at `0322e8c`, the last code commit: 213 of 213, `typed=yes` at look 1, `scrolled=yes` at
+  look 67, dumper exit 0, 3247 s to the last marker on the loaded host; fmt, both clippy runs and
+  `cargo test --workspace` (1550 passed) were re-run there too. The ramdisk boot and the reboot were
+  not — a ruling. *If wrong:* a backend-specific regression in the last five code commits is first
+  seen by this branch's CI run. The code fixes (`c4a15d2`, `0322e8c`) shrank TTY's `main` frame from
+  21 728 to 21 696 bytes, and the conventions and the book now say so. *N6:* statements in the book
+  that were stale before this slice and lie outside it are not fixed here; they are listed in the
+  phase file's debt 24, owner a book sweep to be scheduled by the user. Among the fixes: every
+  ruling in this ledger that had no cost now has one; the phase file's rulings gained the two
+  entries it had left out (the pure halves run in parallel; the two findings paid after Task 9); and
+  the count of boots in Task 9's entry was corrected. **Rulings:** (a) **`vinput`'s `on_interrupt`
+  walk has no iteration bound, and gets none** (spec §5, beside K8's row for TTY's walk). A device
+  that completes buffers as fast as they are re-posted keeps `vinput` in the walk and out of
+  `receive`; QEMU's keyboard cannot do it. *If wrong:* a hostile or broken device stalls the driver
+  and, if TTY is inside a pull's `SENDREC` at the time, the console with it; the remedy is a cap on
+  the walk plus a self-notify to resume (debt 13). (b) **One line of the book says what the other
+  agent's fix makes true, not what `4b2d5b2` does**: that a failed revoke is reported on whichever
+  turn it happens. *If wrong:* if that fix does not land, the book and the conventions overstate —
+  on the `EAGAIN` turn the failure would surface only at the next walk, as `kbd FAIL grant rc=`. (c)
+  **The architecture chapter was corrected only where it speaks of drivers, file systems, interrupts
+  and grants**; its Phase 4 framing, its "skeletal" VFS and its "planned" musl went to debt 24 with
+  the rest of N6. *If wrong:* a reader of that chapter still meets statements the tree falsifies, a
+  few lines from ones just corrected. (d) **A keyboard byte dropped first suppresses TTY's `rx
+  overflow` line, and that is recorded, not fixed** (debt 23): fixing it is a change on the PL011
+  path, which K17 keeps this slice off. *If wrong:* a boot that loses serial input after losing
+  keyboard input says nothing about either.

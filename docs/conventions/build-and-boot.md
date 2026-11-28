@@ -267,11 +267,11 @@ timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
 #     ldr  xzr, [sp]                  <- the probe
 #     cmp  sp, x9
 #     b.ne <the `sub sp` above>
-#     sub  sp, sp, #0x4e0             <- the remainder
+#     sub  sp, sp, #0x4c0             <- the remainder
 #
-# The frame is 0x5000 + 0x4e0 = 21 728 bytes (plus the 96 of the pre-index) as
+# The frame is 0x5000 + 0x4c0 = 21 696 bytes (plus the 96 of the pre-index) as
 # read at slice 6.8 -- it was 21 376, a remainder of 0x380, at 6.7; the
-# one-liner reports 5344 (0x1000 + 0x4e0) and names the right function with the
+# one-liner reports 5312 (0x1000 + 0x4c0) and names the right function with the
 # wrong number -- a 4.1x under-report. So after running it, look for probe loops
 # and read each one by hand: the frame is N pages from `sub x9, sp, #N, lsl #12`
 # plus the `sub sp, sp, #imm` that FOLLOWS the loop's `b.ne`.

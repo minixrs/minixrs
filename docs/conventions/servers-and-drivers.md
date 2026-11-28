@@ -541,15 +541,15 @@ that prints nothing `tests/qemu-boot.forbidden` catches, so the failure is still
   load-bearing half is that `Blocks::read(&mut self) -> &[u8; N]` makes "hold a directory block
   across the next fetch" a borrow-check error, and that survived the move from `.bss` to `main`'s
   frame unchanged.
-- **TTY's `main` frame is 21 728 bytes — a third of the stack — and that is the console, not a
+- **TTY's `main` frame is 21 696 bytes — a third of the stack — and that is the console, not a
   leak.** The text grid and the shadow of what has been painted (`Grid`, `paint::Shown`) are 10 240
   bytes each, and both are `main`-frame locals passed down by `&mut`, so that no static and no
   `unsafe` is needed to reach them (slice 6.7, at 21 376 bytes; it was 11 136 with the grid alone).
-  Slice 6.8's keyboard added 352: the one-entry `GrantPool`, the keymap's five flags, and the locals
+  Slice 6.8's keyboard added 320: the one-entry `GrantPool`, the keymap's five flags, and the locals
   of the inlined `kbd_pull` — two 64-byte arrays and a request `Message`. Two things follow. A third
   array of that size does not go in the same frame without a look at the budget. And **measure this
-  frame by reading its prologue, not with the one-liner**, which reports 5344 for it (`0x1000 +
-  0x4e0`; 4992 at 6.7's size): a frame this large is a stack-probe loop, the blind spot described
+  frame by reading its prologue, not with the one-liner**, which reports 5312 for it (`0x1000 +
+  0x4c0`; 4992 at 6.7's size): a frame this large is a stack-probe loop, the blind spot described
   beside the recipe in [build-and-boot.md](./build-and-boot.md).
 - **Do not grow a server's stack for a demo.** 64 KiB rather than 256 KiB is deliberate: at 256 KiB
   a server author stops thinking about the stack budget at all, which is the discipline this

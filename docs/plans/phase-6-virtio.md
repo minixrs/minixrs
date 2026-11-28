@@ -1709,7 +1709,12 @@ reboot where it has 180.
 **These boots, and the gates listed below the table, are of `f2d13ad`, which is not the branch's
 last code.** `d44a6f6` restructured `vinput`'s `do_read` afterwards — peek, copy, then consume moved
 into `events::deliver` — with no boot re-run, and the whole-branch review's follow-up commit touched
-TTY's pull after that. The outcome of a re-run at the final HEAD: TODO(6.8-reboot).
+TTY's pull after that. So one fed disk boot was re-run on `0322e8c`, the last code commit, on the
+same loaded host and by the same harness: all 213 marker checks pass, `typed=yes` at look 1,
+`scrolled=yes` at look 67, the dumper's exit 0, 3247 s of wall clock to the last marker; and the
+local gates were re-run there (`cargo test --workspace`: 1550 passed, 0 failed). The ramdisk boot
+and the reboot were not re-run on it. That re-measure also found TTY's `main` frame 32 bytes
+smaller, 21 696.
 
 | Boot                            | `check-boot-log.sh`                      | Screen                                                                                                                                                      | Wall to the last marker |
 | ------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------: |

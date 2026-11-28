@@ -1561,8 +1561,8 @@ there is no feature gate between the two halves: nothing reaches this library fr
 What is left in `main.rs` is one kernel call, the verdict line, and `Screen` — the binary's
 implementation of `Surface`, and the only place the driver touches the framebuffer. The grid and the
 record of what has been painted (below) are locals of `main`, passed down by `&mut`; at 10 240 bytes
-each they are the largest things on TTY's stack, and `main`'s frame is 21 728 bytes of the 64 KiB a
-driver gets — 352 more than before slice 6.8, which added the keyboard's grant pool, the keymap's
+each they are the largest things on TTY's stack, and `main`'s frame is 21 696 bytes of the 64 KiB a
+driver gets — 320 more than before slice 6.8, which added the keyboard's grant pool, the keymap's
 five flags and the pull's two 64-byte arrays to it.
 
 #### What a byte does
