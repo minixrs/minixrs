@@ -1771,8 +1771,15 @@ one. Mutation 3's first boot was lost to the feeder, not to the mutation, and wa
 20). And mutation 8 is the first boot to show why the driver answers TTY alone: with one waiter
 slot, any second caller that is told `EAGAIN` takes the keyboard away.
 
-*Pending — the dated hand check of the window boot (K14) is the user's to do and to date, and has
-not been done yet. Nothing here stands in for it.*
+**The window boot, by hand (K14) — 2026-11-29, at `8282cb0`, by the user.** Two
+`MINIXRS_DISPLAY=window` disk boots, keys typed into the QEMU window. *Fed* (serial and `hvc0` given
+their input by `tools/feed-console.sh`): `Minix.rs kbd!` and return typed after `fs.hole ok`; the
+characters echoed in the window as they were typed, and serial showed `[diag tty] kbd ok n=4` and
+`minix.rs init: kbd ok n=14`. *Unfed* (nothing on serial): the typed characters echoed, and serial
+showed `[diag tty] kbd ok n=4` then `minix.rs init: stdin FAIL n=16 first=66` — the proof child was
+still waiting for the serial probe and got the keyboard's bytes instead, which is what
+[`build-and-boot.md`](../conventions/build-and-boot.md) had said from reasoning alone. Echo past 256
+unread bytes was not tried.
 
 **Rulings made during the run** — the spec's §5 table has twenty-three, four of them added when Task
 6's measurements corrected K12 and K13 and one at the whole-branch review; these are the ledger's,

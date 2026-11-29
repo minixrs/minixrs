@@ -380,17 +380,18 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   this ledger. `dprint check` and `tools/check-md-links.py` pass. **Rulings:** (a) **the trackers
   were committed before Tasks 8 and 9 ran**, with four `TODO(6.8-task-8/9)` lines where their
   results belong; three are filled and the fourth — the dated hand check of the window boot (K14) —
-  is the user's and is marked pending, not invented. *If wrong:* the slice's box is checked while
-  one line of its record is still owed. (b) **K2's and K8's operative paragraphs were rewritten in
-  place** to state what was built, their §7 entries keeping what each first said, as
-  `docs-and-workflow.md` requires of an amended spec. *If wrong:* §7 has the history. (c) One
-  comment under `kernel/src` was corrected (`proc/table.rs`, which still said `vinput` has no boot
-  module), although the Global Constraint above allows no kernel change beyond the archive row: it
-  is a comment, and leaving it was the phase file's debt 18, now deleted. *If wrong:* revert four
-  comment lines. (d) `tools/fbcheck`'s test fixtures still type `kbd> Mi!` — a row with a prompt in
-  it, from before K12 lost its prompt. They were left: the string is an arbitrary eight-character
-  row to the checker, and some eighty assertions are positional variants of it. *If wrong:* a reader
-  takes the fixture for the probe; nothing tests less.
+  is the user's and was marked pending, not invented (done 2026-11-29, both the fed and the unfed
+  window boot; recorded in the phase file). *If wrong:* the slice's box is checked while one line of
+  its record is still owed. (b) **K2's and K8's operative paragraphs were rewritten in place** to
+  state what was built, their §7 entries keeping what each first said, as `docs-and-workflow.md`
+  requires of an amended spec. *If wrong:* §7 has the history. (c) One comment under `kernel/src`
+  was corrected (`proc/table.rs`, which still said `vinput` has no boot module), although the Global
+  Constraint above allows no kernel change beyond the archive row: it is a comment, and leaving it
+  was the phase file's debt 18, now deleted. *If wrong:* revert four comment lines. (d)
+  `tools/fbcheck`'s test fixtures still type `kbd> Mi!` — a row with a prompt in it, from before K12
+  lost its prompt. They were left: the string is an arbitrary eight-character row to the checker,
+  and some eighty assertions are positional variants of it. *If wrong:* a reader takes the fixture
+  for the probe; nothing tests less.
 - **After Task 9: two findings paid in the branch (`d44a6f6`, `e2ea66e`).** (i) Mutation 11 moved
   nothing, so peek, copy, then consume became one function, `events.rs`'s `deliver`, written test
   first; the same mutation inside it fails
