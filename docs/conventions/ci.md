@@ -39,7 +39,10 @@ whole-project picture.
   — while `minixrs-ipc` stays out, having inline asm. Since slice 6.6 `driver-rt` also holds the
   CDEV validators and read plan that `minixrs-tty` used to own, so those tests run under Miri there;
   `minixrs-tty` stays on the list for its ring and its line's phases. `minixrs-virtio-console` is
-  not on it, like `minixrs-virtio-blk`: the tested half of each is safe code. `geiger`'s per-package
+  not on it, like `minixrs-virtio-blk` and, since slice 6.8, `minixrs-virtio-input`: the tested half
+  of each is safe code and its `unsafe` is behind MMIO — in `virtio-input` the two `driver-rt`
+  constructors in `main.rs` and nothing else. The byte-wide configuration accessors 6.8 added are
+  `driver-rt`'s, so their tests run under Miri with the rest of that crate's. `geiger`'s per-package
   sweep filters out `minixrs-kernel` (it can't host-build)
 - The `clippy` job runs a **second `run:` step**, `cargo clippy -p minixrs-mfs --features server
   --all-targets -- -D warnings`, and it blocks like the first. It exists because `fs/mfs`'s
@@ -121,44 +124,65 @@ whole-project picture.
   chunks as two interrupts, and behave as macOS does with a `pipe` chardev over FIFOs nobody else
   holds — is unmeasured until the branch's first CI run. `cons.other ok`, `hvc0 ok` and `stdin ok`
   all missing there with `cons.beside ok` present is the feeder path or the FIFOs, not a driver,
-  until shown otherwise: the feeder's stderr says which stage it reached
-- **Both full boots are screen-checked, and the check blocks** (slice 6.7). It is steps inside
-  `qemu-smoke`, not a job, so the gate count does not move. Before each full boot the boot step
-  starts `MINIXRS_FBCHECK=target/release/minixrs-fbcheck tools/screendump.sh qemu-<boot>.log
-  fb-<boot>.ppm > fb-<boot>.verdict 2>&1 &` in the background, runs the boot as before, and then
-  settles the script with a small shell function, `finish_screen`: a script that has exited leaves
-  its exit status in `fb-<boot>.rc`; **one still running when the boot's `timeout` has fired is
-  killed and counted as failed** (`1` in the `.rc`, and a line saying so appended to the
-  `.verdict`), because the script cannot see QEMU die and one that is still looking never saw its
-  gate line, never saw the screen scroll, or never got a scrolled dump to pass. **A pass in CI is a
-  pass of a scrolled screen**: the script asks `fbcheck` for one and keeps looking, every 10 s,
-  through any number of `early` verdicts — the first cut took the first dump that passed, which in
-  the default boot is an unscrolled one, and let a TTY whose scroll painted nothing through. Nothing
-  fails there — all three boots still run. The check step then prints each `fb-<boot>.verdict` and
-  fails, with an `::error::` naming the `.ppm`, unless the `.rc` holds `0`; it does so after the
-  three `check-boot-log.sh` calls and whatever they said, so one run still shows the whole story.
-  **The reboot is not screen-checked.** What the check proves, what it forgives and how to read its
-  verdict line are under [The screen check](./testing-and-markers.md#the-screen-check)
+  until shown otherwise: the feeder's stderr says which stage it reached. The three keyboard lines
+  go missing with them, since the typing waits for `stdin ok`; those three missing **alone** is the
+  dumper's path, the next bullet's
+- **Both full boots are typed at and screen-checked, by one script, and the check blocks** (slices
+  6.7 and 6.8). It is steps inside `qemu-smoke`, not a job, so the gate count does not move. Before
+  each full boot the boot step starts `MINIXRS_FBCHECK=target/release/minixrs-fbcheck
+  tools/screendump.sh qemu-<boot>.log fb-<boot>.ppm > fb-<boot>.verdict 2>&1 &` in the background,
+  runs the boot as before, and then settles the script with a small shell function, `finish_screen`:
+  a script that has exited leaves its exit status in `fb-<boot>.rc`; **one still running when the
+  boot's `timeout` has fired is killed and counted as failed** (`1` in the `.rc`, and a line saying
+  so appended to the `.verdict`), because the script cannot see QEMU die and one that is still
+  looking never saw a line it waits for or never got a scrolled dump to pass. Nothing fails there —
+  all three boots still run. **Since slice 6.8 the script drives the boot as well as watching it**:
+  it types init's keyboard probe over QMP, so it is the only source of the three keyboard lines the
+  marker files require, and a boot step that lost it would fail `check-boot-log.sh` as well as the
+  screen check. **A pass in CI is two verdicts, and the check step asks for each by name.** After
+  the three `check-boot-log.sh` calls, and whatever they said, it prints each `fb-<boot>.verdict`
+  and fails, with an `::error::` naming `fb-<boot>.ppm` and `fb-<boot>.typed.ppm`, unless all three
+  hold: the `.rc` is `0`; the verdict text matches `fbcheck: (ok|early) .* typed=yes` — the typed
+  row was on the screen, exactly, which is the proof that TTY echoed it; and it matches `fbcheck: ok
+  .* scrolled=yes` — a dump of a scrolled screen passed (the first cut of 6.7 took the first dump
+  that passed, which in the default boot is an unscrolled one, and let a TTY whose scroll painted
+  nothing through). The two greps are not the exit status said twice: they are what stops a script
+  that one day exits 0 without having typed from passing, and each pattern starts at the verdict
+  word because a `FAIL typed row not on screen` line holds the text `scrolled=yes` too. `typed=yes`
+  normally arrives on an `early` line, since the row is typed before the screen scrolls. **The
+  reboot is neither typed at nor screen-checked.** What the two verdicts prove, what the check
+  forgives and how to read its verdict line are under
+  [The screen check](./testing-and-markers.md#the-screen-check) and
+  [The typed look](./testing-and-markers.md#the-typed-look)
 - **The artifact carries the dumps.** `qemu-boot-log` uploads `fb-*.ppm` and `fb-*.verdict` with the
-  three logs, on every run (`if: always()`), pass or fail. Each `.ppm` is the **last** dump its
-  script took — the passing one on a pass, the last one looked at otherwise — and each `.verdict`
-  holds the script's whole stderr: an `early … (not scrolled yet)` line per change in the number of
-  rows on the screen, every failed look's reason, and the final `ok … scrolled=yes`. `early` lines
-  in a passing verdict are normal. `fb-*.rc` is the step's own bookkeeping and is not uploaded. A
-  boot whose script never reached a dump (no gate line, no socket) has a `.verdict` and no `.ppm`
-- **`qemu-smoke` builds `tools/fbcheck` in a step of its own before the first boot**, for
-  `mkimage`'s reason below and one more: handed to the script through `MINIXRS_FBCHECK`, the
-  pre-built binary means **no cargo runs beside a boot at all**. Left to build it itself the script
-  would start a `cargo build` at the same moment as the boot's `cargo run`, the two would contend
-  for `target/`'s lock, and whichever the boot lost would come out of its timeout
+  three logs, on every run (`if: always()`), pass or fail. The glob takes two pictures per full
+  boot. `fb-<boot>.ppm` is the **last** dump its script took — the passing scrolled one on a pass,
+  the last one looked at otherwise. `fb-<boot>.typed.ppm` is the script's copy of the typed look's
+  dump (slice 6.8), kept because every later look overwrites the first file; it is the screen with
+  the typed row on it, and on a `typed row not on screen` failure it is the evidence. Each
+  `.verdict` holds the script's whole stderr: the typed look's line, an `early … (not scrolled yet)`
+  line per change in the number of rows on the screen, every failed look's reason, and the final `ok
+  … scrolled=yes`. `early` lines in a passing verdict are normal. `fb-*.rc` is the step's own
+  bookkeeping and is not uploaded. A boot whose script never reached a dump (no gate line, no
+  socket) has a `.verdict` and no `.ppm`; one that failed before or during the typing has no
+  `.typed.ppm`
+- **`qemu-smoke` builds `tools/fbcheck` in a step of its own before the first boot** — the tool that
+  checks each dump and, since slice 6.8, types at each full boot's keyboard — for `mkimage`'s reason
+  below and one more: handed to the script through `MINIXRS_FBCHECK`, the pre-built binary means
+  **no cargo runs beside a boot at all**. Left to build it itself the script would start a `cargo
+  build` at the same moment as the boot's `cargo run`, the two would contend for `target/`'s lock,
+  and whichever the boot lost would come out of its timeout
 - **The screen check uses the default QMP socket, `target/qmp.sock`, for both boots** — safe for the
   reason the default FIFO pair is: the boots run one after the other. A job that ran two at once
   would give each its own `MINIXRS_QMP` as well as its own `MINIXRS_HVC0`. Like the feeder, **none
   of this has run on CI**: `ramfb` under the runner's QEMU and `qemu-efi-aarch64` firmware — whether
   Limine reports a framebuffer there at all, in what mode, and whether `screendump` over a unix QMP
-  socket behaves as on macOS — is unmeasured until the branch's first CI run. A different default
-  mode moves three expected markers together ([Markers](./testing-and-markers.md#markers)); `[fb]
-  none` on both boots is the firmware or the device, not the driver
+  socket behaves as on macOS — is unmeasured until the branch's first CI run. So is the typing
+  (slice 6.8): what the runner's firmware does with the virtio keyboard, and whether a key every
+  half second loses none on a host that slow — a lost key shows as a missing `kbd ok`, never as a
+  `FAIL` line. A different default mode moves three expected markers together
+  ([Markers](./testing-and-markers.md#markers)); `[fb] none` on both boots is the firmware or the
+  device, not the driver
 - **The boots run in sequence in one job, not as a matrix.** A matrix would rename the required
   "QEMU boot smoke" check, which needs a branch-protection edit, and two QEMUs on one runner would
   starve each other. The price is the job's `timeout-minutes`, **90** since slice 6.4 (50 before
@@ -172,10 +196,29 @@ whole-project picture.
 - **`fbcheck`'s and the TTY renderer's host tests run in `coverage`**, like `mkimage`'s, since
   `coverage` runs every host test in the workspace. `minixrs-tty` was already on the advisory `miri`
   job's `-p` list, so the renderer's tests now run under Miri as well, although the library half is
-  `#![forbid(unsafe_code)]` and gives Miri nothing new to find; several of them paint whole 800×600
-  images, and **how long that takes under Miri is unmeasured** — the job is advisory, so a slow run
-  cannot fail a PR, but look at its duration on the branch's first CI run. `minixrs-fbcheck` is not
-  on the list: it has no `unsafe` either, and its tests open unix sockets
+  `#![forbid(unsafe_code)]` and gives Miri nothing new to find. **Six of the paint tests are
+  `#[cfg_attr(miri, ignore = …)]`**: they draw whole 800×600 screens, and the `miri` run of `main`
+  at `db91602` (the 6.7 merge) was cancelled at GitHub's six-hour limit inside them. The line was
+  0.1 s of native time (2026-11-28, `--test-threads=1`, a loaded dev machine):
+  `painting_by_diff_matches_painting_from_scratch_for_any_bytes` 31.6 s,
+  `a_painted_grid_decodes_back_to_its_text` 11.2 s,
+  `scrolling_text_repaints_exactly_the_cells_that_differ` 7.2 s,
+  `scrolling_identical_rows_repaints_only_the_row_that_goes_blank` 0.50 s,
+  `a_new_shadow_is_what_clear_leaves` 0.25 s and `scrolling_a_blank_screen_stores_nothing` 0.13 s
+  are ignored; the next slowest, at 0.06 s and 0.05 s, still run. They are ignored rather than
+  shrunk because their assertions are about the measured screen (its 37 rows, its 8-pixel margin,
+  thousands of scrolls); `cargo test` and `coverage` run all of them. With that, `cargo miri test -p
+  minixrs-tty` finishes: **library half 125 passed, 6 ignored; binary half 47 passed; 4630 s of wall
+  clock** on that machine at a load average of 8 to 10 — against 2327 s for the same two halves with
+  `--skip paint::`, so the 42 paint tests that still run cost about as much as everything else in
+  the crate. The other seven packages on the `-p` list took 1635 s there, which is where the job's
+  `timeout-minutes: 120` comes from (6265 s is 104 minutes). **The runner's own time is still
+  unmeasured** — read the job's duration on the branch's first CI run, and if it is cancelled at the
+  limit find the test it stopped in before raising the number. Do not read Miri's `finished in` for
+  any of this: its clock is virtual, and it reported 1271 s + 174 s for the 4630. A new host test
+  that takes more than about 0.1 s natively needs the same attribute, or a size that is smaller
+  under `cfg!(miri)` the way the keymap's sweeps are. `minixrs-fbcheck` is not on the list: it has
+  no `unsafe` either, and its tests open unix sockets
 - **`mkimage`'s host tests run in `coverage`, and nowhere else.** There is no `cargo test` job:
   `coverage` runs `cargo llvm-cov --workspace --exclude minixrs-kernel`, which executes every host
   test in the workspace, the image writer's included. `minixrs-mkimage` is deliberately not in the
@@ -276,7 +319,7 @@ whole-project picture.
   `--no-default-features`. Run `cargo fmt --all` to fix formatting
 - CI's `clippy` and `coverage` still pass `--exclude minixrs-kernel`, but for **runner cost, not
   correctness**: `forced-target` means they *could* build the kernel, at the price of clang
-  cross-assembling the `.S` files plus 8 nested server builds on an x86 blocking gate. So a local
+  cross-assembling the `.S` files plus 15 nested server builds on an x86 blocking gate. So a local
   `cargo clippy --workspace --all-targets` does lint kernel code, while CI delegates that to the
   **blocking** `clippy-kernel` job (`ubuntu-24.04-arm`), which runs twice — default features and
   `--no-default-features` (the stub-free config, whose two `#[allow]`s live inside `cfg(feature =
@@ -333,16 +376,18 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   recorded that as a passing fourth row.
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
   names `hello` and `fileio`, so the C programs' own markers cannot appear. Exactly sixteen expected
-  markers go missing and nothing else (on a [fed](./build-and-boot.md#fed-boots) boot — unfed,
-  `cons.other ok`, `hvc0 ok` and `stdin ok` make nineteen) — `hello`'s five (`hello: Hello from C!`,
-  `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten
-  (`fileio: read`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk
-  ok`, `stdio ok`, `mmap ok`, `malloc ok`), and VFS's `[diag vfs] pm-exit reset closed=1`, since
-  `worker` leaves no descriptor open for the exit reset to close. The two exec-trace markers still
-  match, because `worker` is exec'd under those names. Any *other* missing marker is a real
-  regression — and a **full `PASS` on row 3 (every check of the common and backend sets, none
-  missing) means the fallback did not engage**, so what you measured was the musl row again. Rows 1
-  and 2 must be fully clean.
+  markers go missing and nothing else (on a [fed](./build-and-boot.md#fed-boots) boot with
+  `tools/screendump.sh` typing beside it — fed without the dumper, the three keyboard lines `key
+  ok`, `[diag tty] kbd ok` and `kbd ok n=14` make nineteen; unfed, `cons.other ok`, `hvc0 ok` and
+  `stdin ok` as well make twenty-two) — `hello`'s five (`hello: Hello from C!`, `hello: stderr
+  works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten (`fileio: read`,
+  `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk ok`, `stdio ok`,
+  `mmap ok`, `malloc ok`), and VFS's `[diag vfs] pm-exit reset closed=1`, since `worker` leaves no
+  descriptor open for the exit reset to close. The two exec-trace markers still match, because
+  `worker` is exec'd under those names. Any *other* missing marker is a real regression — and a
+  **full `PASS` on row 3 (every check of the common and backend sets, none missing) means the
+  fallback did not engage**, so what you measured was the musl row again. Rows 1 and 2 must be fully
+  clean.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.

@@ -13,15 +13,16 @@
 # Kernel banner (kernel/src/main.rs)
 minix.rs booting on aarch64
 
-# Address-space bring-up: 11 servers + init (arch/aarch64/userland.rs). The tty
+# Address-space bring-up: 12 servers + init (arch/aarch64/userland.rs). The tty
 # line is new in slice 5.3, the memory line in 5.7, the mfs line in 5.8, the
-# vblk line (the virtio-blk driver, proc slot 11) in 6.2, and the vcon line (the
-# virtio-console driver, proc slot 12) in 6.6.
+# vblk line (the virtio-blk driver, proc slot 11) in 6.2, the vcon line (the
+# virtio-console driver, proc slot 12) in 6.6, and the vinput line (the
+# virtio-input driver, proc slot 13) in 6.8.
 #
 # The order below is `kernel/build.rs`'s `servers` array, and it is load-bearing
 # rather than cosmetic: DS first so every later DS_PUBLISH lands, then each
 # server before its first client's DS_RETRIEVE -- ds < tty < memory < vblk < mfs
-# < vfs < pm, and vcon < vfs.
+# < vfs < pm, vcon < vfs, and vinput < vfs.
 # MEM precedes MFS (MFS's `bdev.ds` lookup) and MFS precedes VFS (VFS's `fs.ds`
 # lookup). Both lookups fall back to boot_endpoint and say so, so a reordering
 # turns those two markers red rather than hanging the boot. vblk sits between
@@ -31,13 +32,18 @@ minix.rs booting on aarch64
 # `name=vblk`, tests/qemu-boot.ramdisk.expected the `bdev.root vblk` fallback).
 # vcon sits directly after vblk; all its place has to satisfy is vcon < vfs
 # (VFS's `vcon.ds` lookup, which falls back and says so like the others -- the
-# marker is in the slice 6.6 block at the end of this file).
+# marker is in the slice 6.6 block near the end of this file).
+# vinput sits directly after vcon. Nothing looks it up in DS; its place has to
+# satisfy vinput < vfs for another reason -- VFS's prologue sends it one request
+# by boot endpoint (the `kbd.deny` probe, in the slice 6.8 block at the end of
+# this file), a blocking call with no lookup and so no fallback line behind it.
 [as] vm nr=7 ttbr0_pa=
 [as] ds nr=5 ttbr0_pa=
 [as] tty nr=4 ttbr0_pa=
 [as] memory nr=3 ttbr0_pa=
 [as] vblk nr=11 ttbr0_pa=
 [as] vcon nr=12 ttbr0_pa=
+[as] vinput nr=13 ttbr0_pa=
 [as] mfs nr=6 ttbr0_pa=
 [as] vfs nr=1 ttbr0_pa=
 [as] sched nr=9 ttbr0_pa=
@@ -45,7 +51,7 @@ minix.rs booting on aarch64
 [as] pm nr=0 ttbr0_pa=
 [as] init nr=10 ttbr0_pa=
 
-# ...plus the 4 boot stubs (16 [as] lines total)
+# ...plus the 4 boot stubs (17 [as] lines total)
 [as] stub A nr=15 ttbr0_pa=
 [as] stub B nr=16 ttbr0_pa=
 [as] stub C nr=17 ttbr0_pa=
@@ -1053,6 +1059,11 @@ minix.rs fileio: malloc ok
 # terminal nobody types at) prints the first two and never the other three,
 # and the reboot, which is not fed, is not checked against this file at all.
 #
+# Slice 6.8 added three more lines that a full boot prints only with help from
+# the host -- a key's worth, typed by tools/screendump.sh, not fed by the
+# feeder. They follow `stdin ok` in the log and are at the end of this file,
+# in the slice 6.8 block, with what a boot run without that script loses.
+#
 # init, after its console banner and before its first file read, forks a
 # child that calls read(0, buf, 64). fd 0 is the console in every process, the
 # console is empty, TTY answers CDEV_READ with EAGAIN and records VFS as the
@@ -1170,6 +1181,10 @@ minix.rs init: hvc0 ok n=17
 # carries. Nothing but TTY's NOTIFY can complete that read, so this line
 # appearing at all is the proof the parked read was woken: drop the NOTIFY and
 # it is absent with the rest of the boot unmoved.
+#
+# It is no longer the child's last word (slice 6.8): having printed this it
+# reads fd 0 again, for the keyboard, and `minix.rs init: kbd ok n=14` at the
+# end of this file is its second verdict.
 minix.rs init: stdin ok n=15
 
 # ---------------------------------------------------------------------------
@@ -1318,3 +1333,151 @@ minix.rs init: persist gen=0
 # Everything here is serial evidence only: that the pixels are RIGHT is the
 # screen check's job (tools/fbcheck), not this file's.
 [diag tty] fb ok w=800 h=600 cols=100 rows=37
+
+# ---------------------------------------------------------------------------
+# Slice 6.8: virtio-input -- the keyboard's driver, packed and attached.
+# ---------------------------------------------------------------------------
+
+# tools/qemu-run.sh attaches a virtio keyboard to EVERY boot, whatever the root
+# backend (spec K1) -- the hand-run MINIXRS_ROOT=nodisk boot included -- so,
+# like virtio-console's and unlike virtio-blk's, this driver's bring-up lines
+# are common. The first five lines of this block are printed whether or not
+# anybody types. The last three need a KEY, and a full boot gets its keys from
+# tools/screendump.sh; they are at the end, under their own heading.
+#
+# The kernel's boot probe finds the keyboard the script pins to bus 16 --
+# transport slot 16, the first slot of the third register page, PA 0xa002000
+# (measured, 6.8 Task 0) -- and assigns it to vinput: DeviceID 18, `ver=2` the
+# modern transport. Until this slice packed an ELF for proc slot 13 the same
+# device printed `skip=no-module for=vinput`.
+[virtio] slot=16 pa=0xa002000 id=18 ver=2 drv=vinput
+
+# The register page, asserted whole: BUS_VINPUT=16 -> slot 16 -> PA 0xa002000,
+# in-page offset 0, INTID 48 + 16 = 64. The VA is VIRTIO_MMIO_PAGE_VA, the same
+# number as vblk's and vcon's lines because each driver has its own address
+# space; pa= and intid= are what tell the three apart, and a keyboard mapped
+# onto the console's page would print pa=0xa001000 here.
+[devmap] vinput va=0x40001000 pa=0xa002000 intid=64
+
+# The 16-page DMA run at DMA_VA. As for vblk and vcon, va= and pages= are
+# asserted and pa= (0x40020000 locally: the third reservation, straight after
+# vcon's) is not, since it follows the firmware's memory map. The driver uses
+# two of the sixteen pages -- the queue, and one page of event buffers -- and
+# `vinput_layout` refuses a run shorter than that (`virtio FAIL step=queue`,
+# forbidden).
+[dma] vinput va=0xc0000000 pages=16
+
+# The driver's verdict on its bring-up (spec K3, K4): the mapping, the DMA
+# cookie, magic/version/DeviceID 18, the negotiation, the device's own word
+# that it is a keyboard, `eventq` sized, laid out on its own page and enabled,
+# EVERY event buffer chained, DRIVER_OK read back, the interrupt claim plus the
+# INTID+1 refusal, and the queue notified. features= is exactly
+# VIRTIO_F_VERSION_1 (bit 32): virtio-input defines no feature bit and the
+# driver asks for none. evq= is the queue's size and so the number of event
+# buffers posted: driver-rt's QUEUE_SIZE (8) under the device's QueueNumMax
+# (1024, measured on QEMU 11.0.3). slot= is BUS_VINPUT, not a firmware fact.
+#
+# name= is the one field here that is the DEVICE's: its ID_NAME string, read
+# out of its configuration space a byte at a time and made one token (a space
+# becomes `_`). `QEMU Virtio Keyboard` is what QEMU 11.0.3's
+# virtio-keyboard-device reports (measured: `size` 21, the 20 characters and a
+# NUL the driver stops at). It is asserted because it is what makes this line
+# prove the byte-wide configuration accesses: the name can only come out right
+# if `select` and `subsel` were written, and `size` and the string read, one
+# byte wide at the right offsets. The same accesses carry the kind check --
+# EV_BITS for EV_KEY must report keys (29 bytes of bitmap here) and for EV_REL
+# and EV_ABS nothing -- without which this line is `virtio FAIL step=kind`. A
+# QEMU that renames the device moves this line and nothing else. A failing step
+# prints `virtio FAIL step=<step>` instead (forbidden).
+[diag vinput] virtio ok features=0x100000000 evq=8 slot=16 name=QEMU_Virtio_Keyboard
+
+# Only TTY may read the keyboard (spec K6). VFS's prologue sends vinput ONE
+# CDEV_READ that is well-formed in every respect -- the driver's one minor, a
+# writable grant issued to that driver over a real buffer, a length that holds
+# whole key records -- and so would be served had TTY sent it. It must answer
+# EPERM, and nothing but the driver's check of the kernel-stamped m_source can
+# make it: the gate comes before the driver looks at the request or at whether
+# it has a device. Mutation-tested: with the gate removed this is
+# `kbd.deny FAIL rc=-11` (forbidden) -- EAGAIN, the answer TTY would have got
+# with no key waiting. The probe names vinput by its boot endpoint, with no DS
+# lookup, so there is no `*.ds ok` line beside it. It is the last battery of
+# VFS's prologue: a vinput that never reached its receive loop would hold VFS
+# in that SENDREC, with this line missing and VFS serving nobody (reasoned from
+# the call, not booted).
+[diag vfs] kbd.deny ok
+
+# Slice 6.8: a key pressed becomes a byte from read(0) (spec K6-K12). The three
+# lines below hold for a TYPED boot only: a fed full boot with
+# tools/screendump.sh running beside it, pointed at the log the boot is
+# writing --
+#
+#     tools/screendump.sh qemu.log screen.ppm &
+#     ... cargo run ... < <(tools/feed-console.sh qemu.log) > qemu.log 2>&1
+#
+# They depend on the DUMPER, not on the feeder. That script used only to look
+# at the screen; since this slice it also types, over QMP, because QMP serves
+# one client at a time and the typing and the looking have to be one sequence.
+# Once it has seen `stdin ok` (above) and init's `fs.hole ok` -- after which
+# init's leak battery keeps the console quiet for a minute -- it sends the
+# fourteen keys of `Minix.rs kbd!` and return to the virtio keyboard, half a
+# second apart (the script's header says what bounds the pace). The disk and ramdisk
+# full boots are typed at, and need the demo stubs on. A fed boot run WITHOUT
+# the script loses exactly these three and nothing else: the read(0) child
+# prints `stdin ok` and then stays parked in its second read for the rest of
+# the boot, as an unfed child stays parked in its first. An UNFED boot loses
+# these three along with the three fed lines, `stdin ok` among them, which
+# these depend on: the script types nothing until it has seen that line. So
+# six lines missing and nothing else is a missing feeder, and these three
+# alone a missing dumper -- neither is a regression. The reboot is neither fed
+# nor typed at, and its pair holds none of them.
+#
+# With the three fed lines they come in a fixed order, and the first missing
+# one names the cause: `cons.other ok`, `hvc0 ok n=17`, `stdin ok n=15`, then
+# `[diag vinput] key ok`, `[diag tty] kbd ok`, `minix.rs init: kbd ok n=14`.
+#
+# The first key's press reached the driver: the device raised its line, vinput
+# walked `eventq`, found one whole 8-byte EV_KEY event and queued a key record
+# for TTY (spec K6, K11). Printed once, for the first EV_KEY event of the
+# boot, with its evdev code. code=42 is KEY_LEFTSHIFT: the probe begins with a
+# capital `M`, and QEMU's `send-key` presses the modifier before the letter.
+# The whole line is asserted because the code is the script's doing, not the
+# host's: it moves only if the probe's first character does. Absent with the
+# two below: QEMU never delivered the key (no socket, a guest that never
+# posted an event buffer), or the driver's interrupt path is broken.
+[diag vinput] key ok code=42
+
+# TTY heard vinput's NOTIFY, granted its staging buffer to the driver, and its
+# CDEV_READ of the keyboard came back with key records: notify-then-pull, end
+# to end (spec H8, K7, K8). Printed once, for the first pull of the boot that
+# returned any. ASSERTED AS A PREFIX: n= is the byte count of that first pull,
+# a multiple of the 4-byte record that depends on how many key edges the
+# driver had queued when TTY got round to asking -- 4 or 8 in the boots first
+# measured, the shift press alone or with the letter's, and 12 and 16 on a
+# loaded host. The prefix cannot be satisfied by a failure: that line is
+# `[diag tty] kbd FAIL ...` (forbidden).
+# Absent with `key ok` present: the driver's NOTIFY never went out or TTY
+# dropped it (an unseeded waiter in vinput gives exactly this).
+[diag tty] kbd ok n=
+
+# init's read(0) child, having printed `stdin ok`, read fd 0 again and got the
+# fourteen bytes the script typed -- `Minix.rs kbd!` and a newline -- through
+# vinput, TTY's pull, TTY's keymap (Shift for `M` and `!`, Enter to `\n`),
+# the input ring the serial line also fills, TTY's NOTIFY and VFS's retry of
+# the parked read; a byte or two per read, since each key is its own
+# interrupt. n=14 is KBD_PROBE.len(), pinned by a const assert, and a host
+# test in init holds the constant, and this line's text, to the copies
+# tools/screendump.sh carries. The right count of the wrong bytes is `kbd
+# FAIL` (forbidden) -- a keymap that ignores Shift gives `kbd FAIL n=14
+# first=6d` (booted: mutation 6 of the slice's table, 2026-11-28). A LOST
+# key gives neither: the child comes up short and stays parked, this line is
+# absent, and the script gives up 60 s after it typed. A TTY that stops
+# pulling before EAGAIN, or does not notify VFS after a pull, loses this line
+# with the two above present.
+#
+# What this line does NOT say is that anything was echoed. TTY writes each
+# keyboard byte it accepts to the console on its way to the ring (spec K10),
+# but the echo reaches the serial line a character at a time with the
+# kernel's tick bytes in between, so there is no line for this file to hold.
+# That half is the screen check's: tools/screendump.sh requires a dump with
+# the row `Minix.rs kbd!` on it, exactly, and says `typed=yes`.
+minix.rs init: kbd ok n=14

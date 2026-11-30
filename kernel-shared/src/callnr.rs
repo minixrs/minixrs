@@ -1438,6 +1438,18 @@ pub const CDEV_MINOR_ZERO: i32 = 5;
 /// the node.
 pub const CDEV_MINOR_HVC0: i32 = 0;
 
+/// The virtio keyboard driver's one device, and its only minor — any other is
+/// `ENXIO` there (slice 6.8).
+///
+/// **Not the TTY console's minor nor the virtio console's, although all three
+/// are 0.** Minors are a per-driver namespace (see [`CDEV_MINOR_CONSOLE`]):
+/// this is `vinput`'s 0, and the driver a request is sent to — never the minor
+/// value — is what tells them apart. A `CDEV_READ` on it answers whole
+/// [`crate::input::KeyEvent`] records rather than text, and only to TTY; there
+/// is no device node for it. **Not** emitted in the generated C headers: no C
+/// program can reach it.
+pub const CDEV_MINOR_KBD: i32 = 0;
+
 /// The paths VFS's device-node table answers with these minors (slice 5.11).
 ///
 /// Here rather than in VFS so init's probes and VFS's table cannot drift: VFS
@@ -3024,6 +3036,9 @@ mod tests {
         // The virtio console driver's only minor (slice 6.6). Equal to the TTY
         // console's and meant to be: a different driver, a different namespace.
         assert_eq!(CDEV_MINOR_HVC0, 0);
+        // The virtio keyboard driver's only minor (slice 6.8). A third driver's
+        // 0: equal to both of the others and, again, meant to be.
+        assert_eq!(CDEV_MINOR_KBD, 0);
     }
 
     #[test]

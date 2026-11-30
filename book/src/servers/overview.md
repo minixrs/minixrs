@@ -39,17 +39,17 @@ ascending numeric order. VFS took `0x800` in slice 5.4, BDEV `0xA00` in 5.7, and
 `0x900` in 5.8 — which fills `0x700..0xC00` completely. A tenth band has no reserved slot left to
 take; it has to find a home outside that span.
 
-| Base            | Value   | Server / purpose                                                                      |
-| --------------- | ------- | ------------------------------------------------------------------------------------- |
-| `PM_RQ_BASE`    | `0x700` | PM: `PM_GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC`                                   |
-| `VFS_RQ_BASE`   | `0x800` | VFS: `VFS_WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE`                           |
-| `FS_RQ_BASE`    | `0x900` | File systems: `FS_READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC` (MFS) |
-| `BDEV_RQ_BASE`  | `0xA00` | Block drivers: `BDEV_READ` / `BDEV_WRITE` (`memory`, `virtio-blk`)                    |
-| `CDEV_RQ_BASE`  | `0xB00` | Character drivers: `CDEV_WRITE` / `CDEV_READ` (TTY, memory driver, virtio-console)    |
-| `VM_RQ_BASE`    | `0xC00` | VM: `VM_PAGEFAULT` / `BRK` / `MMAP` / `MUNMAP` / `FORK`                               |
-| `SEF_RQ_BASE`   | `0xD00` | SEF control messages (ping / signal / init)                                           |
-| `DS_RQ_BASE`    | `0xE00` | DS: `DS_PUBLISH` / `RETRIEVE` / `CHECK`                                               |
-| `SCHED_RQ_BASE` | `0xF00` | SCHED: `SCHEDULING_NO_QUANTUM` / `START` / `STOP` / `SET_NICE`                        |
+| Base            | Value   | Server / purpose                                                                                 |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `PM_RQ_BASE`    | `0x700` | PM: `PM_GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC`                                              |
+| `VFS_RQ_BASE`   | `0x800` | VFS: `VFS_WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE`                                      |
+| `FS_RQ_BASE`    | `0x900` | File systems: `FS_READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC` (MFS)            |
+| `BDEV_RQ_BASE`  | `0xA00` | Block drivers: `BDEV_READ` / `BDEV_WRITE` (`memory`, `virtio-blk`)                               |
+| `CDEV_RQ_BASE`  | `0xB00` | Character drivers: `CDEV_WRITE` / `CDEV_READ` (TTY, memory driver, virtio-console, virtio-input) |
+| `VM_RQ_BASE`    | `0xC00` | VM: `VM_PAGEFAULT` / `BRK` / `MMAP` / `MUNMAP` / `FORK`                                          |
+| `SEF_RQ_BASE`   | `0xD00` | SEF control messages (ping / signal / init)                                                      |
+| `DS_RQ_BASE`    | `0xE00` | DS: `DS_PUBLISH` / `RETRIEVE` / `CHECK`                                                          |
+| `SCHED_RQ_BASE` | `0xF00` | SCHED: `SCHEDULING_NO_QUANTUM` / `START` / `STOP` / `SET_NICE`                                   |
 
 ## SEF: the server runtime
 
@@ -440,6 +440,8 @@ Nothing releases the grant afterwards and nothing needs to: each request re-gran
 which bumps the sequence and kills the previous id, and PM serialises exec so two staged images are
 never alive at once.
 
+### The start-up batteries
+
 VFS also remains the system's first *grant* client and first *console* client: its startup still
 direct-grants a read-only buffer to PM (slice 5.2) and drives `CDEV_WRITE` by hand (slice 5.3). The
 grant hand-over is the **first** thing VFS does, before it looks any peer up in DS, and the order
@@ -453,6 +455,28 @@ path never reaches — the direct-grant form, a *visible* short write, and the t
 refusals a well-formed `write()` cannot provoke. Slice 5.7's block-device demo, by contrast, is
 **gone**: MFS is the real BDEV client now, so the battery moved there and VFS is back to knowing
 nothing about block devices.
+
+After the grant hand-over and the four DS lookups, the prologue runs in a fixed order, and the order
+is load-bearing: the console demo (`cdev.short`), the root mount (`fs.mount`), the staging self-test
+(`exec.stage`), and then the denial batteries, **last** — MFS's (`fs.deny`), the memory driver's
+(`mem.deny`) and, since slice 6.8, the keyboard's (`kbd.deny`). The denials are deliberately
+malformed or unwelcome requests, so a peer that wedged on one would take down everything behind it;
+at the end, such a wedge shows as one missing line rather than a blackout of every earlier proof.
+
+The keyboard's battery is a single request, and unlike the others it is **well-formed in every
+respect**: one `CDEV_READ` to the [`virtio-input` driver](../drivers/overview.md#virtio-input) on
+its one minor (`CDEV_MINOR_KBD`), with a writable grant over a real buffer and a length that holds
+eight whole key records. Sent by TTY it would be served. Sent by VFS it must answer `EPERM`, and
+nothing can make it so but the driver's check of the kernel-stamped `m_source`: keystrokes go to the
+terminal driver and to nobody else. VFS prints `[diag vfs] kbd.deny ok`, or `kbd.deny FAIL rc=<rc>`
+with what it heard instead — `-11` (`EAGAIN`) is a keyboard serving a caller that is not TTY, and a
+count is VFS holding somebody's keystrokes. The driver's gate comes before it looks for a device, so
+the answer is `EPERM` with or without a working keyboard.
+
+VFS names that driver by its **boot endpoint**, with no DS lookup: it is not a client of the
+keyboard and routes no device node to it, so there is no peer to resolve and keep. It is still a
+blocking call on a fifth process, which is why `vinput` is
+[packed before `vfs`](../boot/overview.md#boot-modules) in the boot archive.
 
 ## MFS: the file system
 
@@ -690,10 +714,46 @@ is [parked inside VFS](#parking-a-console-read); it stays there until
 holds all fifteen bytes (they may arrive across several interrupts), compares them with the constant
 it expects, and prints its own verdict on fd 1: `minix.rs init: stdin ok n=15`, or a `stdin FAIL`
 line saying how many bytes came and what the first was. It asks for more than the probe holds, so
-trailing input in the same batch is a failure rather than something left unread behind an `ok`. It
-exits with a positive sentinel status either way, and init — which reaps it by pid whenever it
-happens to come back — prints `stdin FAIL no-verdict` if the child died without one. On a boot
-nobody feeds, the child simply stays parked for the whole run and costs one fork-pool slot.
+trailing input in the same batch is a failure rather than something left unread behind an `ok`.
+After `stdin FAIL` it exits. On a boot nobody feeds, the child simply stays parked for the whole run
+and costs one fork-pool slot.
+
+Since slice 6.8 `stdin ok` is not that child's last word. The machine has a keyboard, and fd 0 is
+TTY's one input ring, which the serial line and the keyboard both fill; so the child runs the same
+loop on the same descriptor a second time, for the fourteen bytes `Minix.rs kbd!` and a newline. `M`
+and `!` need Shift, so the keymap's modifier is exercised; the rest are letters, a period, a space
+and Enter. Nothing is in the ring, so this read parks exactly as the first did, and stays parked
+until [the screen check's script](../build.md#typing-and-the-typed-look) types the line on the
+virtio keyboard over QMP, a key at a time. Each key is an interrupt in the keyboard driver, a
+`NOTIFY` to TTY, TTY's pull of the key records, its keymap, a byte in the ring, an echo on the
+console and TTY's `NOTIFY` to VFS, so the reads return a byte or two at a time and the loop goes
+round about as often as the probe is long. Then a second line on fd 1:
+
+- `minix.rs init: kbd ok n=14` — the bytes read are the probe;
+- `minix.rs init: kbd FAIL n=<count> first=<hex|none>`, with `stdin FAIL`'s tail — the count was
+  right and the bytes were not. A keymap that ignored Shift would give `first=6d`, an `m`.
+
+A key that was **lost** prints neither: the child comes up one byte short and stays parked, and the
+failure is the missing `kbd ok`.
+
+**The child prints no prompt, and the echo is not its doing.** TTY echoes each keyboard byte as it
+accepts it, so what was typed appears on the console at the cursor before the child has read it, and
+the echoed newline ends that row — `kbd ok` starts on a fresh one. The screen check asks for the row
+`Minix.rs kbd!` exactly, from column 0, so the cursor has to be at the start of a row when the
+typing begins and nothing else may write until it ends. A prompt cannot provide that: the child does
+not know when the typing will come, and whatever another process printed in between would carry on
+along the prompt's row. (The slice's first design had one; with the demo stubs on, init's own
+prologue prints between `stdin ok` and the typing on any host slower than the one it was measured
+on.) The script picks the moment instead — it types when init's `fs.hole ok` has just ended a row
+and the leak battery behind it keeps init silent for a minute.
+
+The child's exit status is its last verdict: one positive sentinel after `kbd ok`, another after
+`stdin FAIL` or `kbd FAIL`, each of which it printed itself. init — which reaps the child by pid
+whenever it happens to come back — prints `stdin FAIL no-verdict` if it died with neither; that line
+names the child, not the phase, and a `stdin ok` above it in the log says the keyboard read is where
+it died. So there are three boots. **Unfed**, the child never gets past its first read. **Fed but
+not typed at** — the feeder without the screen check beside it — it prints `stdin ok` and stays
+parked on the second read instead. **Fed and typed at**, it prints both lines and exits.
 
 Since slice 6.6 a second child, forked straight after the first, does the same for the virtio
 console — and a little more, because it is also the proof of two things no other process exercises.

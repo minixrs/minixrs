@@ -130,8 +130,10 @@ are actually carried out.
      `check-boot-log.sh` with their backend — the default `disk` boot and a `MINIXRS_ROOT=ramdisk`
      one — with `tools/diff-backends.sh` clean across the pair, and the reboot of the disk boot's
      image passes `check-boot-log.sh reboot` (see [Markers](./testing-and-markers.md#markers));
-   - both full boots pass the screen check with `scrolled=yes` (`tools/screendump.sh` beside the
-     boot; see [The screen check](./testing-and-markers.md#the-screen-check));
+   - both full boots pass the screen check with **both** verdicts, `typed=yes` and `scrolled=yes`
+     (`tools/screendump.sh` beside the boot, which since slice 6.8 also types the keyboard lines the
+     marker files require; see [The screen check](./testing-and-markers.md#the-screen-check) and
+     [The typed look](./testing-and-markers.md#the-typed-look));
    - the stale-claim sweep and the `book/` sweep from [Documentation](#documentation) are done;
    - the slice's box is checked in `docs/plan.md` and its phase file, as
      [`git-and-prs.md`](./git-and-prs.md) requires.

@@ -41,7 +41,7 @@ Everything else runs as an ordinary user-space process that communicates only th
 | wait   |        | mmap   |        | try    |                     |
 | signal |        |        |        |        |                     |
 +--------+--------+--------+--------+--------+---------------------+
-|  Device drivers (VirtIO) and file systems (MFS/PFS) — planned    |
+|  Drivers (TTY, ramdisk, VirtIO) and MFS — live; PFS — planned    |
 +------------------------------------------------------------------+
         |  IPC messages (SEND / RECEIVE / SENDREC / NOTIFY / SENDNB)
         v
@@ -88,8 +88,9 @@ listed above; concretely it provides:
 - **Scheduling** — priority run queues, quantum expiry, and a *delegatable* scheduler: a process can
   be scheduled by the kernel or handed to the user-space SCHED server. See
   [Servers](../servers/overview.md).
-- **Interrupt and timer handling** — the ARM generic timer drives a 100 Hz tick; hardware IRQ
-  routing to driver processes is groundwork for the driver era.
+- **Interrupt and timer handling** — the ARM generic timer drives a 100 Hz tick; a hardware
+  interrupt is routed to the driver process that claimed its line with `SYS_IRQCTL`, and arrives
+  there as a `NOTIFY`. See [Drivers](../drivers/overview.md).
 - **Kernel calls (`SYS_*`)** — privileged operations requested by system servers (`SYS_FORK`,
   `SYS_EXEC`, `SYS_VMCTL`, `SYS_KILL`, …), gated per process. These are *not* available to ordinary
   user programs.
@@ -111,8 +112,10 @@ IPC. The full treatment is in [Servers](../servers/overview.md); in brief:
 | **SCHED** | user-space scheduling policy                   | real                       |
 | **VFS**   | file-operation switch                          | skeletal (no file ops yet) |
 
-Device drivers and file-system servers (MFS/PFS) are user-space processes in the same model, but
-exist only as stubs today — they belong to later phases (see [Roadmap](../roadmap.md)).
+Device drivers and file-system servers are user-space processes in the same model. TTY, the ramdisk
+(`memory`), virtio-blk, virtio-console, virtio-input and MFS run today (see
+[Drivers](../drivers/overview.md)); virtio-net and PFS exist only as stubs and belong to later work
+(see [Roadmap](../roadmap.md)).
 
 ## The two call paths
 
@@ -140,11 +143,12 @@ what it may do. User processes share a single user-class slot. The live fields a
 - **`k_call_mask`** — bitmap of which kernel calls it may make (empty for user processes).
 - **`sig_mgr`** — the endpoint that manages signals raised against it (PM, for user processes).
 
-The struct also carries `io_ranges`, `irqs`, `mem_ranges`, and a `grant_table` pointer. These are
-forward-declared for the driver and grant eras — device I/O, IRQ handler registration, and
-grant-validated safe-copy are Phase 5+/driver work, not yet exercised. This fine-grained model is
-what lets a future compromised driver be denied kernel calls it doesn't need and servers it has no
-business talking to.
+The struct also carries `io_ranges`, `irqs`, `mem_ranges`, and a `grant_table` pointer. Two of these
+are live: `irqs` is the allow-list `SYS_IRQCTL` checks before a driver may claim an interrupt line,
+and `grant_table` is set by `SYS_SETGRANT` and read by `SYS_SAFECOPY` to validate every grant-based
+copy. `io_ranges` and `mem_ranges` are still forward-declared; nothing checks them yet. This
+fine-grained model is what lets a compromised driver be denied kernel calls it doesn't need and
+servers it has no business talking to.
 
 ## Memory and boot
 
@@ -163,9 +167,9 @@ kernel-shared/   message types, endpoints, call numbers (shared by all crates)
 minixrs-ipc/       user-space IPC library (the SVC trap stubs)
 server-rt/       server runtime / SEF framework
 servers/         pm, vfs, vm, rs, ds, sched
-drivers/         tty, memory, virtio-blk, virtio-console, driver-rt (real); virtio-net (stub — planned)
-fs/              mfs, pfs                                     (stubs — planned)
-userland/        init, worker (real); sh, coreutils          (stubs — planned)
+drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, driver-rt (real); virtio-net (stub — planned)
+fs/              mfs (real); pfs (stub — planned)
+userland/        init, worker, bigprog (real); hello, fileio (C programs); sh, coreutils (stubs — planned)
 ```
 
 `kernel-shared` is the glue: it defines the `Message` struct, endpoint encoding, call numbers, and

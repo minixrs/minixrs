@@ -239,7 +239,7 @@ generation 0 so they can never collide with a real `(gen, proc)` endpoint:
 |      10 | `init` (PID 1)          | yes                                        |
 |      11 | `VBLK` (virtio-blk)     | yes — serves its disk when one is attached |
 |      12 | `VCON` (virtio-console) | yes — serves `/dev/hvc0`                   |
-|      13 | `VINPUT` (virtio-input) | reserved, not built                        |
+|      13 | `VINPUT` (virtio-input) | yes — the keyboard; answers TTY alone      |
 |      14 | `VNET` (virtio-net)     | reserved, not built                        |
 
 Slots 15–18 hold the demo stubs and PM's fork pool starts at 19.

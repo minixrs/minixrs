@@ -245,6 +245,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "minixrs-virtio-input"
+version = "0.1.0"
+dependencies = [
+ "minixrs-abi-note",
+ "minixrs-driver-rt",
+ "minixrs-ipc",
+ "minixrs-kernel-shared",
+ "minixrs-server-rt",
+]
+
+[[package]]
 name = "minixrs-virtio-net"
 version = "0.1.0"
 dependencies = [

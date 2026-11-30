@@ -1066,6 +1066,10 @@ mod tests {
     // --- the round trip ----------------------------------------------------------
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "whole 800x600 screens: 11.2 s native, hours under Miri"
+    )]
     fn a_painted_grid_decodes_back_to_its_text() {
         let f = measured();
         let mut grid = Grid::new(f.cols(), f.rows());
@@ -1171,6 +1175,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "whole 800x600 screens: 0.25 s native, hours under Miri"
+    )]
     fn a_new_shadow_is_what_clear_leaves() {
         let shown = Shown::new();
         for row in 0..MAX_ROWS {
@@ -1260,6 +1268,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "whole 800x600 screens: 0.13 s native, hours under Miri"
+    )]
     fn scrolling_a_blank_screen_stores_nothing() {
         let f = measured();
         let mut img = Image::new(&f);
@@ -1278,6 +1290,10 @@ mod tests {
     /// Identical rows shifted up by one are the same rows: the only cells a
     /// scroll changes are the old last row's, which becomes blank.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "whole 800x600 screens: 0.50 s native, hours under Miri"
+    )]
     fn scrolling_identical_rows_repaints_only_the_row_that_goes_blank() {
         let f = measured();
         let mut img = Image::new(&f);
@@ -1309,6 +1325,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "whole 800x600 screens: 7.2 s native, hours under Miri")]
     fn scrolling_text_repaints_exactly_the_cells_that_differ() {
         let f = measured();
         let mut img = Image::new(&f);
@@ -1374,6 +1391,10 @@ mod tests {
     /// it and painting the final grid — no stale cell, ever — and the shadow
     /// says exactly what is there.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "whole 800x600 screens: 31.6 s native, hours under Miri"
+    )]
     fn painting_by_diff_matches_painting_from_scratch_for_any_bytes() {
         // (width, height): the measured screen; tiny ones that wrap and scroll
         // on almost every byte; one with margins; one cell; one column.

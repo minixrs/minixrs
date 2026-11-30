@@ -3,9 +3,12 @@
 //! The virtio-mmio **version 2** (modern) transport (slice 6.2, spec T10).
 //!
 //! The crate's only register `unsafe` (`dma.rs` has its own, for the memory shared
-//! with the device): every access is a volatile, aligned, 32-bit load or store,
-//! because the page is Device memory. 64-bit values travel as
-//! low/high pairs. The legacy (version 1) layout is not supported.
+//! with the device): every register access is a volatile, aligned, 32-bit load or
+//! store, because the page is Device memory. 64-bit values travel as
+//! low/high pairs. The one exception is the device configuration space, whose
+//! 8-bit fields are reached by volatile **byte-wide** accesses (slice 6.8, spec
+//! K4): virtio requires the access width to match the field's. The legacy
+//! (version 1) layout is not supported.
 
 use crate::queue::VirtQueue;
 use crate::transport::Transport;
@@ -89,6 +92,25 @@ impl MmioTransport {
         unsafe { self.base.byte_add(off).write_volatile(val) }
     }
 
+    /// Byte-wide load of the config-space byte at slot offset `off`.
+    fn read8(&self, off: usize) -> u8 {
+        debug_assert!((CONFIG..SLOT_SIZE).contains(&off));
+        // SAFETY: `new`'s contract makes `base` valid for SLOT_SIZE bytes; the
+        // caller has checked `off` lies inside it, and a `u8` has no alignment
+        // to satisfy. The access is one byte wide, so no neighbouring field is
+        // read. Volatile because the access is a device register access the
+        // compiler must not elide or widen.
+        unsafe { self.base.cast::<u8>().byte_add(off).read_volatile() }
+    }
+
+    /// Byte-wide store to the config-space byte at slot offset `off`.
+    fn write8(&mut self, off: usize, val: u8) {
+        debug_assert!((CONFIG..SLOT_SIZE).contains(&off));
+        // SAFETY: as in `read8`; the store is one byte wide, so no neighbouring
+        // field is written, and it is a register write, never elided or widened.
+        unsafe { self.base.cast::<u8>().byte_add(off).write_volatile(val) }
+    }
+
     fn write64(&mut self, low: usize, high: usize, val: u64) {
         self.write(low, val as u32);
         self.write(high, (val >> 32) as u32);
@@ -152,9 +174,9 @@ impl Transport for MmioTransport {
         self.read(CONFIG_GENERATION)
     }
     /// Aligned 32-bit accesses only, bytes taken little-endian from each word. Virtio
-    /// permits that only for 32- and 64-bit config fields; 8- and 16-bit fields need
-    /// width-typed reads that do not exist yet. Bytes outside the slot (or past an
-    /// offset overflow) read as 0.
+    /// permits that only for 32- and 64-bit config fields; an 8-bit field goes
+    /// through `config_read_u8_raw` below, and there is no 16-bit access yet. Bytes
+    /// outside the slot (or past an offset overflow) read as 0.
     fn config_read_raw(&self, offset: usize, buf: &mut [u8]) {
         for (i, byte) in buf.iter_mut().enumerate() {
             let reg = offset
@@ -164,6 +186,22 @@ impl Transport for MmioTransport {
                 Some((pos, reg)) if reg < SLOT_SIZE => self.read(reg).to_le_bytes()[pos & 3],
                 _ => 0,
             };
+        }
+    }
+    /// One byte-wide load at `CONFIG + offset`. A byte outside the slot (or past
+    /// an offset overflow) reads as 0.
+    fn config_read_u8_raw(&self, offset: usize) -> u8 {
+        match CONFIG.checked_add(offset) {
+            Some(reg) if reg < SLOT_SIZE => self.read8(reg),
+            _ => 0,
+        }
+    }
+    /// One byte-wide store at `CONFIG + offset`. A byte outside the slot (or past
+    /// an offset overflow) is not written.
+    fn config_write_u8_raw(&mut self, offset: usize, val: u8) {
+        match CONFIG.checked_add(offset) {
+            Some(reg) if reg < SLOT_SIZE => self.write8(reg, val),
+            _ => {}
         }
     }
 }
@@ -182,5 +220,107 @@ mod tests {
         assert_eq!(VERSION, VIRTIO_MMIO_VERSION_OFF);
         assert_eq!(DEVICE_ID, VIRTIO_MMIO_DEVICE_ID_OFF);
         assert_eq!(MAGIC, VIRTIO_MMIO_MAGIC);
+    }
+
+    /// Bytes of device configuration space in one slot.
+    const CONFIG_LEN: usize = SLOT_SIZE - CONFIG;
+
+    /// One slot's worth of host memory standing in for the register page: the
+    /// magic and version `MmioTransport::new` checks, and a configuration space
+    /// in which every byte differs from its neighbours.
+    ///
+    /// It is exactly `SLOT_SIZE` bytes, so an access that left the slot would be
+    /// out of bounds of the allocation, which Miri reports. The memory is only
+    /// ever touched through the raw pointer `new` was given (`bytes` included):
+    /// the transport's contract is that nothing else accesses the slot.
+    #[repr(C, align(4))]
+    struct HostSlot([u8; SLOT_SIZE]);
+
+    impl HostSlot {
+        fn boxed() -> Box<Self> {
+            let mut slot = Box::new(Self([0; SLOT_SIZE]));
+            slot.0[MAGIC_VALUE..MAGIC_VALUE + 4].copy_from_slice(&MAGIC.to_le_bytes());
+            slot.0[VERSION..VERSION + 4].copy_from_slice(&2u32.to_le_bytes());
+            for (i, b) in slot.0[CONFIG..].iter_mut().enumerate() {
+                *b = config_pattern(i);
+            }
+            slot
+        }
+    }
+
+    /// The patterned config byte at config offset `i`: never 0, never 0x5A, and
+    /// different from the bytes either side of it.
+    fn config_pattern(i: usize) -> u8 {
+        0x80 | (i % 0x40) as u8
+    }
+
+    /// A transport over a leaked [`HostSlot`], and the pointer to read it back by.
+    fn host_transport() -> (MmioTransport, *mut HostSlot) {
+        let raw = Box::into_raw(HostSlot::boxed());
+        // SAFETY: `raw` is a live, 4-aligned allocation of SLOT_SIZE bytes holding
+        // the magic and version 2, and from here on it is accessed only through
+        // this pointer value.
+        let t = unsafe { MmioTransport::new(raw as usize as u64) }.unwrap();
+        (t, raw)
+    }
+
+    /// The slot's bytes as they now stand; frees nothing.
+    fn bytes(raw: *mut HostSlot) -> [u8; SLOT_SIZE] {
+        // SAFETY: `raw` came from `Box::into_raw` in `host_transport` and has not
+        // been freed; the transport over it is not mid-access.
+        unsafe { raw.cast::<[u8; SLOT_SIZE]>().read_volatile() }
+    }
+
+    fn free(raw: *mut HostSlot) {
+        // SAFETY: `raw` came from `Box::into_raw` and is freed exactly once, after
+        // the last use of the transport made over it.
+        drop(unsafe { Box::from_raw(raw) });
+    }
+
+    #[test]
+    fn a_config_byte_read_returns_only_its_byte() {
+        let (t, raw) = host_transport();
+        for off in 0..CONFIG_LEN {
+            assert_eq!(t.config_read_u8_raw(off), config_pattern(off), "{off}");
+        }
+        free(raw);
+    }
+
+    #[test]
+    fn a_config_byte_write_touches_only_its_byte() {
+        let (mut t, raw) = host_transport();
+        // Every alignment within a word, and both ends of the config space.
+        for off in [0, 1, 2, 3, 5, 6, 135, CONFIG_LEN - 1] {
+            let before = bytes(raw);
+            t.config_write_u8_raw(off, 0x5A);
+            let mut want = before;
+            want[CONFIG + off] = 0x5A;
+            assert_eq!(bytes(raw), want, "{off}");
+            assert_eq!(t.config_read_u8_raw(off), 0x5A);
+        }
+        free(raw);
+    }
+
+    #[test]
+    fn config_byte_access_outside_the_slot_reads_zero_and_writes_nothing() {
+        let (mut t, raw) = host_transport();
+        let before = bytes(raw);
+        for off in [CONFIG_LEN, CONFIG_LEN + 1, usize::MAX - CONFIG, usize::MAX] {
+            assert_eq!(t.config_read_u8_raw(off), 0, "{off}");
+            t.config_write_u8_raw(off, 0x5A);
+        }
+        assert_eq!(bytes(raw), before);
+        free(raw);
+    }
+
+    #[test]
+    fn the_word_wide_config_read_agrees_with_the_byte_wide_one() {
+        let (t, raw) = host_transport();
+        let mut word = [0u8; 8];
+        t.config_read_raw(4, &mut word);
+        for (i, b) in word.iter().enumerate() {
+            assert_eq!(*b, t.config_read_u8_raw(4 + i));
+        }
+        free(raw);
     }
 }

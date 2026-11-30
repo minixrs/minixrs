@@ -206,7 +206,7 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
     // the right proc slot. `worker` is packed with proc_nr -1
     // (`com::EXEC_ONLY_PROC_NR`): it is not a boot server — the loader skips any
     // negative proc_nr — but it is resolvable by name for `SYS_EXEC` (slice 4.7).
-    let servers: [(&str, std::path::PathBuf, i32); 14] = [
+    let servers: [(&str, std::path::PathBuf, i32); 15] = [
         ("minixrs-vm", workspace.join("servers/vm"), 7), // VM_PROC_NR
         ("minixrs-ds", workspace.join("servers/ds"), 5), // DS_PROC_NR
         // **This ordering is load-bearing, and it is a chain, not a preference.**
@@ -243,10 +243,24 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
         // it is VFS's fourth blocking call and `vcon` has published by then.
         // The order is kept for the reason the chain exists, not because a
         // boot proves it. Its bring-up waits on no completion, so nothing constrains it
-        // against `mfs`; the chain is now
+        // against `mfs`.
+        //
+        // virtio-input sits **directly after virtio-console** (slice 6.8), and
+        // needs two links. `ds < vinput`: it publishes its name unconditionally
+        // in `init_fresh`. `vinput < vfs`: VFS's prologue sends it one
+        // `CDEV_READ` (the `kbd.deny` probe), a blocking call on a peer it
+        // names by boot endpoint, with no DS lookup and so no fallback line —
+        // a `vinput` that has not reached its receive loop simply keeps VFS
+        // waiting until it has, so the row's place is kept for the reason the
+        // chain exists, as `vcon`'s is, and no marker polices it. Nothing looks
+        // `vinput` up in DS: TTY, its one client, is packed *before* it and
+        // names it by boot endpoint too, sending nothing until `vinput`'s
+        // first `NOTIFY` (spec K7), so there is no `vinput < tty` link. The
+        // chain is now
         //
         //     ds  <  tty  <  memory  <  vblk  <  mfs  <  vfs  <  pm
         //                                  vcon  <  vfs
+        //                                vinput  <  vfs
         ("minixrs-tty", workspace.join("drivers/tty"), 4), // TTY_PROC_NR
         ("minixrs-memory", workspace.join("drivers/memory"), 3), // MEM_PROC_NR
         (
@@ -259,6 +273,11 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
             workspace.join("drivers/virtio-console"),
             12,
         ), // VCON_PROC_NR
+        (
+            "minixrs-virtio-input",
+            workspace.join("drivers/virtio-input"),
+            13,
+        ), // VINPUT_PROC_NR
         ("minixrs-mfs", workspace.join("fs/mfs"), 6),      // MFS_PROC_NR
         ("minixrs-vfs", workspace.join("servers/vfs"), 1), // VFS_PROC_NR
         ("minixrs-sched", workspace.join("servers/sched"), 9), // SCHED_PROC_NR

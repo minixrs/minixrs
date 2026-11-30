@@ -198,15 +198,15 @@ mod part;
 
 use bringup::{
     VBLK_CONFIG_CAPACITY_OFF, VBLK_IRQ_NOTIFY_ID, VBLK_WANTED_FEATURES, capacity_from_config,
-    cookie_ok, vblk_layout,
+    vblk_layout,
 };
 use core::cell::UnsafeCell;
 use minixrs_driver_rt::transport::{NegotiateError, config_read, driver_ok, fail, negotiate};
 use minixrs_driver_rt::{
     DmaBuf, DmaRegion, DmaRun, IrqLine, MmioError, MmioTransport, Transport, VirtQueue,
-    clamp_queue_size, queue_layout,
+    clamp_queue_size, cookie_ok, queue_layout, reply,
 };
-use minixrs_ipc::{ipc_receive, ipc_send};
+use minixrs_ipc::ipc_receive;
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     BDEV_BLOCK_SIZE, BDEV_READ, BDEV_WRITE, GET_DMA, GET_VIRTIO_MMIO, GETINFO_DMA_LEN_OFF,
@@ -1006,16 +1006,6 @@ fn bring_up() -> Option<Disk> {
         flushes: 0,
         broken: false,
     })
-}
-
-/// Reply to a SENDREC caller: stamp `m_type`, zero `m_source` (the kernel
-/// overwrites it on delivery), and SEND the message back. A copy of TTY's, for the
-/// reason TTY's exists.
-#[cfg_attr(test, allow(dead_code))]
-fn reply(target_e: Endpoint, msg: &mut Message, m_type: i32) {
-    msg.m_type = m_type;
-    msg.m_source = 0;
-    let _ = ipc_send(target_e, msg);
 }
 
 // The freestanding panic handler; under `cargo test` std supplies its own.

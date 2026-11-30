@@ -262,3 +262,56 @@ vcon.ds FAIL
 [fb] FAIL
 [diag tty] fb none
 [diag tty] fb FAIL
+# Slice 6.8: virtio-input, the keyboard. `virtio FAIL step=<step>`: its
+# bring-up failed at the named step -- `step=kind why=<reason>` is a device 18
+# that is not a keyboard (no keys, or the relative or absolute axes of a mouse
+# or a tablet), `step=config` a configuration space that never held still -- or
+# (`step=io`) the device broke while serving: a used element that is not one
+# whole 8-byte event, a head that carries none of the driver's buffers, a
+# buffer that would not chain back, a queue fault, a refused re-arm. The driver
+# answers TTY EIO from then on. `no device`: the kernel's probe assigned it no
+# keyboard. Like vcon's, that line is forbidden HERE, in the common set:
+# tools/qemu-run.sh attaches the keyboard to every boot, the hand-run
+# MINIXRS_ROOT=nodisk one included, so no boot this set is applied to has a
+# healthy reason to print it. After `no device`, or a `virtio FAIL` at a
+# bring-up step, there is no working device and every read of the keyboard by
+# TTY hears ENXIO; after `virtio FAIL step=io` -- a device that came up and
+# then broke -- it hears EIO, as above.
+[diag vinput] virtio FAIL
+[diag vinput] no device
+# `rx FAIL notify rc=<rc>`: the NOTIFY that tells TTY a key is waiting did not
+# go out, so TTY was not told to pull. TTY's and vcon's line, for the same
+# reason; this driver has no other spelling (a full record ring drops the
+# newest record and counts it, and prints nothing).
+[diag vinput] rx FAIL
+# vinput could not publish itself to DS. Nothing looks the name up -- TTY and
+# VFS's probe both name the driver by its boot endpoint -- so nothing else
+# moves; this line is the only sign.
+[diag vinput] ds FAIL
+# VFS's CDEV_READ to the keyboard was not refused with EPERM (tests/
+# qemu-boot.expected has the probe): `kbd.deny FAIL rc=<rc>` carries what it
+# heard instead -- -11 (EAGAIN) is the driver serving a caller that is not TTY,
+# a count is VFS holding key records -- and `kbd.deny FAIL setup` is the grant
+# the probe needs not being issued. Unprefixed, like `vcon.ds FAIL`.
+kbd.deny FAIL
+# Slice 6.8: TTY's pull of the keyboard went wrong (tests/qemu-boot.expected
+# has the path). `kbd FAIL pull rc=<rc>`: vinput answered a CDEV_READ with an
+# errno that is not EAGAIN -- EIO is a device that broke, EPERM a driver that
+# does not take TTY for TTY; `pull count=<n>`: a count that is not whole key
+# records, or more than was asked for; `grant rc=<rc>` / `revoke rc=<rc>`:
+# TTY's one grant on its staging buffer; `sendrec rc=<rc>`: the call itself.
+# Printed once per boot, for the first; the keyboard is dead from then on.
+[diag tty] kbd FAIL
+# init's read(0) child read the right NUMBER of bytes after `stdin ok` and
+# they were not what tools/screendump.sh typed: `minix.rs init: kbd FAIL
+# n=<count> first=<hex|none>` and `stdin FAIL`'s tail (`rc=-<N>`, `eof`,
+# `over`, or nothing when the bytes were simply wrong). A keymap that ignores
+# Shift prints `kbd FAIL n=14 first=6d` (booted: mutation 6 of the slice's
+# table, 2026-11-28). A typed boot's line, like the
+# required `kbd ok`: type at a hand-run boot whose serial console somebody
+# fed and the first fourteen characters land in that read and print this,
+# which is correct there. Unprefixed, so it covers TTY's line above as well
+# -- a `[diag tty] kbd FAIL` is reported under both -- and, checked: it is a
+# substring of no required line and of no line a healthy boot prints
+# (`kbd.deny ok`, `kbd ok`), and `kbd.deny FAIL` above does not contain it.
+kbd FAIL
