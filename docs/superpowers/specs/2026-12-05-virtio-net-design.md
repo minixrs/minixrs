@@ -341,3 +341,9 @@ Mutations, each observed to move its marker or recorded as "nothing moves":
   `user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off`. *If wrong:* drop the option; the RA returns
   and nothing required changes. The report cap (N6) loses its only boot-time exercise, which the
   host tests still hold.
+- **Mutations 3, 4 and 5 were mispredicted** (Task 6). 3: the boot frame's reply arrives before the
+  first interrupt is taken, so both completions are walked in one call and no boot proves the re-arm
+  — held by reading, and owed as a debt. 4: `vnet_features` refuses the word, so the boot prints
+  `virtio FAIL step=features why=no-mac`; the spec's form needs the refusal bypassed too (observed
+  as 4b). 5: slirp answers the zeroed source and the promiscuous device delivers it, so `rx ok`
+  still prints and only the capture check fails. The ledger has the full table.

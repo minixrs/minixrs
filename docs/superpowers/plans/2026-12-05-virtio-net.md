@@ -317,3 +317,44 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   `worker`), with the sysroot and Limine copied in; the base boots passing all 213 of their markers
   with `hello` at its musl size is the evidence the build was whole. *If wrong:* the base figures
   are from a different build than `main`'s, and the reading is retaken in the main checkout.
+
+- **Task 6 (2026-12-05; no commit of its own — every mutation reverted).** All nine of spec §3, one
+  at a time at `6acecfd`, stub-free 60 s boots each with its own capture, reverted by snapshot and
+  restore (`testing-and-markers.md`'s rule, which overrides this plan's "`git checkout`"), the tree
+  verified empty after each; plus a variant, 4b. A clean boot after the last shows the five lines
+  and `netdump: ok tx=1 rx=1`; 54 host tests pass.
+
+  | #  | Mutation                                  | Predicted (spec)                         | Observed                                                                            | Moved?                                 |
+  | -- | ----------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------- |
+  | 1  | RX buffers not chained before `DRIVER_OK` | `rx ok` absent; reply still captured     | no `rx ok`; `netdump: ok tx=1 rx=1`; `virtio ok … rxq=8` unchanged                  | yes                                    |
+  | 2  | RX buffer not re-posted                   | nothing moves                            | nothing moves; 54 tests pass                                                        | nothing moves                          |
+  | 3  | line not re-armed                         | the second completion's line absent      | nothing moves: both completions arrive in the first interrupt                       | **nothing moves** (contradicts)        |
+  | 4  | `MAC` not requested (call site)           | `features=0x100000000`, `mac=` unchanged | `virtio FAIL step=features why=no-mac accepted=0x100000000`; capture empty          | **moved differently** (contradicts)    |
+  | 4b | as 4, refusal bypassed too                | (the spec's 4)                           | `virtio ok features=0x100000000 … mac=52:54:00:12:34:56`; NIC works                 | yes, as the spec's 4                   |
+  | 5  | boot frame's Ethernet source zeroed       | `netdump: FAIL`; reply absent            | `netdump: FAIL tx: no boot frame`; slirp replies to `00:…:00`; `rx ok` still prints | **moved, reply present** (contradicts) |
+  | 6  | 12-byte header not written (call site)    | `netdump: FAIL`                          | `netdump: FAIL tx:`; a junk 802.3 frame; no `rx ok`; `tx ok len=42`; 54 tests pass  | yes                                    |
+  | 7  | `decode_rx` does not strip the header     | `len` 12 longer, wrong `type`            | `rx ok len=76 type=0x5254 n=1`; 5 host tests fail                                   | yes                                    |
+  | 8  | kernel: `GET_FRAMEBUFFER` open to virtio  | `getinfo.deny FAIL`                      | `[diag vnet] getinfo.deny FAIL case=0 rc=0`; TTY's battery unchanged                | yes                                    |
+  | 9  | `rx ok` cap removed                       | host test fails; boot unchanged          | 2 host tests fail; boot unchanged                                                   | yes                                    |
+
+  **Why the three contradict.** *3:* QEMU hands the request to slirp, slirp answers at once, and the
+  reply is in `receiveq1` before the guest takes the interrupt, so one `on_interrupt` walks both
+  queues. With the re-arm removed no second interrupt can come, so both lines printing proves both
+  completions were taken in the first. **The re-arm is proved by no boot** — the probe causes one
+  interrupt, and a probe proves as many events as it causes. The only later frame was slirp's IPv6
+  RA, which §7 turned off; it came at ~438 s of a stubs-on boot and never in a 60 s stub-free one,
+  so keeping it would not have given mutation 3 a reliable marker either. Held by reading against
+  `driver-rt`'s crate docs, as 6.8's mutation 12 was; owed to whichever slice first receives more
+  than one frame — a debt, recorded in the phase file. *4:* the spec's prediction ignored
+  `vnet_features`' refusal (Task 1's ruling a); 4b confirms the spec's sub-claim that QEMU's
+  configuration space holds the MAC whether or not `MAC` is negotiated. *5:* slirp answers the
+  request's Ethernet source, and the driver reports it because the device is promiscuous (no control
+  queue, so nothing turns it off — read, not checked in QEMU's source) and `decode_rx` does not look
+  at the destination. Only `check-netdump.py` catches this mutation. **Also found:** `rxq=` prints
+  the queue's size, not buffers posted (mutation 1), and `main.rs`'s module doc says otherwise — a
+  stale claim for Task 8. Mutation 6, at the call site, fails no host test (the call-site-against-
+  helper distinction): only the capture catches it. A tick byte sometimes lands before a `[diag
+  vnet]` line (`v[diag vnet] virtio ok …`); the substring checks are unaffected.
+
+- **Task 7 — pending, the user's.** The window boot types into QEMU's window, by hand, as 6.8's K14
+  boot was; it is not done and not claimed until the user has run it.
