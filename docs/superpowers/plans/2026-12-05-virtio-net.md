@@ -211,3 +211,20 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   `decode_rx` does not look at the header's `flags` or `num_buffers`. *If wrong:* a device that sets
   `num_buffers ≠ 1` without `MRG_RXBUF` goes unnoticed. (e) The plan's "clippy in both feature
   configurations" was one run: the crate has no features (plan wording; no spec conflict).
+
+- **Task 3 (`9123b3e`), run beside Task 2 — it touches one file of its own.**
+  `tools/check-netdump.py`: classic pcap in both byte orders and both time resolutions, Ethernet
+  link type only; the boot frame byte-exact in its first 42 bytes; a reply after it addressed to the
+  MAC, opcode 2, sender `10.0.2.2`, target `10.0.2.15`. `--self-test` is 19 cases, observed 1/19
+  against a stub `check()` first (the one that passed compares the frame builder with the
+  hand-written bytes), and each `FAIL` case checks the *reason* prefix (`tx:`, `rx:`, `capture:`),
+  so a check failing for the wrong reason is caught. Run against Task 0's empty capture: `netdump:
+  FAIL tx: no boot frame … in 0 frame(s)`. No linter is installed; `py_compile -W error` only. The
+  proof against a real capture is Task 2's. **Rulings:** (a) a boot frame may be padded, but to 60
+  bytes at most. *If wrong:* a capture recording the TX frame longer fails a good boot — seen at
+  Task 2's first capture, one line. (b) `rx=` counts every frame to the MAC anywhere in the capture;
+  the pass condition alone requires the reply after the request. *If wrong:* cosmetic — `rx=` may
+  differ from the driver's `n=`. (c) The reply's `htype`/`ptype`/`hlen`/`plen` and the gateway's MAC
+  are not checked. (d) A missing or unreadable capture is `FAIL capture:` and exit 1; only a bad
+  command line is exit 2. (e) The script's hand-written frame and `frames.rs`'s are not
+  cross-checked by any test; changing one does not fail the other.
