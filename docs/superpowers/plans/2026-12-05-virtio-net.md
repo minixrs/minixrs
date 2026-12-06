@@ -262,3 +262,27 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   `servers-and-drivers.md`'s "15 crates", `build-and-boot.md`'s "THREE other devices" and its claim
   that `-M virt` brings a default NIC (unverified: QEMU should drop its default NIC when `-netdev`
   is given), and `testing-and-markers.md`'s PASS total, 213 → 224.
+
+- **Task 4 (`f39ecd2`).** `ci.yml`: `MINIXRS_NETDUMP=net-<boot>.pcap` per boot; a "Check the network
+  captures" step after "Compare the two backends" running `check-netdump.py` on the disk and ramdisk
+  captures (both checked even when one fails; `if: !cancelled() && steps.boot.outcome ==
+  'success'`); `net-*.pcap` in the `qemu-boot-log` artifact; the netdump self-test in the link
+  checker's step in `fmt` (N9's "the same CI step"), renamed; `minixrs-virtio-net` on the `miri`
+  list (54 tests, 7.5 s locally); a slirp guard in the QEMU install step. `ci.md`: still eleven
+  gates — the capture check is steps inside `qemu-smoke`, as the screen check is; `fmt` now holds
+  four blocking checks. Proofs: `actionlint` shows only the four SC2094 infos `main` has; the YAML
+  parses; the capture step run by hand passes on Task 2's capture and fails, naming the boot, on
+  Task 0's empty one and on a missing file; the guard passes locally and fails by name against a
+  fake QEMU without `user`; a ramdisk boot with a relative `MINIXRS_NETDUMP` wrote its capture where
+  CI expects it, `netdump: ok tx=1 rx=1`; `boot-relevant.sh` self-test 14/14 unchanged. **Finding —
+  the plan was wrong:** `qemu-system-aarch64 -netdev help` exits 1 ("No machine specified") and
+  lists nothing, so the plan's guard would have failed every runner; the guard is `-M none -netdev
+  help`. **Rulings:** (a) `-M none` in the guard. (b) The capture check is its own step, so a
+  failure there hides no backend comparison. (c) The self-test shares the link checker's step, so
+  under `bash -e` a link self-test failure hides it. *If wrong:* split the step. (d) `fmt` counted
+  as four blocking checks. (e) Captures relative, beside the logs, as `fb-<boot>.*` are. **Verified
+  by the coordinator, for Task 8:** QEMU's `info network` with no network option shows a default
+  `virtio-net-pci` on an unrestricted slirp; with `-netdev … -device virtio-net-device` the default
+  NIC is gone. So every boot before this slice carried a hidden PCI NIC, and the reason `ci.yml`'s
+  install step and `ci.md` give for `ipxe-qemu` (`efi-virtio.rom` for that default NIC) no longer
+  holds. Also stale: `.gitignore` ignores neither `fb-*.ppm` nor `net-*.pcap`.
