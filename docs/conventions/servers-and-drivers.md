@@ -703,23 +703,24 @@ Beyond the shared contracts above, the driver-specific rules:
   `VIRTIO_F_VERSION_1` requirement and the version-2-only refusal belong to its `Transport` and
   `negotiate`; a driver passes the optional features it wants and decides what a refusal means
 - **`driver-rt`'s `unsafe` is confined to `mmio.rs` (register accesses, the byte-wide configuration
-  ones of slice 6.8 included) and `dma.rs` (every access to memory the device shares); keep
-  `queue.rs`, `gpt.rs`, `cdev.rs`, `reply.rs` and every driver's request path free of it.**
-  (`gpt.rs`, the partition-table parser added in 6.4, is pure: byte slices in, no I/O, no `unsafe`,
-  `checked_*` arithmetic throughout — see [Block drivers](#block-drivers).) `DmaRegion::new` is the
-  one `unsafe` constructor — its contract is that the kernel-reported run stays mapped for the life
-  of the process and that **no Rust reference to it ever exists**, since the device writes it too,
-  and that the run is adopted **once**. Queue memory comes off the front with
-  `DmaRegion::split_queue`, which consumes the region, refuses one that has already lent a buffer,
-  and returns a `QueueMem` (not `Copy`, no writable view) plus the remainder; data buffers are
-  `DmaBuf`s from the remainder's `buf`, bounds-checked and volatile. `VirtQueue::new` takes the
-  `QueueMem`, `VirtQueue::add` takes `DmaBuf`s and `Transport::queue_enable` takes the queue. That
-  is why those three are safe functions: every address the device is given derives from the one
-  constructor, and **no buffer handle can ever overlap a ring**, so safe code cannot rewrite a
-  descriptor and aim the device outside the run. (The first cut handed the queue a `Copy` `DmaBuf`
-  like any other, and review found exactly that hole: keep a copy, `write_from` over a descriptor's
-  address, notify.) Read the run before the split with `DmaRegion::peek`, which lends nothing. A new
-  driver gets its buffers the same way and adds **one** `unsafe` block for the region, never a raw
+  ones of slice 6.8 included), `dma.rs` (every access to memory the device shares) and `adopt.rs`
+  (the one call of each `unsafe` constructor, slice 6.9's fix round); keep `queue.rs`, `gpt.rs`,
+  `cdev.rs`, `reply.rs` and every driver's bring-up and request path free of it.** (`gpt.rs`, the
+  partition-table parser added in 6.4, is pure: byte slices in, no I/O, no `unsafe`, `checked_*`
+  arithmetic throughout — see [Block drivers](#block-drivers).) `DmaRegion::new` is the one `unsafe`
+  constructor — its contract is that the kernel-reported run stays mapped for the life of the
+  process and that **no Rust reference to it ever exists**, since the device writes it too, and that
+  the run is adopted **once**. Queue memory comes off the front with `DmaRegion::split_queue`, which
+  consumes the region, refuses one that has already lent a buffer, and returns a `QueueMem` (not
+  `Copy`, no writable view) plus the remainder; data buffers are `DmaBuf`s from the remainder's
+  `buf`, bounds-checked and volatile. `VirtQueue::new` takes the `QueueMem`, `VirtQueue::add` takes
+  `DmaBuf`s and `Transport::queue_enable` takes the queue. That is why those three are safe
+  functions: every address the device is given derives from the one constructor, and **no buffer
+  handle can ever overlap a ring**, so safe code cannot rewrite a descriptor and aim the device
+  outside the run. (The first cut handed the queue a `Copy` `DmaBuf` like any other, and review
+  found exactly that hole: keep a copy, `write_from` over a descriptor's address, notify.) Read the
+  run before the split with `DmaRegion::peek`, which lends nothing. A new driver gets its region
+  from `adopt` and its buffers the same way, and adds **no** `unsafe` block for either — never a raw
   `(pa, len)` pair and never a `&mut [u8]` over the run — 6.2's queue held one, which was a contract
   the driver could not keep once the queue outlived bring-up. A driver with two queues calls
   `split_queue` twice, on the region and then on its remainder, before it takes any buffer
@@ -732,7 +733,13 @@ Beyond the shared contracts above, the driver-specific rules:
   (`dma.rs`), the check of the kernel's stamp on the DMA run, and `reply` (`reply.rs`), the one
   function in the crate that sends a message, were private copies in `virtio-blk` and
   `virtio-console` until the third virtio driver arrived; all three now call the crate's. A fourth
-  driver does not grow a fourth copy. TTY, which is not a virtio driver, still has its own `reply`
+  driver does not grow a fourth copy. TTY, which is not a virtio driver, still has its own `reply`.
+  Bring-up steps 1–3 got the same treatment once a fourth driver carried them (slice 6.9's fix
+  round, when SonarCloud's duplication gate failed on the fourth copy): `adopt::adopt(expected_id)`
+  asks `GET_VIRTIO_MMIO` and `GET_DMA`, checks the cookie, builds the `MmioTransport` and checks
+  `DeviceID`, printing each refusal's line itself, and is refused on a second call (`virtio FAIL
+  step=adopt again`) — that once-only latch is what lets a safe function make the two adoptions. A
+  driver calls it as its first step and prints nothing for those three
 - **`Transport::notify` carries its own barrier.** `MmioTransport::notify` issues a `SeqCst` fence
   before the `QueueNotify` write, so the store that published `avail.idx` is ordered before the
   device is told to look whatever the caller did in between. Do not rely on `VirtQueue::add`

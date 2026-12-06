@@ -496,7 +496,7 @@ it.
 
 ### `driver-rt`
 
-`drivers/driver-rt/` has seven pieces and no `std`:
+`drivers/driver-rt/` has eight pieces and no `std`:
 
 - **`IrqLine`** (`irq.rs`) is a claim on one interrupt line: `new(intid, notify_id)` issues
   `IRQ_SETPOLICY`, `rearm()` issues `IRQ_ENABLE`, `fired(pending)` tests the line's bit in a
@@ -586,29 +586,41 @@ it.
   each driver's `main` does what these decide. TTY, `virtio-console` and `virtio-input` use it — the
   keyboard wraps `read_plan` in a plan of its own that adds whole-record rounding — and the memory
   driver, which never says `EAGAIN`, does not.
+- **Adopting the device** (`adopt.rs`, slice 6.9's fix round). `adopt(expected_id)` is the first
+  three bring-up steps of every virtio driver, which were four nearly identical copies until then:
+  `GET_VIRTIO_MMIO` (`ENOENT` is `no device`), `GET_DMA` and the kernel's stamp on the run, and
+  `MmioTransport::new` with the `DeviceID` the caller names. It returns the transport, the whole
+  `DmaRegion`, the run as reported, the INTID and the slot, or prints the failing step's one line
+  (`virtio FAIL step=getinfo|dma|transport|id …`) and returns `None`. It is where the crate calls
+  its two `unsafe` constructors, `DmaRegion::new` and `MmioTransport::new`, so no driver has an
+  `unsafe` block for them; and it is a safe function only because it runs once per process — a
+  second call is refused (`virtio FAIL step=adopt again`) before any kernel call, so no two regions
+  or transports ever cover the same memory. Which line each refusal prints is the pure half,
+  `AdoptFail`'s `Display`, and is host-tested; the kernel calls and register reads are proved by the
+  boot.
 - **Two helpers with one home** (slice 6.8). `cookie_ok` (`dma.rs`) is the check of the kernel's
-  stamp on the DMA run that every virtio driver makes in its bring-up: the run's first eight bytes
-  must read `pa ^ DMA_COOKIE`. `reply` (`reply.rs`) stamps `m_type`, zeroes `m_source` and sends the
+  stamp on the DMA run that `adopt` makes for every virtio driver: the run's first eight bytes must
+  read `pa ^ DMA_COOKIE`. `reply` (`reply.rs`) stamps `m_type`, zeroes `m_source` and sends the
   message back to a `SENDREC` caller, dropping the send's result — a caller that is no longer there
   has nothing a driver could do for it. Both were private functions in `virtio-blk` and, from slice
   6.6, copied into `virtio-console`; the third virtio driver is where the copies were replaced by
   one, and every virtio driver now calls these. TTY keeps its own `reply`.
 
 `unsafe` is confined to `mmio.rs` (volatile register accesses, 32 bits wide and, for the 8-bit
-configuration fields, one byte wide) and `dma.rs` (every access to the memory the device shares);
-`queue.rs` has none, because its ring accesses go through the handle it holds, and neither have
-`gpt.rs`, `cdev.rs` and `reply.rs`. Because `VirtQueue::new`, `add` and `queue_enable` take handles
-instead of addresses, all three are safe functions, and safe driver code cannot aim the device at
-memory outside its own run through them — nor behind their backs, because the ring memory was split
-off before any buffer handle existed and no `DmaBuf` can overlap it. That is a guard against
-mistakes and not a new boundary: [the trust model above](#what-the-boundaries-do-not-stop) is
-unchanged, and two data buffers can still overlap each other. `irq.rs` and `reply.rs` are the only
-pieces that trap into the kernel — a kernel call and a `SEND` — and no host test reaches either. The
-rest is host-tested against a mock transport and hand-written rings, with a second handle on the
-same memory playing the device's half (the mock's configuration space has selector fields and can
-bump its generation on every write, as the keyboard's does); the parser's tests build headers and
-entry arrays by hand, flipping one field at a time and recomputing the CRC so each refusal is for
-its stated reason.
+configuration fields, one byte wide), `dma.rs` (every access to the memory the device shares) and
+`adopt.rs` (the one call of each of the two `unsafe` constructors); `queue.rs` has none, because its
+ring accesses go through the handle it holds, and neither have `gpt.rs`, `cdev.rs` and `reply.rs`.
+Because `VirtQueue::new`, `add` and `queue_enable` take handles instead of addresses, all three are
+safe functions, and safe driver code cannot aim the device at memory outside its own run through
+them — nor behind their backs, because the ring memory was split off before any buffer handle
+existed and no `DmaBuf` can overlap it. That is a guard against mistakes and not a new boundary:
+[the trust model above](#what-the-boundaries-do-not-stop) is unchanged, and two data buffers can
+still overlap each other. `irq.rs`, `reply.rs` and `adopt.rs` are the only pieces that trap into the
+kernel — kernel calls and a `SEND` — and no host test reaches those traps. The rest is host-tested
+against a mock transport and hand-written rings, with a second handle on the same memory playing the
+device's half (the mock's configuration space has selector fields and can bump its generation on
+every write, as the keyboard's does); the parser's tests build headers and entry arrays by hand,
+flipping one field at a time and recomputing the CRC so each refusal is for its stated reason.
 
 ### The driver loop
 
@@ -666,16 +678,17 @@ request `ENXIO`, and that answer is what
 
 #### Bring-up
 
-Bring-up runs once, in eight steps, and prints exactly one verdict line:
+Bring-up runs once, in eight steps, and prints exactly one verdict line. Steps 1–3 are one call,
+[`driver-rt`'s `adopt`](#driver-rt), which prints their failure lines itself:
 
 1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. Since the machine boots from its virtio-mmio
    disk, only the hand-run [`MINIXRS_ROOT=nodisk`](../boot/overview.md#the-root-backend) boot, whose
    disk is on PCI, prints it.
 2. `GET_DMA`, then check the kernel's stamp. The kernel wrote `pa ^ DMA_COOKIE` into the run's first
-   eight bytes through the HHDM; the driver adopts the run as a `DmaRegion`, reads the word through
-   it and compares it with the PA it was told. That proves the VA the driver holds and the PA it
-   will hand the device are the same memory. (The stamp is zeroed in step 6, when the queue takes
-   that page.)
+   eight bytes through the HHDM; `adopt` takes the run as a `DmaRegion`, reads the word through it
+   and compares it with the PA it was told. That proves the VA the driver holds and the PA it will
+   hand the device are the same memory. (The stamp is zeroed in step 6, when the queue takes that
+   page.)
 3. `MmioTransport::new`, then `DeviceID` must be 2.
 4. `negotiate`, asking for two optional features: `VIRTIO_BLK_F_FLUSH` (bit 9) and `VIRTIO_BLK_F_RO`
    (bit 5). The accepted word is `VIRTIO_F_VERSION_1` plus whichever of the two the device offers,
@@ -947,7 +960,8 @@ device open consults only VFS's table; the first `read` or `write` hears the `EN
 
 #### Bringing the console up
 
-Bring-up runs once, after `sef_startup`, in straight-line code, and prints exactly one verdict line:
+Bring-up runs once, after `sef_startup`, in straight-line code, and prints exactly one verdict line.
+Steps 1–3 are [`adopt`](#driver-rt), as for `virtio-blk`:
 
 1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. The runner attaches the console to every boot, so
    on this driver that line is a forbidden marker, not a healthy path.
@@ -1186,7 +1200,8 @@ for the publish, and it before `vfs`, for that probe.
 
 #### Bringing the keyboard up
 
-Bring-up runs once, after `sef_startup`, in straight-line code, and prints exactly one verdict line:
+Bring-up runs once, after `sef_startup`, in straight-line code, and prints exactly one verdict line.
+Steps 1–3 are [`adopt`](#driver-rt), as for `virtio-blk`:
 
 1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. The runner attaches the keyboard to every boot,
    so that line is a forbidden marker, as it is for the console.
@@ -1431,7 +1446,8 @@ blocks: the `driver-rt` constructors for the DMA run and the register window.
 #### Bringing the card up
 
 Bring-up runs once, after `sef_startup`, in straight-line code, and prints exactly one verdict line.
-The order is `virtio-input`'s, with the MAC read where that driver asks what kind of device it has:
+The order is `virtio-input`'s, with the MAC read where that driver asks what kind of device it has,
+and steps 1–3 are [`adopt`](#driver-rt), as for every virtio driver:
 
 1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. The runner attaches the card to every boot, so
    that line is a forbidden marker.

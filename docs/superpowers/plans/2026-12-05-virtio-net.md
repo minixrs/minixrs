@@ -404,3 +404,38 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   comment claimed a comparison with `frames.rs`; it compares the script's own literal (debt 9
   stands). Swept by phrase across `book/src`, `docs/conventions` and `tools`; `book/book` is built
   output and not tracked.
+
+- **Fix round 2 — SonarCloud duplication (2026-12-06).** The required gate failed at 3.1%
+  duplication on new code (limit 3%): bring-up steps 1–3 were one ~89-line block copied nearly
+  verbatim in all four virtio drivers. The user chose one `driver-rt` helper for all four. **What
+  changed:** `drivers/driver-rt/src/adopt.rs` — `adopt(expected_id: u32) -> Option<Adopted>`, with
+  `Adopted { transport, region, run, intid, slot }`; the drivers' blocks became one call (net −89,
+  blk −89, console −90, input −89 lines inside `bring_up`). **The four copies differed only in
+  comments** (which queue the SAFETY comment and the cookie note named, and the step number of the
+  first split); every printed string and every byte peeked was identical, and none cleared the
+  stamp, so nothing needed parameterising beyond the `DeviceID`. **Pure half, test-first:**
+  `AdoptFail`'s `Display` (every line, byte for byte), `mmio_verdict`, `dma_verdict`, `run_verdict`,
+  `cookie_verdict`, `id_verdict` and the once-latch — eight host tests, observed failing against
+  stubs (8 failed), then passing; `cargo miri test -p minixrs-driver-rt` 171 passed. **Verified:**
+  `cargo test` on driver-rt and the four drivers (171/85/38/86/54), the three CI-form clippies, `fmt
+  --check`, `dprint check`, `check-md-links.py` (0 broken), `cargo doc -D warnings` on driver-rt. A
+  stub-free boot: every `[diag vblk|vcon|vinput|vnet]` line identical to Task 6's `final.log`,
+  capture `ok tx=1 rx=1`. A musl fed+typed disk boot: `check-boot-log.sh disk` all 224 PASS,
+  `netdump: ok tx=1 rx=1`, the dumper `PASS typed=yes … scrolled=yes`. A normalised-window script
+  (≥10 code lines shared across the four `main.rs`) dropped from 115/99/131/131 lines to
+  56/40/72/72; what is left is the `negotiate` error match (~22 lines) and the IRQ-deny block,
+  outside this round's scope. **Mutation:** `cookie_verdict` accepting any word — predicted to move
+  nothing on a healthy boot and to fail `only_the_stamp_for_this_pa_passes_the_cookie_check`;
+  observed exactly that (the stub-free boot's verdict lines identical, capture ok; that one test
+  failed, 8 passed); restored from the scratchpad snapshot, `diff -q` clean, `grep -rn MUTATION`
+  empty. **Rulings:** (a) the drivers' bring-up `unsafe` moves into `driver-rt` — `adopt.rs` becomes
+  the crate's third `unsafe` module, and the convention and the book say so; *if wrong:* the two
+  calls move back into four drivers and the duplication returns. (b) `adopt` is a **safe** function,
+  made sound by a once-per-process `AtomicBool` latch; a second call prints a **new** line, `virtio
+  FAIL step=adopt again`, that no current path can reach; *if wrong:* an `unsafe fn` instead, and
+  each driver keeps one `unsafe` call. (c) A misaligned or short run is now refused *before*
+  `DmaRegion::new` rather than after — same line, no adoption of a run about to be dropped; *if
+  wrong:* nothing observable. (d) `Adopted` carries `run` as well as `region`, because every driver
+  prints `run.len` after the region is consumed; *if wrong:* one redundant field. (e) The remaining
+  `negotiate`/IRQ-deny clones left alone; *if wrong:* the gate still fails and they are the next
+  round.
