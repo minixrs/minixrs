@@ -26,6 +26,12 @@
 //! and one Ethernet frame that fits the buffer. A fault breaks the device; the
 //! buffer is not re-posted.
 //!
+//! ## Which receive buffer came back
+//!
+//! [`RxInFlight`] maps the head descriptor of each chain in `receiveq1` to the
+//! receive buffer it carries, so a used element names a buffer — or, when its
+//! head carries none, is a fault (Review Focus 7's receive-side twin).
+//!
 //! ## The report cap
 //!
 //! [`RxReport`] counts every frame and says which ones get an `rx ok` line:
@@ -44,7 +50,7 @@
 // `cargo test` (which drops `_start` and `main`) it would read as dead code.
 #![cfg_attr(test, allow(dead_code))]
 
-use crate::bringup::{ETH_ALEN, RX_BUF_LEN, VIRTIO_NET_HDR_LEN};
+use crate::bringup::{ETH_ALEN, RX_BUF_LEN, RX_BUFS_MAX, VIRTIO_NET_HDR_LEN};
 
 // ---- Ethernet and ARP ----
 
@@ -181,6 +187,61 @@ pub fn decode_rx(used_len: u32, peek: &[u8; RX_PEEK_LEN]) -> Result<RxFrame, RxF
     })
 }
 
+// ---- which receive buffer came back (spec N6) ----
+
+/// Which receive buffer each chain in `receiveq1` carries: `virtio-input`'s
+/// `InFlight`, for this driver's buffers. A chain is one device-writable
+/// descriptor, and the device hands back only its head, so the head is the
+/// one thing a used element says about which buffer it was.
+#[derive(Debug)]
+pub struct RxInFlight {
+    /// Indexed by head descriptor; `Some(i)` while receive buffer `i` is with
+    /// the device under that head.
+    by_head: [Option<usize>; RX_BUFS_MAX],
+}
+
+impl RxInFlight {
+    /// Nothing is with the device.
+    pub const fn new() -> Self {
+        Self {
+            by_head: [None; RX_BUFS_MAX],
+        }
+    }
+
+    /// Record that the chain headed `head` carries receive buffer `buf`.
+    ///
+    /// `false`, with nothing recorded, when `head` is not a descriptor of the
+    /// queue, `buf` is not a buffer index, `head` already carries a buffer, or
+    /// `buf` is already with the device under another head: each is the
+    /// driver's bookkeeping no longer adding up, and the caller stops using
+    /// the device.
+    pub fn post(&mut self, head: u16, buf: usize) -> bool {
+        if buf >= RX_BUFS_MAX || self.by_head.contains(&Some(buf)) {
+            return false;
+        }
+        match self.by_head.get_mut(usize::from(head)) {
+            Some(slot @ None) => {
+                *slot = Some(buf);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The buffer the chain headed `head` carried — and forget it, since the
+    /// device has returned it. `None` when `head` is not a descriptor of the
+    /// queue or carries nothing: not one of this driver's buffers.
+    pub fn complete(&mut self, head: u16) -> Option<usize> {
+        self.by_head.get_mut(usize::from(head))?.take()
+    }
+}
+
+impl Default for RxInFlight {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // ---- the report cap (spec N6) ----
 
 /// How many received frames get an `rx ok` line.
@@ -208,6 +269,9 @@ impl RxReport {
     }
 
     /// Frames counted so far, reported or not.
+    // An observer for the host tests: the driver prints only what `record`
+    // returns.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn seen(&self) -> u32 {
         self.seen
     }
@@ -282,6 +346,8 @@ impl TxOnce {
     }
 
     /// Whether the boot frame has come back.
+    // An observer for the host tests: the driver acts on `complete`'s answer.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn done(&self) -> bool {
         matches!(self.state, TxState::Done { .. })
     }
@@ -485,6 +551,66 @@ mod tests {
             assert_eq!(why.as_str(), want);
             assert!(why.as_str().bytes().all(|b| b.is_ascii_graphic()));
         }
+    }
+
+    // ---- which receive buffer came back (spec N6) ----
+
+    #[test]
+    fn a_posted_buffer_comes_back_under_its_head_once() {
+        let mut f = RxInFlight::new();
+        assert!(f.post(3, 5));
+        assert_eq!(f.complete(3), Some(5));
+        // Forgotten once returned: a second completion is not ours.
+        assert_eq!(f.complete(3), None);
+    }
+
+    #[test]
+    fn every_buffer_can_be_in_flight_at_once_under_its_own_head() {
+        let mut f = RxInFlight::new();
+        for i in 0..RX_BUFS_MAX {
+            let head = u16::try_from(RX_BUFS_MAX - 1 - i).expect("small");
+            assert!(f.post(head, i), "buf {i}");
+        }
+        for i in 0..RX_BUFS_MAX {
+            let head = u16::try_from(RX_BUFS_MAX - 1 - i).expect("small");
+            assert_eq!(f.complete(head), Some(i), "head {head}");
+        }
+    }
+
+    #[test]
+    fn a_head_that_carries_nothing_is_not_ours() {
+        let mut f = RxInFlight::new();
+        assert_eq!(f.complete(0), None);
+        let past = u16::try_from(RX_BUFS_MAX).expect("small");
+        assert_eq!(f.complete(past), None);
+        assert_eq!(f.complete(u16::MAX), None);
+    }
+
+    #[test]
+    fn a_head_outside_the_queue_or_a_buffer_outside_the_layout_is_refused() {
+        let mut f = RxInFlight::new();
+        let past = u16::try_from(RX_BUFS_MAX).expect("small");
+        assert!(!f.post(past, 0));
+        assert!(!f.post(u16::MAX, 0));
+        assert!(!f.post(0, RX_BUFS_MAX));
+        assert!(!f.post(0, usize::MAX));
+        // Nothing was recorded by the refusals.
+        assert_eq!(f.complete(0), None);
+    }
+
+    #[test]
+    fn a_head_or_a_buffer_already_in_flight_is_refused_and_changes_nothing() {
+        let mut f = RxInFlight::new();
+        assert!(f.post(1, 2));
+        // The same head again, with another buffer.
+        assert!(!f.post(1, 3));
+        // The same buffer again, under another head.
+        assert!(!f.post(4, 2));
+        assert_eq!(f.complete(4), None);
+        assert_eq!(f.complete(1), Some(2));
+        // Once back, the buffer and the head may go out again.
+        assert!(f.post(4, 2));
+        assert!(f.post(1, 3));
     }
 
     // ---- the report cap (spec N6, Review Focus 5) ----

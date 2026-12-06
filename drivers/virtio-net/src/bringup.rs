@@ -18,6 +18,9 @@ use minixrs_driver_rt::transport::{VIRTIO_F_VERSION_1, accept_features};
 use minixrs_driver_rt::{DmaBuf, DmaRegion, QUEUE_SIZE, QueueLayout, QueueMem};
 use minixrs_kernel_shared::message::USER_PAGE_SIZE;
 
+/// The bit virtio-net's interrupt notifications carry in the pending word.
+pub const VNET_IRQ_NOTIFY_ID: u8 = 0;
+
 // ---- features (spec N3) ----
 
 /// `VIRTIO_NET_F_MAC` (bit 5): the device has a MAC address of its own, in
@@ -29,6 +32,9 @@ pub const VIRTIO_NET_F_MAC: u64 = 1 << 5;
 pub const VNET_WANTED_FEATURES: u64 = VIRTIO_NET_F_MAC;
 /// The one feature word a usable device ends up with: `MAC | VERSION_1`,
 /// `0x1_0000_0020`.
+// The tests' statement of the word; the driver prints what `vnet_features`
+// returned, so outside them nothing reads it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub const VNET_FEATURES: u64 = VIRTIO_NET_F_MAC | VIRTIO_F_VERSION_1;
 
 /// Why a virtio-net device's features make it unusable (spec N3).
