@@ -98,7 +98,7 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       # minixrs-kernel would build fine here (forced-target cross-compiles it),
       # but doing so on this x86 runner means clang cross-assembling the .S
-      # files plus 15 nested server builds on a blocking gate. Exclude it for
+      # files plus 16 nested server builds on a blocking gate. Exclude it for
       # cost, not correctness: clippy-kernel below lints it natively on arm64,
       # and a local `cargo clippy --workspace` does lint it.
       - run: cargo clippy --workspace --exclude minixrs-kernel --all-targets -- -D warnings

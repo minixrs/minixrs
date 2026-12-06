@@ -356,5 +356,35 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   helper distinction): only the capture catches it. A tick byte sometimes lands before a `[diag
   vnet]` line (`v[diag vnet] virtio ok …`); the substring checks are unaffected.
 
+- **Task 8 (`abf6b9e` the book, `c0acbce` conventions and comments, the trackers in the commit
+  after).** Documentation from source, the trackers, and the stale-claim sweep; the whole-branch
+  review is the coordinator's, after. **Book:** a `virtio-net` section in the drivers chapter
+  (packet I/O only, bring-up, the seven pages, the boot frame, receiving, what a caller hears, what
+  the log and the capture prove) and four-driver corrections through it; "The network card" in the
+  boot chapter, with the module row, the command line and the default NIC's removal; the "planned /
+  stub" claims in introduction, roadmap, architecture, IPC, MINIX 3 mapping and build. **Docs:**
+  `build-and-boot.md` (four devices; "The network card": bus 24, slirp, `MINIXRS_NETDUMP`, reading a
+  capture with the checker or `tcpdump`), `testing-and-markers.md` (224; the card's six lines; "The
+  network capture"; mutation 3 as the probe rule's case), `servers-and-drivers.md` (16 crates; `ds <
+  vnet`; "A driver with no band"), `kernel.md` (the too-wide probe exists), `ci.md` and `ci.yml`
+  (`ipxe-qemu`'s reason gone; 16 nested builds), `qemu-run.sh`'s header, `main.rs`'s and the marker
+  file's `rxq=` claim (mutation 1) and the marker file's stale IPv6 RA text, `.gitignore`.
+  **Trackers:** 6.9 checked in both; "milestone" kept on 6.9, "closes Phase 6" on 6.10, "stretch"
+  dropped; the phase file's 6.9 section, its budget outcome, 6.7's debt 3 and 6.8's debt 22 struck
+  as paid, 6.2's debt 3 and 6.8's debt 6 re-pointed to the first slice that allocates a network
+  band, ten debts of 6.9's. **Sweep left alone, deliberately:** dated ledger entries and past slice
+  sections (6.2's "bus 24 inferred", the 6.6/6.8 "no ELF in slot N" measurements, H1's history);
+  `docs/plan.md`'s legacy "QEMU flags for aarch64 dev" block; the book's Phase 6/7 status lines
+  (N12). Gates: `dprint check`, `check-md-links.py` (0 broken), `cargo fmt --check`, clippy on
+  `minixrs-virtio-net`, `shellcheck tools/qemu-run.sh`, `actionlint` (the four `SC2094` infos).
+  **Rulings:** (a) `ipxe-qemu` kept and its comments corrected (the coordinator's); *if wrong:* CI
+  installs a package it does not need. (b) 6.9's box checked with Task 7 pending, as 6.8 did with
+  K14; *if wrong:* the tracker says done before the hand check. (c) Every book claim 6.9 falsified
+  was fixed, not only the drivers chapter, leaving only the Phase 6/7 status lines to 6.10; *if
+  wrong:* a reviewer finds the scope wider than §4 listed. (d) `.gitignore` also ignores
+  `fb-*.verdict` and `fb-*.rc`, root-anchored; *if wrong:* two lines to drop. (e) `[devmap]` /
+  `[dma] vnet` are described in the book as printed and not required, rather than made required
+  here; *if wrong:* two marker lines (debt 10).
+
 - **Task 7 — pending, the user's.** The window boot types into QEMU's window, by hand, as 6.8's K14
   boot was; it is not done and not claimed until the user has run it.
