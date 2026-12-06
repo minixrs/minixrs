@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
+//! The first three bring-up steps every virtio driver shares: take the device
+//! the kernel assigned (slice 6.9's fix round, which moved them here from four
+//! nearly identical copies).
+//!
+//! [`adopt`] does, in this order, and stops at the first that fails:
+//!
+//! 1. `SYS_GETINFO(GET_VIRTIO_MMIO)` — the register window, the INTID and the
+//!    transport slot. `ENOENT` is the no-device path: the kernel's probe gave
+//!    this driver nothing.
+//! 2. `SYS_GETINFO(GET_DMA)` — the DMA run, adopted as a [`DmaRegion`], and the
+//!    proof that its VA and PA name the same memory: the kernel's stamp in the
+//!    run's first eight bytes ([`cookie_ok`]).
+//! 3. [`MmioTransport::new`] (magic, version 2), and the `DeviceID` the caller
+//!    names.
+//!
+//! A failure prints the step's one `[diag]` verdict line and returns `None`; the
+//! caller prints nothing more for it and abandons the rest of its bring-up. The
+//! lines are [`AdoptFail`]'s `Display`, which is the pure half and is
+//! host-tested; the system calls and register reads are proved by the boot.
+//!
+//! The two adoptions are the crate's third home for `unsafe`, after `mmio.rs` and
+//! `dma.rs`: [`DmaRegion::new`] and [`MmioTransport::new`] are each called once
+//! here, so no driver needs an `unsafe` block for them. That makes [`adopt`] a
+//! safe function only because it runs **once per process**: a second call
+//! (which no driver makes) is refused with `virtio FAIL step=adopt again` before
+//! any system call, so no two regions or transports ever cover the same memory.
+
+use crate::dma::{DmaRegion, DmaRun, cookie_ok};
+use crate::mmio::{MmioError, MmioTransport};
+use crate::transport::Transport;
+use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
+use minixrs_kernel_shared::Message;
+use minixrs_kernel_shared::callnr::{
+    GET_DMA, GET_VIRTIO_MMIO, GETINFO_DMA_LEN_OFF, GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF,
+    GETINFO_VIRTIO_INTID_OFF, GETINFO_VIRTIO_SLOT_OFF, GETINFO_VIRTIO_VA_OFF,
+};
+use minixrs_kernel_shared::error::{ENOENT, OK};
+use minixrs_server_rt::{diag_fmt, rd_i32, rd_u64, sys_getinfo};
+
+/// What [`adopt`] hands a driver: everything the kernel assigned it, checked.
+pub struct Adopted {
+    /// The device's register window; its magic, version and `DeviceID` are
+    /// checked, and nothing has been written to it.
+    pub transport: MmioTransport,
+    /// The whole DMA run. Only [`DmaRegion::peek`] has touched it, so the
+    /// kernel's stamp is still in its first eight bytes: clearing it would take
+    /// a writable handle on what becomes the first queue's page
+    /// ([`DmaRegion::split_queue`] always takes the front), and
+    /// `VirtQueue::new` zeroes the queue's bytes, these among them.
+    pub region: DmaRegion,
+    /// The run as the kernel reported it, for the driver's own failure lines.
+    pub run: DmaRun,
+    /// The device's interrupt, for `IrqLine::new`.
+    pub intid: u32,
+    /// The transport slot, for the driver's `virtio ok` line.
+    pub slot: u32,
+}
+
+/// Why [`adopt`] refused, one variant per verdict line. Its `Display` is the
+/// line, exactly as the drivers printed it before the steps moved here; it is
+/// never formatted with a width, so it writes rather than pads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AdoptFail {
+    /// `GET_VIRTIO_MMIO` answered `ENOENT`: no device was assigned.
+    NoDevice,
+    /// `GET_VIRTIO_MMIO` answered another error.
+    GetInfo { rc: i32 },
+    /// `GET_DMA` answered an error.
+    Dma { rc: i32 },
+    /// The reported run cannot hold the 8-aligned stamp, or
+    /// [`DmaRegion::new`] refused it.
+    DmaRun { va: u64, len: u64 },
+    /// The run's first eight bytes are not the kernel's stamp for its PA.
+    Cookie { word: u64, pa: u64 },
+    /// [`MmioTransport::new`] read a wrong magic.
+    Magic { magic: u32 },
+    /// [`MmioTransport::new`] read a version other than 2.
+    Version { version: u32 },
+    /// The device is not the kind the driver serves.
+    Id { id: u32 },
+    /// [`adopt`] was called a second time in this process.
+    Again,
+}
+
+impl fmt::Display for AdoptFail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::NoDevice => f.write_str("no device"),
+            Self::GetInfo { rc } => write!(f, "virtio FAIL step=getinfo rc={rc}"),
+            Self::Dma { rc } => write!(f, "virtio FAIL step=dma rc={rc}"),
+            Self::DmaRun { va, len } => write!(f, "virtio FAIL step=dma va={va:#x} len={len}"),
+            Self::Cookie { word, pa } => {
+                write!(f, "virtio FAIL step=dma cookie={word:#x} pa={pa:#x}")
+            }
+            Self::Magic { magic } => write!(f, "virtio FAIL step=transport magic={magic:#x}"),
+            Self::Version { version } => write!(
+                f,
+                "virtio FAIL step=transport version={version} need -global virtio-mmio.force-legacy=false"
+            ),
+            Self::Id { id } => write!(f, "virtio FAIL step=id id={id}"),
+            Self::Again => f.write_str("virtio FAIL step=adopt again"),
+        }
+    }
+}
+
+impl From<MmioError> for AdoptFail {
+    fn from(e: MmioError) -> Self {
+        match e {
+            MmioError::BadMagic(magic) => Self::Magic { magic },
+            MmioError::LegacyVersion(version) => Self::Version { version },
+        }
+    }
+}
+
+/// Step 1's verdict on `GET_VIRTIO_MMIO`'s `rc`.
+pub fn mmio_verdict(rc: i32) -> Result<(), AdoptFail> {
+    match rc {
+        OK => Ok(()),
+        ENOENT => Err(AdoptFail::NoDevice),
+        rc => Err(AdoptFail::GetInfo { rc }),
+    }
+}
+
+/// Step 2's verdict on `GET_DMA`'s `rc`.
+pub fn dma_verdict(rc: i32) -> Result<(), AdoptFail> {
+    if rc == OK {
+        Ok(())
+    } else {
+        Err(AdoptFail::Dma { rc })
+    }
+}
+
+/// Whether `run` can hold the stamp: it is the run's first eight bytes, and the
+/// kernel writes it 8-aligned (slice 6.2's T7).
+pub fn run_verdict(run: DmaRun) -> Result<(), AdoptFail> {
+    if run.va.is_multiple_of(8) && run.len >= 8 {
+        Ok(())
+    } else {
+        Err(AdoptFail::DmaRun {
+            va: run.va,
+            len: run.len,
+        })
+    }
+}
+
+/// Step 2's cookie verdict on the eight bytes `peek` read at offset 0 (`read`
+/// is `peek`'s answer). The kernel writes the word in its native order, which
+/// on aarch64 is little-endian.
+pub fn cookie_verdict(run: DmaRun, read: bool, bytes: [u8; 8]) -> Result<(), AdoptFail> {
+    let word = u64::from_le_bytes(bytes);
+    if read && cookie_ok(word, run.pa) {
+        Ok(())
+    } else {
+        Err(AdoptFail::Cookie { word, pa: run.pa })
+    }
+}
+
+/// Step 3's verdict on the `DeviceID` the transport reads.
+pub fn id_verdict(id: u32, expected: u32) -> Result<(), AdoptFail> {
+    if id == expected {
+        Ok(())
+    } else {
+        Err(AdoptFail::Id { id })
+    }
+}
+
+/// The once-per-process latch [`adopt`] claims before anything else.
+struct Once(AtomicBool);
+
+impl Once {
+    const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// `true` for the first call only.
+    fn claim(&self) -> bool {
+        !self.0.swap(true, Ordering::Relaxed)
+    }
+}
+
+static ADOPTED: Once = Once::new();
+
+/// Run bring-up steps 1–3 for a driver that serves `DeviceID` `expected_id`.
+///
+/// `None`, after printing the failing step's line (see [`AdoptFail`]), if any
+/// of them fails; the caller then prints nothing more and abandons bring-up.
+/// Callable once per process: a second call is refused, see the module docs.
+pub fn adopt(expected_id: u32) -> Option<Adopted> {
+    match try_adopt(expected_id) {
+        Ok(adopted) => Some(adopted),
+        Err(fail) => {
+            diag_fmt(format_args!("{fail}"));
+            None
+        }
+    }
+}
+
+fn try_adopt(expected_id: u32) -> Result<Adopted, AdoptFail> {
+    if !ADOPTED.claim() {
+        return Err(AdoptFail::Again);
+    }
+    let mut m = Message {
+        m_source: 0,
+        m_type: 0,
+        payload: [0u8; 96],
+    };
+
+    // Step 1: where the registers are.
+    mmio_verdict(sys_getinfo(GET_VIRTIO_MMIO, &mut m))?;
+    let regs_va = rd_u64(&m, GETINFO_VIRTIO_VA_OFF);
+    let intid = rd_i32(&m, GETINFO_VIRTIO_INTID_OFF) as u32;
+    let slot = rd_i32(&m, GETINFO_VIRTIO_SLOT_OFF) as u32;
+
+    // Step 2: the DMA run, and the proof that its VA and PA are the same memory.
+    dma_verdict(sys_getinfo(GET_DMA, &mut m))?;
+    let run = DmaRun {
+        va: rd_u64(&m, GETINFO_DMA_VA_OFF),
+        pa: rd_u64(&m, GETINFO_DMA_PA_OFF),
+        len: rd_u64(&m, GETINFO_DMA_LEN_OFF),
+    };
+    run_verdict(run)?;
+    // SAFETY: `run` is the kernel's own `GET_DMA` report (`dma_verdict` passed
+    // its `OK`): it mapped `run.len` bytes of RAM starting at `run.pa`
+    // read-write at `run.va` in this address space alone, and never unmaps them
+    // — a process holding a virtio assignment may not exit or exec (T7). No Rust
+    // reference to that memory exists or is ever made: the driver reaches it
+    // only through the `DmaRegion` built here and the `QueueMem`s and `DmaBuf`s
+    // (and their prefixes) that come out of it. This is the only place the run
+    // is adopted, and `ADOPTED` lets it run once per process.
+    let region = unsafe { DmaRegion::new(run) }.ok_or(AdoptFail::DmaRun {
+        va: run.va,
+        len: run.len,
+    })?;
+    // A volatile byte copy that makes no buffer handle: these eight bytes are in
+    // the page the driver's first `split_queue` takes for a queue, which no
+    // `DmaBuf` may ever cover.
+    let mut word = [0u8; 8];
+    let read = region.peek(0, &mut word);
+    cookie_verdict(run, read, word)?;
+
+    // Step 3: the transport, and that it is the device the driver serves.
+    // SAFETY: `regs_va` is `VIRTIO_MMIO_PAGE_VA` plus the slot's 0x200-aligned
+    // offset in its page, which the kernel mapped Device-RW in this address
+    // space alone (T5) and reported through `GET_VIRTIO_MMIO`; the 0x200-byte
+    // window lies inside that page, and nothing else touches it — `ADOPTED`
+    // makes this the only transport built over it. `new` re-checks the magic,
+    // which is the proof the VA is the device the kernel probed.
+    let transport = unsafe { MmioTransport::new(regs_va) }?;
+    id_verdict(transport.device_id(), expected_id)?;
+
+    Ok(Adopted {
+        transport,
+        region,
+        run,
+        intid,
+        slot,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minixrs_kernel_shared::error::EPERM;
+    use minixrs_kernel_shared::uspace::DMA_COOKIE;
+
+    /// The lines are the drivers' pre-6.9-fix-round strings, byte for byte: the
+    /// boot-log checks and the phase file's refusal boots grep for them.
+    #[test]
+    fn every_verdict_prints_the_drivers_line() {
+        let cases = [
+            (AdoptFail::NoDevice, "no device"),
+            (
+                AdoptFail::GetInfo { rc: -1 },
+                "virtio FAIL step=getinfo rc=-1",
+            ),
+            (AdoptFail::Dma { rc: -13 }, "virtio FAIL step=dma rc=-13"),
+            (
+                AdoptFail::DmaRun {
+                    va: 0xc000_0004,
+                    len: 4,
+                },
+                "virtio FAIL step=dma va=0xc0000004 len=4",
+            ),
+            (
+                AdoptFail::Cookie {
+                    word: 0x0,
+                    pa: 0x4_4000_0000,
+                },
+                "virtio FAIL step=dma cookie=0x0 pa=0x440000000",
+            ),
+            (
+                AdoptFail::Magic { magic: 0x7472_6977 },
+                "virtio FAIL step=transport magic=0x74726977",
+            ),
+            (
+                AdoptFail::Version { version: 1 },
+                "virtio FAIL step=transport version=1 need -global virtio-mmio.force-legacy=false",
+            ),
+            (AdoptFail::Id { id: 0 }, "virtio FAIL step=id id=0"),
+            (AdoptFail::Again, "virtio FAIL step=adopt again"),
+        ];
+        for (fail, line) in cases {
+            assert_eq!(fail.to_string(), line);
+        }
+    }
+
+    #[test]
+    fn transport_refusals_map_to_their_lines() {
+        assert_eq!(
+            AdoptFail::from(MmioError::BadMagic(7)),
+            AdoptFail::Magic { magic: 7 }
+        );
+        assert_eq!(
+            AdoptFail::from(MmioError::LegacyVersion(1)),
+            AdoptFail::Version { version: 1 }
+        );
+    }
+
+    #[test]
+    fn enoent_is_no_device_and_any_other_error_is_getinfo() {
+        assert_eq!(mmio_verdict(OK), Ok(()));
+        assert_eq!(mmio_verdict(ENOENT), Err(AdoptFail::NoDevice));
+        assert_eq!(mmio_verdict(EPERM), Err(AdoptFail::GetInfo { rc: EPERM }));
+    }
+
+    #[test]
+    fn a_dma_error_is_step_dma_even_enoent() {
+        assert_eq!(dma_verdict(OK), Ok(()));
+        assert_eq!(dma_verdict(EPERM), Err(AdoptFail::Dma { rc: EPERM }));
+        assert_eq!(dma_verdict(ENOENT), Err(AdoptFail::Dma { rc: ENOENT }));
+    }
+
+    #[test]
+    fn the_run_must_be_8_aligned_and_hold_eight_bytes() {
+        let run = |va, len| DmaRun {
+            va,
+            pa: 0x4000,
+            len,
+        };
+        assert_eq!(run_verdict(run(0x1000, 8)), Ok(()));
+        assert_eq!(run_verdict(run(0x1000, 0x1_0000)), Ok(()));
+        assert_eq!(
+            run_verdict(run(0x1004, 0x1_0000)),
+            Err(AdoptFail::DmaRun {
+                va: 0x1004,
+                len: 0x1_0000
+            })
+        );
+        assert_eq!(
+            run_verdict(run(0x1000, 7)),
+            Err(AdoptFail::DmaRun { va: 0x1000, len: 7 })
+        );
+    }
+
+    #[test]
+    fn only_the_stamp_for_this_pa_passes_the_cookie_check() {
+        let run = DmaRun {
+            va: 0x1000,
+            pa: 0x4_4000_0000,
+            len: 0x1_0000,
+        };
+        let stamp = (run.pa ^ DMA_COOKIE).to_le_bytes();
+        assert_eq!(cookie_verdict(run, true, stamp), Ok(()));
+        // Another PA's stamp: the VA and the PA are not the same memory.
+        let other = ((run.pa + 0x1000) ^ DMA_COOKIE).to_le_bytes();
+        assert_eq!(
+            cookie_verdict(run, true, other),
+            Err(AdoptFail::Cookie {
+                word: u64::from_le_bytes(other),
+                pa: run.pa
+            })
+        );
+        // The stamp read in the wrong byte order.
+        let swapped = (run.pa ^ DMA_COOKIE).to_be_bytes();
+        assert!(cookie_verdict(run, true, swapped).is_err());
+        // A zeroed run (no stamp at all).
+        assert_eq!(
+            cookie_verdict(run, true, [0; 8]),
+            Err(AdoptFail::Cookie {
+                word: 0,
+                pa: run.pa
+            })
+        );
+        // A failed peek fails even if the bytes happen to match.
+        assert!(cookie_verdict(run, false, stamp).is_err());
+    }
+
+    #[test]
+    fn the_id_must_be_the_one_asked_for() {
+        assert_eq!(id_verdict(1, 1), Ok(()));
+        assert_eq!(id_verdict(0, 1), Err(AdoptFail::Id { id: 0 }));
+        assert_eq!(id_verdict(2, 18), Err(AdoptFail::Id { id: 2 }));
+    }
+
+    #[test]
+    fn the_latch_lets_exactly_one_claim_through() {
+        let once = Once::new();
+        assert!(once.claim());
+        assert!(!once.claim());
+        assert!(!once.claim());
+    }
+}
