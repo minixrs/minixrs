@@ -1,0 +1,180 @@
+# Slice 6.9 — `virtio-net`, packet I/O only — Implementation Plan
+
+**Goal:** a `virtio-net` driver on slot 14 that brings the device up with a receive and a transmit
+queue, reads its MAC, sends one ARP request for slirp's gateway at boot, and reports slirp's reply —
+with both frames found in a `filter-dump` capture by a host check. This is the Phase 6 milestone;
+Phase 6 itself closes with 6.10 (spec N12).
+
+**Spec:** [`../specs/2026-12-05-virtio-net-design.md`](../specs/2026-12-05-virtio-net-design.md),
+decisions `N1…N15`, under the phase decisions `H1…H12` of
+[`../../plans/phase-6-virtio.md`](../../plans/phase-6-virtio.md), 6.2's `T1…T14`, 6.6's `C1…C14`,
+6.7's `F1…F13` and 6.8's `K1…K17`. Where this plan and the spec disagree, **the spec wins** and the
+plan gets corrected.
+
+## Global Constraints
+
+- **Branch `feature/6.9-virtio-net`.** Every commit `--signoff`ed and GPG-signed; never
+  `--no-gpg-sign`, never `--no-verify`. **No push, no PR, no CI trigger.** Commit with an explicit
+  pathspec.
+- **SPDX header** first in every new `.rs` file; the Python script carries the same two lines as `#`
+  comments, as `check-md-links.py` does.
+- **No ABI value moves** (D8, N14). The generated C headers are diffed against `origin/main` and
+  must be byte-identical.
+- **No kernel change** beyond the archive row in `kernel/build.rs` and the stale comment in
+  `kernel/src/proc/table.rs`. If a task finds one is needed — the `GET_FRAMEBUFFER` gate found too
+  wide (N8) is the likeliest — that is a finding: it goes in the ledger and to the user before any
+  kernel code.
+- **No polling** (I12): `vnet` blocks in `receive` between messages; its walks are driven by the
+  interrupt notification.
+- **`unsafe` in `virtio-net`:** the two `driver-rt` constructors in `main.rs` and nothing else. No
+  new `unsafe` in `driver-rt`.
+- **Overflow-safe arithmetic** for every offset and length derived from the device — the used length
+  above all.
+- **Nothing in the driver knows IP beyond `frames.rs`'s two address constants** (N5). No ARP reply,
+  no resend, no table.
+- **Boots.** `$S` is the session scratch directory. Build first, then run fed with the dumper beside
+  it, exactly as [`build-and-boot.md`](../../conventions/build-and-boot.md) gives the command, with
+  `MINIXRS_NETDUMP=$S/<boot>.pcap` so no two boots share a capture. One boot at a time; nobody edits
+  a `.rs` file while one runs. Iterate stub-free, judging by the specific marker. Read
+  `check-boot-log.sh`'s whole output; apply the starved-boot check before believing a missing
+  marker.
+- **Mutation discipline** per
+  [`testing-and-markers.md`](../../conventions/testing-and-markers.md#mutation-testing).
+- **Counts and lengths in markers come from constants** (`QUEUE_SIZE`, the frame builder's length),
+  never typed into the driver.
+- **Markdown** wraps at 100; `~/.dprint/bin/dprint fmt` + `check` and `python3
+  tools/check-md-links.py` on anything edited.
+
+## Marker text (the kernel's line and `rx ok`'s length are read from boots, not derived)
+
+```text
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet     kernel probe (exact text from Task 0 / Task 2)
+[diag vnet] virtio ok features=0x100000020 rxq=<n> txq=<n> slot=24 mac=52:54:00:12:34:56
+[diag vnet] getinfo.deny ok n=1
+[diag vnet] tx ok len=42
+[diag vnet] rx ok len=<measured> type=0x0806 n=1      first frame; frames 2–4 print n=2..4, later silent
+[diag vnet] no device                                 forbidden
+[diag vnet] virtio FAIL step=<step> …                 forbidden (substring `[diag vnet] virtio FAIL`)
+[diag vnet] getinfo.deny FAIL case=0 rc=<rc>          forbidden (substring `[diag vnet] getinfo.deny FAIL`)
+[diag vnet] tx FAIL …                                 forbidden (substring `[diag vnet] tx FAIL`)
+[diag vnet] ds FAIL …                                 forbidden
+netdump: ok tx=1 rx=<n>                               host verdict, both full boots
+```
+
+Each forbidden substring is checked to match its own line and no required one — `getinfo.deny FAIL`
+is prefixed `[diag vnet]` precisely so TTY's own `getinfo.deny` lines cannot collide with it.
+
+## Review Focus
+
+1. **The DMA layout**: queue pages split off before any buffer; eight 1526-byte receive buffers two
+   to a page with none crossing a page boundary; the transmit buffer on its own page; a run shorter
+   than seven pages, a queue larger than a page, or a size outside `1..=8` refused — `bringup.rs`
+   tests. Verify the page arithmetic by hand.
+2. **The feature word** is exactly `MAC | VERSION_1` whatever else the device offers, and a device
+   without `MAC` is refused — `bringup.rs` tests over an offer of every QEMU default.
+3. **The boot frame is byte-exact**: 12 zero header bytes, then the 42-byte ARP request with the MAC
+   in both the Ethernet source and the ARP sender field — `frames.rs` test against a hand-written
+   array; mutations 5 and 6.
+4. **`decode_rx` bounds**: a used length below 12 + 14 or above 1526 is a fault, not a frame; the
+   ethertype is read big-endian from bytes 12–13 *of the frame* (24–25 of the buffer) — `frames.rs`
+   tests at 25, 26, 1526, 1527 and `u32::MAX`; mutation 7.
+5. **The report cap**: four `rx ok` lines, then silence, with the count still kept and no arithmetic
+   that wraps — `frames.rs` tests; mutation 9.
+6. **Ack before the walks, re-arm after them, re-post before the notify** — read `on_interrupt`
+   against `driver-rt`'s crate docs; mutations 1–3.
+7. **The transmit buffer is never re-sent or re-used**: its completion is reported once, and a
+   second completion of the same head is a fault — `frames.rs` / a `main.rs` reading.
+8. **Every request is answered** (`ENOSYS`), and a notification not from `HARDWARE` is dropped
+   unanswered — read the loop.
+9. **`check-netdump.py`**: request then reply, in that order; wrong source, wrong opcode, a reply
+   before the request, a truncated capture, and a pcap of the wrong link type each fail with a line
+   naming why — its `--self-test`.
+10. **Every boot gets its own capture**: `qemu-run.sh` removes a stale one, CI sets
+    `MINIXRS_NETDUMP` per boot, and the reboot's capture is not checked — read `ci.yml`.
+11. **Stale claims**: `kernel/src/proc/table.rs`'s "`vnet` has none", `qemu-run.sh`'s "planned for
+    bus 24 (net), inferred … not yet measured", the placeholder's `// TODO`, and every "Phase 6
+    complete" attached to 6.9 or "stretch" attached to 6.10 in `docs/` and `book/`.
+
+## Tasks
+
+### Task 0: Measure first (N13)
+
+**Corrected against the spec's N13 (a ruling, in the ledger):** the device is attached through
+`qemu-run.sh`'s pass-through arguments with **no driver**, not a stub driver — 6.6's and 6.8's
+precedent, since a probe that sizes queues and services a ring is most of the driver. This boot
+answers §1's questions 1 (edk2 and the NIC, the boot's wall clock against a boot without it), 2 (the
+kernel's line for slot 24, expected `skip=no-module for=vnet`) and 5 (whether `filter-dump` writes a
+valid, empty pcap and its link type). Questions 3, 4 and 6 are answered on Task 2's first boot of
+the real driver, before any marker pins them. Also: confirm `-netdev user,restrict=on` starts under
+CI's Ubuntu QEMU by reading its package build flags (`qemu-system-aarch64 -netdev help` on the
+runner image is a Task 4 CI step). Results in the ledger; a finding that contradicts the spec
+rewrites the spec before Task 1.
+
+### Task 1: the driver's pure half (N3–N6)
+
+Files: `drivers/virtio-net/{Cargo.toml,src/bringup.rs,src/frames.rs}`, a `main.rs` that is enough to
+host the tests. Tests first: Review Focus 1–5 and 7. Proof: `cargo test -p minixrs-virtio-net`;
+`cargo miri test -p minixrs-virtio-net`; `cargo clippy` in both feature configurations.
+
+### Task 2: the driver, packed and attached (N1–N8, N10)
+
+Files: `drivers/virtio-net/{src/main.rs,build.rs,user.ld}`, `kernel/build.rs`,
+`kernel/src/proc/table.rs` (comment), `tools/qemu-run.sh`, the marker files. Failing check first:
+the `[virtio] … drv=vnet`, `virtio ok`, `getinfo.deny ok`, `tx ok` and `rx ok` lines added to
+`tests/qemu-boot.expected` before the driver exists, and `check-boot-log.sh` observed to fail on
+them. Then the driver, `qemu-run.sh`'s device block (N1) with `MINIXRS_NETDUMP` and the
+stale-capture removal, and the packing row after `vinput` (link `ds < vnet` only; the comment says
+so). Answer Task 0's deferred questions 3, 4, 6 here and pin `rxq`, `txq` and `rx ok`'s `len`.
+Proof: a stub-free disk boot passing `check-boot-log.sh disk` with all five lines; `tcpdump -r` (or
+the Task 3 script once it exists) showing both frames by eye.
+
+### Task 3: the host check — `tools/check-netdump.py` (N9)
+
+Files: `tools/check-netdump.py`. Tests first: the `--self-test` captures for Review Focus 9, built
+in memory, each observed to fail before the check that catches it is written. Proof: `--self-test`
+passes; the script run against Task 2's capture prints `netdump: ok tx=1 rx=<n>`.
+
+### Task 4: CI (N9, N10)
+
+Files: `.github/workflows/ci.yml`, `docs/conventions/ci.md`. `MINIXRS_NETDUMP` per boot; a step
+after each full boot's log check running `check-netdump.py`; the self-test beside the link
+checker's; the captures uploaded with the boot logs; `minixrs-virtio-net` on the `miri` job's list
+if Task 1 showed it finishes; a `qemu-system-aarch64 -netdev help | grep -x user` guard in the QEMU
+install step so a runner without slirp fails there, by name. `tools/boot-relevant.sh` needs no
+change (a `.py` is boot-relevant already) — confirmed by its self-test. Proof: `actionlint`; each
+new step's shell run by hand against Task 2's files.
+
+### Task 5: recorded boots (spec §3, N15)
+
+Both full boots fed and dumped, with their captures checked; the reboot; `diff-backends.sh`; both
+screen verdicts (`typed=yes`, `scrolled=yes`); all gates `ci.md` lists as run-locally; the
+boot-budget reading against a merge-base worktree, back to back — and 6.8's debt 22 paid if the host
+is quiet enough for two fixed-timeout boots.
+
+### Task 6: mutations (spec §3)
+
+The nine of the spec, one at a time, each observed and reverted, predicted beside observed, results
+in the ledger and the phase file. Mutation 8 is a kernel edit made only to observe a marker and
+reverted; it is not a kernel change in the Global Constraints' sense.
+
+### Task 7: the milestone boot, by hand (N11)
+
+`MINIXRS_DISPLAY=window`, disk root, typed at in the window; recorded dated in the phase file with
+the boot's `kbd ok`, `vcon`'s round trip, `vnet`'s lines and the capture's `netdump: ok`.
+
+### Task 8: documentation, trackers, the whole-branch sweep (spec §4)
+
+Everything §4 lists; 6.9's box in `docs/plan.md` and the phase file, "Phase 6 complete" moved to
+6.10's line and its "stretch" label removed (N12); the debts paid and re-pointed; the stale-claim
+sweep of Review Focus 11 across the tree; every touched `book/` chapter read end to end. Then the
+fresh whole-branch review (diff file, spec, this Review Focus — no implementer summary), its fix
+rounds, and the user's Hunk review. Nothing is pushed.
+
+## Ledger
+
+One entry per task: its commit, what was verified, and every ruling made in it.
+
+- **Plan (2026-12-05).** **Ruling:** Task 0 attaches the NIC with no driver rather than N13's stub
+  driver, and defers questions 3, 4 and 6 to the real driver's first boot (6.6/6.8 precedent). *If
+  wrong:* a QEMU behaviour contradicting N3 or N5 surfaces at Task 2 and costs a rewrite of
+  `bringup.rs` or `frames.rs`, not of a throwaway probe.
