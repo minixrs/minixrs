@@ -192,3 +192,22 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   `filter-dump` writes a valid classic pcap header at start-up — magic `a1b2c3d4` little-endian,
   version 2.4, snaplen 65 536, link type 1 (Ethernet) — and nothing else when no frame passes.
   `-netdev user,…,restrict=on` is accepted by this QEMU. Questions 3, 4 and 6 are Task 2's.
+
+- **Task 1 (`3919f6d`).** The pure half: `bringup.rs` (`vnet_features`, `vnet_layout`, the
+  constants) and `frames.rs` (`boot_frame`, `decode_rx`, `RxReport`, `TxOnce`). 49 host tests, each
+  observed failing against `todo!()` stubs first (39 of 49 failed; the 10 that passed pin constants
+  only); `cargo miri test` passes all 49 in 6.4 s of wall clock once the test helper frees its pages
+  (`HostPages`) instead of leaking them as `virtio-input`'s does — so this crate can join the `miri`
+  job (Task 4). clippy in CI's form clean. Host mutations: the report cap removed (2 tests fail),
+  the header not stripped (5), the source MAC zeroed (2), `MAC` not requested (3), a second TX
+  completion accepted (3), one RX buffer per page (a const assert refuses to compile). Reviewed by
+  the coordinator: the hand-written 54-byte buffer checked byte by byte against RFC 826; the
+  layout's pages checked by hand (two 1526-byte buffers = 3052 ≤ 4096 per page, pages 2–5, TX on 6,
+  seven of sixteen). **Rulings:** (a) a device without `MAC` is refused on the word `negotiate`
+  *accepted*, so it has `FEATURES_OK` briefly before `driver-rt`'s `fail` sets `FAILED`. *If wrong:*
+  a reorder in Task 2. (b) The two queues are sized independently, each `1..=8`. *If wrong:* a
+  one-line equality check. (c) The TX buffer is 1526 bytes and Task 2 posts only its first 54. *If
+  wrong:* posting the whole buffer sends 1514 bytes — mutation-visible in the capture. (d)
+  `decode_rx` does not look at the header's `flags` or `num_buffers`. *If wrong:* a device that sets
+  `num_buffers ≠ 1` without `MRG_RXBUF` goes unnoticed. (e) The plan's "clippy in both feature
+  configurations" was one run: the crate has no features (plan wording; no spec conflict).
