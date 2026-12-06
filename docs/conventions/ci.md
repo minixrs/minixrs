@@ -14,10 +14,12 @@ SonarQube Cloud (org `minixrs`, project `minixrs_minixrs`, config in `sonar-proj
 The Sonar scan auto-detects PR vs branch: PRs get decoration, `main` pushes refresh the
 whole-project picture.
 
-- The `fmt` job is **three** gates, not one: `cargo fmt --all --check`, `dprint check` (markdown
-  formatting — see [`docs-and-workflow.md`](./docs-and-workflow.md#markdown-formatting)), and
+- The `fmt` job is **four** gates, not one: `cargo fmt --all --check`, `dprint check` (markdown
+  formatting — see [`docs-and-workflow.md`](./docs-and-workflow.md#markdown-formatting)),
   `tools/check-md-links.py` (every relative markdown link resolves to a file, and every `#fragment`
-  to a heading that really renders to that anchor). All three block. They live in one job because
+  to a heading that really renders to that anchor), and, since slice 6.9, `python3 -I
+  tools/check-netdump.py --self-test` — the self-test of the capture checker `qemu-smoke` runs on
+  each full boot's capture (the capture bullet below). All four block. They live in one job because
   none of them needs a build, and the job keeps the CI name `rustfmt` because that is the name
   branch protection requires — rename it only together with the protection rule.
 - **dprint is installed by checksum-verified download, never `curl … | sh`.** The workflow pins the
@@ -31,7 +33,11 @@ whole-project picture.
   check *fails* on each breakage it exists to catch — missing file, missing anchor,
   underscore-bearing anchors, a link reflowed across two lines, headings inside fences. A gate
   nobody has watched fail reads as coverage without being any, so the assertion is that it breaks,
-  not that it passes
+  not that it passes. `tools/check-netdump.py --self-test` runs in the same step, right after it
+  (slice 6.9), for the same reason: its 19 cases build captures in memory, and each wrong one must
+  fail *for its own reason* — the case checks the `FAIL` line's `tx:`, `rx:` or `capture:` prefix,
+  so a check that fails for the wrong reason is caught too. In `fmt` rather than `qemu-smoke`, it
+  also runs on docs-only PRs, which skip the boot
 - Only `geiger` and `miri` are **advisory** (`continue-on-error`); the other nine block. miri only
   covers the host-testable crates — the `-p` list in the `miri` job of `.github/workflows/ci.yml` is
   the authority, and `minixrs-driver-rt` joined it in 6.2 because its MMIO and shared-memory code
@@ -41,9 +47,13 @@ whole-project picture.
   `minixrs-tty` stays on the list for its ring and its line's phases. `minixrs-virtio-console` is
   not on it, like `minixrs-virtio-blk` and, since slice 6.8, `minixrs-virtio-input`: the tested half
   of each is safe code and its `unsafe` is behind MMIO — in `virtio-input` the two `driver-rt`
-  constructors in `main.rs` and nothing else. The byte-wide configuration accessors 6.8 added are
-  `driver-rt`'s, so their tests run under Miri with the rest of that crate's. `geiger`'s per-package
-  sweep filters out `minixrs-kernel` (it can't host-build)
+  constructors in `main.rs` and nothing else. `minixrs-virtio-net` **is** on it (slice 6.9), though
+  its own `unsafe` is the same two constructors: its tests lay its DMA pages out over `driver-rt`'s
+  virtqueue and drive that queue's `unsafe` ring accesses, and its test helper frees the pages it
+  takes (where `virtio-input`'s leaks them), so Miri's leak check passes. Its 54 tests took 7.5 s of
+  wall clock under Miri on a dev machine (2026-12-05). The byte-wide configuration accessors 6.8
+  added are `driver-rt`'s, so their tests run under Miri with the rest of that crate's. `geiger`'s
+  per-package sweep filters out `minixrs-kernel` (it can't host-build)
 - The `clippy` job runs a **second `run:` step**, `cargo clippy -p minixrs-mfs --features server
   --all-targets -- -D warnings`, and it blocks like the first. It exists because `fs/mfs`'s
   `[[bin]]` carries `required-features = ["server"]`, so `main.rs` is **invisible to every other CI
@@ -85,11 +95,11 @@ whole-project picture.
   through the cargo runner, each boot asserting exit 124, the timeout status a healthy run must
   produce:
 
-  | Boot    | Command prefix                                         | Timeout | Fed | Log                |
-  | ------- | ------------------------------------------------------ | ------- | --- | ------------------ |
-  | disk    | `MINIXRS_ROOT=disk`                                    | 1200 s  | yes | `qemu-disk.log`    |
-  | reboot  | `MINIXRS_ROOT=disk MINIXRS_VBLK_IMAGE=target/disk.img` | 180 s   | no  | `qemu-reboot.log`  |
-  | ramdisk | `MINIXRS_ROOT=ramdisk`                                 | 1200 s  | yes | `qemu-ramdisk.log` |
+  | Boot    | Command prefix                                         | Timeout | Fed | Log                | Capture (checked)        |
+  | ------- | ------------------------------------------------------ | ------- | --- | ------------------ | ------------------------ |
+  | disk    | `MINIXRS_ROOT=disk`                                    | 1200 s  | yes | `qemu-disk.log`    | `net-disk.pcap` (yes)    |
+  | reboot  | `MINIXRS_ROOT=disk MINIXRS_VBLK_IMAGE=target/disk.img` | 180 s   | no  | `qemu-reboot.log`  | `net-reboot.pcap` (no)   |
+  | ramdisk | `MINIXRS_ROOT=ramdisk`                                 | 1200 s  | yes | `qemu-ramdisk.log` | `net-ramdisk.pcap` (yes) |
 
   The reboot attaches the image the disk boot just wrote, as-is, which is why the steps are in this
   order: the reboot-ordering rule, and the once-per-disk-boot rule beside it, are in
@@ -98,10 +108,11 @@ whole-project picture.
   against the common marker files plus their backend's own pair, the reboot against its own pair
   only — and all three are checked even if an earlier one fails, so one run shows the whole story. A
   third step runs `tools/diff-backends.sh --self-test` followed by the comparison of the two
-  full-boot logs. All three logs are uploaded in the `qemu-boot-log` artifact, with the screen
-  check's files beside them (below). **Blocking** as of phase-5-prep chunk 7. The marker-file
-  contract itself — which file a marker belongs in, what the scripts match, and why expectations
-  must be first-occurrence-only — lives in
+  full-boot logs, and a fourth checks the two full boots' network captures (the capture bullet
+  below). All three logs are uploaded in the `qemu-boot-log` artifact, with the screen check's files
+  and the three captures beside them (below). **Blocking** as of phase-5-prep chunk 7. The
+  marker-file contract itself — which file a marker belongs in, what the scripts match, and why
+  expectations must be first-occurrence-only — lives in
   [`testing-and-markers.md`](./testing-and-markers.md#markers)
 - **The two full boots are fed their console input, on both consoles; the reboot is not** (slices
   6.5 and 6.6). Each full boot's stdin is `< <(FEED_CONSOLE_CEILING=1300 tools/feed-console.sh <its
@@ -154,18 +165,42 @@ whole-project picture.
   forgives and how to read its verdict line are under
   [The screen check](./testing-and-markers.md#the-screen-check) and
   [The typed look](./testing-and-markers.md#the-typed-look)
-- **The artifact carries the dumps.** `qemu-boot-log` uploads `fb-*.ppm` and `fb-*.verdict` with the
-  three logs, on every run (`if: always()`), pass or fail. The glob takes two pictures per full
-  boot. `fb-<boot>.ppm` is the **last** dump its script took — the passing scrolled one on a pass,
-  the last one looked at otherwise. `fb-<boot>.typed.ppm` is the script's copy of the typed look's
-  dump (slice 6.8), kept because every later look overwrites the first file; it is the screen with
-  the typed row on it, and on a `typed row not on screen` failure it is the evidence. Each
-  `.verdict` holds the script's whole stderr: the typed look's line, an `early … (not scrolled yet)`
-  line per change in the number of rows on the screen, every failed look's reason, and the final `ok
-  … scrolled=yes`. `early` lines in a passing verdict are normal. `fb-*.rc` is the step's own
-  bookkeeping and is not uploaded. A boot whose script never reached a dump (no gate line, no
-  socket) has a `.verdict` and no `.ppm`; one that failed before or during the typing has no
-  `.typed.ppm`
+- **The artifact carries the dumps.** `qemu-boot-log` uploads `fb-*.ppm`, `fb-*.verdict` and, since
+  slice 6.9, the three `net-*.pcap` captures with the three logs, on every run (`if: always()`),
+  pass or fail. The glob takes two pictures per full boot. `fb-<boot>.ppm` is the **last** dump its
+  script took — the passing scrolled one on a pass, the last one looked at otherwise.
+  `fb-<boot>.typed.ppm` is the script's copy of the typed look's dump (slice 6.8), kept because
+  every later look overwrites the first file; it is the screen with the typed row on it, and on a
+  `typed row not on screen` failure it is the evidence. Each `.verdict` holds the script's whole
+  stderr: the typed look's line, an `early … (not scrolled yet)` line per change in the number of
+  rows on the screen, every failed look's reason, and the final `ok … scrolled=yes`. `early` lines
+  in a passing verdict are normal. `fb-*.rc` is the step's own bookkeeping and is not uploaded. A
+  boot whose script never reached a dump (no gate line, no socket) has a `.verdict` and no `.ppm`;
+  one that failed before or during the typing has no `.typed.ppm`
+- **Every boot attaches a NIC and leaves a packet capture; the two full boots' captures are checked,
+  and the check blocks** (slice 6.9). `tools/qemu-run.sh` attaches `virtio-net` on slirp with a
+  `filter-dump` writing every frame to the file `MINIXRS_NETDUMP` names, and removes that file just
+  before QEMU starts so a capture never holds two boots' frames. That removal is why **each boot
+  names its own capture** in the boot step — `net-disk.pcap`, `net-reboot.pcap`, `net-ramdisk.pcap`,
+  relative to the job's directory beside the logs: with one shared name each boot would delete the
+  one before it. A step of its own, **Check the network captures**, then runs `python3 -I
+  tools/check-netdump.py` on `net-disk.pcap` and `net-ramdisk.pcap`, checking both even if the first
+  fails, and fails with an `::error::` naming the capture unless each prints `netdump: ok tx=1
+  rx=<n>`: the driver's boot frame, byte for byte, and slirp's ARP reply after it. A missing or
+  unreadable capture is a `FAIL` (exit 1), not a skip. **The reboot's capture is uploaded but not
+  checked**: nothing requires the 180 s reboot's driver to have run. The step comes *after* the
+  backend comparison and carries `if: !cancelled() && steps.boot.outcome == 'success'`, so it runs
+  whenever the boots did — a failed log check or comparison does not skip it, and its own failure
+  skips neither of them. Like the screen check it is steps inside `qemu-smoke`, not a job, so the
+  gate count does not move. What the capture proves, beside the driver's own `tx ok` and `rx ok`
+  lines, is in the spec of slice 6.9 (decision N9). **The QEMU install step asks for slirp by
+  name**: `qemu-system-aarch64 -M none -netdev help | grep -qx user`, with an `::error::` naming the
+  missing `user` netdev backend. slirp is a QEMU build option, and a QEMU without it would refuse
+  the netdev only inside the boot's `timeout`, where it reads as an unexplained non-124 exit. The
+  `-M none` is not decoration: on QEMU 11.0.3 `-netdev help` alone exits 1 with "No machine
+  specified" and prints no list, so the plain form fails on a QEMU that has slirp. **None of this
+  has run on CI**: that the runner's QEMU has slirp and that its `filter-dump` writes the capture as
+  on macOS are unmeasured until the branch's first CI run
 - **`qemu-smoke` builds `tools/fbcheck` in a step of its own before the first boot** — the tool that
   checks each dump and, since slice 6.8, types at each full boot's keyboard — for `mkimage`'s reason
   below and one more: handed to the script through `MINIXRS_FBCHECK`, the pre-built binary means
@@ -211,8 +246,8 @@ whole-project picture.
   minixrs-tty` finishes: **library half 125 passed, 6 ignored; binary half 47 passed; 4630 s of wall
   clock** on that machine at a load average of 8 to 10 — against 2327 s for the same two halves with
   `--skip paint::`, so the 42 paint tests that still run cost about as much as everything else in
-  the crate. The other seven packages on the `-p` list took 1635 s there, which is where the job's
-  `timeout-minutes: 120` comes from (6265 s is 104 minutes). **The runner's own time is still
+  the crate. The other seven packages then on the `-p` list took 1635 s there, which is where the
+  job's `timeout-minutes: 120` comes from (6265 s is 104 minutes). **The runner's own time is still
   unmeasured** — read the job's duration on the branch's first CI run, and if it is cancelled at the
   limit find the test it stopped in before raising the number. Do not read Miri's `finished in` for
   any of this: its clock is virtual, and it reported 1271 s + 174 s for the 4630. A new host test
