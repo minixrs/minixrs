@@ -138,6 +138,12 @@ def check(data: bytes, mac: bytes = QEMU_MAC) -> tuple[bool, str]:
             f"netdump: FAIL tx: no boot frame (ARP request from {shown} for 10.0.2.2) "
             f"in {len(frames)} frame(s)"
         )
+    if len(tx) != 1:
+        # N5: the driver sends its boot frame once and never again.
+        return False, (
+            f"netdump: FAIL tx: {len(tx)} boot frames from {shown} (records "
+            f"{', '.join(str(i) for i in tx)}); the driver sends exactly one"
+        )
     if not any(is_reply(f, mac) for f in frames[tx[0] + 1:]):
         return False, (
             f"netdump: FAIL rx: no ARP reply from 10.0.2.2 to {shown} after the boot frame "
@@ -202,6 +208,7 @@ def self_test() -> int:
         ("empty capture", build_pcap([]), "netdump: FAIL tx:"),
         ("no reply", build_pcap([req]), "netdump: FAIL rx:"),
         ("reply before request", build_pcap([rep, req]), "netdump: FAIL rx:"),
+        ("boot frame sent twice", build_pcap([req, req, rep]), "netdump: FAIL tx: 2 boot frames"),
         ("wrong source MAC", build_pcap([other, rep]), "netdump: FAIL tx:"),
         ("wrong opcode in reply", build_pcap([req, bad_op]), "netdump: FAIL rx:"),
         ("boot frame shifted by a byte",
@@ -218,7 +225,8 @@ def self_test() -> int:
     ]
 
     failed = 0
-    # The builder's literal, against the hand-written bytes `frames.rs` holds.
+    # The builder against this script's own hand-written literal, BOOT_FRAME_QEMU_MAC.
+    # (frames.rs holds a second hand-written copy; nothing compares the two.)
     builder_ok = boot_frame(QEMU_MAC) == BOOT_FRAME_QEMU_MAC
     failed += 0 if builder_ok else 1
     print(f"  {'ok  ' if builder_ok else 'FAIL'} boot_frame matches the hand-written bytes")

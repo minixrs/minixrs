@@ -34,10 +34,10 @@ whole-project picture.
   underscore-bearing anchors, a link reflowed across two lines, headings inside fences. A gate
   nobody has watched fail reads as coverage without being any, so the assertion is that it breaks,
   not that it passes. `tools/check-netdump.py --self-test` runs in the same step, right after it
-  (slice 6.9), for the same reason: its 19 cases build captures in memory, and each wrong one must
-  fail *for its own reason* — the case checks the `FAIL` line's `tx:`, `rx:` or `capture:` prefix,
-  so a check that fails for the wrong reason is caught too. In `fmt` rather than `qemu-smoke`, it
-  also runs on docs-only PRs, which skip the boot
+  (slice 6.9), for the same reason: its 19 capture cases build captures in memory, and each wrong
+  one must fail *for its own reason* — the case checks the `FAIL` line's `tx:`, `rx:` or `capture:`
+  prefix, so a check that fails for the wrong reason is caught too. In `fmt` rather than
+  `qemu-smoke`, it also runs on docs-only PRs, which skip the boot
 - Only `geiger` and `miri` are **advisory** (`continue-on-error`); the other nine block. miri only
   covers the host-testable crates — the `-p` list in the `miri` job of `.github/workflows/ci.yml` is
   the authority, and `minixrs-driver-rt` joined it in 6.2 because its MMIO and shared-memory code

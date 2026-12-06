@@ -441,7 +441,8 @@ For a driver the probe assigned, `load_boot_server` adds one arm beside TTY's an
 maps the register page `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA`, pushes the device's INTID onto
 the driver's `Priv::irqs` — so the allow-list is exactly one line long — and maps the driver's
 [DMA run](../memory/overview.md#the-dma-window) at `DMA_VA`. It logs two lines per driver, and the
-runner attaches all four devices to every boot, so every boot prints all eight:
+runner attaches all four devices to every boot, so both full boots print all eight (the hand-run
+`nodisk` boot puts the disk on PCI, so its `vblk` has no device and prints neither of its two):
 
 ```text
 [devmap] vblk va=0x40001000 pa=0xa000000 intid=48
@@ -1570,7 +1571,7 @@ case=0 rc=0`. It is the probe of the gate's too-wide direction, which TTY's own 
 the reply is in `receiveq1` before the guest takes its first interrupt, and the handler walks
 `receiveq1` first. One interrupt therefore carries both completions, which also means no boot causes
 a second one: the re-arm after the walks is held by reading, not by a marker. `len=64` is slirp's
-42-byte reply, zero-padded to Ethernet's minimum by the backend.
+42-byte reply, zero-padded to 64 bytes by slirp (Ethernet's minimum without the FCS is 60).
 
 The serial lines say what the driver saw. **What crossed the wire is proved from the host**, by the
 capture QEMU writes beside the boot and `tools/check-netdump.py`, which CI runs on both full boots:

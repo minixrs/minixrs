@@ -172,7 +172,7 @@ full boot and one for the reboot:
   `getinfo.deny ok n=1`, `tx ok len=42` and `rx ok len=64 type=0x0806 n=1`; the common forbidden
   file has `[diag vnet] virtio FAIL`, `no device`, `ds FAIL`, `getinfo.deny FAIL` and `tx FAIL`.
   Nothing feeds or types them: the driver sends its one frame and slirp answers, on a stub-free boot
-  as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply padded to Ethernet's minimum — a
+  as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply zero-padded to 64 bytes by slirp — a
   measurement of the backend, as the framebuffer's geometry is of the firmware. In every recorded
   boot `rx ok` prints **before** `tx ok`; the files test first occurrences, not order, so either
   order passes. The serial lines say what the driver saw; that the frames crossed the wire, and
@@ -599,8 +599,9 @@ the network proof the serial log cannot give, because it is taken outside the gu
 
 Beside the driver's `rx ok … type=0x0806 n=1`, that is the round trip: out through the device, back
 through the device, and seen by the driver. `tx=` counts boot frames and `rx=` every frame to the
-MAC anywhere in the capture, so `rx=` may differ from the driver's `n=`; the pass condition is the
-order, not the counts.
+MAC anywhere in the capture, so `rx=` may differ from the driver's `n=`. The pass condition is
+exactly one boot frame — the driver sends it once and never again (N5), so a second one fails `tx:`
+— and a reply after it; `rx=` is reported, not judged.
 
 ### What a pass does not prove, and what only it proves
 
@@ -626,9 +627,10 @@ order, not the counts.
 ### Reading the verdict
 
 One line and an exit status: `netdump: ok …` and 0, or `netdump: FAIL <half>: <why>` and 1, where
-`<half>` names what is missing — `tx:` no boot frame (with how many frames the capture held), `rx:`
-no reply after it, `capture:` a missing, unreadable, truncated or non-Ethernet file. A bad command
-line is exit 2. `--self-test` builds 19 captures in memory and requires each wrong one to fail **for
+`<half>` names what is wrong — `tx:` no boot frame (with how many frames the capture held) or more
+than one, `rx:` no reply after it, `capture:` a missing, unreadable, truncated or non-Ethernet file.
+A bad command line is exit 2. `--self-test` builds 19 captures in memory, plus one check of the
+frame builder against the script's own hand-written bytes, and requires each wrong one to fail **for
 its own reason** — it checks the `FAIL` line's half, not just the exit status — so a check that
 fails for the wrong reason fails the self-test.
 

@@ -113,9 +113,9 @@ IPC. The full treatment is in [Servers](../servers/overview.md); in brief:
 | **VFS**   | file-operation switch                          | skeletal (no file ops yet) |
 
 Device drivers and file-system servers are user-space processes in the same model. TTY, the ramdisk
-(`memory`), virtio-blk, virtio-console, virtio-input and MFS run today (see
-[Drivers](../drivers/overview.md)); virtio-net and PFS exist only as stubs and belong to later work
-(see [Roadmap](../roadmap.md)).
+(`memory`), virtio-blk, virtio-console, virtio-input, virtio-net and MFS run today (see
+[Drivers](../drivers/overview.md)); PFS exists only as a stub and belongs to later work (see
+[Roadmap](../roadmap.md)).
 
 ## The two call paths
 

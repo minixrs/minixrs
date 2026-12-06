@@ -388,3 +388,19 @@ One entry per task: its commit, what was verified, and every ruling made in it.
 
 - **Task 7 — pending, the user's.** The window boot types into QEMU's window, by hand, as 6.8's K14
   boot was; it is not done and not claimed until the user has run it.
+
+- **Whole-branch review and fix round 1 (2026-12-05).** A fresh reviewer given the branch diff, the
+  spec and the Review Focus, nothing else. **No code bug** in the driver; every Review Focus item
+  verified clean, the layout arithmetic redone by hand, every forbidden substring checked against
+  every required line, the 224 total recounted. Six findings, all fixed here: (1)
+  **`check-netdump.py` never required `tx=1`** though the spec, `ci.md` and `ci.yml` say it does — a
+  re-sent boot frame would have passed with `tx=2`. Fixed by the spec's reading: more than one boot
+  frame is `FAIL tx:`; a "boot frame sent twice" self-test case observed failing first (`got
+  netdump: ok tx=2 rx=1`, 19/20), then 20/20; both of Task 5's captures still `ok tx=1 rx=1`. (2)
+  `book/src/architecture/` still called virtio-net a stub. (3) The drivers chapter said *every* boot
+  prints all eight `[devmap]`/`[dma]` lines; the `nodisk` boot cannot print `vblk`'s — rescoped to
+  both full boots. (4) "Padded to Ethernet's minimum" (twice): the minimum without FCS is 60; the 64
+  is slirp's. (5) The self-test's count: 19 capture cases plus the builder check. (6) The self-test
+  comment claimed a comparison with `frames.rs`; it compares the script's own literal (debt 9
+  stands). Swept by phrase across `book/src`, `docs/conventions` and `tools`; `book/book` is built
+  output and not tracked.
