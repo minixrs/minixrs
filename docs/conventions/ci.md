@@ -209,13 +209,14 @@ whole-project picture.
   and whichever the boot lost would come out of its timeout
 - **The screen check uses the default QMP socket, `target/qmp.sock`, for both boots** — safe for the
   reason the default FIFO pair is: the boots run one after the other. A job that ran two at once
-  would give each its own `MINIXRS_QMP` as well as its own `MINIXRS_HVC0`. Like the feeder, **none
-  of this has run on CI**: `ramfb` under the runner's QEMU and `qemu-efi-aarch64` firmware — whether
-  Limine reports a framebuffer there at all, in what mode, and whether `screendump` over a unix QMP
-  socket behaves as on macOS — is unmeasured until the branch's first CI run. So is the typing
-  (slice 6.8): what the runner's firmware does with the virtio keyboard, and whether a key every
-  half second loses none on a host that slow — a lost key shows as a missing `kbd ok`, never as a
-  `FAIL` line. A different default mode moves three expected markers together
+  would give each its own `MINIXRS_QMP` as well as its own `MINIXRS_HVC0` (its own `MINIXRS_NETDUMP`
+  every boot has already, run in sequence or not — the capture bullet below). Like the feeder,
+  **none of this has run on CI**: `ramfb` under the runner's QEMU and `qemu-efi-aarch64` firmware —
+  whether Limine reports a framebuffer there at all, in what mode, and whether `screendump` over a
+  unix QMP socket behaves as on macOS — is unmeasured until the branch's first CI run. So is the
+  typing (slice 6.8): what the runner's firmware does with the virtio keyboard, and whether a key
+  every half second loses none on a host that slow — a lost key shows as a missing `kbd ok`, never
+  as a `FAIL` line. A different default mode moves three expected markers together
   ([Markers](./testing-and-markers.md#markers)); `[fb] none` on both boots is the firmware or the
   device, not the driver
 - **The boots run in sequence in one job, not as a matrix.** A matrix would rename the required
@@ -267,13 +268,15 @@ whole-project picture.
   modern (version 2) virtio-mmio disk and reads the FAT32 and GPT `tools/mkimage` writes, and that
   1200 s / 180 s clear the runner's real TCG slowdown. If the firmware cannot, the disk boot's log
   holds no kernel banner at all and the checker reports every marker missing. The job also still
-  installs `ipxe-qemu`, and why QEMU on the runner wants its `efi-virtio.rom` has not been
-  established there: the workflow's comment used to attribute it to the virtio-blk-PCI ESP drive,
-  which 6.4 removed, and that looks like a mis-attribution — on a dev machine's QEMU 11.0.3 `info
-  qtree` names `efi-virtio.rom` as the `romfile` of `virtio-net-pci`, the NIC `-M virt` creates by
-  default (the runner passes neither `-nodefaults` nor `-nic none`), and gives `virtio-blk-pci`
-  none. If the runner's QEMU agrees, the need did not go away with the ESP drive. It is untested
-  without the package, so it stays until a run without it is made on purpose
+  installs `ipxe-qemu`, **and since slice 6.9 no known reason remains for it.** The workflow's
+  comment first attributed its `efi-virtio.rom` to the virtio-blk-PCI ESP drive, which 6.4 removed;
+  then — `info qtree` on a dev machine's QEMU 11.0.3 — to the `romfile` of `virtio-net-pci`, the
+  default NIC `-M virt` added while the runner named no network. QEMU adds that NIC only when no
+  network option is given (`info network`, same QEMU), and since 6.9 every boot gives one — the
+  `-netdev user` behind its `virtio-net-device` — so the default NIC is gone too. The package is
+  kept, unproved, until a CI run made without it on purpose shows it unneeded; that run is a debt of
+  6.9's in
+  [`phase-6-virtio.md`](../plans/phase-6-virtio.md#slice-69-virtio-net-packet-io-only--milestone)
 - **A slice can break the boot-timing budget, and "it passes locally" is not the check.** The budget
   was 45 s until slice 5.9, 120 s until 5.10a, and 240 s until 5.10b; **every raise has had the same
   cause and the same evidence**, and the number will move again. 5.9: `hello` stopped being a memcpy
@@ -354,7 +357,7 @@ whole-project picture.
   `--no-default-features`. Run `cargo fmt --all` to fix formatting
 - CI's `clippy` and `coverage` still pass `--exclude minixrs-kernel`, but for **runner cost, not
   correctness**: `forced-target` means they *could* build the kernel, at the price of clang
-  cross-assembling the `.S` files plus 15 nested server builds on an x86 blocking gate. So a local
+  cross-assembling the `.S` files plus 16 nested server builds on an x86 blocking gate. So a local
   `cargo clippy --workspace --all-targets` does lint kernel code, while CI delegates that to the
   **blocking** `clippy-kernel` job (`ubuntu-24.04-arm`), which runs twice — default features and
   `--no-default-features` (the stub-free config, whose two `#[allow]`s live inside `cfg(feature =

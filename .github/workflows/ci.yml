@@ -415,17 +415,17 @@ jobs:
         run: |
           sudo apt-get update
           # ipxe-qemu ships efi-virtio.rom, a Recommends that
-          # --no-install-recommends skips. KEPT. Why QEMU on THIS runner wants
-          # it has not been established here. This comment used to attribute
-          # it to the virtio ESP drive (virtio-blk-PCI), which slice 6.4
-          # removed: the runner's one disk is now virtio-blk-device on
-          # virtio-mmio. That attribution looks wrong: on a dev machine's QEMU
-          # 11.0.3, `info qtree` shows efi-virtio.rom as the romfile of
-          # virtio-net-pci -- the NIC `-M virt` creates by default, since the
-          # runner passes neither -nodefaults nor -nic none -- and none on
-          # virtio-blk-pci. If the runner's QEMU is the same, nothing about the
-          # need changed in 6.4. Untested without the package: that takes a CI
-          # run made on purpose.
+          # --no-install-recommends skips. KEPT, and no longer for a known
+          # reason. It was first attributed to the virtio ESP drive
+          # (virtio-blk-PCI), which slice 6.4 removed, and then -- `info
+          # qtree` on a dev machine's QEMU 11.0.3 -- to the romfile of
+          # virtio-net-pci, the default NIC `-M virt` added because the runner
+          # named no network. Since slice 6.9 every boot names one (a
+          # virtio-net-device on `-netdev user`, below), and QEMU adds the
+          # default NIC only when no network option is given (`info network`
+          # on that QEMU), so that NIC is gone too. The package stays until a
+          # CI run made without it on purpose shows it unneeded (6.9's debt,
+          # in docs/plans/phase-6-virtio.md).
           sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 ipxe-qemu
           qemu-system-aarch64 --version
           # Every boot attaches a NIC on slirp, QEMU's user-mode network

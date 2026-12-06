@@ -1511,8 +1511,11 @@ minix.rs init: kbd ok n=14
 # and `receiveq1` notified. features= is exactly VIRTIO_NET_F_MAC (bit 5) and
 # VIRTIO_F_VERSION_1 (bit 32), whatever else the device offers. rxq= and txq=
 # are the two queues' sizes: driver-rt's QUEUE_SIZE (8) under each queue's
-# QueueNumMax (1024 for both, measured on QEMU 11.0.3); rxq= is also the
-# number of receive buffers posted. slot= is BUS_VNET, not a firmware fact.
+# QueueNumMax (1024 for both, measured on QEMU 11.0.3). They are the queues'
+# SIZES, not a count of buffers: bring-up chains one receive buffer per entry
+# and fails before this line if one will not chain, but rxq= is printed
+# whatever it chained (6.9's mutation 1 posted none and still read rxq=8; only
+# `rx ok` went missing). slot= is BUS_VNET, not a firmware fact.
 # (The card OFFERS 0x10130bf8024 on a slirp backend -- MAC, MRG_RXBUF, STATUS,
 # the control queue and its friends, EVENT_IDX, INDIRECT_DESC, VERSION_1 and
 # RING_RESET among them, and no checksum or segmentation offload, which QEMU
@@ -1544,14 +1547,20 @@ minix.rs init: kbd ok n=14
 # ethertype 0x0806. len= is the frame without its 12-byte header: slirp pads
 # its 42-byte reply with zeros to 64 bytes and sends it within a millisecond
 # of the request, so the reply is the boot's first frame. n=1 is the first
-# frame of the boot; the next three print n=2..4 and later ones nothing. slirp
-# does send one thing unsolicited -- an IPv6 router advertisement to ff02::1,
-# a 110-byte frame of type 0x86dd, about 7 minutes into a 600 s musl disk boot
-# (measured, 6.9 Task 2; none in a 60 s boot) -- which prints `rx ok len=110
-# type=0x86dd n=2` and is not asserted: its timing is slirp's. In the log this line comes BEFORE `tx ok` (observed on every boot
-# of the slice): slirp answers inside the device's send, so the reply is in
+# frame of the boot; the next three print n=2..4 and later ones nothing. With
+# IPv6 on, slirp sent one thing unsolicited -- a 110-byte router advertisement
+# (type 0x86dd) about 7 minutes into a 600 s musl disk boot, `rx ok len=110
+# type=0x86dd n=2` (measured, 6.9 Task 2) -- so tools/qemu-run.sh passes
+# `ipv6=off`, and the recorded 600 s boots held only the request and the reply.
+# In the log this line comes BEFORE `tx ok` (observed on every boot of the
+# slice): slirp answers inside the device's send, so the reply is in
 # `receiveq1` by the time the request's buffer is returned, and the handler
-# walks `receiveq1` first (reasoned from QEMU, not traced). Absent with `tx ok`
-# present: the reply never came (slirp, or `restrict=` moved), or the driver's
-# receive path is broken -- the capture tells the two apart.
+# walks `receiveq1` first (reasoned from QEMU, not traced). The line does NOT
+# say the reply was addressed to this card: the device delivers any frame
+# (nothing negotiates a filter) and the driver does not read the destination,
+# so with the boot frame's source zeroed slirp answered 00:00:00:00:00:00 and
+# this line still printed (6.9's mutation 5). Who the reply was for is the
+# capture's to say. Absent with `tx ok` present: the reply never came (slirp,
+# or `restrict=` moved), or the driver's receive path is broken -- the capture
+# tells the two apart.
 [diag vnet] rx ok len=64 type=0x0806 n=1

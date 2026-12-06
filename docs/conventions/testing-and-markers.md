@@ -166,6 +166,18 @@ full boot and one for the reboot:
   moving at once is that; one moving alone is a bug. All three are serial evidence that TTY believed
   it had a screen and that its stores did not fault. That the pixels are right is not theirs to say
   — it is [the screen check](#the-screen-check)'s. The reboot's pair holds none of the seven.
+- **The network card's six lines are common, and need no host's help** (slice 6.9). The runner
+  attaches the card to every boot, so the common expected file requires `[as] vnet nr=14`, the
+  probe's `[virtio] slot=24 … drv=vnet`, and the driver's `virtio ok … mac=52:54:00:12:34:56`,
+  `getinfo.deny ok n=1`, `tx ok len=42` and `rx ok len=64 type=0x0806 n=1`; the common forbidden
+  file has `[diag vnet] virtio FAIL`, `no device`, `ds FAIL`, `getinfo.deny FAIL` and `tx FAIL`.
+  Nothing feeds or types them: the driver sends its one frame and slirp answers, on a stub-free boot
+  as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply padded to Ethernet's minimum — a
+  measurement of the backend, as the framebuffer's geometry is of the firmware. In every recorded
+  boot `rx ok` prints **before** `tx ok`; the files test first occurrences, not order, so either
+  order passes. The serial lines say what the driver saw; that the frames crossed the wire, and
+  whose they were, is [the capture's](#the-network-capture) to say. The reboot's pair holds none of
+  the six.
 - **A new marker goes in the common pair unless it exists because of one backend.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required of both drivers. A marker moved into a per-backend file stops being
@@ -201,9 +213,10 @@ A few properties of the checker matter when you're reading its output rather tha
   its own pair to the common one (6.4: 165 for each full boot, 7 for the reboot; 6.5 added six
   expected and three forbidden lines to the common pair, so 174 and still 7; 6.6 added nine expected
   and seven forbidden, so 190 and still 7; 6.7 added three expected and four forbidden, so 197 and
-  still 7; 6.8 added nine expected and seven forbidden, so **213** and still 7 — counted from the
-  files as committed: 134 + 66 common, 8 + 5 per backend, 3 + 4 for the reboot); count the marker
-  files rather than quoting a number from a plan.
+  still 7; 6.8 added nine expected and seven forbidden, so 213 and still 7; 6.9 added six expected
+  and five forbidden, so **224** and still 7 — counted from the files as committed: 140 + 71 common,
+  8 + 5 per backend, 3 + 4 for the reboot); count the marker files rather than quoting a number from
+  a plan.
 - **The fork-cycle markers name slots, and a long-lived child of init moves them.** PM's fork pool
   starts at 19 and init's first forks are its two proof children, so the `read(0)` child holds slot
   19, the `/dev/hvc0` child slot 20, and the rotation's first `worker` runs in **slot 21** — three
@@ -563,6 +576,62 @@ not. That exposure predates the screen; slice 6.7 measured the rate above and no
 is hit. If one console-line marker is missing with its neighbours present, grep the log for its two
 halves before believing it.
 
+## The network capture
+
+Every boot leaves a pcap of what crossed the network card — QEMU's `filter-dump` on the card's
+netdev, `target/net.pcap` unless `MINIXRS_NETDUMP` moves it (the command forms and how to read one
+are under [The network card](./build-and-boot.md#the-network-card)). `tools/check-netdump.py` checks
+it, and CI runs it on both full boots' captures, blocking ([`ci.md`](./ci.md)). It is the half of
+the network proof the serial log cannot give, because it is taken outside the guest.
+
+### What a pass proves
+
+`netdump: ok tx=<n> rx=<n>` needs two frames, in this order:
+
+1. **The boot frame, byte for byte**: from `52:54:00:12:34:56` to `ff:ff:ff:ff:ff:ff`, ethertype
+   `0x0806`, an ARP request with the card's MAC as sender, "who has `10.0.2.2`, tell `10.0.2.15`".
+   Its first 42 bytes must equal a frame the script writes out by hand, and it may be padded to 60
+   bytes but no further. So the driver built the right bytes, put them behind a header the device
+   understood, and the device sent them — the frame **left**.
+2. **After it, slirp's reply**: to the card's MAC, ethertype `0x0806`, opcode 2, sender `10.0.2.2`,
+   target `10.0.2.15`. The host **answered the card's address**, and the answer was handed to the
+   device.
+
+Beside the driver's `rx ok … type=0x0806 n=1`, that is the round trip: out through the device, back
+through the device, and seen by the driver. `tx=` counts boot frames and `rx=` every frame to the
+MAC anywhere in the capture, so `rx=` may differ from the driver's `n=`; the pass condition is the
+order, not the counts.
+
+### What a pass does not prove, and what only it proves
+
+- **`rx ok` does not say the reply was for this card.** The device delivers every frame — no control
+  queue is negotiated, so nothing filters — and `decode_rx` reads the length and the ethertype,
+  never the destination. 6.9's mutation 5 zeroed the boot frame's source: slirp answered
+  `00:00:00:00:00:00`, the device delivered it, and `rx ok len=64 type=0x0806 n=1` printed as on a
+  healthy boot. Only the capture check failed (`netdump: FAIL tx: no boot frame`). **The capture is
+  what pins the source.**
+- **A frame built right and posted wrong is the capture's alone too.** Mutation 6 left the 12-byte
+  header out of the transmit buffer at the call site: `tx ok len=42` still printed, every host test
+  passed (the test holds `boot_frame`, not the write in `main.rs`), and the device sent a shifted,
+  junk 802.3 frame that drew no reply. The capture check failed and `rx ok` went missing.
+- **The capture says nothing about the driver's receive path.** With no receive buffer posted
+  (mutation 1) the capture still held the reply and the check passed: the device dropped the frame,
+  not slirp. That half is `rx ok`'s.
+- **It does not compare its frame with the driver's.** The script's hand-written frame and the one
+  `frames.rs`'s host test checks `boot_frame` against are two copies, and no test holds them equal;
+  changing one fails nothing on the other's side.
+- **The reboot's capture is not checked**, and nothing requires the 180 s reboot's driver to have
+  run — though the recorded reboots' captures held the same two frames.
+
+### Reading the verdict
+
+One line and an exit status: `netdump: ok …` and 0, or `netdump: FAIL <half>: <why>` and 1, where
+`<half>` names what is missing — `tx:` no boot frame (with how many frames the capture held), `rx:`
+no reply after it, `capture:` a missing, unreadable, truncated or non-Ethernet file. A bad command
+line is exit 2. `--self-test` builds 19 captures in memory and requires each wrong one to fail **for
+its own reason** — it checks the `FAIL` line's half, not just the exit status — so a check that
+fails for the wrong reason fails the self-test.
+
 ## A starved boot is not a regression
 
 A boot on a loaded host fails markers that are not broken, and the failure mimics a real regression
@@ -675,7 +744,10 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   interrupt's worth of the receive path and nothing about the steady state. Before trusting a probe
   for a loop — re-arm, re-queue, retry — count how many times the probe makes the loop go round; if
   the answer is once, the code that sets up the *second* turn is unproved, and the mutation that
-  deletes it is the way to find out.
+  deletes it is the way to find out. 6.9's re-arm is the case where the answer stays once:
+  `virtio-net`'s boot causes one interrupt, slirp's reply is in `receiveq1` before the guest takes
+  it, and one handler walks both completions — so with the re-arm deleted (mutation 3) nothing
+  moved, and the re-arm is held by reading until something receives a second frame.
 - **Not every mutation moves its predicted marker.** Reordering the MXBI packing does not reliably
   break a DS lookup, because publish-before-retrieve is scheduler-dependent and often still resolves
   — to exercise a DS *fallback* branch, remove the peer entirely or break the key (slice 5.7 got

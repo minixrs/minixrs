@@ -7,3 +7,9 @@
 .idea/
 .claude/settings.local.json
 book/book/
+# A CI-style local run of qemu-smoke's steps leaves these at the repo root:
+# the screen check's dumps and verdicts, and each boot's network capture.
+/fb-*.ppm
+/fb-*.verdict
+/fb-*.rc
+/net-*.pcap

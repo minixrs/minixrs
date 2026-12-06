@@ -55,7 +55,11 @@
 //! 9. Claim the INTID; a claim on `INTID + 1` must answer `EPERM`.
 //! 10. Notify `receiveq1`, once.
 //! 11. `virtio ok features=… rxq=… txq=… slot=… mac=…` — `rxq` and `txq` are
-//!     the queues' sizes, `rxq` also the number of receive buffers posted; the
+//!     the queues' sizes, read back from the two `VirtQueue`s. The line does
+//!     not count buffers: step 7 chains one receive buffer per `receiveq1`
+//!     entry and fails bring-up if any will not chain, so on a `virtio ok`
+//!     line `rxq` buffers were posted — but `rxq` is printed whatever step 7
+//!     did (6.9's mutation 1 skipped it and the line still read `rxq=8`). The
 //!     MAC is printed lowercase, colon-separated.
 //!
 //! Steps 5 and 7–10 are in that order for `virtio-input`'s reasons (its module

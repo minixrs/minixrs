@@ -32,7 +32,11 @@
 # frame either way to a pcap capture. minix.rs's `vnet` driver sends one ARP
 # request at boot and reports slirp's reply. It is described at the network
 # block below. (`-M virt`'s own default devices are still there: no
-# -nodefaults.)
+# -nodefaults -- all but its default NIC, a `virtio-net-pci` on an
+# unrestricted slirp, which QEMU adds only when the command line names no
+# network at all. This card's `-netdev` removes it: every boot before slice 6.9
+# carried that hidden PCI NIC, and none since does -- `info network`, 6.9
+# Task 4.)
 #
 # stdout is the guest's serial log, which callers redirect and grep. Everything
 # the runner itself says -- the nested cargo's output, mkimage's summary, and
