@@ -178,3 +178,17 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   driver, and defers questions 3, 4 and 6 to the real driver's first boot (6.6/6.8 precedent). *If
   wrong:* a QEMU behaviour contradicting N3 or N5 surfaces at Task 2 and costs a rewrite of
   `bringup.rs` or `frames.rs`, not of a throwaway probe.
+
+- **Task 0 (2026-12-05; no commit of its own — the NIC was attached through `qemu-run.sh`'s
+  pass-through arguments, so nothing was edited).** Two unfed stub-free 60 s boots, QEMU 11.0.3,
+  Homebrew's edk2 (`edk2-stable202408`), macOS on Apple Silicon: one as `main` boots, one with N1's
+  three arguments appended. **Q2:** `-device virtio-net-device,bus=virtio-mmio-bus.24` is transport
+  slot 24 in its own page — `[virtio] slot=24 pa=0xa003000 id=1 ver=2 skip=no-module for=vnet`.
+  **Q1:** the firmware does nothing with the NIC that disturbs the boot or reaches the wire: its
+  pre-kernel output is identical in both boots, the capture holds **no frame** (no DHCP, no PXE, no
+  HTTP boot), and the later markers sit at the same log positions (`[diag vinput] virtio ok` at byte
+  8836 vs 8678, `fs.leak ok` at 17 360 vs 17 203; log sizes 2 739 963 vs 2 766 513 bytes) — no
+  boot-order fix is needed. The `Status` the kernel finds is read by the driver at Task 2. **Q5:**
+  `filter-dump` writes a valid classic pcap header at start-up — magic `a1b2c3d4` little-endian,
+  version 2.4, snaplen 65 536, link type 1 (Ethernet) — and nothing else when no frame passes.
+  `-netdev user,…,restrict=on` is accepted by this QEMU. Questions 3, 4 and 6 are Task 2's.
