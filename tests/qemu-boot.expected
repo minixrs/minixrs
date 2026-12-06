@@ -13,11 +13,12 @@
 # Kernel banner (kernel/src/main.rs)
 minix.rs booting on aarch64
 
-# Address-space bring-up: 12 servers + init (arch/aarch64/userland.rs). The tty
+# Address-space bring-up: 13 servers + init (arch/aarch64/userland.rs). The tty
 # line is new in slice 5.3, the memory line in 5.7, the mfs line in 5.8, the
 # vblk line (the virtio-blk driver, proc slot 11) in 6.2, the vcon line (the
-# virtio-console driver, proc slot 12) in 6.6, and the vinput line (the
-# virtio-input driver, proc slot 13) in 6.8.
+# virtio-console driver, proc slot 12) in 6.6, the vinput line (the
+# virtio-input driver, proc slot 13) in 6.8, and the vnet line (the
+# virtio-net driver, proc slot 14) in 6.9.
 #
 # The order below is `kernel/build.rs`'s `servers` array, and it is load-bearing
 # rather than cosmetic: DS first so every later DS_PUBLISH lands, then each
@@ -35,8 +36,10 @@ minix.rs booting on aarch64
 # marker is in the slice 6.6 block near the end of this file).
 # vinput sits directly after vcon. Nothing looks it up in DS; its place has to
 # satisfy vinput < vfs for another reason -- VFS's prologue sends it one request
-# by boot endpoint (the `kbd.deny` probe, in the slice 6.8 block at the end of
-# this file), a blocking call with no lookup and so no fallback line behind it.
+# by boot endpoint (the `kbd.deny` probe, in the slice 6.8 block near the end
+# of this file), a blocking call with no lookup and so no fallback line behind it.
+# vnet sits directly after vinput. Nothing sends it anything and nothing looks
+# it up; its one link is ds < vnet, for its unconditional publish.
 [as] vm nr=7 ttbr0_pa=
 [as] ds nr=5 ttbr0_pa=
 [as] tty nr=4 ttbr0_pa=
@@ -44,6 +47,7 @@ minix.rs booting on aarch64
 [as] vblk nr=11 ttbr0_pa=
 [as] vcon nr=12 ttbr0_pa=
 [as] vinput nr=13 ttbr0_pa=
+[as] vnet nr=14 ttbr0_pa=
 [as] mfs nr=6 ttbr0_pa=
 [as] vfs nr=1 ttbr0_pa=
 [as] sched nr=9 ttbr0_pa=
@@ -51,7 +55,7 @@ minix.rs booting on aarch64
 [as] pm nr=0 ttbr0_pa=
 [as] init nr=10 ttbr0_pa=
 
-# ...plus the 4 boot stubs (17 [as] lines total)
+# ...plus the 4 boot stubs (18 [as] lines total)
 [as] stub A nr=15 ttbr0_pa=
 [as] stub B nr=16 ttbr0_pa=
 [as] stub C nr=17 ttbr0_pa=
@@ -1481,3 +1485,82 @@ minix.rs init: persist gen=0
 # That half is the screen check's: tools/screendump.sh requires a dump with
 # the row `Minix.rs kbd!` on it, exactly, and says `typed=yes`.
 minix.rs init: kbd ok n=14
+
+# ---------------------------------------------------------------------------
+# Slice 6.9: virtio-net -- the network card's driver, packet I/O only.
+# ---------------------------------------------------------------------------
+
+# tools/qemu-run.sh attaches a virtio-net-device to EVERY boot, whatever the
+# root backend (spec N1), on a slirp (`-netdev user,restrict=on`) backend with
+# a `filter-dump` capture beside it, so like virtio-console's and
+# virtio-input's these lines are common. No host script feeds or types
+# anything for them: the driver sends its one frame by itself, and slirp
+# answers it.
+#
+# The kernel's boot probe finds the card the script pins to bus 24 --
+# transport slot 24, the first slot of the fourth register page, PA 0xa003000
+# (measured, 6.9 Task 0) -- and assigns it to vnet: DeviceID 1, `ver=2` the
+# modern transport. Until this slice packed an ELF for proc slot 14 the same
+# device printed `skip=no-module for=vnet`.
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet
+
+# The driver's verdict on its bring-up (spec N3, N4): the mapping, the DMA
+# cookie, magic/version/DeviceID 1, the negotiation, the MAC read, both queues
+# sized, laid out on their own pages and enabled, EVERY receive buffer
+# chained, DRIVER_OK read back, the interrupt claim plus the INTID+1 refusal,
+# and `receiveq1` notified. features= is exactly VIRTIO_NET_F_MAC (bit 5) and
+# VIRTIO_F_VERSION_1 (bit 32), whatever else the device offers. rxq= and txq=
+# are the two queues' sizes: driver-rt's QUEUE_SIZE (8) under each queue's
+# QueueNumMax (1024 for both, measured on QEMU 11.0.3). They are the queues'
+# SIZES, not a count of buffers: bring-up chains one receive buffer per entry
+# and fails before this line if one will not chain, but rxq= is printed
+# whatever it chained (6.9's mutation 1 posted none and still read rxq=8; only
+# `rx ok` went missing). slot= is BUS_VNET, not a firmware fact.
+# (The card OFFERS 0x10130bf8024 on a slirp backend -- MAC, MRG_RXBUF, STATUS,
+# the control queue and its friends, EVENT_IDX, INDIRECT_DESC, VERSION_1 and
+# RING_RESET among them, and no checksum or segmentation offload, which QEMU
+# masks for a backend without a vnet header; measured, 6.9 Task 2.)
+#
+# mac= is the DEVICE's: six bytes read one at a time out of its configuration
+# space, which can only come out as the script's `mac=52:54:00:12:34:56` if
+# the byte-wide accesses hit the right offsets. A failing step prints
+# `virtio FAIL step=<step>` instead (forbidden).
+[diag vnet] virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56
+
+# GET_FRAMEBUFFER is TTY's alone (6.7, spec F4): the kernel maps the screen
+# into one address space, so a virtio driver holding the two virtio selectors
+# must hear EPERM for it (spec N8 -- 6.7's debt 3, the too-wide direction of
+# the gate). n=1 is the one case asked. A gate opened to every virtio driver
+# prints `getinfo.deny FAIL case=0 rc=<rc>` instead (forbidden).
+[diag vnet] getinfo.deny ok n=1
+
+# The boot frame went out (spec N5): one 42-byte ARP request, "who has
+# 10.0.2.2, tell 10.0.2.15", broadcast from the card's MAC, posted once after
+# DRIVER_OK and the claim behind a zeroed 12-byte header, and returned by the
+# device on `transmitq1`. len= is the frame without the header, frames.rs's
+# BOOT_FRAME_LEN. That the bytes left the machine is the capture's to say
+# (target/net.pcap, or MINIXRS_NETDUMP), not this line's.
+[diag vnet] tx ok len=42
+
+# slirp's ARP reply reached the driver (spec N5, N6): the device raised its
+# line, vnet walked `receiveq1`, and the first used buffer held one frame of
+# ethertype 0x0806. len= is the frame without its 12-byte header: slirp pads
+# its 42-byte reply with zeros to 64 bytes and sends it within a millisecond
+# of the request, so the reply is the boot's first frame. n=1 is the first
+# frame of the boot; the next three print n=2..4 and later ones nothing. With
+# IPv6 on, slirp sent one thing unsolicited -- a 110-byte router advertisement
+# (type 0x86dd) about 7 minutes into a 600 s musl disk boot, `rx ok len=110
+# type=0x86dd n=2` (measured, 6.9 Task 2) -- so tools/qemu-run.sh passes
+# `ipv6=off`, and the recorded 600 s boots held only the request and the reply.
+# In the log this line comes BEFORE `tx ok` (observed on every boot of the
+# slice): slirp answers inside the device's send, so the reply is in
+# `receiveq1` by the time the request's buffer is returned, and the handler
+# walks `receiveq1` first (reasoned from QEMU, not traced). The line does NOT
+# say the reply was addressed to this card: the device delivers any frame
+# (nothing negotiates a filter) and the driver does not read the destination,
+# so with the boot frame's source zeroed slirp answered 00:00:00:00:00:00 and
+# this line still printed (6.9's mutation 5). Who the reply was for is the
+# capture's to say. Absent with `tx ok` present: the reply never came (slirp,
+# or `restrict=` moved), or the driver's receive path is broken -- the capture
+# tells the two apart.
+[diag vnet] rx ok len=64 type=0x0806 n=1

@@ -25,7 +25,8 @@
 //! ## Bring-up
 //!
 //! [`bring_up`] runs once, after `sef_startup`, and prints exactly one verdict
-//! line:
+//! line. Steps 1–3 are one call, `driver-rt`'s `adopt`, which prints their
+//! failure lines itself:
 //!
 //! 1. `GET_VIRTIO_MMIO` — `ENOENT` means the kernel's probe assigned this
 //!    driver no device: `no device`.
@@ -150,24 +151,22 @@ use bringup::{
 };
 use minixrs_driver_rt::transport::{NegotiateError, driver_ok, fail, negotiate};
 use minixrs_driver_rt::{
-    DmaBuf, DmaRegion, DmaRun, IrqLine, MmioError, MmioTransport, Transport, VirtQueue, cdev,
-    clamp_queue_size, cookie_ok, queue_layout, reply,
+    Adopted, DmaBuf, IrqLine, MmioTransport, Transport, VirtQueue, adopt, cdev, clamp_queue_size,
+    queue_layout, reply,
 };
 use minixrs_ipc::{ipc_notify, ipc_receive};
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
-    CDEV_MINOR_HVC0, CDEV_READ, CDEV_WRITE, GET_DMA, GET_VIRTIO_MMIO, GETINFO_DMA_LEN_OFF,
-    GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF, GETINFO_VIRTIO_INTID_OFF, GETINFO_VIRTIO_SLOT_OFF,
-    GETINFO_VIRTIO_VA_OFF, NOTIFY_IRQ_PENDING_OFF, SAFECOPY_FROM, SAFECOPY_TO,
+    CDEV_MINOR_HVC0, CDEV_READ, CDEV_WRITE, NOTIFY_IRQ_PENDING_OFF, SAFECOPY_FROM, SAFECOPY_TO,
     SYS_GETINFO_NAME_LEN,
 };
 use minixrs_kernel_shared::com::{HARDWARE, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
-use minixrs_kernel_shared::error::{EAGAIN, EIO, ENOENT, ENOSYS, ENXIO, EPERM, OK};
+use minixrs_kernel_shared::error::{EAGAIN, EIO, ENOSYS, ENXIO, EPERM, OK};
 use minixrs_kernel_shared::ipc_const::NOTIFY_MESSAGE;
 use minixrs_kernel_shared::virtio::VIRTIO_ID_CONSOLE;
 use minixrs_server_rt::{
-    SefConfig, diag_fmt, rd_i32, rd_u64, sef_publish_to_ds, sef_startup, sys_getinfo, sys_safecopy,
+    SefConfig, diag_fmt, rd_i32, sef_publish_to_ds, sef_startup, sys_safecopy,
 };
 use port::{Irq, Rx, RxUsed, Tx};
 
@@ -692,96 +691,16 @@ fn do_write(port: &mut Port, wake: &mut Wake, caller_e: Endpoint, msg: &Message)
 /// the receive buffer posted.
 #[cfg_attr(test, allow(dead_code))]
 fn bring_up() -> Option<Port> {
-    let mut m = Message {
-        m_source: 0,
-        m_type: 0,
-        payload: [0u8; 96],
-    };
-
-    // Step 1: where the registers are. ENOENT is the healthy no-device path:
-    // the kernel's probe found no console to assign.
-    let rc = sys_getinfo(GET_VIRTIO_MMIO, &mut m);
-    if rc == ENOENT {
-        diag_fmt(format_args!("no device"));
-        return None;
-    }
-    if rc != OK {
-        diag_fmt(format_args!("virtio FAIL step=getinfo rc={rc}"));
-        return None;
-    }
-    let regs_va = rd_u64(&m, GETINFO_VIRTIO_VA_OFF);
-    let intid = rd_i32(&m, GETINFO_VIRTIO_INTID_OFF) as u32;
-    let slot = rd_i32(&m, GETINFO_VIRTIO_SLOT_OFF) as u32;
-
-    // Step 2: the DMA run, and the proof that its VA and PA are the same memory.
-    let rc = sys_getinfo(GET_DMA, &mut m);
-    if rc != OK {
-        diag_fmt(format_args!("virtio FAIL step=dma rc={rc}"));
-        return None;
-    }
-    let run = DmaRun {
-        va: rd_u64(&m, GETINFO_DMA_VA_OFF),
-        pa: rd_u64(&m, GETINFO_DMA_PA_OFF),
-        len: rd_u64(&m, GETINFO_DMA_LEN_OFF),
-    };
-    // SAFETY: `run` is the kernel's own `GET_DMA` report (`rc == OK` above): it
-    // mapped `run.len` bytes of RAM starting at `run.pa` read-write at `run.va`
-    // in this address space alone, and never unmaps them — a process holding a
-    // virtio assignment may not exit or exec (T7). No Rust reference to that
-    // memory exists or is ever made: this driver reaches it only through the
-    // `DmaRegion` built here and the two `QueueMem`s and two `DmaBuf`s that
-    // come out of it (and the `prefix` of one of those). This is the only
-    // place the run is adopted.
-    let region = unsafe { DmaRegion::new(run) };
-    // The cookie is the run's first eight bytes; the stamp is 8-aligned (T7).
-    let Some(region) = region.filter(|_| run.va.is_multiple_of(8) && run.len >= 8) else {
-        diag_fmt(format_args!(
-            "virtio FAIL step=dma va={:#x} len={}",
-            run.va, run.len
-        ));
-        return None;
-    };
-    // A volatile byte copy that makes no buffer handle: these eight bytes are in
-    // the page step 5 splits off for `receiveq`, which no `DmaBuf` may ever
-    // cover. The kernel writes the word in its native order, which on aarch64
-    // is little-endian.
-    let mut word = [0u8; 8];
-    let read = region.peek(0, &mut word);
-    let word = u64::from_le_bytes(word);
-    if !read || !cookie_ok(word, run.pa) {
-        diag_fmt(format_args!(
-            "virtio FAIL step=dma cookie={word:#x} pa={:#x}",
-            run.pa
-        ));
-        return None;
-    }
-    // The stamp is not cleared here: that would take a writable handle on the
-    // queue page. `VirtQueue::new` zeroes the queue's bytes, these among them.
-
-    // Step 3: the transport, and that it is the console.
-    // SAFETY: `regs_va` is `VIRTIO_MMIO_PAGE_VA` plus the slot's 0x200-aligned
-    // offset in its page, which the kernel mapped Device-RW in this address space
-    // alone (T5) and reported through `GET_VIRTIO_MMIO`; the 0x200-byte window
-    // lies inside that page, and nothing else here touches it. `new` re-checks
-    // the magic, which is the proof the VA is the device the kernel probed.
-    let mut t = match unsafe { MmioTransport::new(regs_va) } {
-        Ok(t) => t,
-        Err(MmioError::BadMagic(magic)) => {
-            diag_fmt(format_args!("virtio FAIL step=transport magic={magic:#x}"));
-            return None;
-        }
-        Err(MmioError::LegacyVersion(version)) => {
-            diag_fmt(format_args!(
-                "virtio FAIL step=transport version={version} need -global virtio-mmio.force-legacy=false"
-            ));
-            return None;
-        }
-    };
-    let id = t.device_id();
-    if id != VIRTIO_ID_CONSOLE {
-        diag_fmt(format_args!("virtio FAIL step=id id={id}"));
-        return None;
-    }
+    // Steps 1–3, `driver-rt`'s `adopt`: the registers, the DMA run and the
+    // kernel's cookie on it, the transport, and that it is the console.
+    // It prints the failing step's line itself.
+    let Adopted {
+        transport: mut t,
+        region,
+        run,
+        intid,
+        slot,
+    } = adopt(VIRTIO_ID_CONSOLE)?;
 
     // Step 4: VERSION_1 and nothing else (spec C3). No optional feature is
     // requested, so no field of the device configuration is valid and none is

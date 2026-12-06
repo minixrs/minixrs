@@ -165,19 +165,20 @@ target binary — the mechanism `worker` rides on.
 
 ### Boot modules
 
-The archive holds sixteen modules: fifteen ELFs (`kernel/build.rs`'s `servers` array) and one that
-is not a program at all, the `rootfs` filesystem image. Thirteen of the ELFs have non-negative proc
+The archive holds seventeen modules: sixteen ELFs (`kernel/build.rs`'s `servers` array) and one that
+is not a program at all, the `rootfs` filesystem image. Fourteen of the ELFs have non-negative proc
 numbers and are loaded into a process slot at boot; `worker` and `bigprog` (a fixture for the user
 VA map) are tagged with the sentinel `EXEC_ONLY_PROC_NR = -1`, so the loader skips them — they have
 no boot slot and exist only to be resolved by name at `exec` time. `rootfs` carries `-1` too and is
 never loaded as a process: the kernel copies it into the ramdisk. The array's order is the order the
 boot log's `[as]` lines appear in, and it is load-bearing: DS first so every later publish lands,
 then each server before its first client's lookup (`ds < tty < memory < vblk < mfs < vfs < pm`,
-`vcon < vfs` and, since slice 6.8, `vinput < vfs`). `vblk` sits before `mfs` because MFS asks DS for
-it first when it [chooses its root device](../servers/overview.md#choosing-the-root-device), and a
-`vblk` that had not yet published would read as "no virtio-mmio disk attached". `vcon` sits directly
-after `vblk`; all its place has to satisfy is that it comes before `vfs`, which looks it up at
-start-up and, on a miss, falls back to the boot endpoint and says so.
+`vcon < vfs`, since slice 6.8 `vinput < vfs`, and since slice 6.9 `ds < vnet`). `vblk` sits before
+`mfs` because MFS asks DS for it first when it
+[chooses its root device](../servers/overview.md#choosing-the-root-device), and a `vblk` that had
+not yet published would read as "no virtio-mmio disk attached". `vcon` sits directly after `vblk`;
+all its place has to satisfy is that it comes before `vfs`, which looks it up at start-up and, on a
+miss, falls back to the boot endpoint and says so.
 
 `vinput`, the keyboard driver, sits directly after `vcon`, and its link to `vfs` is of a different
 kind: nobody looks it up. TTY, its one client, is packed *before* it, names it by boot endpoint and
@@ -188,6 +189,10 @@ driver's boot endpoint, with no DS lookup in front of it and so no fallback line
 had not yet reached its receive loop would simply keep VFS waiting until it had, so no marker
 polices this row's place; like `vcon`'s, it is kept for the reason the chain exists.
 
+`vnet`, the network card's driver (slice 6.9), sits directly after `vinput` and needs only `ds <
+vnet`, for the name it publishes at start-up. It has no client: nothing looks it up and nothing
+sends it a request.
+
 | Module    | Proc nr | Loaded at boot?          |
 | --------- | ------: | ------------------------ |
 | `vm`      |       7 | yes                      |
@@ -197,6 +202,7 @@ polices this row's place; like `vcon`'s, it is kept for the reason the chain exi
 | `vblk`    |      11 | yes — the virtio disk    |
 | `vcon`    |      12 | yes — the virtio console |
 | `vinput`  |      13 | yes — the keyboard       |
+| `vnet`    |      14 | yes — the network card   |
 | `mfs`     |       6 | yes                      |
 | `vfs`     |       1 | yes                      |
 | `sched`   |       9 | yes                      |
@@ -208,17 +214,17 @@ polices this row's place; like `vcon`'s, it is kept for the reason the chain exi
 | `rootfs`  |      −1 | no — not an ELF          |
 
 Proc number 8 (`PFS`) is reserved in `kernel-shared/src/com.rs` for a server that does not yet
-exist, and so is the one virtio driver slot that has no ELF yet: 14 (`vnet`). A reserved slot is
-fully wired — a `BootEntry` row, a privilege slot, `ipc_to` edges — and stays blocked on
-`RTS_NO_PRIV` until its module arrives. Kernel tasks (`ASYNCM`, `IDLE`, `CLOCK`, `SYSTEM`,
-`HARDWARE`) occupy the negative proc numbers and are internal to the kernel — they have no ELF
-binary. `NR_BOOT_PROCS` is 15: slots `0..=14`.
+exist; since slice 6.9 it is the only boot slot without a module. A reserved slot is fully wired — a
+`BootEntry` row, a privilege slot, `ipc_to` edges — and stays blocked on `RTS_NO_PRIV` until its
+module arrives. Kernel tasks (`ASYNCM`, `IDLE`, `CLOCK`, `SYSTEM`, `HARDWARE`) occupy the negative
+proc numbers and are internal to the kernel — they have no ELF binary. `NR_BOOT_PROCS` is 15: slots
+`0..=14`.
 
 Alongside the boot modules, `userland_bootstrap` hand-installs four demo stubs (A–D) at proc numbers
 15–18, just past the boot image; PM's fork pool starts at 19. They are not part of the archive; they
 are small EL0 programs kept as a live regression battery for the IPC primitives, SCHED delegation,
 and the page-fault / SIGSEGV paths that `init` and `worker` do not exercise. So the boot trace shows
-seventeen address-space (`[as]`) lines — twelve servers and drivers, `init`, and the four stubs —
+eighteen address-space (`[as]`) lines — thirteen servers and drivers, `init`, and the four stubs —
 but neither exec-only module, which is never loaded until an `exec` names it.
 
 ### The virtio probe
@@ -238,9 +244,10 @@ partition; the cargo runner (`tools/qemu-run.sh`) builds that image on every run
 a single virtio-blk device. The firmware reads the kernel from it, and minix.rs's
 [`virtio-blk` driver](../drivers/overview.md#virtio-blk) then brings the same device up and serves
 the root partition from it. Nothing else on the machine holds a kernel, so a kernel banner in the
-log is itself the proof that edk2 and Limine read the image. The runner attaches three other
-devices, on every boot: a virtio console, which is [a second character device](#the-second-console)
-and has nothing to boot from, [a display](#the-display), and [a keyboard](#the-keyboard).
+log is itself the proof that edk2 and Limine read the image. The runner attaches four other devices,
+on every boot: a virtio console, which is [a second character device](#the-second-console) and has
+nothing to boot from, [a display](#the-display), [a keyboard](#the-keyboard), and
+[a network card](#the-network-card).
 
 ### The disk image
 
@@ -361,6 +368,9 @@ qemu-system-aarch64 \
     -device virtio-serial-device,bus=virtio-mmio-bus.8 \
     -device virtconsole,chardev=hvc0 \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.16 \
+    -netdev user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off \
+    -device virtio-net-device,bus=virtio-mmio-bus.24,netdev=net0,mac=52:54:00:12:34:56 \
+    -object filter-dump,id=netdump,netdev=net0,file=target/net.pcap \
     -device ramfb \
     -qmp unix:target/qmp.sock,server=on,wait=off \
     -display none -serial stdio -no-reboot
@@ -372,12 +382,14 @@ mmio transport modern (version 2), the only version the drivers accept, and edk2
 one; a later `-global` on the command line overrides it, which is how the version-refusal boot is
 produced. The `hvc0` chardev and the two device lines after it are
 [the second console](#the-second-console); the `virtio-keyboard-device` line is
-[the keyboard](#the-keyboard); `ramfb`, the QMP socket and `-display none` are
+[the keyboard](#the-keyboard); the `-netdev`, `virtio-net-device` and `filter-dump` lines are
+[the network card](#the-network-card); `ramfb`, the QMP socket and `-display none` are
 [the display](#the-display). There is no directory-as-FAT drive, and on this default command line
 the runner attaches no PCI device of its own (the `nodisk` backend below is the one case where it
-does). The machine is not PCI-free for all that: `-M virt` still creates its default devices, a
-`virtio-net-pci` network card among them, because the runner does not pass `-nodefaults`. Nothing in
-minix.rs sees it.
+does). The runner does not pass `-nodefaults`, so `-M virt` still creates its default devices — but
+no longer its default network card: QEMU adds a `virtio-net-pci` on an unrestricted slirp only when
+the command line names no network, and every boot before slice 6.9 carried one that nothing in
+minix.rs saw. The `-netdev` above removes it.
 
 ### The second console
 
@@ -479,7 +491,37 @@ on the boot's standard input still reach `read(0)`,
 input they are not echoed.
 
 With the disk on bus 0, the console on bus 8 and the keyboard on bus 16, three of the four transport
-pages are taken; the fourth, bus 24, is planned for the network device.
+pages are taken; the fourth, bus 24, is [the network card's](#the-network-card).
+
+### The network card
+
+Since slice 6.9 every boot also has a network card: one `virtio-net-device` pinned to
+`virtio-mmio-bus.24` — transport slot 24, the first slot of the fourth register page, at physical
+address `0xa003000`. The kernel's probe assigns it to the
+[`virtio-net` driver](../drivers/overview.md#virtio-net) (`vnet`, boot slot 14), which brings it up,
+sends one ARP request at boot and reports slirp's reply. Like the console and the keyboard it is
+attached to **every** boot — disk, ramdisk, the reboot, the hand-run `nodisk` boot — so there is no
+NIC-less machine to keep working. Three arguments make it:
+
+- **`-netdev user,…`** is slirp, QEMU's user-mode network. `restrict=on` keeps the guest off the
+  host's network: slirp's own gateway answers and nothing else is reachable, so the boot stays
+  hermetic. `net=10.0.2.0/24` pins slirp's defaults — the guest at `10.0.2.15`, the gateway at
+  `10.0.2.2` — which are the two addresses the driver's ARP request carries. `ipv6=off` silences the
+  one frame slirp otherwise sends unasked, a Router Advertisement several minutes into a boot, which
+  would put a frame in the capture whose presence depends on how long the boot ran.
+- **`-device virtio-net-device,…`** pins the bus and fixes the MAC, `52:54:00:12:34:56`, so the
+  driver's `virtio ok … mac=` line can be checked exactly.
+- **`-object filter-dump,…`** writes every frame crossing the netdev, in either direction, to a
+  classic pcap file as it passes. It is the evidence from **outside** the guest that the driver's
+  frame left and slirp's answer came back; `tools/check-netdump.py` reads it
+  ([the build chapter](../build.md#ci) has where CI runs it).
+
+The capture is `target/net.pcap`; `MINIXRS_NETDUMP=<file>` moves it, so that two boots run at once
+do not share one. The runner removes an earlier boot's capture just before QEMU starts, so a capture
+never holds two boots' frames, and refuses to start if something other than a regular file is at the
+path. A healthy boot's capture holds exactly two frames, the request and the reply, tens of
+microseconds apart. The firmware does nothing with the card: no network boot attempt, no frame on
+the wire, and the rest of the boot unchanged by its presence.
 
 ### The root backend
 

@@ -20,7 +20,9 @@ jobs:
   # Every formatting/shape gate that needs no build. The job keeps the name
   # `rustfmt` because that is what branch protection requires; it now also
   # covers markdown formatting and markdown link integrity, both of which are
-  # cheap enough that a twelfth blocking job would be pure overhead.
+  # cheap enough that a twelfth blocking job would be pure overhead -- and,
+  # since slice 6.9, the self-test of qemu-smoke's capture checker, for the
+  # same reason.
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
@@ -70,8 +72,19 @@ jobs:
       # The self-test runs first and on purpose: it asserts the check FAILS on
       # each breakage it exists to catch. A gate nobody has watched fail reads as
       # coverage without being any.
-      - name: Self-test the markdown link checker
-        run: python3 tools/check-md-links.py --self-test
+      #
+      # tools/check-netdump.py (slice 6.9) self-tests here too, beside the link
+      # checker it was modelled on, though the check itself runs in qemu-smoke
+      # on each full boot's capture. Its self-test builds its captures in
+      # memory -- a good one, and each way one can be wrong: no reply, a reply
+      # before the request, the wrong source, opcode or link type, a truncated
+      # file -- and asserts each FAILS for its own reason. It needs no build
+      # and no boot, so it runs on every PR, docs-only ones included. `-I`
+      # keeps the environment and the script's directory off its import path.
+      - name: Self-test the markdown link checker and the capture checker
+        run: |
+          python3 tools/check-md-links.py --self-test
+          python3 -I tools/check-netdump.py --self-test
       - name: Check markdown links and anchors
         run: python3 tools/check-md-links.py
 
@@ -85,7 +98,7 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       # minixrs-kernel would build fine here (forced-target cross-compiles it),
       # but doing so on this x86 runner means clang cross-assembling the .S
-      # files plus 15 nested server builds on a blocking gate. Exclude it for
+      # files plus 16 nested server builds on a blocking gate. Exclude it for
       # cost, not correctness: clippy-kernel below lints it natively on arm64,
       # and a local `cargo clippy --workspace` does lint it.
       - run: cargo clippy --workspace --exclude minixrs-kernel --all-targets -- -D warnings
@@ -287,6 +300,14 @@ jobs:
       # (slice 6.8) `minixrs-virtio-input`: the tested half of each is safe
       # code, and their `unsafe` is behind MMIO -- in virtio-input the two
       # `driver-rt` constructors in `main.rs` and nothing else.
+      # `minixrs-virtio-net` (slice 6.9) IS here, although its `unsafe` is the
+      # same two constructors: its tests lay out the driver's DMA pages over
+      # `driver-rt`'s virtqueue, whose `unsafe` ring accesses they drive -- the
+      # surface Miri is here for -- and its test helper frees the pages it
+      # takes instead of leaking them as virtio-input's does, so Miri's leak
+      # check passes. Its 54 tests took 7.5 s of wall clock under Miri on a
+      # dev machine (2026-12-05) -- inside the limit's margin, so the limit
+      # above was not re-derived for them.
       # `minixrs-mkimage` is pure and still NOT here: it has no `unsafe` for
       # Miri to check, and its integration tests build whole 37 MiB disk images,
       # which under an interpreter would take a very long time. Its tests run
@@ -295,7 +316,7 @@ jobs:
           cargo miri test
           -p minixrs-kernel-shared -p minixrs-vm -p minixrs-pm -p minixrs-tty
           -p minixrs-mfs -p minixrs-mkfs-mfs -p minixrs-memory
-          -p minixrs-driver-rt
+          -p minixrs-driver-rt -p minixrs-virtio-net
 
   # Decides whether qemu-smoke has anything to prove. A docs-only PR cannot
   # change the boot, and the boot is the slowest gate by far (every one of its
@@ -394,19 +415,32 @@ jobs:
         run: |
           sudo apt-get update
           # ipxe-qemu ships efi-virtio.rom, a Recommends that
-          # --no-install-recommends skips. KEPT. Why QEMU on THIS runner wants
-          # it has not been established here. This comment used to attribute
-          # it to the virtio ESP drive (virtio-blk-PCI), which slice 6.4
-          # removed: the runner's one disk is now virtio-blk-device on
-          # virtio-mmio. That attribution looks wrong: on a dev machine's QEMU
-          # 11.0.3, `info qtree` shows efi-virtio.rom as the romfile of
-          # virtio-net-pci -- the NIC `-M virt` creates by default, since the
-          # runner passes neither -nodefaults nor -nic none -- and none on
-          # virtio-blk-pci. If the runner's QEMU is the same, nothing about the
-          # need changed in 6.4. Untested without the package: that takes a CI
-          # run made on purpose.
+          # --no-install-recommends skips. KEPT, and no longer for a known
+          # reason. It was first attributed to the virtio ESP drive
+          # (virtio-blk-PCI), which slice 6.4 removed, and then -- `info
+          # qtree` on a dev machine's QEMU 11.0.3 -- to the romfile of
+          # virtio-net-pci, the default NIC `-M virt` added because the runner
+          # named no network. Since slice 6.9 every boot names one (a
+          # virtio-net-device on `-netdev user`, below), and QEMU adds the
+          # default NIC only when no network option is given (`info network`
+          # on that QEMU), so that NIC is gone too. The package stays until a
+          # CI run made without it on purpose shows it unneeded (6.9's debt,
+          # in docs/plans/phase-6-virtio.md).
           sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 ipxe-qemu
           qemu-system-aarch64 --version
+          # Every boot attaches a NIC on slirp, QEMU's user-mode network
+          # (`-netdev user`, slice 6.9; tools/qemu-run.sh has the arguments).
+          # slirp is a build option of QEMU's, and a QEMU built without it
+          # refuses the netdev only once the boot is running -- inside the
+          # boot's `timeout`, where it reads as an unexplained non-124 exit.
+          # So it is asked for here, by name. `-M none`: on a dev machine's
+          # QEMU 11.0.3 `-netdev help` alone exits 1, "No machine specified",
+          # and prints no list at all.
+          if ! qemu-system-aarch64 -M none -netdev help | grep -qx user; then
+            echo "::error::this runner's qemu-system-aarch64 has no 'user' netdev backend (slirp), which every boot's NIC needs; its netdev backends:"
+            qemu-system-aarch64 -M none -netdev help || true
+            exit 1
+          fi
       - name: Fetch Limine bootloader (pinned commit)
         run: make -C external/limine
       # The musl sysroot is expensive (a full libc build) and changes only when
@@ -497,6 +531,7 @@ jobs:
       # docs/plans/phase-6-virtio.md is a second, firmware-only attachment of
       # the same image.
       - name: Boot in QEMU — disk, a reboot of that image, the rootless-disk fallback
+        id: boot
         env:
           QEMU_EFI_AARCH64: /usr/share/qemu-efi-aarch64/QEMU_EFI.fd
         run: |
@@ -654,6 +689,16 @@ jobs:
           # fb-<boot>.rc for the check step, so all three boots still run.
           # The reboot is neither typed at nor screen-checked.
           #
+          # Every boot also leaves a packet CAPTURE (slice 6.9): QEMU's
+          # `filter-dump` writes each frame through the NIC to the file
+          # MINIXRS_NETDUMP names. Each boot names its own, net-<boot>.pcap,
+          # because tools/qemu-run.sh removes the capture it is about to
+          # write before QEMU starts -- with one shared name, each boot would
+          # delete the one before it, and the full boots' captures would be
+          # gone before the check step reads them. The reboot's is kept for
+          # the artifact but not checked: its boot is cut short at 180 s and
+          # nothing requires its driver to have run.
+          #
           # $1 names the boot, $2 is the script's pid.
           finish_screen() {
             if kill -0 "$2" 2>/dev/null; then
@@ -672,7 +717,8 @@ jobs:
             tools/screendump.sh qemu-disk.log fb-disk.ppm > fb-disk.verdict 2>&1 &
           screen_pid=$!
           status=0
-          MINIXRS_ROOT=disk timeout 1200 cargo run -p minixrs-kernel \
+          MINIXRS_ROOT=disk MINIXRS_NETDUMP=net-disk.pcap \
+            timeout 1200 cargo run -p minixrs-kernel \
             --target aarch64-unknown-none --release \
             < <(FEED_CONSOLE_CEILING=1300 tools/feed-console.sh qemu-disk.log) \
             > qemu-disk.log 2>&1 || status=$?
@@ -685,6 +731,7 @@ jobs:
           # target/disk.img.
           status=0
           MINIXRS_ROOT=disk MINIXRS_VBLK_IMAGE=target/disk.img \
+            MINIXRS_NETDUMP=net-reboot.pcap \
             timeout 180 cargo run -p minixrs-kernel \
             --target aarch64-unknown-none --release \
             > qemu-reboot.log 2>&1 || status=$?
@@ -694,7 +741,8 @@ jobs:
             tools/screendump.sh qemu-ramdisk.log fb-ramdisk.ppm > fb-ramdisk.verdict 2>&1 &
           screen_pid=$!
           status=0
-          MINIXRS_ROOT=ramdisk timeout 1200 cargo run -p minixrs-kernel \
+          MINIXRS_ROOT=ramdisk MINIXRS_NETDUMP=net-ramdisk.pcap \
+            timeout 1200 cargo run -p minixrs-kernel \
             --target aarch64-unknown-none --release \
             < <(FEED_CONSOLE_CEILING=1300 tools/feed-console.sh qemu-ramdisk.log) \
             > qemu-ramdisk.log 2>&1 || status=$?
@@ -739,6 +787,33 @@ jobs:
         run: |
           tools/diff-backends.sh --self-test
           tools/diff-backends.sh qemu-disk.log qemu-ramdisk.log
+      # The host's half of the network round trip (slice 6.9): each full
+      # boot's capture must hold the driver's boot frame -- the ARP request
+      # for 10.0.2.2, byte for byte -- and, after it, slirp's reply to the
+      # card's MAC. The driver's `tx ok` and `rx ok` lines are the guest's
+      # word for the same two frames; this is the proof from outside it, that
+      # the request reached the wire and the answer came off it. One `netdump:
+      # ok tx=1 rx=<n>` line per capture, or a `netdump: FAIL` naming the
+      # missing half; a missing or unreadable capture is a FAIL too. Both are
+      # checked even if the first fails, as the logs are. The reboot's capture
+      # is not (the boot step says why).
+      #
+      # It runs whenever the boots did, even after a failed log check or
+      # backend comparison -- which is why it comes after both, so its own
+      # failure skips neither: a missing `tx ok` beside a good capture says
+      # the driver's report is what broke, not the frame. After a failed boot
+      # step there is nothing to read.
+      - name: Check the network captures
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          rc=0
+          for boot in disk ramdisk; do
+            if ! python3 -I tools/check-netdump.py "net-$boot.pcap"; then
+              echo "::error::$boot boot: the network capture check failed — see net-$boot.pcap in the qemu-boot-log artifact"
+              rc=1
+            fi
+          done
+          exit "$rc"
       - name: Upload boot log
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
@@ -750,6 +825,7 @@ jobs:
             qemu-ramdisk.log
             fb-*.ppm
             fb-*.verdict
+            net-*.pcap
           if-no-files-found: error
 
   coverage:

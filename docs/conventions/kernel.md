@@ -558,9 +558,12 @@ follows is the engine and the policy.
   when no framebuffer was accepted — TTY's "serial-only", not an error. **The loader's arm and this
   gate must name the same process**, the rule `GET_RAMDISK` states for `MEM_PROC_NR`: too narrow and
   TTY is serial-only beside a mapped screen (`[diag tty] fb none rc=-1`, forbidden), too wide and a
-  process is told about a VA it does not have mapped. **Nothing probes the too-wide direction**:
-  TTY's `getinfo.deny` battery asks for the two virtio selectors only, and no other process asks for
-  67, so a gate opened to a second process moves no marker. The reply's layout and why it is not in
+  process is told about a VA it does not have mapped. **One process probes the too-wide direction,
+  and only for the virtio slots**: since slice 6.9 `vnet` asks for 67 at start-up and requires
+  `EPERM` (`[diag vnet] getinfo.deny ok n=1`), so a gate wide enough to admit slot 14 — every virtio
+  driver, as 6.9's mutation 8 opened it — prints `[diag vnet] getinfo.deny FAIL case=0 rc=0`. TTY's
+  own battery asks for the two virtio selectors only and no other process asks for 67, so a gate
+  opened to some other single process still moves no marker. The reply's layout and why it is not in
   the C headers are in [`abi.md`](./abi.md#sys_getinfo-selectors-held-back-from-c)
 - **The lines.** `[fb] ok w=… h=… pitch=… r=… g=… b=… usable=… pa=…`, `[fb] none` (no response, or
   zero framebuffers) or `[fb] FAIL <token>`, exactly one per boot; and `[devmap] tty fb va=… pages=…

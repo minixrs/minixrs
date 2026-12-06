@@ -79,11 +79,11 @@ HHDM offset: 0xffff000000000000
 
 The root `Cargo.toml` declares every crate as a workspace member: `kernel`, `kernel-shared`,
 `minixrs-ipc`, `minixrs-abi-note`, `server-rt`, the six `servers/*`, `drivers/{driver-rt,tty,memory,
-virtio-blk,virtio-console,virtio-input}` and `fs/mfs`, `userland/{init,worker,bigprog}`, the
-umbrella crate `minixrs`, and the four host tools `tools/{gen-c-headers,mkfs-mfs,mkimage,fbcheck}`.
-Four more members are still empty stubs: `drivers/virtio-net`, `fs/pfs`, `userland/sh` and
-`userland/coreutils`. The C programs `userland/hello` and `userland/fileio` are not Cargo members;
-`kernel/build.rs` builds them.
+virtio-blk,virtio-console,virtio-input,virtio-net}` and `fs/mfs`, `userland/{init,worker,bigprog}`,
+the umbrella crate `minixrs`, and the four host tools
+`tools/{gen-c-headers,mkfs-mfs,mkimage,fbcheck}`. Three more members are still empty stubs:
+`fs/pfs`, `userland/sh` and `userland/coreutils`. The C programs `userland/hello` and
+`userland/fileio` are not Cargo members; `kernel/build.rs` builds them.
 
 The kernel builds against the **builtin `aarch64-unknown-none` target** — not a custom JSON spec.
 `.cargo/config.toml` wires the details:
@@ -206,6 +206,7 @@ cargo test -p minixrs-gen-c-headers    # the C ABI header generator
 cargo test -p minixrs-mkimage          # the disk-image writer, read back by independent readers
 cargo test -p minixrs-tty              # the console renderer and the keymap, and the input ring
 cargo test -p minixrs-virtio-input     # the keyboard driver's pure half: bring-up verdicts, events
+cargo test -p minixrs-virtio-net       # the network driver's pure half: features, layout, frames
 cargo test -p minixrs-fbcheck          # the screen check and the typist, against a mock QMP
 ```
 
@@ -222,25 +223,25 @@ are gates that run in parallel — the same eleven the repository's `docs/conven
 `qemu-smoke` first waits on `boot-scope`, which is a classifier rather than a gate, and `sonar`
 waits on `coverage`:
 
-| Job             | Blocking? | What it checks                                                                                                                             |
-| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `fmt`           | yes       | `cargo fmt --all --check` (covers the kernel too)                                                                                          |
-| `clippy`        | yes       | `cargo clippy --workspace --exclude minixrs-kernel --all-targets -- -D warnings` (host target; kernel excluded for runner cost, see below) |
-| `clippy-kernel` | yes       | `cargo clippy -p minixrs-kernel --target aarch64-unknown-none -- -D warnings`, twice: default features and `--no-default-features`         |
-| `c-headers`     | yes       | regenerates the C ABI headers from `kernel-shared` and compiles them with `clang -std=c11 -fsyntax-only` (host + both musl triples)        |
-| `audit`         | yes       | `cargo-audit` advisory scan                                                                                                                |
-| `deny`          | yes       | `cargo-deny` (licenses / bans, config in `deny.toml`)                                                                                      |
-| `dco`           | yes       | every commit in the PR carries a `Signed-off-by:` trailer (pull requests only)                                                             |
-| `geiger`        | advisory  | `unsafe` surface report (per package, kernel filtered out)                                                                                 |
-| `miri`          | advisory  | UB check on the host-testable crates                                                                                                       |
-| `boot-scope`    | —         | classifies the change with `tools/boot-relevant.sh`; `qemu-smoke` skips the boots when it says docs-only                                   |
-| `qemu-smoke`    | yes       | boots the kernel three times — disk, a reboot of that image, the rootless-disk fallback — greps the serial logs, types, checks the screen  |
-| `coverage`      | yes       | `cargo-llvm-cov` → `lcov.info` (kernel excluded)                                                                                           |
-| `sonar`         | —         | feeds LCOV to SonarQube Cloud                                                                                                              |
+| Job             | Blocking? | What it checks                                                                                                                                                     |
+| --------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fmt`           | yes       | `cargo fmt --all --check` (covers the kernel too), `dprint check`, the markdown link checker, and the network-capture checker's self-test                          |
+| `clippy`        | yes       | `cargo clippy --workspace --exclude minixrs-kernel --all-targets -- -D warnings` (host target; kernel excluded for runner cost, see below)                         |
+| `clippy-kernel` | yes       | `cargo clippy -p minixrs-kernel --target aarch64-unknown-none -- -D warnings`, twice: default features and `--no-default-features`                                 |
+| `c-headers`     | yes       | regenerates the C ABI headers from `kernel-shared` and compiles them with `clang -std=c11 -fsyntax-only` (host + both musl triples)                                |
+| `audit`         | yes       | `cargo-audit` advisory scan                                                                                                                                        |
+| `deny`          | yes       | `cargo-deny` (licenses / bans, config in `deny.toml`)                                                                                                              |
+| `dco`           | yes       | every commit in the PR carries a `Signed-off-by:` trailer (pull requests only)                                                                                     |
+| `geiger`        | advisory  | `unsafe` surface report (per package, kernel filtered out)                                                                                                         |
+| `miri`          | advisory  | UB check on the host-testable crates                                                                                                                               |
+| `boot-scope`    | —         | classifies the change with `tools/boot-relevant.sh`; `qemu-smoke` skips the boots when it says docs-only                                                           |
+| `qemu-smoke`    | yes       | boots the kernel three times — disk, a reboot of that image, the rootless-disk fallback — greps the serial logs, types, checks the screen and the network captures |
+| `coverage`      | yes       | `cargo-llvm-cov` → `lcov.info` (kernel excluded)                                                                                                                   |
+| `sonar`         | —         | feeds LCOV to SonarQube Cloud                                                                                                                                      |
 
 Notes: CI's `clippy` and `coverage` exclude the kernel for **runner cost, not correctness** —
 `forced-target` means they could build it, but only by having the x86 runner cross-assemble the `.S`
-files and run 15 nested server builds on a blocking gate. So **`clippy-kernel` is the only CI job
+files and run 16 nested server builds on a blocking gate. So **`clippy-kernel` is the only CI job
 that compiles kernel code** (a local `cargo clippy --workspace` does lint it) — which is why it
 blocks and runs on a native `ubuntu-24.04-arm` runner. It passes no `--all-targets`: the kernel is
 `no_std`/`no_main`, so there is no test harness to build. `qemu-smoke` (also `ubuntu-24.04-arm`)
@@ -260,10 +261,16 @@ an `ok` or `early` line and an `ok … scrolled=yes`. The two are looked for as 
 through the exit status, so that a script which somehow exited 0 without having typed cannot pass.
 The dumps it took (`fb-disk.ppm` and `fb-ramdisk.ppm`, and the typed look's copies
 `fb-disk.typed.ppm` and `fb-ramdisk.typed.ppm`) and its output are uploaded with the three logs.
-There is no separate `cargo test` job: the host tests run inside `coverage`. Keep the expectations
-timing-robust (first occurrences, never counts), because CI's TCG is slower than a local run.
-`Cargo.lock` is committed so `audit` / `deny` are reproducible, and third-party actions are pinned
-to commit SHAs.
+Since slice 6.9 every boot also leaves a capture of what crossed
+[the network card](boot/overview.md#the-network-card) — each boot names its own, `net-disk.pcap`,
+`net-reboot.pcap` and `net-ramdisk.pcap`, because the runner deletes an earlier capture at the same
+path — and a step after the backend comparison runs `tools/check-netdump.py` on the two full boots'.
+It fails the job unless each holds the driver's boot frame, byte for byte, and slirp's reply after
+it; the three captures are uploaded with the logs. The checker's `--self-test` runs in `fmt`, beside
+the link checker's. There is no separate `cargo test` job: the host tests run inside `coverage`.
+Keep the expectations timing-robust (first occurrences, never counts), because CI's TCG is slower
+than a local run. `Cargo.lock` is committed so `audit` / `deny` are reproducible, and third-party
+actions are pinned to commit SHAs.
 
 ## Generated C headers
 

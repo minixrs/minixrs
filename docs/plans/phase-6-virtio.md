@@ -31,8 +31,8 @@ milestone bar rather than after it.
 - [x] **6.6** — `virtio-console` as a second CDEV backend
 - [x] **6.7** — framebuffer console: Limine framebuffer → TTY
 - [x] **6.8** — `virtio-input` keyboard driver — **sub-milestone: non-headless boot**
-- [ ] **6.9** — `virtio-net`, packet I/O only — **milestone; Phase 6 complete**
-- [ ] **6.10** — *stretch:* `virtio-gpu` under the same TTY renderer
+- [x] **6.9** — `virtio-net`, packet I/O only — **milestone**
+- [ ] **6.10** — `virtio-gpu` under the same TTY renderer — closes Phase 6
 
 ---
 
@@ -91,7 +91,8 @@ measurements:
    assumed. 6.2 attaches **two** devices on buses meant to be in different pages and confirms they
    are, so the check covers the case one device cannot show. **Extended by 6.8 (2026-11-27, QEMU
    11.0.3):** bus 16 is slot 16, the first slot of the third page, `pa=0xa002000`. Three buses are
-   now observed; bus 24 is still inferred.
+   now observed; bus 24 is still inferred. **Extended by 6.9 (2026-12-05, QEMU 11.0.3):** bus 24 is
+   slot 24, the first slot of the fourth page, `pa=0xa003000`. All four buses are observed.
 2. **Whether edk2 boots from a modern virtio-mmio disk** (6.4). H4 forces version 2; the firmware
    has to read the ESP from the same device. **Measured by 6.4 (2026-11-21, QEMU 11.0.3, Homebrew's
    edk2): it does**, and the driver brings the same device up afterwards — see 6.4's figures below.
@@ -134,7 +135,9 @@ image row moves `USER_PRIV_ID` and is caught by the asserts.
 *Rejected:* a slot per slice (four rounds of marker churn); RS-started drivers (MINIX-authentic, but
 needs RS fork/exec, dynamic `SYS_PRIVCTL` allow-lists and VM-mediated device mapping before the
 first register read); reusing the unloaded PFS slot (the name lies until Phase 7 forces the renumber
-anyway). A `virtio-gpu` slot is **not** reserved: 6.10 is a stretch and can pay for its own.
+anyway). A `virtio-gpu` slot is **not** reserved: 6.10 was a stretch when this was decided, and pays
+for its own. (It is a stretch no longer — the user's ruling of 2026-12-05, 6.9's N12 — but the slot
+was never reserved, and 6.10 still adds it.)
 
 ### H2. The kernel probes the virtio-mmio slots at boot — amends I4 and I9
 
@@ -510,8 +513,11 @@ mapping granule (none exists below 4 KiB), dropping a device from that boot, or 
    and the name in its `virtio ok` marker is the boot's proof that they read the right bytes. There
    is still no 16-bit accessor, by ruling: no driver has a `u16` field to touch, and the first that
    does adds a pair of methods.
-3. **Queue depth** (owner: 6.9). `VirtQueue`'s bookkeeping arrays are fixed at `QUEUE_SIZE` (8); a
-   deeper receive queue needs a const generic.
+3. **Queue depth** (owner: the first slice that allocates a network band — re-pointed by 6.9, which
+   carried it past by ruling, its spec's N3). `VirtQueue`'s bookkeeping arrays are fixed at
+   `QUEUE_SIZE` (8); a deeper receive queue needs a const generic. Eight receive buffers are ample
+   for a link with one frame each way, and the const generic has no consumer until something can
+   flood the receive queue — a network stack.
 4. ~~**No "device broken" signal** (owner: 6.3).~~ **Paid by 6.3:** `pop_used` returns `Result<_,
    QueueFault>` (`BadId`, `NotInFlight`, `Runaway`), a fault is sticky, and the driver answers one
    with `virtio FAIL step=io` and `EIO` from then on.
@@ -1477,11 +1483,14 @@ beside the boot, and reverted.
    machine whose memory map reports the framebuffer as usable RAM). QEMU reports it as its own kind,
    so `usable=0` and `memrange::subtract` removes nothing. The arithmetic is host-tested; the call
    in `init_from_limine_memmap` is held by reading.
-3. **`GET_FRAMEBUFFER`'s `EPERM` gate is unprobed in the too-wide direction** (owner: the next slice
-   that adds a driver, which can add 67 to its own deny battery). TTY's `getinfo.deny` asks for the
-   two virtio selectors only and no other process asks for 67, so a gate opened to a second process
-   moves no marker. The too-narrow direction is mutation 4. **Passed over by 6.8**, which added a
-   driver and gave it no `getinfo.deny` battery; the owner is now 6.9.
+3. ~~**`GET_FRAMEBUFFER`'s `EPERM` gate is unprobed in the too-wide direction** (owner: the next
+   slice that adds a driver, which can add 67 to its own deny battery). TTY's `getinfo.deny` asks
+   for the two virtio selectors only and no other process asks for 67, so a gate opened to a second
+   process moves no marker. The too-narrow direction is mutation 4. **Passed over by 6.8**, which
+   added a driver and gave it no `getinfo.deny` battery; the owner is now 6.9.~~ **Paid by 6.9:**
+   `vnet` asks for 67 at start-up and requires `EPERM` (`[diag vnet] getinfo.deny ok n=1`,
+   required); the gate opened to every virtio driver printed `[diag vnet] getinfo.deny FAIL case=0
+   rc=0` (6.9's mutation 8). A gate opened to some other single process still moves nothing.
 4. **The framebuffer's range is not checked against the memory map's non-usable kinds** (found by
    the review; owner: whoever ports to real hardware, or the x86_64 port). `validate` bounds the
    range by the window and by 2^48, and the carve handles usable RAM; nothing refuses a framebuffer
@@ -1908,10 +1917,11 @@ each with what it costs if it was wrong.
    standing reader, or whoever first sees a stuck modifier). The count is kept and printed nowhere.
    A dropped *release* leaves a modifier held in TTY's keymap until that key is pressed again; it
    takes 64 unread records with TTY pulling on every notification.
-6. **Eight buffers, serviced once a round** (owner: 6.9 with queue depth — 6.2's debt 3 — or whoever
-   makes an interrupt's `NOTIFY` preempt). A report of more than seven keys can never be delivered,
-   and events are dropped by the device, silently, whenever more than eight arrive between two walks
-   — which with the stubs on is one 50 ms round. A person typing does not reach it; a host script
+6. **Eight buffers, serviced once a round** (owner: with queue depth — 6.2's debt 3, now the first
+   slice that allocates a network band, re-pointed by 6.9, which passed it by — or whoever makes an
+   interrupt's `NOTIFY` preempt). A report of more than seven keys can never be delivered, and
+   events are dropped by the device, silently, whenever more than eight arrive between two walks —
+   which with the stubs on is one 50 ms round. A person typing does not reach it; a host script
    does, and so does a starved QEMU.
 7. **The typed look is tied to init's prologue order, and needs the stubs on** (owner: whoever next
    edits init's write battery or the demo stubs; Phase 7's shell can replace the gate with a real
@@ -2003,12 +2013,13 @@ each with what it costs if it was wrong.
     the interrupt *after* its walk changes nothing either: the event that would be lost has to
     arrive inside one walk of the ring, and fourteen keys half a second apart never do. Both orders
     are held by reading against `driver-rt`'s crate documentation.
-22. **The budget reading `ci.md` prescribes was not taken** (owner: this branch, on a quiet host, or
-    its first CI run). It needs two fixed-timeout boots, the branch's and the merge base's, and the
-    last required marker's byte position in each. The host starved both attempts, so what
-    [Boot budget](#boot-budget) records is wall seconds from boots that ran to completion — good
-    enough to say nothing moved by more than the spread between two boots of one tree, about 12%,
-    and no better.
+22. ~~**The budget reading `ci.md` prescribes was not taken** (owner: this branch, on a quiet host,
+    or its first CI run).~~ **Paid by 6.9**, whose Task 5 took it on a quiet host: two fixed 600 s
+    boots, branch and merge base, per backend — [Boot budget](#boot-budget) has the figures. It
+    needs two fixed-timeout boots, the branch's and the merge base's, and the last required marker's
+    byte position in each. The host starved both attempts, so what [Boot budget](#boot-budget)
+    records is wall seconds from boots that ran to completion — good enough to say nothing moved by
+    more than the spread between two boots of one tree, about 12%, and no better.
 23. **A keyboard byte dropped first suppresses `[diag tty] rx overflow` for the boot** (owner: the
     slice that gives the console a standing reader — Phase 7's shell — or the next slice to edit
     TTY's input path). The line is printed by the serial drain alone, and only when the ring's drop
@@ -2036,22 +2047,268 @@ each with what it costs if it was wrong.
 
 ### Slice 6.9: `virtio-net`, packet I/O only — milestone
 
-**Scope:** the driver on slot 14; RX and TX queues; MAC from configuration space. No band (H10), no
-stack — so **nothing asks the driver to transmit**. The TX proof's frame is built and sent by the
-driver itself, once, at boot: a broadcast frame from its own MAC. A slice that finds itself adding a
-request so a client can trigger a send has outgrown H10.
+**Goal:** a network card driver that sends a frame and receives one, with both directions proved
+from outside the guest.
 
-**Proof:** the driver's boot frame is captured by QEMU's `filter-dump`; a frame injected from the
-host is reported by the driver in `[diag]` with its length and ethertype.
+**Scope:** the driver on slot 14 against a `virtio-net-device`, attached to every boot on bus 24; a
+receive and a transmit queue; the MAC from configuration space. No band (H10), no stack — so
+**nothing asks the driver to transmit**. The TX proof's frame is built and sent by the driver
+itself, once, at boot: a broadcast frame from its own MAC. A slice that finds itself adding a
+request so a client can trigger a send has outgrown H10. As it turned out the slice also carries the
+first probe of `GET_FRAMEBUFFER`'s gate in its too-wide direction (6.7's debt 3), a host-side packet
+capture and its checker, and the removal of a NIC nobody knew every boot had.
 
-**Phase 6 closes here.** The closing PR checks the phase's box in `../plan.md` and records the
-milestone boot.
+**Proof:** the driver's boot frame — an ARP request for slirp's gateway — and slirp's reply are both
+found, in that order, in the pcap QEMU's `filter-dump` writes beside the boot, by
+`tools/check-netdump.py` (`netdump: ok tx=1 rx=1`), which CI runs on both full boots; and the reply,
+injected from the host's side, is reported by the driver in `[diag vnet] rx ok len=64 type=0x0806
+n=1`. The milestone itself is a window boot with every device live, recorded by hand (below).
 
-### Slice 6.10 (stretch): `virtio-gpu`
+**Design:**
+[`2026-12-05-virtio-net-design.md`](../superpowers/specs/2026-12-05-virtio-net-design.md), decisions
+`N1…N15`; what the built slice does differently from the approved text is its §7. **Plan:**
+[`2026-12-05-virtio-net.md`](../superpowers/plans/2026-12-05-virtio-net.md), whose ledger records
+every measurement and ruling made during the run. **Status: done** (checked in the Status list
+above) — the milestone window boot is still the user's to run (below).
+
+**What it settled.** `drivers/virtio-net` is the fourth virtio driver: DS name `vnet`, packed for
+proc slot 14 directly after `vinput` with one link, `ds < vnet`, and attached to **every** boot —
+`tools/qemu-run.sh` puts one `virtio-net-device` on `virtio-mmio-bus.24` with the fixed MAC
+`52:54:00:12:34:56`, on a `-netdev user` (slirp) backend with `restrict=on` and `ipv6=off`, and a
+`filter-dump` writing every frame to `target/net.pcap` or wherever `MINIXRS_NETDUMP` says (N1). The
+crate has `virtio-input`'s shape (N2): `main.rs` owns every device and IPC touch, `bringup.rs` and
+`frames.rs` are pure and host-tested, and it publishes to DS whether or not it has a device. It
+negotiates `VIRTIO_NET_F_MAC` alone, so the word is `0x100000020` (N3); reads the MAC a byte at a
+time between `FEATURES_OK` and `DRIVER_OK` (N4); and lays out seven pages of its sixteen — the two
+queues, eight 1526-byte receive buffers two to a page, one transmit buffer — posting every receive
+buffer before `DRIVER_OK`. It sends **one** frame, after `DRIVER_OK`, the claim and its deny probe:
+a 42-byte ARP request, "who has `10.0.2.2`, tell `10.0.2.15`", broadcast from its MAC behind a
+zeroed 12-byte header (N5) — the one frame slirp answers, so the receive half needs no host
+injector. Receiving, it decodes each used buffer's length and ethertype, prints `rx ok` for the
+first four frames and counts the rest, and re-posts the buffer at once (N6). There is no band, so
+**every request is answered `ENOSYS`**, and a notification not from `HARDWARE` is dropped (N7). Its
+`getinfo.deny` battery asks for `GET_FRAMEBUFFER` once and requires `EPERM` (N8).
+
+The host half is `tools/check-netdump.py` (N9), dependency-free Python like the link checker: it
+reads a classic pcap in either byte order and time resolution, requires the boot frame byte for byte
+against a frame written out by hand, and after it an ARP reply to the card's MAC from `10.0.2.2`. CI
+gives each boot its own capture (`net-disk.pcap`, `net-reboot.pcap`, `net-ramdisk.pcap`), checks the
+two full boots' in a step of its own after the backend comparison, uploads all three, runs the
+checker's 19-case `--self-test` in `fmt` beside the link checker's, and asks the runner's QEMU for
+slirp by name before any boot (`-M none -netdev help`). It is steps inside `qemu-smoke`, so the gate
+count stays eleven. `minixrs-virtio-net` joined the `miri` job's list: its test helper frees the
+pages it takes, so Miri's leak check passes (54 tests, 7.5 s locally).
+
+**One finding reached past the slice.** QEMU gives `-M virt` a default `virtio-net-pci`, on an
+unrestricted slirp, **only when the command line names no network**: `info network` shows it on a
+boot without this slice's arguments and not with them. Every boot before 6.9 carried that NIC,
+unused and unseen, and none does now. It was the last known reason for CI's `ipxe-qemu` (debt 6).
+
+No `Message` layout, call number, endpoint or errno value moved (N14): the virtio-net constants live
+in the driver's `bringup.rs`, and the generated C headers are byte-identical to `origin/main`. No
+code under `kernel/src` changed — one comment did, `proc/table.rs`'s note on which driver slots have
+a module; `kernel/build.rs` gained the archive row. The marker files hold **224** checks for each
+full boot (140 expected and 71 forbidden in the common pair, 8 and 5 per backend) and still 7 for
+the reboot: six expected lines — `[as] vnet nr=14`, the probe's `[virtio] slot=24 … drv=vnet`,
+`virtio ok`, `getinfo.deny ok n=1`, `tx ok len=42`, `rx ok len=64 type=0x0806 n=1` — and five
+forbidden were added to the common pair. The working rules are in
+[`servers-and-drivers.md`](../conventions/servers-and-drivers.md#a-driver-with-no-band-answers-every-request-enosys),
+[`build-and-boot.md`](../conventions/build-and-boot.md#the-network-card) and
+[`testing-and-markers.md`](../conventions/testing-and-markers.md#the-network-capture); how the
+driver works is in [the book](../../book/src/drivers/overview.md#virtio-net).
+
+**Debts this slice paid.**
+
+- **6.7's debt 3.** `GET_FRAMEBUFFER`'s gate is probed in its too-wide direction on every boot, by
+  `vnet`; mutation 8 opened the gate to every virtio driver and the line moved.
+- **6.8's debt 22.** The budget reading `ci.md` prescribes was taken, on a quiet host (below).
+
+Each is marked where it is listed above, as are two debts this slice passed by and re-pointed: 6.2's
+debt 3 (queue depth) and 6.8's debt 6 (eight buffers serviced once a round), both now owned by the
+first slice that allocates a network band.
+
+**Measured (2026-12-05, QEMU 11.0.3, Homebrew's edk2 `edk2-stable202408`, macOS on Apple Silicon).**
+
+- *Where the card lands, and what the firmware does with it* (Task 0, no driver yet, through the
+  runner's pass-through arguments). `-device virtio-net-device,bus=virtio-mmio-bus.24` is transport
+  slot 24, alone in the fourth page: `[virtio] slot=24 pa=0xa003000 id=1 ver=2 skip=no-module
+  for=vnet`. The firmware does nothing with it that reaches the wire or moves the boot — its
+  pre-kernel output identical with and without the card, no frame in the capture (no DHCP, no PXE,
+  no HTTP boot), the later markers at the same log positions (`[diag vinput] virtio ok` at byte 8836
+  against 8678) — so no boot-order fix was needed. With the driver packed: `[virtio] slot=24
+  pa=0xa003000 id=1 ver=2 drv=vnet`, `[devmap] vnet va=0x40001000 pa=0xa003000 intid=72` and `[dma]
+  vnet va=0xc0000000 pages=16`.
+- *The capture* (Task 0). `filter-dump` writes a classic pcap header at start-up — magic `a1b2c3d4`
+  little-endian, version 2.4, snaplen 65 536, link type 1 (Ethernet) — and nothing more until a
+  frame passes. `-netdev user,…,restrict=on` is accepted.
+- *The device* (Task 2). `QueueNumMax` is 1024 on both queues, clamped to 8. The offer under slirp
+  is `0x10130bf8024` — no `CSUM`, `GUEST_CSUM` or TSO, which QEMU masks for a backend without a
+  virtio-net header. `Status` is 0 when the driver starts. The verdict line is `[diag vnet] virtio
+  ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56`.
+- *slirp* (Task 2). With `restrict=on` it answers the ARP request from `52:55:0a:00:02:02`, 64 bytes
+  — the 42-byte reply zero-padded, no FCS — 15 to 240 µs after the request; the request is captured
+  at 42 bytes. **With IPv6 on it is not silent**, against the spec's question 6: a 600 s disk boot
+  showed a 110-byte Router Advertisement (`52:56:00:00:00:02 > 33:33:00:00:00:01`) about 438 s in,
+  reported as `rx ok len=110 type=0x86dd n=2`. None in 60 s boots. `ipv6=off` was added (spec §7),
+  and the recorded 600 s boots below hold only the request and the reply.
+- *The order of the two lines.* `rx ok` prints before `tx ok` on every boot: the reply is in
+  `receiveq1` before the guest takes its first interrupt, and the handler walks `receiveq1` first.
+  One interrupt carries both completions (mutation 3, below).
+- *The runner's QEMU, by reading* (Task 4). `qemu-system-aarch64 -netdev help` exits 1 with "No
+  machine specified" and lists nothing; `-M none -netdev help` lists the backends — the form CI's
+  guard uses.
+
+**Recorded boots (2026-12-05, tree `ed01dfd`, the musl flavour, fed and typed, 600 s each, one at a
+time on a quiet host).** Load average 1.3–2.6 on 14 cores; final IPC counters 54–55 M in all four
+full boots (the two below and the merge base's two), so none starved.
+
+| Boot                        | `check-boot-log.sh`                      | Screen                               | Capture                                  |
+| --------------------------- | ---------------------------------------- | ------------------------------------ | ---------------------------------------- |
+| disk                        | passed all 224 marker checks (`disk`)    | `typed=yes` look 1, `scrolled=yes` 9 | `netdump: ok tx=1 rx=1`; request + reply |
+| reboot of that disk's image | passed all 7 marker checks (`reboot`)    | not screen-checked                   | request + reply (not checked by CI)      |
+| ramdisk                     | passed all 224 marker checks (`ramdisk`) | `typed=yes` look 1, `scrolled=yes` 8 | `netdump: ok tx=1 rx=1`; request + reply |
+
+`tools/diff-backends.sh` passes across the two full boots. The disk boot's capture holds exactly the
+request (42 bytes) and the reply (64 bytes, 34 µs later), and no full boot's log has a `type=0x86dd`
+line: `ipv6=off` holds over a whole boot. Every gate [`ci.md`](../conventions/ci.md) lists as
+run-locally passed there: `cargo fmt`, `dprint check`, both self-tests (links 15/15, captures
+19/19), the link check (715 links, none broken), clippy in all four forms, `cargo test` (1604
+passed, 1 ignored), `cargo miri test` over the job's nine crates (922 passed, 6 ignored, 11 min 38
+s), header generation and syntax checks, the generated headers `diff -r`-identical to the merge
+base's, `cargo audit`, `cargo deny`, `tools/check-dco.sh` (11 of 11 signed off), `shellcheck` and
+`actionlint` (the four `SC2094` notes `main` has).
+
+**Mutations (2026-12-05).** All nine of the spec, plus a variant, applied one at a time to
+`6acecfd`, each on a stub-free 60 s boot with its own capture, reverted by snapshot and restore, and
+the tree verified clean after each; a clean boot after the last shows the five `vnet` lines and
+`netdump: ok tx=1 rx=1`, and the 54 host tests pass.
+
+| #  | Mutation                                   | Predicted (spec §3)                      | Observed                                                                                                                             |
+| -- | ------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 1  | RX buffers not chained before `DRIVER_OK`  | `rx ok` absent; reply still captured     | no `rx ok`; `netdump: ok tx=1 rx=1`; `virtio ok … rxq=8` unchanged — `rxq=` is the queue's size, not buffers posted                  |
+| 2  | an RX buffer not re-posted                 | nothing moves                            | **nothing moves**: one frame arrives and seven buffers remain; 54 tests pass                                                         |
+| 3  | the line not re-armed                      | the second completion's line absent      | **nothing moves** (contradicts): both completions arrive in the first interrupt, so no boot proves the re-arm (debt 1)               |
+| 4  | `MAC` not requested, at the call site      | `features=0x100000000`, `mac=` unchanged | **moved differently** (contradicts): `virtio FAIL step=features why=no-mac accepted=0x100000000`, capture empty                      |
+| 4b | as 4, with the refusal bypassed too        | (the spec's 4)                           | `virtio ok features=0x100000000 … mac=52:54:00:12:34:56`; the card works — QEMU's MAC field reads right without `MAC`                |
+| 5  | the boot frame's Ethernet source zeroed    | `netdump: FAIL`; reply absent            | **moved, reply present** (contradicts): `netdump: FAIL tx: no boot frame`; slirp replies to `00:…:00`; `rx ok` still prints (debt 2) |
+| 6  | the 12-byte header not written (call site) | `netdump: FAIL`                          | `netdump: FAIL tx:`; a junk 802.3 frame, no `rx ok`; `tx ok len=42` prints and 54 tests pass (debt 3)                                |
+| 7  | `decode_rx` does not strip the header      | `len` 12 longer, wrong `type`            | `rx ok len=76 type=0x5254 n=1`; 5 host tests fail                                                                                    |
+| 8  | kernel: `GET_FRAMEBUFFER` open to virtio   | `getinfo.deny FAIL`                      | `[diag vnet] getinfo.deny FAIL case=0 rc=0`; TTY's battery unchanged                                                                 |
+| 9  | the `rx ok` cap removed                    | host test fails; boot unchanged          | 2 host tests fail; boot unchanged (one frame)                                                                                        |
+
+Three predictions were wrong, and the spec's §7 says so. *3:* QEMU hands the request to slirp, slirp
+answers at once, and the reply is in `receiveq1` before the guest takes the interrupt — one
+`on_interrupt` walks both queues, and with the re-arm gone no second interrupt is needed. A probe
+proves as many events as it causes, and this one causes one. *4:* the prediction ignored
+`vnet_features`' refusal; 4b confirms its sub-claim, that QEMU's configuration space holds the MAC
+whether or not `MAC` is negotiated. *5:* slirp answers whatever source the request carries, and the
+driver reports the answer because the device delivered it — no control queue, so nothing filters
+(read from its behaviour, not checked in QEMU's source) — and `decode_rx` does not read the
+destination. Only the capture check catches it. Beside the table: a tick byte sometimes lands before
+a `[diag vnet]` line (`v[diag vnet] virtio ok …`), which the substring checks do not mind.
+
+**The milestone boot, by hand (N11) — pending, the user's (Task 7).** A `MINIXRS_DISPLAY=window`
+disk boot typed at in the window, to be recorded here, dated, with the console on the framebuffer,
+the typed line read back from `read(0)` (`kbd ok`), `vcon`'s and `vnet`'s round trips and the
+capture's `netdump: ok`. It has not been run and nothing here claims it; the slice's box is checked
+with it owed, as 6.8's was with its own hand check (K14).
+
+**Rulings made during the run** — the spec's §5 has ten; these are the ledger's, each with what it
+costs if it was wrong.
+
+- *The device was measured with no driver at Task 0, not with N13's stub driver; questions 3, 4 and
+  6 were answered on the real driver's first boot* (the plan). If wrong: a QEMU behaviour
+  contradicting N3 or N5 surfaces at Task 2 and costs a rewrite of `bringup.rs` or `frames.rs`.
+  Question 6 did contradict the spec, and cost one netdev option, not a rewrite.
+- *A card without `MAC` is refused on the word `negotiate` accepted, so it briefly has
+  `FEATURES_OK`; the two queues are sized independently; the transmit buffer is 1526 bytes and only
+  its first 54 are posted; `decode_rx` ignores the header's `flags` and `num_buffers`* (Task 1). If
+  wrong: a reorder in bring-up; a one-line equality check; posting the whole buffer sends 1514 bytes
+  — visible in the capture; a device that sets `num_buffers ≠ 1` without `MRG_RXBUF` goes unnoticed.
+- *The checker allows a boot frame padded to 60 bytes and no more; `rx=` counts every frame to the
+  MAC, while the pass needs the reply after the request; the reply's `htype`/`ptype`/`hlen`/`plen`
+  and the gateway's MAC are not checked; a missing capture is `FAIL` exit 1, only a bad command line
+  exit 2* (Task 3). If wrong: a capture that records the frame longer fails a good boot, one line;
+  `rx=` differs from the driver's `n=`, cosmetic; a malformed reply passes the host check; nothing.
+- *The receive buffer map lives in `frames.rs`; the line is re-armed after both walks, receive then
+  transmit; the deny probe runs whatever bring-up did, and the boot frame after it; a posting
+  failure is `tx FAIL` and leaves the device working; a sixth required line, `[as] vnet nr=14`, and
+  not `[devmap]` / `[dma] vnet`; a symlink at the capture path is refused; `qemu-run.sh` committed
+  before the driver* (Task 2). If wrong: a reorder in `on_interrupt`; two deterministic lines to add
+  (debt 10); nothing for the rest.
+- *`ipv6=off` on the netdev* (Task 2, the coordinator's; spec §7). If wrong: drop the option; the
+  Router Advertisement returns, nothing required moves, and the report cap loses its only boot-time
+  exercise, which the host tests still hold.
+- *The guard is `-M none -netdev help`; the capture check is a step of its own; the checker's
+  self-test shares the link checker's step; `fmt` is counted as four blocking checks; the captures
+  are relative, beside the logs* (Task 4). If wrong: under `bash -e` a link self-test failure hides
+  the capture self-test, so split the step; the rest is cosmetic.
+- *The merge base was built in a worktree, against `build-and-boot.md`'s advice, with the sysroot
+  and Limine copied in* (Task 5). Its boots passing all 213 of their markers with `hello` at its
+  musl size is the evidence the build was whole. If wrong: the base figures are from a different
+  build than `main`'s, and the reading is retaken in the main checkout.
+- *Mutations were reverted by snapshot and restore, overriding the plan's `git checkout`; a variant,
+  4b, was added* (Task 6). If wrong: nothing; the rule is `testing-and-markers.md`'s.
+- *`ipxe-qemu` stays, unproved, with its comments corrected* (Task 8, the coordinator's). If wrong:
+  every CI run installs a package it does not need (debt 6).
+- *The trackers and docs were written with the milestone boot pending; the book's Phase 6 / Phase 7
+  status lines were left for 6.10 (N12, 6.8's debt 24), but every other book statement 6.9 made
+  false was corrected — introduction, roadmap, architecture, IPC, MINIX 3 mapping, build, boot;
+  `.gitignore` gained the screen check's `fb-*.ppm`, `.verdict` and `.rc` as well as `net-*.pcap`*
+  (Task 8). If wrong: the box is checked before the hand check, as 6.8's was; a reader of the
+  introduction meets current drivers beside a stale phase status; two ignore lines to drop.
+
+**Debt carried from 6.9.**
+
+1. **No boot proves the re-arm** (mutation 3; owner: the first slice that receives more than one
+   frame in a boot — the one that allocates a network band — or whoever gives `driver-rt` a device
+   model that can complete a buffer after the walk). The boot causes one interrupt and both
+   completions ride it, so with the re-arm deleted nothing moved. The order is held by reading
+   against `driver-rt`'s crate documentation, as 6.8's mutation 12 was.
+2. **`rx ok` does not say the frame was for this card** (mutation 5; owner: the slice that allocates
+   a network band — a stack must filter, or negotiate `CTRL_RX` and set the filter). The device
+   delivers every frame and `decode_rx` reads no destination, so a reply to any address prints the
+   line. That the device is promiscuous is read from its behaviour, not checked in QEMU's source.
+   Only the capture check pins the source.
+3. **The transmit header's write at the call site has no host test** (mutation 6; owner: whoever
+   next edits `send_boot_frame`, or the band slice when it replaces it). The tests hold `boot_frame`
+   and not the write in `main.rs`; with the header left out `tx ok len=42` still printed and 54
+   tests passed. The capture check catches it, in CI.
+4. **Queue depth** — 6.2's debt 3, carried by ruling (N3) and re-pointed above to the first slice
+   that allocates a network band.
+5. **Eight buffers, serviced once a round** — 6.8's debt 6, re-pointed above likewise. Eight receive
+   buffers drop frames whenever more than eight arrive between two walks; one frame each way never
+   does.
+6. **`ipxe-qemu` is kept with no known reason** (owner: a CI run made without it on purpose — the
+   user's to schedule; until then, whoever next edits `ci.yml`'s install step). Its two attributions
+   — the virtio-blk-PCI ESP drive (gone at 6.4) and the default `virtio-net-pci` (gone at 6.9) — no
+   longer hold. Whether the runner's QEMU wants `efi-virtio.rom` for anything else is unmeasured.
+7. **CI's runner is unmeasured for all of it** (owner: this branch's first CI run). Its QEMU's slirp
+   (the guard), `filter-dump`'s capture and link type, `QueueNumMax` and the offered features, the
+   reply's length and timing, whether `ipv6=off` silences slirp there, the firmware's treatment of
+   the card, and the boot budget with the card on.
+8. **Neither queue walk has an iteration cap** (N6; owner: with 6.8's debt 13 — whoever hardens a
+   driver against a hostile device). A device that completes receive buffers as fast as they are
+   re-posted keeps `vnet` out of `receive`. Nothing waits on `vnet`, so the cost is the driver
+   alone; the remedy is 6.8's, a cap and a self-notify.
+9. **The two hand-written boot frames are not cross-checked** (owner: whoever next changes the boot
+   frame). `frames.rs`'s test checks `boot_frame` against `BOOT_TX_QEMU_MAC`, and `check-netdump.py`
+   checks the capture against `BOOT_FRAME_QEMU_MAC`; no test holds the two equal, so changing one
+   fails nothing on the other's side.
+10. **`[devmap] vnet` and `[dma] vnet` are printed and not required** (Task 2's ruling; owner: the
+    next marker-file pass). `vblk`'s, `vcon`'s and `vinput`'s are required; a wrong page or INTID
+    for `vnet` would surface only as a failed bring-up or a silent card.
+
+### Slice 6.10: `virtio-gpu` — closes Phase 6
 
 A `virtio-gpu-device` driver presenting the same surface H9's renderer draws into, so TTY's
 rendering code is unchanged. **Proof:** 6.7's `screendump` check with `ramfb` removed from the
-command line. Not in the milestone bar.
+command line. Not in the milestone bar, which 6.9 met; no longer a stretch either — by the user's
+ruling (2026-12-05, 6.9's N12) it is built as the next slice, before Phase 7. **Phase 6 closes
+here.** The closing PR checks the phase's box in `../plan.md` and corrects the book's Phase 6 and
+Phase 7 status lines (6.8's debt 24). It inherits 6.2's finding that all four transport pages are
+taken (above), so the device needs a page shared under a narrower granule, a device dropped from its
+boot, or the PCI transport.
 
 ---
 
@@ -2098,6 +2355,24 @@ s boots on a quiet host, is owed (6.8's debt 22). No `ci.yml` timeout needed to 
 evidence: the full boots keep 1200 s, the feeder's and the dumper's ceilings 1300 s, the typing is
 fourteen keys at 500 ms, and the job's three boots are 1200 + 180 + 1200 = 2580 s under
 `timeout-minutes: 90`.
+
+*6.9's outcome:* the network card adds a driver, two queues and one frame each way, and the firmware
+does nothing with it — and **the prescribed reading was taken**, which pays 6.8's debt 22. On a
+quiet host (load average 1.3–2.6, final IPC counters 54–55 M in every boot), the last required
+marker, `[diag vfs] pm-exit reset closed=1`, as a fraction of a fixed 600 s fed, typed, musl-flavour
+log, branch and merge base back to back (the base, `80abd60`, built in a worktree of its own with
+the sysroot and Limine copied in; `hello` 234 280 bytes in both):
+
+| Backend | Branch (`ed01dfd`) | Merge base (`80abd60`) |
+| ------- | -----------------: | ---------------------: |
+| disk    |            57.54 % |                65.49 % |
+| ramdisk |            36.38 % |                42.85 % |
+
+The branch is not slower. Its lead of six to eight points is inside the ~12 % spread 6.8 recorded
+between two boots of one tree, so it shows nothing either way; a plausible and unproved cause is the
+hidden default `virtio-net-pci` the merge base still carries and the branch does not. No timeout
+moved: the disk boot's last marker is about 345 s in, against CI's 1200 s. The runner's own figures
+are still 6.4's debt 13 and 6.9's debt 7.
 
 ## Non-goals for Phase 6
 

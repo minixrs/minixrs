@@ -113,9 +113,9 @@ IPC. The full treatment is in [Servers](../servers/overview.md); in brief:
 | **VFS**   | file-operation switch                          | skeletal (no file ops yet) |
 
 Device drivers and file-system servers are user-space processes in the same model. TTY, the ramdisk
-(`memory`), virtio-blk, virtio-console, virtio-input and MFS run today (see
-[Drivers](../drivers/overview.md)); virtio-net and PFS exist only as stubs and belong to later work
-(see [Roadmap](../roadmap.md)).
+(`memory`), virtio-blk, virtio-console, virtio-input, virtio-net and MFS run today (see
+[Drivers](../drivers/overview.md)); PFS exists only as a stub and belongs to later work (see
+[Roadmap](../roadmap.md)).
 
 ## The two call paths
 
@@ -167,7 +167,7 @@ kernel-shared/   message types, endpoints, call numbers (shared by all crates)
 minixrs-ipc/       user-space IPC library (the SVC trap stubs)
 server-rt/       server runtime / SEF framework
 servers/         pm, vfs, vm, rs, ds, sched
-drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, driver-rt (real); virtio-net (stub — planned)
+drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, virtio-net, driver-rt (real)
 fs/              mfs (real); pfs (stub — planned)
 userland/        init, worker, bigprog (real); hello, fileio (C programs); sh, coreutils (stubs — planned)
 ```

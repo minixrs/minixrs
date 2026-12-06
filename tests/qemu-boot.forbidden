@@ -315,3 +315,25 @@ kbd.deny FAIL
 # substring of no required line and of no line a healthy boot prints
 # (`kbd.deny ok`, `kbd ok`), and `kbd.deny FAIL` above does not contain it.
 kbd FAIL
+# Slice 6.9: virtio-net, the network card. `virtio FAIL step=<step>`: its
+# bring-up failed at the named step -- `step=features why=no-mac` is a card
+# that offers no MAC of its own, `step=mac` a configuration space that never
+# held still -- or (`step=io`) the device broke while serving: a used length
+# that is not one header and one Ethernet frame, a head that carries none of
+# the driver's buffers, a buffer that would not chain back, a second or
+# foreign transmit completion, a queue fault, a refused re-arm. `no device`:
+# the kernel's probe assigned it no card; forbidden HERE, in the common set,
+# because tools/qemu-run.sh attaches the card to every boot.
+[diag vnet] virtio FAIL
+[diag vnet] no device
+# vnet could not publish itself to DS. Nothing looks the name up and nothing
+# sends the driver anything, so nothing else moves; this line is the only sign.
+[diag vnet] ds FAIL
+# GET_FRAMEBUFFER did not answer vnet EPERM (spec N8; tests/qemu-boot.expected
+# has the case): `getinfo.deny FAIL case=0 rc=<rc>`. Prefixed, so that TTY's
+# own `[diag tty] getinfo.deny` lines can never be mistaken for it.
+[diag vnet] getinfo.deny FAIL
+# The boot frame could not be posted: `tx FAIL step=<step>` -- the transmit
+# buffer would not take the frame, or `transmitq1` had no descriptor for it.
+# Nothing is ever re-sent, so `tx ok` is then missing too.
+[diag vnet] tx FAIL

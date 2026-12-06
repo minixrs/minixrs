@@ -640,8 +640,9 @@ tool; and a framebuffer console plus a keyboard driver inside the milestone bar.
 - [x] **6.8** `virtio-input` keyboard driver: notify-then-pull into TTY's keymap, keyboard echo; a
       line typed over QMP read back from `read(0)` and found on the screen — **sub-milestone:
       non-headless boot**
-- [ ] **6.9** `virtio-net`, packet I/O only — **milestone; Phase 6 complete**
-- [ ] **6.10** stretch: `virtio-gpu` under the same TTY renderer
+- [x] **6.9** `virtio-net`, packet I/O only: one ARP request sent at boot, slirp's reply reported,
+      both found in a host-side packet capture — **milestone**
+- [ ] **6.10** `virtio-gpu` under the same TTY renderer — closes Phase 6
 - **Milestone:** a QEMU window boot from one virtio GPT disk — MinixFS root through virtio-blk under
   completion interrupts, console on the framebuffer, keyboard input reaching `read(0)`, and
   virtio-console and virtio-net each passing a round-trip proof

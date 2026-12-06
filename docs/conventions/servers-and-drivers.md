@@ -17,8 +17,8 @@ plus `"os": "minixrs"`; regenerate on nightly bumps with `rustc -Zunstable-optio
 target-spec-json --target aarch64-unknown-none` and re-apply the `"os"` line) via
 `-Zjson-target-spec -Zbuild-std=core,alloc -Zbuild-std-features=compiler-builtins-mem`, all into
 **one shared** nested `CARGO_TARGET_DIR` (`target/minixrs-user` — separate from the outer `target/`
-root, so nested cargo can't deadlock on the kernel build's lock, but shared across the 15 crates so
-build-std compiles core/alloc once, not 15×).
+root, so nested cargo can't deadlock on the kernel build's lock, but shared across the 16 crates so
+build-std compiles core/alloc once, not 16×).
 
 The `-T<user.ld>` link arg comes from **each crate's own `build.rs`**, cfg-gated on `target_os =
 "minixrs"` (host `check`/`clippy` stay linker-flag-free); `kernel/build.rs` injects no rustflags and
@@ -154,13 +154,16 @@ it by boot endpoint — but VFS's prologue sends it one blocking `CDEV_READ`, th
 marker polices this link either**: a `vinput` that has not reached its receive loop just keeps VFS
 waiting until it has. There is no `vinput < tty` link, although TTY is its one client: TTY is packed
 before it and sends it nothing until its first `NOTIFY` (see
-[TTY is a CDEV client of the keyboard](#tty-is-a-cdev-client-of-the-keyboard)). The `vblk < mfs`
-link is the one with **no fallback line behind it**: MFS reads a missing `vblk` as "no virtio-mmio
-disk attached" and mounts the ramdisk without a word, so a `vblk` that had not published when MFS
-looked would give a ramdisk root, not a FAIL line. Only the per-backend marker pairs catch it, and
-since slice 6.4 both do: the disk boot requires `bdev.ds ok name=vblk` and forbids `name=memory`,
-and the ramdisk boot requires the `bdev.root vblk rc=-6 fallback=memory` line, which MFS prints only
-after finding `vblk` (slices 6.3 and 6.4 — see
+[TTY is a CDEV client of the keyboard](#tty-is-a-cdev-client-of-the-keyboard)). `vnet` (proc 14,
+slice 6.9) is packed directly after `vinput` and needs one link, `ds < vnet`, for its unconditional
+publish: it has no client, nothing looks it up and nothing sends it anything (see
+[A driver with no band](#a-driver-with-no-band-answers-every-request-enosys)). The `vblk < mfs` link
+is the one with **no fallback line behind it**: MFS reads a missing `vblk` as "no virtio-mmio disk
+attached" and mounts the ramdisk without a word, so a `vblk` that had not published when MFS looked
+would give a ramdisk root, not a FAIL line. Only the per-backend marker pairs catch it, and since
+slice 6.4 both do: the disk boot requires `bdev.ds ok name=vblk` and forbids `name=memory`, and the
+ramdisk boot requires the `bdev.root vblk rc=-6 fallback=memory` line, which MFS prints only after
+finding `vblk` (slices 6.3 and 6.4 — see
 [the 6.3 design](../superpowers/specs/2026-11-21-virtio-blk-design.md) and
 [the 6.4 design](../superpowers/specs/2026-11-21-mkimage-gpt-disk-design.md)).
 
@@ -700,23 +703,24 @@ Beyond the shared contracts above, the driver-specific rules:
   `VIRTIO_F_VERSION_1` requirement and the version-2-only refusal belong to its `Transport` and
   `negotiate`; a driver passes the optional features it wants and decides what a refusal means
 - **`driver-rt`'s `unsafe` is confined to `mmio.rs` (register accesses, the byte-wide configuration
-  ones of slice 6.8 included) and `dma.rs` (every access to memory the device shares); keep
-  `queue.rs`, `gpt.rs`, `cdev.rs`, `reply.rs` and every driver's request path free of it.**
-  (`gpt.rs`, the partition-table parser added in 6.4, is pure: byte slices in, no I/O, no `unsafe`,
-  `checked_*` arithmetic throughout — see [Block drivers](#block-drivers).) `DmaRegion::new` is the
-  one `unsafe` constructor — its contract is that the kernel-reported run stays mapped for the life
-  of the process and that **no Rust reference to it ever exists**, since the device writes it too,
-  and that the run is adopted **once**. Queue memory comes off the front with
-  `DmaRegion::split_queue`, which consumes the region, refuses one that has already lent a buffer,
-  and returns a `QueueMem` (not `Copy`, no writable view) plus the remainder; data buffers are
-  `DmaBuf`s from the remainder's `buf`, bounds-checked and volatile. `VirtQueue::new` takes the
-  `QueueMem`, `VirtQueue::add` takes `DmaBuf`s and `Transport::queue_enable` takes the queue. That
-  is why those three are safe functions: every address the device is given derives from the one
-  constructor, and **no buffer handle can ever overlap a ring**, so safe code cannot rewrite a
-  descriptor and aim the device outside the run. (The first cut handed the queue a `Copy` `DmaBuf`
-  like any other, and review found exactly that hole: keep a copy, `write_from` over a descriptor's
-  address, notify.) Read the run before the split with `DmaRegion::peek`, which lends nothing. A new
-  driver gets its buffers the same way and adds **one** `unsafe` block for the region, never a raw
+  ones of slice 6.8 included), `dma.rs` (every access to memory the device shares) and `adopt.rs`
+  (the one call of each `unsafe` constructor, slice 6.9's fix round); keep `queue.rs`, `gpt.rs`,
+  `cdev.rs`, `reply.rs` and every driver's bring-up and request path free of it.** (`gpt.rs`, the
+  partition-table parser added in 6.4, is pure: byte slices in, no I/O, no `unsafe`, `checked_*`
+  arithmetic throughout — see [Block drivers](#block-drivers).) `DmaRegion::new` is the one `unsafe`
+  constructor — its contract is that the kernel-reported run stays mapped for the life of the
+  process and that **no Rust reference to it ever exists**, since the device writes it too, and that
+  the run is adopted **once**. Queue memory comes off the front with `DmaRegion::split_queue`, which
+  consumes the region, refuses one that has already lent a buffer, and returns a `QueueMem` (not
+  `Copy`, no writable view) plus the remainder; data buffers are `DmaBuf`s from the remainder's
+  `buf`, bounds-checked and volatile. `VirtQueue::new` takes the `QueueMem`, `VirtQueue::add` takes
+  `DmaBuf`s and `Transport::queue_enable` takes the queue. That is why those three are safe
+  functions: every address the device is given derives from the one constructor, and **no buffer
+  handle can ever overlap a ring**, so safe code cannot rewrite a descriptor and aim the device
+  outside the run. (The first cut handed the queue a `Copy` `DmaBuf` like any other, and review
+  found exactly that hole: keep a copy, `write_from` over a descriptor's address, notify.) Read the
+  run before the split with `DmaRegion::peek`, which lends nothing. A new driver gets its region
+  from `adopt` and its buffers the same way, and adds **no** `unsafe` block for either — never a raw
   `(pa, len)` pair and never a `&mut [u8]` over the run — 6.2's queue held one, which was a contract
   the driver could not keep once the queue outlived bring-up. A driver with two queues calls
   `split_queue` twice, on the region and then on its remainder, before it takes any buffer
@@ -729,7 +733,13 @@ Beyond the shared contracts above, the driver-specific rules:
   (`dma.rs`), the check of the kernel's stamp on the DMA run, and `reply` (`reply.rs`), the one
   function in the crate that sends a message, were private copies in `virtio-blk` and
   `virtio-console` until the third virtio driver arrived; all three now call the crate's. A fourth
-  driver does not grow a fourth copy. TTY, which is not a virtio driver, still has its own `reply`
+  driver does not grow a fourth copy. TTY, which is not a virtio driver, still has its own `reply`.
+  Bring-up steps 1–3 got the same treatment once a fourth driver carried them (slice 6.9's fix
+  round, when SonarCloud's duplication gate failed on the fourth copy): `adopt::adopt(expected_id)`
+  asks `GET_VIRTIO_MMIO` and `GET_DMA`, checks the cookie, builds the `MmioTransport` and checks
+  `DeviceID`, printing each refusal's line itself, and is refused on a second call (`virtio FAIL
+  step=adopt again`) — that once-only latch is what lets a safe function make the two adoptions. A
+  driver calls it as its first step and prints nothing for those three
 - **`Transport::notify` carries its own barrier.** `MmioTransport::notify` issues a `SeqCst` fence
   before the `QueueNotify` write, so the store that published `avail.idx` is ordered before the
   device is told to look whatever the caller did in between. Do not rely on `VirtQueue::add`
@@ -1167,6 +1177,27 @@ grant-giving client, with a `GrantPool<1>` in `main`'s frame. The rules of the k
 `[diag tty] kbd ok n=<n>` is printed for the first pull of a boot that returned records; what `n`
 counts, and why a marker asserts the line only up to `n=`, is under
 [Markers](./testing-and-markers.md#markers).
+
+### A driver with no band answers every request `ENOSYS`
+
+`virtio-net` (`vnet`, slice 6.9) is the first **request-free** driver: phase decision H10 gives it
+no request band, so no message type means anything to it and no client exists. What it still owes:
+
+- **Every request is answered, `ENOSYS`, whoever sent it and whatever it is** (spec N7). There is
+  nothing to define and refuse — [Define and refuse](#define-and-refuse-never-fold-into-enosys) is
+  about requests a driver knows — but [Always reply](#always-reply) holds in full: a caller is
+  inside a `SENDREC` and a dropped request blocks it for ever. The reply overwrites `m_source`, so
+  the target is read off the message first.
+- **A `NOTIFY_MESSAGE` from `HARDWARE` is the interrupt path, any other notification is dropped**,
+  neither is answered, and both are handled ahead of the `ENOSYS` arm, so a notification can never
+  start the answer-for-answer exchange [Always reply](#always-reply) warns of.
+- **It publishes to DS unconditionally** and is in its receive loop whatever its device did, as
+  `vcon` and `vinput` are; its one ordering link is `ds < vnet` ([above](#the-mxbi-archive)).
+- **What it does on its own is limited to bring-up and the proofs** — one boot frame, sent once, and
+  a report of what arrives (the driver's module documentation and
+  [the book](../../book/src/drivers/overview.md#virtio-net)). **A slice that needs a client to
+  trigger a send has outgrown H10**: it allocates a band first, as a deliberate ABI decision under
+  [the D8 freeze](./abi.md), and replaces the `ENOSYS` arm.
 
 ## VFS
 

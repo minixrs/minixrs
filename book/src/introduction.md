@@ -15,8 +15,8 @@ privilege model — while dropping 32-bit legacy and targeting modern 64-bit pla
 - **Message passing** — MINIX 3's six IPC primitives; five are live (SEND, RECEIVE, SENDREC, NOTIFY,
   SENDNB), SENDA is still a stub.
 - **User-space servers** — PM, VFS, VM, RS, DS, SCHED run as separate processes.
-- **User-space drivers** — TTY, the ramdisk, virtio-blk, virtio-console and virtio-input run as
-  separate processes; virtio-net is planned (see the [Roadmap](roadmap.md)).
+- **User-space drivers** — TTY, the ramdisk, virtio-blk, virtio-console, virtio-input and virtio-net
+  (packet I/O only, with no network stack above it yet) run as separate processes.
 - **aarch64 first** (Apple Silicon / QEMU virt); x86_64 planned.
 - **ABI-preserving** — message layout, endpoints, and call numbers track MINIX 3.
 

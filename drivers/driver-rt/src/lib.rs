@@ -2,7 +2,8 @@
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
 //! Driver runtime library: IRQ line, virtio transport and negotiation, typed DMA
 //! handles, split virtqueue, a GPT parser, the character-driver read contract,
-//! and two helpers every virtio driver shares, [`cookie_ok`] and [`reply()`]. (The
+//! the first three bring-up steps ([`adopt()`]) and two helpers every virtio
+//! driver shares, [`cookie_ok`] and [`reply()`]. (The
 //! BDEV request parse and validation a block driver needs live in
 //! `server-rt::bdev`, not here.)
 //!
@@ -21,14 +22,17 @@
 //! published. The queue takes no part in interrupt handling and never waits on the
 //! ring.
 //!
-//! The crate's `unsafe` lives in two modules. `mmio.rs` holds the register
+//! The crate's `unsafe` lives in three modules. `mmio.rs` holds the register
 //! accesses. `dma.rs` holds every access to memory shared with the device: one
 //! `unsafe` constructor ([`DmaRegion::new`]) adopts the kernel-reported run, a
 //! queue's memory is split off it first as a [`QueueMem`] that no buffer handle
 //! can reach, and the bounds-checked [`DmaBuf`]s handed out of the remainder
 //! carry the volatile accessors. `queue.rs` contains no `unsafe` of its own — its
 //! ring accesses go through the handle it took out of its `QueueMem` — and its
-//! tests are what drive `dma.rs` under Miri.
+//! tests are what drive `dma.rs` under Miri. `adopt.rs` holds the one call of
+//! each `unsafe` constructor, [`DmaRegion::new`] and [`MmioTransport::new`], so
+//! no driver needs an `unsafe` block to take its device; a once-per-process
+//! latch is what makes [`adopt()`] safe to call.
 //!
 //! [`gpt`] is apart from all of that: a pure parser for a GUID Partition Table
 //! over byte slices a block driver has already read. It does no I/O, touches no
@@ -41,7 +45,7 @@
 //! does no IPC and has no `unsafe`; each driver's `main` does what it decides.
 //!
 //! Two small helpers every virtio driver used to carry its own copy of live here
-//! too (slice 6.8), used by `virtio-blk`, `virtio-console` and `virtio-input`:
+//! too (slice 6.8), used by every virtio driver ([`cookie_ok`] through [`adopt()`]):
 //! [`cookie_ok`], the check of the kernel's stamp on the DMA run, and [`reply()`],
 //! the one function in the crate that sends a message.
 
@@ -49,6 +53,7 @@
 // `cargo test` so the pure logic gets host-runnable unit tests (as `server-rt`).
 #![cfg_attr(not(test), no_std)]
 
+pub mod adopt;
 pub mod cdev;
 pub mod dma;
 pub mod gpt;
@@ -58,6 +63,7 @@ pub mod queue;
 pub mod reply;
 pub mod transport;
 
+pub use adopt::{AdoptFail, Adopted, adopt};
 pub use dma::{DmaBuf, DmaRegion, DmaRun, QueueMem, cookie_ok};
 pub use irq::IrqLine;
 pub use mmio::{MmioError, MmioTransport};

@@ -152,7 +152,7 @@ tools/check-boot-log.sh reboot reboot.log
 # The runner's QEMU command line: one `-drive file=<image>,format=raw,if=none,id=vblk0`
 # plus `-device virtio-blk-device,drive=vblk0,bus=virtio-mmio-bus.0` (for `nodisk`,
 # one `-drive ...,if=virtio` instead), and `-global virtio-mmio.force-legacy=false`.
-# The runner attaches THREE other devices, on every boot whatever the root backend.
+# The runner attaches FOUR other devices, on every boot whatever the root backend.
 # The first is the second console (slice 6.6): `-chardev pipe,id=hvc0,path=<base>`
 # with `-device virtio-serial-device,bus=virtio-mmio-bus.8` and
 # `-device virtconsole,chardev=hvc0` -- /dev/hvc0, whose host side is the FIFO
@@ -163,15 +163,26 @@ tools/check-boot-log.sh reboot reboot.log
 # -- transport slot 16, the first slot of the third page, PA 0xa002000 -- which
 # takes no option but its bus and is reached from the host through QEMU's input
 # layer: the window of a MINIXRS_DISPLAY=window boot, or QMP `send-key` ("The
-# keyboard" below). Every boot therefore also prints
+# keyboard" below). The fourth is the network card (slice 6.9): `-netdev
+# user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off`, `-device
+# virtio-net-device,bus=virtio-mmio-bus.24,netdev=net0,mac=52:54:00:12:34:56`
+# -- transport slot 24, the first slot of the fourth page, PA 0xa003000 -- and
+# `-object filter-dump,...` writing every frame to a pcap capture
+# (target/net.pcap unless MINIXRS_NETDUMP is set; "The network card" below).
+# Every boot therefore also prints
 # `[virtio] slot=8 pa=0xa001000 id=3 ver=2 drv=vcon` and
 # `[diag vcon] virtio ok features=0x100000000 rxq=8 txq=8 slot=8`; for the
-# display, `[fb] ok ...`, `[devmap] tty fb ...` and `[diag tty] fb ok ...`; and for
+# display, `[fb] ok ...`, `[devmap] tty fb ...` and `[diag tty] fb ok ...`; for
 # the keyboard `[virtio] slot=16 pa=0xa002000 id=18 ver=2 drv=vinput` and
 # `[diag vinput] virtio ok features=0x100000000 evq=8 slot=16 name=QEMU_Virtio_Keyboard`
-# (the name is QEMU's own, read from the device). Nothing
-# else is attached (`-M virt` still creates its default devices, a virtio-net-pci
-# card among them: the runner passes no `-nodefaults`). The
+# (the name is QEMU's own, read from the device); and for the network card
+# `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet` and
+# `[diag vnet] virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56`.
+# Nothing else is attached. `-M virt` still creates its default devices (the
+# runner passes no `-nodefaults`) -- all but its default NIC, a virtio-net-pci on
+# an unrestricted slirp, which QEMU adds only when the command line names no
+# network: every boot before 6.9 carried it, hidden, and the card's `-netdev`
+# has removed it (`info network`, 6.9 Task 4). The
 # runner prints the exact argv on stderr as one
 # `qemu-run: ...` line (and `qemu-run: attaching <file> as-is ...` when it built
 # nothing) -- the first thing to read when a boot surprises. Extra arguments are
@@ -619,6 +630,70 @@ and CI runs the driver a window boot uses.
   holds 256. And the layout is US QWERTY with no auto-repeat, arrows or function keys. The window
   boot is proved by hand only — `send-key` enters at the same input layer a window's key events do,
   and that is as far as CI reaches.
+
+## The network card
+
+Since slice 6.9 `tools/qemu-run.sh` attaches one `virtio-net-device` to **every** boot — disk,
+ramdisk, `nodisk`, the reboot, a hand-run one — for the keyboard's reason: there is no NIC-less
+machine to keep working, and CI runs the driver every other boot does.
+
+- **It is pinned to `virtio-mmio-bus.24`** (`BUS_VNET`): transport slot 24, the first slot of the
+  fourth register page, PA `0xa003000`, INTID 72 — measured, not inferred (6.9 Task 0). With it all
+  four transport pages H2's one-device-per-page rule spaces out are taken.
+- **Its backend is slirp, restricted**: `-netdev user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off`.
+  `restrict=on` keeps the guest off the host's network — slirp's own gateway answers and nothing
+  else is reachable, so a boot is as hermetic with the card as without it. `net=` pins slirp's
+  defaults, the guest at `10.0.2.15` and the gateway at `10.0.2.2`, which are the two addresses the
+  driver's one ARP request carries. `ipv6=off` is there because slirp with IPv6 on sends one
+  unsolicited Router Advertisement several minutes into a boot (about 438 s into a 600 s disk boot,
+  measured at 6.9 Task 2), which put a timing-dependent second frame in the capture.
+- **The MAC is fixed**, `mac=52:54:00:12:34:56`, so the driver's `virtio ok … mac=` line can be a
+  required marker.
+- **The firmware leaves the card alone**: no DHCP, no PXE or HTTP boot attempt, nothing on the wire,
+  and the rest of the boot at the same log positions with the card as without (6.9 Task 0). No
+  `bootindex` is needed.
+- **It replaces a NIC nobody asked for.** With no network option on its command line QEMU gives `-M
+  virt` a default `virtio-net-pci` on an unrestricted slirp; every boot before 6.9 carried one,
+  unused and unseen. The card's `-netdev` removes it (`info network`, 6.9 Task 4).
+- **Nothing has to drive it.** The driver sends its one frame by itself at boot and slirp answers
+  it; there is no feeder or typist for the network.
+
+**The capture.** `-object filter-dump,id=netdump,netdev=net0,file=<capture>` writes every frame
+crossing the netdev, either way, to a classic pcap file (link type 1, Ethernet; measured, 6.9 Task
+0) as it passes. It is the proof from **outside** the guest that the driver's frame left and slirp's
+reply came back; how CI checks it is under [`ci.md`](./ci.md) and what it proves under
+[The network capture](./testing-and-markers.md#the-network-capture).
+
+- **`MINIXRS_NETDUMP=<file>`** moves it from its default, `target/net.pcap` — the `MINIXRS_HVC0` /
+  `MINIXRS_QMP` pattern, and for their reason: two boots at once must not share one. A relative path
+  is resolved in the runner's working directory — the repository root for a `cargo run` started
+  there, as CI's are (checked at 6.9 Task 4).
+- **An earlier boot's capture is removed just before QEMU starts; anything else at the path is
+  refused (exit 73)** — a directory, a FIFO, a symlink even to a regular file — before the image is
+  built, so a refused boot costs nothing. The removal is why a capture never holds two boots' frames
+  and why every boot of a pair needs its own path.
+- **Read it with the checker**, the same one CI runs:
+
+  ```sh
+  python3 -I tools/check-netdump.py target/net.pcap   # netdump: ok tx=1 rx=1
+  python3 -I tools/check-netdump.py --self-test        # prove it still fails on a bad capture
+  ```
+
+  It prints one `netdump: ok tx=<n> rx=<n>` line and exits 0, or one `netdump: FAIL <half>: <why>`
+  line — `tx:` no boot frame, `rx:` no reply after it, `capture:` a file it cannot read or that is
+  not a classic Ethernet pcap — and exits 1; a bad command line is exit 2. `--mac` checks for
+  another card's address.
+- **Or read it by eye with `tcpdump -r <capture> -n -e`.** A healthy boot's capture is exactly two
+  frames, tens of microseconds apart (the disk boot of 6.9 Task 5):
+
+  ```text
+  52:54:00:12:34:56 > ff:ff:ff:ff:ff:ff, ethertype ARP (0x0806), length 42: Request who-has 10.0.2.2 tell 10.0.2.15, length 28
+  52:55:0a:00:02:02 > 52:54:00:12:34:56, ethertype ARP (0x0806), length 64: Reply 10.0.2.2 is-at 52:55:0a:00:02:02, length 50
+  ```
+
+  The reply is 64 bytes because slirp zero-pads its 42-byte answer; the driver's `rx ok len=64`
+  counts the same padding. A third frame, or a capture whose request does not come from the card's
+  MAC, is the first thing to look at when the checker fails.
 
 ## Feature toggles and dependency claims
 
