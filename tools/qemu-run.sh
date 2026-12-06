@@ -402,6 +402,11 @@ VINPUT_ARGS=(
 #                          `net=10.0.2.0/24` pins slirp's defaults -- the guest
 #                          is 10.0.2.15, the gateway 10.0.2.2 -- which are the
 #                          two addresses `vnet`'s one ARP request carries.
+#                          `ipv6=off` silences slirp's one unsolicited frame:
+#                          with IPv6 on it sends a Router Advertisement to
+#                          ff02::1 several minutes into a boot (measured, 6.9
+#                          Task 2: ~438 s into a 600 s disk boot), which would
+#                          put a timing-dependent second frame in the capture.
 #   -device virtio-net-device
 #                          on bus 24, with a FIXED MAC, 52:54:00:12:34:56, so
 #                          that the driver's `virtio ok ... mac=` line can be
@@ -422,7 +427,7 @@ VINPUT_ARGS=(
 # boot: no DHCP, no PXE or HTTP boot attempt, an empty capture (measured, 6.9
 # Task 0).
 VNET_ARGS=(
-    -netdev "user,id=net0,net=10.0.2.0/24,restrict=on"
+    -netdev "user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off"
     -device "virtio-net-device,bus=virtio-mmio-bus.$BUS_VNET,netdev=net0,mac=52:54:00:12:34:56"
     -object "filter-dump,id=netdump,netdev=net0,file=${NETDUMP//,/,,}"
 )

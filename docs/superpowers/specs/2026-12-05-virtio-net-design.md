@@ -74,7 +74,7 @@ Not verified, because only running the slice can — each is a Task 0 measuremen
 `qemu-run.sh` attaches, on every boot whatever the root backend:
 
 ```
--netdev user,id=net0,net=10.0.2.0/24,restrict=on
+-netdev user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off   # ipv6=off: §7
 -device virtio-net-device,bus=virtio-mmio-bus.24,netdev=net0,mac=52:54:00:12:34:56
 -object filter-dump,id=netdump,netdev=net0,file=<capture>
 ```
@@ -328,3 +328,16 @@ Mutations, each observed to move its marker or recorded as "nothing moves":
 - Checksum and segmentation offloads, `MRG_RXBUF`, the control queue, link status, multiqueue.
 - The const-generic queue depth (6.2's debt 3).
 - `virtio-gpu` (6.10).
+
+---
+
+## 7. Corrections found in implementation
+
+- **N1 gains `ipv6=off`** (Task 2, coordinator's ruling, 2026-12-05). §1's question 6 expected
+  nothing unsolicited from slirp; a 600 s disk boot showed one IPv6 Router Advertisement
+  (`52:56:00:00:00:02 > 33:33:00:00:00:01`, 110 bytes) about 438 s in, reported by the driver as `rx
+  ok len=110 type=0x86dd n=2`. It moved no required marker, but it made the capture's contents and
+  the driver's `n=` depend on how long a boot runs. With `ipv6=off` the argument list is
+  `user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off`. *If wrong:* drop the option; the RA returns
+  and nothing required changes. The report cap (N6) loses its only boot-time exercise, which the
+  host tests still hold.

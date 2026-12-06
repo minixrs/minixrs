@@ -228,3 +228,37 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   are not checked. (d) A missing or unreadable capture is `FAIL capture:` and exit 1; only a bad
   command line is exit 2. (e) The script's hand-written frame and `frames.rs`'s are not
   cross-checked by any test; changing one does not fail the other.
+
+- **Task 2 (`92f8200`, `39db236`; the coordinator's `ipv6=off` correction in the commit after).**
+  `qemu-run.sh` first (alone, slot 24 reads `skip=no-module for=vnet`, as Task 0 booted it), then
+  the driver, its packing row after `vinput` (`ds < vnet`, nothing sends it anything), `table.rs`'s
+  comment, and the markers — added before the driver and observed MISSING (all five and `[as] vnet
+  nr=14`) against Task 0's driver-less log. Booted: `[virtio] slot=24 pa=0xa003000 id=1 ver=2
+  drv=vnet`, `virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56`,
+  `getinfo.deny ok n=1`, `tx ok len=42`, `rx ok len=64 type=0x0806 n=1`. One fed, typed musl disk
+  boot (600 s): `check-boot-log.sh disk` PASS, all 224 marker checks; the dumper `typed=yes`,
+  `scrolled=yes`; `check-netdump.py` on its capture `netdump: ok tx=1 rx=1`. 54 host tests (five new
+  `RxInFlight`, observed failing first). clippy (workspace, mfs server, kernel in both feature
+  configurations), `fmt`, `dprint`, `shellcheck` clean; generated C headers byte-identical to
+  `origin/main` (33 244 bytes). No kernel change: `GET_FRAMEBUFFER` answers `vnet` `EPERM`.
+  **Measured:** Q3 — `QueueNumMax` 1024 on both queues, clamped to 8. The offer is `0x10130bf8024`
+  (no `CSUM`/`GUEST_CSUM`/TSO under slirp; Task 1's test offer is a harmless superset). `Status` at
+  driver start 0. Q4 — slirp with `restrict=on` answers: `52:55:0a:00:02:02`, 64 bytes (42
+  zero-padded, no FCS), 15–240 µs after the request; the request is captured at 42. Q6 —
+  **contradicts the spec:** an IPv6 Router Advertisement about 438 s into the 600 s boot (none in 60
+  s boots), reported `rx ok len=110 type=0x86dd n=2`. `rx ok` prints before `tx ok` in every boot:
+  the handler walks `receiveq1` first and the reply has arrived by then. **Rulings (the
+  implementer's):** (a) `RxInFlight` (head → buffer) lives in `frames.rs`, tested. (b) Re-arm after
+  both walks, RX then TX (Review Focus 6's reading of N6). *If wrong:* a reorder in `on_interrupt`.
+  (c) The deny probe runs after bring-up whatever its verdict; the boot frame goes after it; posting
+  failures are `tx FAIL step=…` and do not break the device, a TX completion fault is `virtio FAIL
+  step=io`. (d) A sixth required line, `[as] vnet nr=14`, keeps the file's `[as]` count comments
+  true; `[devmap] vnet` and `[dma] vnet`, which `vinput` has, are not required. *If wrong:* two
+  deterministic lines to add. (e) A symlink at the capture path is refused (exit 73). (f)
+  `qemu-run.sh` committed before the driver so each commit boots clean. **Ruling (the
+  coordinator's):** (g) `ipv6=off` on the netdev — spec §7. Verified by a stub-free 60 s boot: the
+  argument is accepted, the five lines unchanged, `netdump: ok tx=1 rx=1`; that the RA is gone is
+  Task 5's long boots to show. *If wrong:* drop the option. **For Task 8:**
+  `servers-and-drivers.md`'s "15 crates", `build-and-boot.md`'s "THREE other devices" and its claim
+  that `-M virt` brings a default NIC (unverified: QEMU should drop its default NIC when `-netdev`
+  is given), and `testing-and-markers.md`'s PASS total, 213 → 224.
