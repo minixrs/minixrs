@@ -11,7 +11,7 @@ What separates a driver from a server is memory in its address space that no oth
 page of the device's memory-mapped registers and, for TTY since slice 6.7, the screen's framebuffer
 as well. Everything interesting about this chapter follows from those mappings.
 
-There are five drivers with an ELF today: **TTY** (`drivers/tty/`), the console — the serial line,
+There are six drivers with an ELF today: **TTY** (`drivers/tty/`), the console — the serial line,
 since slice 6.7 [a screen](#the-screen), and since slice 6.8 [a keyboard](#the-keyboard) it reads
 through another driver; **`memory`** (`drivers/memory/`), the boot ramdisk plus, since slice 5.11,
 the [`/dev/null` and `/dev/zero` character minors](#the-character-minors); since slice 6.2,
@@ -19,13 +19,14 @@ the [`/dev/null` and `/dev/zero` character minors](#the-character-minors); since
 since slice 6.3, [serves it as a block device](#virtio-blk) — since slice 6.4 the machine's GPT boot
 disk, whose partitions it serves as minors when the disk carries a minix.rs root partition, and none
 at all when it does not; since slice 6.6, **`virtio-console`** (`drivers/virtio-console/`), a
-[second character device](#virtio-console) behind `/dev/hvc0`; and, since slice 6.8,
-**`virtio-input`** (`drivers/virtio-input/`), [the keyboard](#virtio-input), which serves key
-records to TTY and to nobody else. One more slot (`vnet`) is wired in the kernel but holds no ELF,
-and `drivers/virtio-net` is still an empty placeholder. `drivers/driver-rt` is the runtime the
-drivers share: the interrupt-line helper, the virtio transport, the typed handles on DMA memory, the
-virtqueue, a GPT parser for block drivers, the pure half of the character-driver read contract, and
-two small helpers every virtio driver needs.
+[second character device](#virtio-console) behind `/dev/hvc0`; since slice 6.8, **`virtio-input`**
+(`drivers/virtio-input/`), [the keyboard](#virtio-input), which serves key records to TTY and to
+nobody else; and, since slice 6.9, **`virtio-net`** (`drivers/virtio-net/`),
+[the network card](#virtio-net), which has no clients at all: it sends one frame of its own at boot
+and reports what it receives. All four reserved virtio slots now hold a driver. `drivers/driver-rt`
+is the runtime the drivers share: the interrupt-line helper, the virtio transport, the typed handles
+on DMA memory, the virtqueue, a GPT parser for block drivers, the pure half of the character-driver
+read contract, and two small helpers every virtio driver needs.
 
 `memory` is worth contrasting with the others up front, because it is the counter-example to the
 paragraph above: **its window is ordinary RAM, not MMIO**. It owns no hardware at all. What makes it
@@ -380,19 +381,20 @@ instead of discovered: a register page, an interrupt line and a block of DMA mem
 that machinery around one device, `virtio-blk`; slice 6.3 put block requests through it; slice 6.4
 made that device the disk the machine boots from; slice 6.6 added a second device and a second
 driver, [`virtio-console`](#virtio-console); slice 6.8 a third, [`virtio-input`](#virtio-input), the
-keyboard.
+keyboard; and slice 6.9 a fourth, [`virtio-net`](#virtio-net), the network card, which serves no
+requests at all.
 
 ### Four slots, one device each
 
 `kernel-shared/src/com.rs` names four driver slots, appended after `init`: `VBLK_PROC_NR` 11
 (`vblk`, virtio `DeviceID` 2), `VCON_PROC_NR` 12 (`vcon`, 3), `VINPUT_PROC_NR` 13 (`vinput`, 18) and
 `VNET_PROC_NR` 14 (`vnet`, 1). `NR_BOOT_PROCS` is therefore 15, the demo stubs sit at 15–18 and PM's
-fork pool starts at 19. Every slot has a `BootEntry` row and a privilege slot, and `vblk`, `vcon`
-and `vinput` have an ELF; `vnet` has none and stays blocked on `RTS_NO_PRIV` like `PFS`. A boot
-process's priv id is its `IMAGE` index, so the four rows take priv ids 16–19 and the stubs'
-dedicated priv ids sit above the shared user slot (`USER_PRIV_ID` = 20), at 21–24; two compile-time
-asserts pin that ordering: `USER_PRIV_ID >= N_IMAGE` in `kernel/src/proc/table.rs`, and the stub
-assert in `kernel/src/arch/aarch64/userland.rs` (gated on `boot-stubs`).
+fork pool starts at 19. Every slot has a `BootEntry` row and a privilege slot, and since slice 6.9
+every one of the four has an ELF. A boot process's priv id is its `IMAGE` index, so the four rows
+take priv ids 16–19 and the stubs' dedicated priv ids sit above the shared user slot
+(`USER_PRIV_ID` = 20), at 21–24; two compile-time asserts pin that ordering: `USER_PRIV_ID >=
+N_IMAGE` in `kernel/src/proc/table.rs`, and the stub assert in `kernel/src/arch/aarch64/userland.rs`
+(gated on `boot-stubs`).
 
 ### The kernel finds the device
 
@@ -427,18 +429,19 @@ device with `bus=virtio-mmio-bus.N`; `N` is the transport slot, and the buses ar
 each device owns its page. The disk is on bus 0, the console on bus 8 — slot 8, the first slot of
 the second page, `[virtio] slot=8 pa=0xa001000 id=3 ver=2 drv=vcon` — and, since slice 6.8, a
 `virtio-keyboard-device` on bus 16: slot 16, the first slot of the third page, `[virtio] slot=16
-pa=0xa002000 id=18 ver=2 drv=vinput`. Like the console, the keyboard is attached to **every** boot,
-so there is no keyboard-less machine to keep working. The fourth page is kept for the network device
-(bus 24), so a fifth device would have no page of its own.
+pa=0xa002000 id=18 ver=2 drv=vinput`; and, since slice 6.9, a `virtio-net-device` on bus 24: slot
+24, the first slot of the fourth page, `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet`. Like the
+console, the keyboard and the network card are attached to **every** boot, so there is no machine
+without them to keep working. All four pages are taken, so a fifth device would have no page of its
+own.
 
 ### What the kernel hands over
 
 For a driver the probe assigned, `load_boot_server` adds one arm beside TTY's and the ramdisk's. It
 maps the register page `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA`, pushes the device's INTID onto
 the driver's `Priv::irqs` — so the allow-list is exactly one line long — and maps the driver's
-[DMA run](../memory/overview.md#the-dma-window) at `DMA_VA`. It logs two lines per driver, which are
-required markers of both full boots, since each attaches the boot disk, the console and the
-keyboard:
+[DMA run](../memory/overview.md#the-dma-window) at `DMA_VA`. It logs two lines per driver, and the
+runner attaches all four devices to every boot, so every boot prints all eight:
 
 ```text
 [devmap] vblk va=0x40001000 pa=0xa000000 intid=48
@@ -447,20 +450,25 @@ keyboard:
 [dma] vcon va=0xc0000000 pages=16 pa=0x...
 [devmap] vinput va=0x40001000 pa=0xa002000 intid=64
 [dma] vinput va=0xc0000000 pages=16 pa=0x...
+[devmap] vnet va=0x40001000 pa=0xa003000 intid=72
+[dma] vnet va=0xc0000000 pages=16 pa=0x...
 ```
 
-The three drivers' virtual addresses are the same numbers because each has its own address space;
-`pa=` and `intid=` are what tell the lines apart.
+The four drivers' virtual addresses are the same numbers because each has its own address space;
+`pa=` and `intid=` are what tell the lines apart. The first six are required markers of both full
+boots; `vnet`'s two are printed and not required — slice 6.9 required its probe line and its
+driver's verdict instead, and left these two out.
 
 The driver learns the addresses through two more `SYS_GETINFO` selectors,
 [`GET_VIRTIO_MMIO` (65) and `GET_DMA` (66)](../reference/syscalls.md#sys_getinfo-selectors). Both
 answer `EPERM` to any process that is not one of the four driver slots, and a driver slot with no
 device gets `ENOENT` — which is how a driver is told it has no device, not an error. A driver then
-prints `no device` and answers `ENXIO` to every request it would otherwise serve. What it does about
-DS differs, because a miss means something different to each one's client: `virtio-blk` publishes
-nothing, and `virtio-console` and `virtio-input` [publish regardless](#always-published). The
-register base a driver uses is the reply's VA, which already includes the device's offset inside its
-page.
+prints `no device` and answers `ENXIO` to every request it would otherwise serve (`virtio-net`
+serves none, and answers every request `ENOSYS` with a device or without). What it does about DS
+differs, because a miss means something different to each one's client: `virtio-blk` publishes
+nothing, and `virtio-console`, `virtio-input` and `virtio-net`
+[publish regardless](#always-published). The register base a driver uses is the reply's VA, which
+already includes the device's offset inside its page.
 
 ### What the boundaries do not stop
 
@@ -477,8 +485,8 @@ configuration does not offer.
 
 The trust runs the other way too. The same table gives every `SRV_T` row an IPC mask covering every
 other boot process, so each server and driver — PM, VFS, RS, `memory`, TTY, DS, MFS, VM, SCHED,
-`vcon`, `vinput` — may send `virtio-blk` a `BDEV_WRITE`; a user process may not (its mask is PM, VFS
-and VM). Since slice 6.4 that reaches further than the root filesystem:
+`vcon`, `vinput`, `vnet` — may send `virtio-blk` a `BDEV_WRITE`; a user process may not (its mask is
+PM, VFS and VM). Since slice 6.4 that reaches further than the root filesystem:
 [every minor is read-write](#minors), the disk behind the driver is the one the machine boots from,
 and so any of those servers could overwrite the kernel on the ESP (minor 2) or the partition table
 and its backup (minor 1), and the damage would outlast a reboot. In 6.3 the same request could reach
@@ -583,7 +591,7 @@ it.
   message back to a `SENDREC` caller, dropping the send's result — a caller that is no longer there
   has nothing a driver could do for it. Both were private functions in `virtio-blk` and, from slice
   6.6, copied into `virtio-console`; the third virtio driver is where the copies were replaced by
-  one, and all three now call these. TTY keeps its own `reply`.
+  one, and every virtio driver now calls these. TTY keeps its own `reply`.
 
 `unsafe` is confined to `mmio.rs` (volatile register accesses, 32 bits wide and, for the 8-bit
 configuration fields, one byte wide) and `dma.rs` (every access to the memory the device shares);
@@ -616,8 +624,8 @@ line, and the walk, which runs afterwards, still sees everything already publish
 
 A driver with more than one queue keeps the order and adds a walk: `virtio-console` acknowledges,
 walks its receive queue to empty, walks its transmit queue to empty, and re-arms — on every
-interrupt, whichever queue caused it. `virtio-input` has one queue it uses and keeps the order as
-written.
+interrupt, whichever queue caused it. `virtio-net` does the same with its `receiveq1` and
+`transmitq1`. `virtio-input` has one queue it uses and keeps the order as written.
 
 ### `virtio-blk`
 
@@ -647,12 +655,13 @@ Bring-up and the root check therefore run after `sef_startup`, before the receiv
 
 The order is the point. Publishing only after the verdict would lose a race on every boot: while the
 driver blocked for its first completion, MFS — packed after it in
-[packing order](../boot/overview.md#boot-modules), behind `virtio-console` and `virtio-input` —
-would ask DS for `vblk`, find nothing, and mount the ramdisk. Published first, the name is there
-when MFS looks, and MFS's first SENDREC to the driver then blocks in the kernel until the driver
-reaches its receive loop, which is after the verdict. So a DS entry for `vblk` means "there is a
-disk", not "there is a root": a driver with a device and no root answers every BDEV request `ENXIO`,
-and that answer is what [MFS's selection](../servers/overview.md#choosing-the-root-device) reads.
+[packing order](../boot/overview.md#boot-modules), behind `virtio-console`, `virtio-input` and
+`virtio-net` — would ask DS for `vblk`, find nothing, and mount the ramdisk. Published first, the
+name is there when MFS looks, and MFS's first SENDREC to the driver then blocks in the kernel until
+the driver reaches its receive loop, which is after the verdict. So a DS entry for `vblk` means
+"there is a disk", not "there is a root": a driver with a device and no root answers every BDEV
+request `ENXIO`, and that answer is what
+[MFS's selection](../servers/overview.md#choosing-the-root-device) reads.
 
 #### Bring-up
 
@@ -1381,6 +1390,195 @@ that ordering, since a `vinput` not yet in its receive loop only makes VFS wait.
 
 The data path — a key becoming a record, the record a byte, the byte a character on the screen — is
 [proved from TTY's side](#what-the-boot-log-proves), on a boot that is typed at.
+
+### `virtio-net`
+
+`drivers/virtio-net/` (slice 6.9) is the fourth consumer of `driver-rt` and the machine's network
+card. It publishes itself under its proc name, `vnet`, sits in boot slot 14, and does **packet I/O
+only**: it brings the card up, reads its MAC, sends one frame of its own at boot, and reports the
+frames it receives. Nothing else in the system talks to it.
+
+The device is a QEMU `virtio-net-device`, attached to **every** boot on `virtio-mmio-bus.24` with a
+fixed MAC, `52:54:00:12:34:56`, on a `user` (slirp) backend that reaches nothing past slirp's own
+gateway, and with a `filter-dump` writing every frame that crosses it to a capture file on the host
+([the runner](../boot/overview.md#the-network-card) has the arguments).
+
+The crate has `virtio-input`'s shape. The pure half is host-tested: the feature word, the queue
+indices, where the MAC sits in configuration space and where the queues and buffers sit in the DMA
+run (`bringup.rs`); the boot frame, how a used receive buffer is decoded, which buffer came back,
+how many frames are reported, and the transmit buffer's one-shot life (`frames.rs`). `main.rs` does
+the kernel calls, the queues and the interrupt around them, and holds the crate's only two `unsafe`
+blocks: the `driver-rt` constructors for the DMA run and the register window.
+
+#### What "packet I/O only" means
+
+- **No request band, so no client.** Every band below `NOTIFY_MESSAGE` is allocated and there is no
+  network stack to be a client, so phase decision H10 gives the driver none. Nothing can ask it to
+  send a frame, and it has no frame to hand anyone: **every request is answered `ENOSYS`**. No VFS
+  node routes to it and no server probes it.
+- **One frame of its own, at boot, once.** With no client, the transmit half is proved by a frame
+  the driver builds itself: an **ARP request**, broadcast from the card's MAC, asking who has
+  `10.0.2.2` and to be told at `10.0.2.15`. Those are slirp's default gateway and guest addresses,
+  pinned by the runner's `net=10.0.2.0/24`, and the two constants in `frames.rs` are the whole of
+  the driver's knowledge of IP.
+- **The reply is the receive proof.** An ARP request is chosen because slirp **answers** it: the
+  answer is a frame injected from the host's side with no host script to inject it. A frame of an
+  experimental ethertype, or a gratuitous ARP, would draw nothing back.
+- **And no more.** The driver does not answer ARP, resend, or keep an address table. A slice that
+  wants any of that is building a stack, and allocates a band first.
+
+#### Bringing the card up
+
+Bring-up runs once, after `sef_startup`, in straight-line code, and prints exactly one verdict line.
+The order is `virtio-input`'s, with the MAC read where that driver asks what kind of device it has:
+
+1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. The runner attaches the card to every boot, so
+   that line is a forbidden marker.
+2. `GET_DMA`, then the kernel's stamp in the run's first eight bytes ([`cookie_ok`](#driver-rt)).
+3. `MmioTransport::new`, then `DeviceID` must be 1.
+4. `negotiate`, requesting **`VIRTIO_NET_F_MAC` (bit 5) and nothing else**, so the accepted word is
+   `MAC | VERSION_1`, `0x100000020`: no checksum or segmentation offload, no `MRG_RXBUF`, no control
+   queue, no `STATUS`, no multiqueue. A card that does not offer `MAC` is `virtio FAIL step=features
+   why=no-mac`, judged on the word `negotiate` *accepted*, so the device briefly has `FEATURES_OK`
+   before the failure sets `FAILED` — a card with no address of its own cannot send the boot frame.
+5. **The MAC**: six [`config_read_u8`](#driver-rt) reads at configuration offsets 0–5, each one byte
+   wide and under the generation check. After `FEATURES_OK`, because the field is defined only once
+   `MAC` is negotiated; before `DRIVER_OK`, for `virtio-input`'s reason. `status` at offset 6 is not
+   read: `STATUS` is not negotiated.
+6. Size `receiveq1` (queue 0) and `transmitq1` (queue 1), each under its own `QueueNumMax`; lay the
+   run out (below); enable both.
+7. Chain **every** receive buffer into `receiveq1`, device-writable — one per queue entry.
+8. Set `DRIVER_OK`, read it back.
+9. Claim the INTID, then claim `INTID + 1`, which must be refused with `EPERM`.
+10. Notify `receiveq1`, once.
+11. `[diag vnet] virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56`.
+
+`rxq=` and `txq=` are the two queues' sizes: `driver-rt`'s cap of 8 under a `QueueNumMax` of 1024
+for both on QEMU 11.0.3. They are sizes, not a count of buffers — step 7 posts one buffer per entry
+and fails bring-up if one will not chain, so on this line eight were posted, but the number is read
+from the queue, not from step 7. `mac=` is the six bytes read out of the device, so the marker
+proves the byte-wide reads hit the right offsets, against the address the runner set. A failing step
+prints `virtio FAIL step=<step> …` and abandons the rest without resetting the device; one after the
+negotiation also marks it `FAILED`. No step waits on a register or a ring.
+
+On QEMU 11.0.3 under slirp the card offers `0x10130bf8024` — `MAC`, `MRG_RXBUF`, `STATUS`, the
+control queue, `EVENT_IDX`, `INDIRECT_DESC`, `VERSION_1` and `RING_RESET` among them, and no
+checksum offload, which QEMU masks for a backend without a virtio-net header. `Status` reads 0 when
+the driver starts: the firmware leaves the card alone, tries no network boot, and puts nothing on
+the wire.
+
+#### Seven pages of sixteen
+
+| DMA page | Holds                                                                 |
+| -------- | --------------------------------------------------------------------- |
+| 0        | `receiveq1` (queue 0)                                                 |
+| 1        | `transmitq1` (queue 1)                                                |
+| 2–5      | eight receive buffers, 1526 bytes each, two to a page, device-written |
+| 6        | one transmit buffer, 1526 bytes, driver-written                       |
+
+`bringup::vnet_layout` consumes the `DmaRegion`. Both queue pages come off the front with
+`split_queue` before any buffer is taken, so no buffer can reach a ring; receive buffer *i* is at
+byte `(i % 2) * 1526` of page `2 + i / 2`, and none crosses a page boundary (two are 3052 bytes of
+4096). A run that is not page-aligned, holds fewer than seven pages, or meets a queue larger than a
+page or sized outside `1..=8` is refused (`virtio FAIL step=queue`).
+
+**1526 bytes is a header and the largest frame.** Under `VIRTIO_F_VERSION_1` every frame crosses the
+queue behind a 12-byte `virtio_net_hdr` — `num_buffers` is present whether or not `MRG_RXBUF` is
+negotiated — and with neither `MRG_RXBUF` nor any receive offload negotiated the device delivers no
+frame longer than 1514 bytes, so 12 + 1514 holds anything it may send.
+
+#### The boot frame
+
+After bring-up, and whatever its verdict, the driver runs its
+[`getinfo.deny` battery](#what-the-boot-log-says-about-the-network). Then, on a card that came up,
+it sends the boot frame: `frames::boot_frame` writes a zeroed 12-byte header — no `NEEDS_CSUM`, no
+GSO — and the 42-byte ARP request into the transmit buffer, and the driver posts **exactly those 54
+bytes** (`DmaBuf::prefix`) as one device-readable chain on `transmitq1`, and notifies that queue.
+Posting the whole 1526-byte buffer would send 1514 bytes of frame. A frame that cannot be posted
+prints `tx FAIL step=…` (forbidden); the device is left working.
+
+The transmit buffer has one life, `frames::TxOnce`: posted once, completed once, never re-posted.
+When `transmitq1` returns its head the driver prints `[diag vnet] tx ok len=42` — the frame's length
+without its header. A second completion of that head, a completion of a head never posted, or one
+before anything was sent is a fault. `tx ok` says the device took the frame back, not that it left
+the machine: that is [the capture's](#what-the-boot-log-says-about-the-network) to say.
+
+#### Receiving
+
+The handler is [the driver loop](#the-driver-loop) with two walks: read `InterruptStatus`,
+acknowledge exactly those bits, walk `receiveq1` until it is empty, walk `transmitq1` until it is
+empty, re-arm. For each used element of `receiveq1`:
+
+- **which buffer came back**: `frames::RxInFlight` maps the chain head to a receive buffer, and a
+  head that carries none is a fault;
+- **what is in it**: the buffer's first 26 bytes are read and `frames::decode_rx` judges the used
+  length **before** it believes them — below 26 (a header and an Ethernet header) or above 1526
+  (more than the buffer posted holds) is a fault. Otherwise the frame is the used length less 12
+  bytes, and its ethertype is read big-endian from bytes 12–13 of the frame, 24–25 of the buffer.
+  Neither the header's `flags` nor its `num_buffers` is looked at;
+- **the report**: every frame is counted (`frames::RxReport`) and the first four print `[diag vnet]
+  rx ok len=<frame length> type=<ethertype> n=<count>`; later frames are counted silently, so a
+  chatty backend cannot flood the serial line. The count saturates and never wraps back into the
+  reported range;
+- **the same buffer is chained straight back in** before the next element is looked at — the device
+  drops a frame it has no buffer for — and the queue is notified once per walk, after it, if
+  anything was.
+
+**The driver does not look at the destination.** No control queue is negotiated, so nothing can set
+the device's receive filter, and QEMU's card delivered a frame addressed to another MAC (read from
+its behaviour, not from its source); `decode_rx` reads a length and an ethertype and nothing else.
+An `rx ok` line therefore says a frame arrived, not that it was addressed to this card.
+
+A used length out of range, a head that carries none of the driver's buffers, a buffer that will not
+chain back, a bad transmit completion, any `QueueFault` or a refused re-arm marks the device
+`FAILED`, is reported once as `[diag vnet] virtio FAIL step=io …`, and ends it: the offending buffer
+is not re-posted and the line stays masked. No healthy boot reaches that state. **Neither walk has
+an iteration cap**, the ruling made for `virtio-input`'s: a device that completes buffers as fast as
+they are re-posted keeps the driver in its walk. Nothing waits on `vnet`, so it stalls only itself.
+
+#### What a caller hears
+
+Nothing it asked for. A `NOTIFY_MESSAGE` from `HARDWARE` is the interrupt; any other
+`NOTIFY_MESSAGE` is dropped; neither is answered. **Every request, from anyone, is answered
+`ENOSYS`** — with a device or without, broken or not — because there is no band and a caller inside
+a `SENDREC` must not be left waiting. The driver never polls, and, like every virtio driver,
+[it cannot exit](#a-virtio-driver-cannot-exit).
+
+#### What the boot log says about the network
+
+Every boot, fed or not and with the stubs on or off, prints:
+
+```text
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet
+[devmap] vnet va=0x40001000 pa=0xa003000 intid=72
+[dma] vnet va=0xc0000000 pages=16 pa=0x...
+[diag vnet] virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56
+[diag vnet] getinfo.deny ok n=1
+[diag vnet] rx ok len=64 type=0x0806 n=1
+[diag vnet] tx ok len=42
+```
+
+All but the two mappings are required markers of both full boots.
+
+`getinfo.deny ok n=1` is a gate in the kernel, not in the driver. `GET_FRAMEBUFFER` is TTY's alone —
+the kernel maps the screen into one address space — and `vnet` holds the two virtio selectors, so a
+gate that let every virtio driver through would answer it. The driver asks once and requires
+`EPERM`; opened to every virtio driver, the kernel's gate makes the line read `getinfo.deny FAIL
+case=0 rc=0`. It is the probe of the gate's too-wide direction, which TTY's own battery cannot make.
+
+**`rx ok` comes before `tx ok`**, on every boot recorded. slirp answers inside the device's send, so
+the reply is in `receiveq1` before the guest takes its first interrupt, and the handler walks
+`receiveq1` first. One interrupt therefore carries both completions, which also means no boot causes
+a second one: the re-arm after the walks is held by reading, not by a marker. `len=64` is slirp's
+42-byte reply, zero-padded to Ethernet's minimum by the backend.
+
+The serial lines say what the driver saw. **What crossed the wire is proved from the host**, by the
+capture QEMU writes beside the boot and `tools/check-netdump.py`, which CI runs on both full boots:
+it requires the boot frame, byte for byte against a frame written out by hand, and after it slirp's
+reply addressed to the card's MAC. That is the half `rx ok` cannot give — with the boot frame's
+source zeroed, slirp answered `00:00:00:00:00:00`, the device delivered the answer, and `rx ok`
+printed as on a healthy boot; only the capture check failed. Together they are the round trip: the
+frame left through the device, the answer came back through it, and the driver saw it arrive.
 
 ### A virtio driver cannot exit
 

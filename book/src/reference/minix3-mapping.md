@@ -106,7 +106,7 @@ destinations (see [Roadmap](../roadmap.md)):
 | `lib/libblockdriver/`, `lib/libchardriver/`          | `drivers/driver-rt` (IRQ, virtio transport, queue)   |
 | `servers/vfs/{open,read,path,mount}.c`               | VFS I/O (VFS is one `main.rs` today)                 |
 | `servers/mfs/`, `servers/pfs/`                       | `fs/mfs`, `fs/pfs` (stubs)                           |
-| `drivers/storage/*`, `drivers/net/*`, `drivers/tty/` | `drivers/{tty,memory,virtio-*}` (`virtio-net`: stub) |
+| `drivers/storage/*`, `drivers/net/*`, `drivers/tty/` | `drivers/{tty,memory,virtio-*}`                      |
 | disk-image tooling                                   | (no root disk yet — see [Boot](../boot/overview.md)) |
 
 ## Concepts unchanged

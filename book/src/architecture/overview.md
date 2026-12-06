@@ -167,7 +167,7 @@ kernel-shared/   message types, endpoints, call numbers (shared by all crates)
 minixrs-ipc/       user-space IPC library (the SVC trap stubs)
 server-rt/       server runtime / SEF framework
 servers/         pm, vfs, vm, rs, ds, sched
-drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, driver-rt (real); virtio-net (stub — planned)
+drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, virtio-net, driver-rt (real)
 fs/              mfs (real); pfs (stub — planned)
 userland/        init, worker, bigprog (real); hello, fileio (C programs); sh, coreutils (stubs — planned)
 ```
