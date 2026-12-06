@@ -11,7 +11,7 @@
 # holds a kernel, so a kernel banner in the log is itself the proof that edk2
 # and Limine read the image (slice 6.4, spec P3/P4).
 #
-# The script attaches THREE other devices, on every boot whatever the root
+# The script attaches FOUR other devices, on every boot whatever the root
 # backend. One is a virtio console (slice 6.6, spec C1/C2) -- a
 # `virtio-serial-device` on virtio-mmio-bus.8 with a single `virtconsole` port
 # -- which minix.rs's `vcon` driver serves as /dev/hvc0. Its host side is a pair
@@ -25,8 +25,14 @@
 # virtio-mmio-bus.16, which minix.rs's `vinput` driver reads key events from
 # and hands to TTY. Its host side is QEMU's own input layer: keys typed into
 # the window of a MINIXRS_DISPLAY=window boot, or sent over the QMP socket with
-# `send-key`. It is described at the keyboard block below. (`-M virt`'s own
-# default devices are still there: no -nodefaults.)
+# `send-key`. It is described at the keyboard block below. The fourth is a
+# network card (slice 6.9, spec N1): a `virtio-net-device` on
+# virtio-mmio-bus.24 with a fixed MAC, on a `user` (slirp) backend that
+# reaches nothing past slirp's own gateway, and a `filter-dump` writing every
+# frame either way to a pcap capture. minix.rs's `vnet` driver sends one ARP
+# request at boot and reports slirp's reply. It is described at the network
+# block below. (`-M virt`'s own default devices are still there: no
+# -nodefaults.)
 #
 # stdout is the guest's serial log, which callers redirect and grep. Everything
 # the runner itself says -- the nested cargo's output, mkimage's summary, and
@@ -34,8 +40,8 @@
 # The second console's bytes are on neither: they go to and come from the FIFOs.
 #
 # Environment (all optional; see the root-backend block below for the three
-# after the firmware, the console block for the fifth, and the display block
-# for the last two):
+# after the firmware, the console block for the fifth, the display block for
+# the next two, and the network block for the last):
 #   QEMU_EFI_AARCH64=<fw.fd>        the UEFI firmware, instead of the search below
 #   MINIXRS_ROOT=disk|ramdisk|nodisk
 #   MINIXRS_VBLK_IMAGE=<file>
@@ -47,6 +53,8 @@
 #   MINIXRS_DISPLAY=none|window     `none` (the default) shows nothing; `window`
 #                                   opens QEMU's own display window, scaled
 #                                   to the window's size
+#   MINIXRS_NETDUMP=<file>          the network card's pcap capture, instead of
+#                                   target/net.pcap
 
 set -euo pipefail
 
@@ -76,11 +84,12 @@ esac
 # 0 and 8, slice 6.2 Task 0, and for bus 16, slice 6.8 Task 0). blk is bus 0,
 # the console is bus 8 -- slot 8, the first slot of the second page (slice 6.6)
 # -- and the keyboard is bus 16 -- slot 16, the first slot of the third page, PA
-# 0xa002000 (slice 6.8). The last device is planned for bus 24 (net), inferred
-# from those and not yet measured.
+# 0xa002000 (slice 6.8) -- and the network card is bus 24 -- slot 24, the first
+# slot of the fourth page, PA 0xa003000 (measured, slice 6.9 Task 0).
 BUS_VBLK=0
 BUS_VCON=8
 BUS_VINPUT=16
+BUS_VNET=24
 
 # The display (slice 6.7, spec F1): `-device ramfb` on EVERY boot, so that CI
 # and a boot somebody watches run one code path -- a TTY with a framebuffer.
@@ -126,7 +135,9 @@ BUS_VINPUT=16
 # socket's place is refused rather than replaced, as for the FIFOs below.
 #
 # All three checks run here, ahead of the root backend's and before the image
-# is built, so a refused boot costs nothing and starts nothing.
+# is built, so a refused boot costs nothing and starts nothing. So does the
+# network capture's one check, just below them (the network block further
+# down has the why).
 DISPLAY_MODE="${MINIXRS_DISPLAY:-none}"
 case "$DISPLAY_MODE" in
     none) DISPLAY_ARGS=(-display none) ;;
@@ -156,6 +167,14 @@ if ((QMP_SOCK_BYTES >= 104)); then
 fi
 if [[ ! -S "$QMP_SOCK" && (-e "$QMP_SOCK" || -L "$QMP_SOCK") ]]; then
     echo "error: $QMP_SOCK exists and is not a socket; remove it, or set MINIXRS_QMP" >&2
+    exit 73
+fi
+
+# The network capture (the network block below has the why): a regular file
+# from an earlier boot is replaced; anything else in its place is refused.
+NETDUMP="${MINIXRS_NETDUMP:-$ROOT/target/net.pcap}"
+if [[ (-e "$NETDUMP" || -L "$NETDUMP") && (! -f "$NETDUMP" || -L "$NETDUMP") ]]; then
+    echo "error: $NETDUMP exists and is not a regular file; remove it, or set MINIXRS_NETDUMP" >&2
     exit 73
 fi
 
@@ -372,12 +391,53 @@ VINPUT_ARGS=(
     -device "virtio-keyboard-device,bus=virtio-mmio-bus.$BUS_VINPUT"
 )
 
+# The network card (slice 6.9, spec N1): one `virtio-net-device`, on EVERY
+# boot -- disk, ramdisk, the reboot, a hand-run one -- for the reason the
+# keyboard is: there is no NIC-less machine to keep working, and CI runs the
+# driver every other boot does. Three pieces:
+#
+#   -netdev user,...       slirp, QEMU's user-mode network. `restrict=on` keeps
+#                          the guest off the host's network: slirp's own
+#                          gateway answers, nothing else is reachable.
+#                          `net=10.0.2.0/24` pins slirp's defaults -- the guest
+#                          is 10.0.2.15, the gateway 10.0.2.2 -- which are the
+#                          two addresses `vnet`'s one ARP request carries.
+#   -device virtio-net-device
+#                          on bus 24, with a FIXED MAC, 52:54:00:12:34:56, so
+#                          that the driver's `virtio ok ... mac=` line can be
+#                          pinned in the marker files.
+#   -object filter-dump    every frame through the netdev, either way, appended
+#                          to a classic pcap file (link type 1, Ethernet;
+#                          measured, 6.9 Task 0) as it passes. The capture is
+#                          the proof from OUTSIDE the guest that the driver's
+#                          frame left and slirp's reply came back.
+#
+# MINIXRS_NETDUMP=<file> moves the capture, so that two boots run at once do
+# not share one -- the MINIXRS_HVC0 / MINIXRS_QMP pattern. It defaults to
+# target/net.pcap. An earlier boot's capture is removed just before QEMU
+# starts, so a capture never holds two boots' frames; anything that is not a
+# regular file in its place was refused above, before the build.
+#
+# The firmware does nothing with the card that reaches the wire or delays the
+# boot: no DHCP, no PXE or HTTP boot attempt, an empty capture (measured, 6.9
+# Task 0).
+VNET_ARGS=(
+    -netdev "user,id=net0,net=10.0.2.0/24,restrict=on"
+    -device "virtio-net-device,bus=virtio-mmio-bus.$BUS_VNET,netdev=net0,mac=52:54:00:12:34:56"
+    -object "filter-dump,id=netdump,netdev=net0,file=${NETDUMP//,/,,}"
+)
+
 # The display and the QMP socket (the display block above has the why). The
 # stale socket goes now, as late as possible, so that a run refused further up
 # leaves an earlier boot's socket alone.
 if [[ -S "$QMP_SOCK" ]]; then
     rm -f "$QMP_SOCK"
 fi
+# The stale capture goes now too, for the same reason.
+if [[ -f "$NETDUMP" && ! -L "$NETDUMP" ]]; then
+    rm -f "$NETDUMP"
+fi
+mkdir -p "$(dirname "$NETDUMP")"
 mkdir -p "$(dirname "$QMP_SOCK")"
 FB_ARGS=(
     -device ramfb
@@ -397,6 +457,7 @@ QEMU=(
     "${DISK_ARGS[@]}"
     "${VCON_ARGS[@]}"
     "${VINPUT_ARGS[@]}"
+    "${VNET_ARGS[@]}"
     "${FB_ARGS[@]}"
     ${DISPLAY_ARGS[@]+"${DISPLAY_ARGS[@]}"}
     -serial stdio
