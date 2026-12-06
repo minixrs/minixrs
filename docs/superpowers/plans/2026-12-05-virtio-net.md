@@ -286,3 +286,34 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   NIC is gone. So every boot before this slice carried a hidden PCI NIC, and the reason `ci.yml`'s
   install step and `ci.md` give for `ipxe-qemu` (`efi-virtio.rom` for that default NIC) no longer
   holds. Also stale: `.gitignore` ignores neither `fb-*.ppm` nor `net-*.pcap`.
+
+- **Task 5 (2026-12-05; no commit of its own — nothing in the tree changed).** At `ed01dfd`, musl
+  flavour, fed and typed, 600 s, one boot at a time on a quiet host (load 1.3–2.6 on 14 cores; final
+  IPC counters 54–55 M in all four full boots, so none starved). **Disk:** `check-boot-log.sh disk`
+  PASS, 224 checks; `netdump: ok tx=1 rx=1`; the capture holds exactly the request (42 bytes) and
+  the reply (64 bytes, 34 µs later), and the log has no `type=0x86dd` — `ipv6=off` holds over a full
+  boot (spec §7). **Reboot:** PASS, 7 checks, `persist gen=1`. **Ramdisk:** PASS, 224 checks;
+  `netdump: ok tx=1 rx=1`, the same two frames. `diff-backends.sh` PASS. Screen: disk `typed=yes`
+  (look 1) and `scrolled=yes` (look 9); ramdisk look 1 and look 8. Every run-locally gate in
+  `ci.md`: fmt, dprint, both self-tests (15/15, 19/19), links (715, 0 broken), clippy in all four
+  forms, `cargo test` (1604 passed, 1 ignored), `cargo miri test` over CI's nine crates (922 passed,
+  6 ignored, 11 min 38 s), header generation and syntax checks, headers `diff -r`-identical to the
+  merge base, `cargo audit`, `cargo deny`, `check-dco.sh` (11 of 11 signed off), `shellcheck`,
+  `actionlint` (the merge base's four infos). **Boot budget, the prescribed reading** — the last
+  required marker, `[diag vfs] pm-exit reset closed=1`, as a fraction of a fixed 600 s log, branch
+  and merge base (`80abd60`, its own worktree, sysroot and Limine copied in; `hello` 234 280 bytes
+  in both) back to back:
+
+  | Backend | Branch `ed01dfd` | Merge base `80abd60` |
+  | ------- | ---------------: | -------------------: |
+  | disk    |          57.54 % |              65.49 % |
+  | ramdisk |          36.38 % |              42.85 % |
+
+  The branch is not slower; its 6–8 points' lead is inside the ~12 % spread 6.8 recorded between two
+  boots of one tree, so it shows nothing either way. A plausible, unproved cause is the hidden
+  default `virtio-net-pci` the merge base still carries (Task 4's finding). No timeout moves: about
+  345 s against CI's 1200 s. **6.8's debt 22 is paid** by this reading. **Ruling:** the merge base
+  was built in a worktree, against `build-and-boot.md`'s advice (a worktree build once packed no
+  `worker`), with the sysroot and Limine copied in; the base boots passing all 213 of their markers
+  with `hello` at its musl size is the evidence the build was whole. *If wrong:* the base figures
+  are from a different build than `main`'s, and the reading is retaken in the main checkout.
