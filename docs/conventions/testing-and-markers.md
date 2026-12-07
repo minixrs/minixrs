@@ -715,6 +715,9 @@ This runs against an **uncommitted** working tree, so the restore step has real 
 - **Never revert a mutation with `git checkout <file>`.** Copy the files to the scratchpad first and
   restore from there, then `diff -q` each back against the snapshot and `grep -rn MUTATION` to prove
   nothing leaked into the PR.
+- **Restore with a plain `cp`, then `touch` the file — never `cp -p`.** `-p` puts back the
+  snapshot's older mtime, cargo judges the crate up to date, and the next boot still runs the
+  mutated build (slice 6.10 booted mutation 7 under mutation 6's name this way).
 - **The scratchpad snapshot must cover files a slice ADDS, not just the ones it edits.** `git
   checkout -- <untracked file>` does not restore — it *errors* — and behind a `|| true` it silently
   leaves the mutation in the tree (slice 5.9 did exactly this to a new file). Snapshot every file

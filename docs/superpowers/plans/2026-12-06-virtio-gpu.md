@@ -308,3 +308,28 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   firmware that drove the GPU (a GOP) would fail loudly* — Limine would report a framebuffer, no GPU
   surface would be allocated, and `vgpu` would print the forbidden `no surface` — so no guard for it
   beyond the marker files. *If wrong:* CI's first run says so by name.
+
+- **Tasks 5 and 6 (a subagent; no commits; coordinator-reviewed).** Boots ran at `a83089d` code; the
+  confirming boot at `180a559` (docs only since). **Gates:** fmt, dprint, every clippy form, `cargo
+  test --workspace` 1670 passed / 1 ignored, Miri over CI's ten crates 987 passed / 6 ignored,
+  `gen-c-headers` plus the three-triple and errno checks, `cargo audit`, `cargo deny`, DCO (12
+  commits), `boot-relevant` 14/14, `check-netdump --self-test` 20/20, `check-md-links` 0 broken.
+  Headers differ from the merge base by exactly `SYS_DEVIO`, `NR_KERN_CALLS` 19, `NR_BOOT_PROCS` 16,
+  `VGPU_PROC_NR`/`VGPU_EP`. `shellcheck` (SC1007 in `build-musl.sh`) and `actionlint` (four SC2094)
+  findings are all present on `main`. **Boots** (musl, stubs on, fed, typed): disk and ramdisk 241
+  checks each, `netdump: ok tx=1 rx=1`, screen `typed=yes`/`scrolled=yes`; reboot 7/7;
+  `diff-backends` PASS; the `MINIXRS_FB=ramfb` hand boot as G12. **Budget** vs `42c5162` (own
+  worktree, 224 checks passed there): disk 55.23 % vs 55.39 %, ramdisk 43.00 % vs 38.54 %; a second
+  disk boot of the same tree read 65.46 % — inside the spread, G15 not triggered, no timeout moves.
+  **Mutations:** 4, 5, 6, 7, 8 as predicted (7 moved more: one page mapped into both drivers, both
+  still working, caught by `deny FAIL case=1 rc=-1`, the forbidden `[devmap] vnet` and 8 host
+  tests); 2 moves nothing at the call site (a stale screen is still a valid earlier stretch of the
+  log), its helper form fails 3 host tests. **Spec errors** (spec §3 corrected): mutation 1 fails at
+  the *typed* look ("only 1 non-blank rows", ~107 s), not the ceiling; mutation 3 does **not**
+  remove `scanout ok` (printed after the step, and QEMU answers `RESOURCE_FLUSH` OK with no scanout)
+  — only the screen check catches it. **Process find:** restoring a snapshot with `cp -p` keeps the
+  old mtime and cargo keeps the mutated build; one mutation-6 boot carried mutation 7 and was
+  discarded and re-run. `testing-and-markers.md` gains the rule. **Rulings:** *the ramdisk's
+  4.5-point slowdown is read as spread, not cost*; if wrong, the whole-surface flush is the suspect
+  and CI's ramdisk timing shows it. *A skipped `SET_SCANOUT` has only the screen check as its
+  guard*; no marker is added for it.

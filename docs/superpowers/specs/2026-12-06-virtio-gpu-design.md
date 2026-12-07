@@ -310,17 +310,20 @@ the phase file with their owners, so Phase 7 starts from a single list.
 
 Mutations, each observed to move its marker or recorded as "nothing moves":
 
-1. TTY never notifies `vgpu` → the screen shows only the bring-up flush; `fbcheck` never sees a
-   scrolled screen and the script exits 1 at its ceiling.
+1. TTY never notifies `vgpu` → the screen shows only the bring-up flush. *Observed:* the script
+   fails at the typed look (`only 1 non-blank rows`, ~107 s), not at its ceiling.
 2. `vgpu` ignores `dirty` (a notify during a flush is dropped) → predicted: the screen lags and a
    later flush catches up, so likely nothing moves; recorded honestly either way.
-3. `SET_SCANOUT` skipped → `scanout ok` absent; the dump is whatever G14 item 2 found.
+3. `SET_SCANOUT` skipped → the dump is whatever G14 item 2 found. *Observed:* `scanout ok` and
+   `flush ok n=1` still print (the line follows the step, and QEMU answers `RESOURCE_FLUSH` on an
+   unscanned resource with OK); only the screen check catches it, on the placeholder.
 4. `devio_check`'s upper bound removed → `deny ok` becomes `deny FAIL`.
 5. `R8G8B8X8` instead of `B8G8R8X8` → `fmt=` moves; the screen check is **predicted not to move**
    (grey is symmetric), recorded beside the observed result.
 6. The `dsb st` before a devio write removed → predicted nothing moves under TCG; held by reading.
 7. `assign` maps a shared page as MMIO → the probe gives each driver the page; `access=devio` moves
-   on both lines.
+   on both lines. *Observed:* both drivers keep working on the shared page; `deny FAIL case=1 rc=-1`
+   and the forbidden `[devmap] vnet` are what catch it at boot.
 8. The surface mapped `DEVICE_RW` → predicted to trip `map_page_in`'s assert at boot.
 
 ---

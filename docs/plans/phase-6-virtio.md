@@ -2388,7 +2388,12 @@ never attached together. Stubs-on fed, typed boots with `ramfb` absent passed **
 on each full boot, `netdump: ok tx=1 rx=1` on each, and the screen check with `typed=yes` and
 `scrolled=yes` on each — the slice's proof, on the GPU; the reboot 7 of 7; `diff-backends.sh` PASS.
 
-<!-- 6.10 Task 5/6 results: pending -->
+**Mutations** (spec §3, all eight observed): a `devio_check` with no upper bound gives `deny FAIL`;
+`R8G8B8X8` moves `fmt=` and not the screen check (grey is symmetric); a `DEVICE_RW` surface panics
+`map_page_in` at boot; a shared page mapped as MMIO drops `access=devio`, prints the forbidden
+`[devmap] vnet` and `deny FAIL`. TTY never notifying fails the screen check at its typed look. Three
+moved nothing a boot can see — listed below as blind spots. All other gates of `ci.md` pass at the
+branch head; the headers differ from the merge base by exactly the five additive names.
 
 **Amendments to phase text.** H1 gains the fifth slot; H2's operative paragraph is rewritten (devio,
 not refusal); H9 gains the second source and its normal mapping; H11 its second transport; H12 the
@@ -2416,7 +2421,13 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 
 6.10's mutation-observed blind spots (its Task 6) join this list when they are in:
 
-<!-- 6.10 Task 5/6 results: pending -->
+- **6.10 — the coalescing debt is invisible to a boot.** A notify dropped during a flush moves no
+  marker and not the screen check (a stale screen is a valid earlier stretch of the log); only
+  `flush.rs`'s host tests hold it.
+- **6.10 — a skipped `SET_SCANOUT` is caught only by the screen check.** `scanout ok` and `flush ok`
+  still print, because QEMU answers `RESOURCE_FLUSH` on an unscanned resource with OK.
+- **6.10 — the `dsb st` before a devio write is held by reading only**; TCG does not reorder. Owed
+  to Phase 8's hardware bring-up, with the HHDM cacheable-alias debt.
 
 **Phase 7 — userland.**
 
@@ -2664,9 +2675,19 @@ are still 6.4's debt 13 and 6.9's debt 7.
 
 *6.10's outcome:* the GPU adds a driver whose every register access is a kernel call, a 1.9 MB copy
 per coalesced flush, and `vnet`'s register accesses moved onto kernel calls too (G15). The
-prescribed reading against the merge base is recorded here when it is taken.
+prescribed reading against the merge base follows.
 
-<!-- 6.10 Task 5/6 results: pending -->
+Measured against merge base `42c5162` (its own worktree; four boots back to back on one host):
+
+| Backend |  Branch | Merge base |
+| ------- | ------: | ---------: |
+| disk    | 55.23 % |    55.39 % |
+| ramdisk | 43.00 % |    38.54 % |
+
+The disk boot did not move, so G15's trigger is not met and no timeout changes (about 331 s against
+CI's 1200 s). The ramdisk reads 4.5 points slower, inside the ~12 % spread — a second disk boot of
+the branch read 65.46 %, ten points off its first. The whole-surface flush is the plausible cost if
+it is real; CI's ramdisk timing is where it would show.
 
 ## Non-goals for Phase 6
 
