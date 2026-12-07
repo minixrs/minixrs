@@ -8,8 +8,11 @@
 //! the triples to the pure [`assign`] in `kernel-shared`, prints one `[virtio]`
 //! line per present device, and for each assigned driver reserves a
 //! [`DMA_RUN_PAGES`]-page contiguous run, stamps its first eight bytes with
-//! `pa ^ DMA_COOKIE`, and records a [`VirtioDev`]. Later slices map the page and
-//! the run into the driver; this module only probes, reserves and records.
+//! `pa ^ DMA_COOKIE`, and records a [`VirtioDev`]. The loader maps the page (for
+//! an [`Access::Mmio`] assignment only) and the run into the driver; a device
+//! whose page holds another present device is [`Access::Devio`], gets no
+//! mapping, and is reached through `SYS_DEVIO` (slice 6.10, G2/G3). This module
+//! only probes, reserves and records.
 //!
 //! The kernel does not judge `Version`: it prints it and passes it on.
 
@@ -20,8 +23,9 @@ use core::ptr::{read_volatile, write_volatile};
 use minixrs_kernel_shared::ProcNr;
 use minixrs_kernel_shared::uspace::{DMA_COOKIE, DMA_RUN_PAGES};
 use minixrs_kernel_shared::virtio::{
-    NR_VIRTIO_DRIVERS, SlotProbe, SlotVerdict, VIRTIO_DRIVERS, VIRTIO_MMIO_DEVICE_ID_OFF,
-    VIRTIO_MMIO_MAGIC_OFF, VIRTIO_MMIO_VERSION_OFF, assign, virtio_driver_index,
+    Access, DEVIO_SLOT_BYTES, NR_VIRTIO_DRIVERS, SlotProbe, SlotVerdict, VIRTIO_DRIVERS,
+    VIRTIO_MMIO_DEVICE_ID_OFF, VIRTIO_MMIO_MAGIC_OFF, VIRTIO_MMIO_VERSION_OFF, assign,
+    virtio_driver_index,
 };
 
 use crate::arch::aarch64::uart::Pl011;
@@ -45,6 +49,10 @@ const SLOTS_PER_PAGE: usize = (PAGE / VIRTIO_MMIO_SLOT_STRIDE) as usize;
 
 const _: () = assert!(VIRTIO_MMIO_PHYS_BASE & PAGE_OFF_MASK == 0);
 const _: () = assert!(VIRTIO_MMIO_SLOT_STRIDE > 0 && PAGE.is_multiple_of(VIRTIO_MMIO_SLOT_STRIDE));
+// `SYS_DEVIO`'s bound is one slot: `devio_check` admits offsets below
+// `DEVIO_SLOT_BYTES`, which must be exactly the stride, or a devio driver could
+// reach its neighbour's registers (or not all of its own).
+const _: () = assert!(VIRTIO_MMIO_SLOT_STRIDE == DEVIO_SLOT_BYTES as u64);
 
 /// What the probe decided for one driver: where its device is and its DMA run.
 #[derive(Clone, Copy)]
@@ -57,6 +65,8 @@ pub struct VirtioDev {
     pub intid: u32,
     /// PA of the first frame of the driver's DMA run.
     pub dma_pa: u64,
+    /// How the driver reaches the registers: a mapped page, or `SYS_DEVIO`.
+    pub access: Access,
 }
 
 #[repr(transparent)]
@@ -121,20 +131,17 @@ pub unsafe fn probe() {
         let pa = slot_pa(i);
         match *v {
             SlotVerdict::Empty => {}
-            SlotVerdict::SharedPage => {
+            SlotVerdict::Assigned(d, access) => {
+                // A mapped device's line is unchanged from 6.2; only a devio one
+                // says so (G2).
+                let suffix = match access {
+                    Access::Mmio => "",
+                    Access::Devio => " access=devio",
+                };
                 let _ = writeln!(
                     uart,
-                    "[virtio] refuse slot={} id={} page={:#x} shared",
-                    i,
-                    s.device_id,
-                    pa & !PAGE_OFF_MASK,
-                );
-            }
-            SlotVerdict::Assigned(d) => {
-                let _ = writeln!(
-                    uart,
-                    "[virtio] slot={} pa={:#x} id={} ver={} drv={}",
-                    i, pa, s.device_id, s.version, VIRTIO_DRIVERS[d].name,
+                    "[virtio] slot={} pa={:#x} id={} ver={} drv={}{}",
+                    i, pa, s.device_id, s.version, VIRTIO_DRIVERS[d].name, suffix,
                 );
             }
             SlotVerdict::NoDriver => {
@@ -163,8 +170,9 @@ pub unsafe fn probe() {
 
     // SAFETY: single-threaded boot; sole writer of the static.
     let table = unsafe { &mut *ASSIGNMENTS.0.get() };
-    for (d, slot) in assigned.iter().enumerate() {
-        let Some(slot) = *slot else { continue };
+    for (d, a) in assigned.iter().enumerate() {
+        let Some(a) = *a else { continue };
+        let slot = a.slot;
         let run = crate::mm::reserve_contiguous(DMA_RUN_PAGES as usize)
             .expect("no contiguous DMA run available for a virtio driver");
         let dma_pa = run.addr();
@@ -186,6 +194,7 @@ pub unsafe fn probe() {
                 .checked_add(slot as u32)
                 .expect("virtio-mmio INTID overflows"),
             dma_pa,
+            access: a.access,
         });
     }
 }

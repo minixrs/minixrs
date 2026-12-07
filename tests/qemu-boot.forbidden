@@ -160,9 +160,11 @@ stdin FAIL
 hvc0 FAIL
 
 # Slice 6.2: the virtio boot probe refused a device whose register page is shared
-# with another transport (spec T4 rule 1), and TTY's GETINFO denial battery
-# disagreed with the kernel: `getinfo.deny FAIL case=<i> rc=<rc>` names the first
-# gated selector (GET_VIRTIO_MMIO, GET_DMA) that did not answer EPERM.
+# with another transport (spec T4 rule 1). Since slice 6.10 (G2) no kernel prints
+# it -- a shared page's devices are assigned `access=devio` -- so it stays
+# forbidden to catch a stale kernel. And TTY's GETINFO denial battery disagreed
+# with the kernel: `getinfo.deny FAIL case=<i> rc=<rc>` names the first gated
+# selector (GET_VIRTIO_MMIO, GET_DMA) that did not answer EPERM.
 [virtio] refuse
 [diag tty] getinfo.deny FAIL
 

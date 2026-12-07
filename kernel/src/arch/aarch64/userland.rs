@@ -53,6 +53,7 @@ use minixrs_kernel_shared::uspace::{
 };
 
 use minixrs_kernel_shared::error::{EFAULT, ENOEXEC, ENOMEM};
+use minixrs_kernel_shared::virtio::Access;
 
 use crate::arch::aarch64::addrspace::{AddrSpace, MapError, Prot, map_page_in, walk_leaves};
 use crate::arch::aarch64::asid::alloc_asid;
@@ -844,7 +845,10 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
     // must panic before `sched::run`, not become a driver that faults later.
     //
     // The register page is `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA` (the driver
-    // adds `in_page_off`, reported by `GET_VIRTIO_MMIO`). The allow-list is exactly
+    // adds `in_page_off`, reported by `GET_VIRTIO_MMIO`) -- for an `Access::Mmio`
+    // assignment only. A devio assignment (its page holds another present device,
+    // slice 6.10 G2) maps no page and prints no `[devmap]` line: the driver
+    // reaches its slot only through `SYS_DEVIO`. The allow-list is exactly
     // the assignment's one INTID (T6). The DMA run is the `DMA_RUN_PAGES` frames
     // `probe` reserved, already stamped, mapped `Prot::RW_DATA` at `DMA_VA`.
     //
@@ -858,13 +862,16 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
     // register written 0) that runs before the run is freed, or exempting the run
     // from the leaf sweeps.
     if let Some(dev) = assignment(nr) {
-        map_page_in(
-            img.ttbr0_pa,
-            VIRTIO_MMIO_PAGE_VA,
-            dev.page_pa,
-            Prot::DEVICE_RW,
-        )
-        .expect("virtio register page pre-map");
+        let mapped = dev.access == Access::Mmio;
+        if mapped {
+            map_page_in(
+                img.ttbr0_pa,
+                VIRTIO_MMIO_PAGE_VA,
+                dev.page_pa,
+                Prot::DEVICE_RW,
+            )
+            .expect("virtio register page pre-map");
+        }
 
         // SAFETY: single-threaded boot. The proc-slot borrow ends inside this
         // statement (only the `priv_id` copy escapes), and `PRIV_TABLE` is a
@@ -898,18 +905,20 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
                 .unwrap_or("?")
                 .trim_end_matches('\0');
             let mut uart = Pl011::new();
-            let _ = writeln!(
-                uart,
-                "[devmap] {} va={:#x} pa={:#x} intid={}",
-                name,
-                VIRTIO_MMIO_PAGE_VA
-                    .checked_add(dev.in_page_off)
-                    .expect("virtio register VA"),
-                dev.page_pa
-                    .checked_add(dev.in_page_off)
-                    .expect("virtio register PA"),
-                dev.intid,
-            );
+            if mapped {
+                let _ = writeln!(
+                    uart,
+                    "[devmap] {} va={:#x} pa={:#x} intid={}",
+                    name,
+                    VIRTIO_MMIO_PAGE_VA
+                        .checked_add(dev.in_page_off)
+                        .expect("virtio register VA"),
+                    dev.page_pa
+                        .checked_add(dev.in_page_off)
+                        .expect("virtio register PA"),
+                    dev.intid,
+                );
+            }
             let _ = writeln!(
                 uart,
                 "[dma] {} va={:#x} pages={} pa={:#x}",

@@ -19,6 +19,7 @@
 //! [`ipc::send::mini_send`]: crate::ipc
 
 mod do_copy;
+mod do_devio;
 mod do_diagctl;
 mod do_exec;
 // `pub(crate)` so `arch::aarch64::userland`'s boot-time device-teardown selftest
@@ -42,9 +43,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use minixrs_kernel_shared::ProcNr;
 use minixrs_kernel_shared::callnr::{
-    KERNEL_CALL, NR_KERN_CALLS, NR_SYS_CALLS, SYS_COPY, SYS_DIAGCTL, SYS_ENDKSIG, SYS_EXEC,
-    SYS_EXIT, SYS_FORK, SYS_GETINFO, SYS_GETKSIG, SYS_IRQCTL, SYS_KILL, SYS_PRIVCTL, SYS_SAFECOPY,
-    SYS_SCHEDCTL, SYS_SCHEDULE, SYS_SETALARM, SYS_SETGRANT, SYS_TIMES, SYS_VMCTL,
+    KERNEL_CALL, NR_KERN_CALLS, NR_SYS_CALLS, SYS_COPY, SYS_DEVIO, SYS_DIAGCTL, SYS_ENDKSIG,
+    SYS_EXEC, SYS_EXIT, SYS_FORK, SYS_GETINFO, SYS_GETKSIG, SYS_IRQCTL, SYS_KILL, SYS_PRIVCTL,
+    SYS_SAFECOPY, SYS_SCHEDCTL, SYS_SCHEDULE, SYS_SETALARM, SYS_SETGRANT, SYS_TIMES, SYS_VMCTL,
 };
 use minixrs_kernel_shared::com::{NR_SYS_PROCS, SYSTEM, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
@@ -266,7 +267,7 @@ fn kernel_call_dispatch(
 /// arm here is a compile error.
 fn dispatch_caller_local(caller: &mut Proc, caller_priv: &Priv, msg: &mut Message) -> i32 {
     const _: () = assert!(
-        NR_KERN_CALLS == 18,
+        NR_KERN_CALLS == 19,
         "expand kernel_call_dispatch when a new SYS_* lands",
     );
     match msg.m_type {
@@ -279,6 +280,8 @@ fn dispatch_caller_local(caller: &mut Proc, caller_priv: &Priv, msg: &mut Messag
         SYS_SETALARM => do_setalarm::do_setalarm(caller, caller_priv, msg),
         SYS_TIMES => stubs::do_times(caller, caller_priv, msg),
         SYS_DIAGCTL => do_diagctl::do_diagctl(caller, caller_priv, msg),
+        // Slice 6.10: caller-local — the caller's own assignment is the table.
+        SYS_DEVIO => do_devio::do_devio(caller, caller_priv, msg),
         _ => EBADREQUEST,
     }
 }

@@ -102,6 +102,54 @@ pub const SYS_GETKSIG: i32 = KERNEL_CALL + 16;
 /// PM → kernel: signal processing for the target (payload `0..4`, i32) is
 /// complete — clear its signal-pending RTS state (slice 4.5).
 pub const SYS_ENDKSIG: i32 = KERNEL_CALL + 17;
+/// virtio driver → kernel: one register access inside the caller's own
+/// virtio-mmio transport slot (slice 6.10, G3) — MINIX 3's `SYS_DEVIO`
+/// (`kernel/system/do_devio.c`), with the privilege's I/O table replaced by the
+/// caller's one assignment. Only a driver whose assignment is
+/// `virtio::Access::Devio` (its slot shares a page, so nothing is mapped) is
+/// admitted; the rules are the pure `virtio::devio_check`.
+///
+/// | request offset | type | constant | meaning |
+/// |---|---|---|---|
+/// | `0..4` | u32 | [`DEVIO_OP_OFF`] | [`DEVIO_READ`] or [`DEVIO_WRITE`] |
+/// | `4..8` | u32 | [`DEVIO_WIDTH_OFF`] | width in bytes: 1 or 4 |
+/// | `8..12` | u32 | [`DEVIO_OFFSET_OFF`] | register offset within the caller's slot |
+/// | `12..16` | u32 | [`DEVIO_VALUE_OFF`] | value to write (ignored for a read) |
+///
+/// The reply carries the value read (zero-extended for width 1) at
+/// [`DEVIO_REPLY_VALUE_OFF`]. In the `k_call_mask` of the virtio driver slots
+/// only. The call number is emitted into the C headers like every `SYS_*`; the
+/// payload constants are not (no C caller).
+pub const SYS_DEVIO: i32 = KERNEL_CALL + 18;
+
+/// `SYS_DEVIO` op: read a register.
+pub const DEVIO_READ: u32 = 0;
+/// `SYS_DEVIO` op: write a register.
+pub const DEVIO_WRITE: u32 = 1;
+/// Offset of the op in a [`SYS_DEVIO`] request (u32).
+pub const DEVIO_OP_OFF: usize = 0;
+/// Offset of the access width in bytes in a [`SYS_DEVIO`] request (u32).
+pub const DEVIO_WIDTH_OFF: usize = 4;
+/// Offset of the register offset in a [`SYS_DEVIO`] request (u32).
+pub const DEVIO_OFFSET_OFF: usize = 8;
+/// Offset of the value to write in a [`SYS_DEVIO`] request (u32).
+pub const DEVIO_VALUE_OFF: usize = 12;
+/// Offset of the value read in a [`SYS_DEVIO`] reply (u32).
+pub const DEVIO_REPLY_VALUE_OFF: usize = 0;
+
+const _: () = assert!(DEVIO_READ != DEVIO_WRITE);
+// The request's four u32, ordered, disjoint, inside the payload, and naturally
+// aligned within the message (whose payload starts at byte 8); the reply's one.
+const _: () = assert!(DEVIO_OP_OFF + 4 <= DEVIO_WIDTH_OFF);
+const _: () = assert!(DEVIO_WIDTH_OFF + 4 <= DEVIO_OFFSET_OFF);
+const _: () = assert!(DEVIO_OFFSET_OFF + 4 <= DEVIO_VALUE_OFF);
+const _: () = assert!(DEVIO_VALUE_OFF + 4 <= 96);
+const _: () = assert!(DEVIO_REPLY_VALUE_OFF + 4 <= 96);
+const _: () = assert!((8 + DEVIO_OP_OFF).is_multiple_of(4));
+const _: () = assert!((8 + DEVIO_WIDTH_OFF).is_multiple_of(4));
+const _: () = assert!((8 + DEVIO_OFFSET_OFF).is_multiple_of(4));
+const _: () = assert!((8 + DEVIO_VALUE_OFF).is_multiple_of(4));
+const _: () = assert!((8 + DEVIO_REPLY_VALUE_OFF).is_multiple_of(4));
 
 /// `SYS_SCHEDCTL` flag: revert the target to kernel scheduling
 /// (`target.scheduler = NONE`). Absent → the caller claims the target as its
@@ -201,14 +249,15 @@ const _: () = assert!(EXEC_SRC_NAME != EXEC_SRC_GRANT);
 
 /// Number of kernel calls defined. Reached 18 in Phase 4 (slice 4.3 made
 /// `SYS_SCHEDULE` real and added `SYS_SCHEDCTL`; slice 4.5 added the signal
-/// trio `SYS_KILL` / `SYS_GETKSIG` / `SYS_ENDKSIG`) and stays there through
-/// Phase 5, which adds no new call numbers — it fills in bodies for calls that
-/// were already numbered and `ENOSYS`-stubbed.
+/// trio `SYS_KILL` / `SYS_GETKSIG` / `SYS_ENDKSIG`) and stayed there through
+/// Phase 5, which added no new call numbers — it filled in bodies for calls that
+/// were already numbered and `ENOSYS`-stubbed. Slice 6.10 added `SYS_DEVIO`:
+/// 19, additive under D8 (no existing value moved).
 ///
 /// Named `NR_KERN_CALLS_PHASE4` until slice 5.1. The generated C header always
 /// emitted it as `NR_KERN_CALLS`, and the two must not diverge past the slice
 /// 5.6 ABI freeze.
-pub const NR_KERN_CALLS: usize = 18;
+pub const NR_KERN_CALLS: usize = 19;
 
 /// Size of the privilege-table kernel-call mask, in bits. Sized as a single
 /// `u32` chunk (32 slots) to leave headroom past Phase 4's 15 calls while
@@ -285,7 +334,9 @@ const _: () = assert!((8 + GETINFO_RAMDISK_LEN_OFF).is_multiple_of(8));
 /// `SYS_GETINFO` request: report the caller's virtio-mmio register page (slice
 /// 6.2). Reply payload: register base VA (u64) at [`GETINFO_VIRTIO_VA_OFF`],
 /// INTID (u32) at [`GETINFO_VIRTIO_INTID_OFF`], transport slot (u32) at
-/// [`GETINFO_VIRTIO_SLOT_OFF`], with `m_type == OK`.
+/// [`GETINFO_VIRTIO_SLOT_OFF`], and since slice 6.10 (G4) the access (u32) at
+/// [`GETINFO_VIRTIO_ACCESS_OFF`] — `virtio::Access`'s wire value, 0 = MMIO,
+/// 1 = devio — with `m_type == OK`. For devio nothing is mapped and the VA is 0.
 ///
 /// Gated on the caller being one of the four virtio driver proc numbers (else
 /// `EPERM`); a driver with no assigned device gets `ENOENT`. Like
@@ -297,6 +348,9 @@ pub const GETINFO_VIRTIO_VA_OFF: usize = 0;
 pub const GETINFO_VIRTIO_INTID_OFF: usize = 8;
 /// Offset of the transport slot in a [`GET_VIRTIO_MMIO`] reply (u32).
 pub const GETINFO_VIRTIO_SLOT_OFF: usize = 12;
+/// Offset of the access (`virtio::Access` as u32) in a [`GET_VIRTIO_MMIO`]
+/// reply (slice 6.10).
+pub const GETINFO_VIRTIO_ACCESS_OFF: usize = 16;
 
 /// `SYS_GETINFO` request: report the caller's DMA run (slice 6.2). Reply
 /// payload: VA (u64) at [`GETINFO_DMA_VA_OFF`], PA (u64) at
@@ -367,14 +421,16 @@ const _: () = assert!(GET_FRAMEBUFFER != GET_VIRTIO_MMIO);
 const _: () = assert!(GET_FRAMEBUFFER != GET_RAMDISK);
 const _: () = assert!(GET_FRAMEBUFFER != GET_WHOAMI);
 
-// `GET_VIRTIO_MMIO`: u64 then two u32, ordered, disjoint, naturally aligned
+// `GET_VIRTIO_MMIO`: u64 then three u32, ordered, disjoint, naturally aligned
 // within the message (payload starts at byte 8).
 const _: () = assert!(GETINFO_VIRTIO_VA_OFF + 8 <= GETINFO_VIRTIO_INTID_OFF);
 const _: () = assert!(GETINFO_VIRTIO_INTID_OFF + 4 <= GETINFO_VIRTIO_SLOT_OFF);
-const _: () = assert!(GETINFO_VIRTIO_SLOT_OFF + 4 <= 96);
+const _: () = assert!(GETINFO_VIRTIO_SLOT_OFF + 4 <= GETINFO_VIRTIO_ACCESS_OFF);
+const _: () = assert!(GETINFO_VIRTIO_ACCESS_OFF + 4 <= 96);
 const _: () = assert!((8 + GETINFO_VIRTIO_VA_OFF).is_multiple_of(8));
 const _: () = assert!((8 + GETINFO_VIRTIO_INTID_OFF).is_multiple_of(4));
 const _: () = assert!((8 + GETINFO_VIRTIO_SLOT_OFF).is_multiple_of(4));
+const _: () = assert!((8 + GETINFO_VIRTIO_ACCESS_OFF).is_multiple_of(4));
 // `GET_DMA`: three u64.
 const _: () = assert!(GETINFO_DMA_VA_OFF + 8 <= GETINFO_DMA_PA_OFF);
 const _: () = assert!(GETINFO_DMA_PA_OFF + 8 <= GETINFO_DMA_LEN_OFF);
@@ -1751,6 +1807,7 @@ mod tests {
             SYS_KILL,
             SYS_GETKSIG,
             SYS_ENDKSIG,
+            SYS_DEVIO,
         ];
         for (i, call) in calls.iter().enumerate() {
             assert_eq!(*call, KERNEL_CALL + i as i32);
@@ -1855,10 +1912,22 @@ mod tests {
             [
                 GETINFO_VIRTIO_VA_OFF,
                 GETINFO_VIRTIO_INTID_OFF,
-                GETINFO_VIRTIO_SLOT_OFF
+                GETINFO_VIRTIO_SLOT_OFF,
+                GETINFO_VIRTIO_ACCESS_OFF,
             ],
-            [0, 8, 12]
+            [0, 8, 12, 16]
         );
+        // The reply field by field: (name, offset, width in bytes). Slice 6.10
+        // grew it by `access`; a fifth field must be a visible edit.
+        let fields = [
+            ("va", GETINFO_VIRTIO_VA_OFF, 8usize),
+            ("intid", GETINFO_VIRTIO_INTID_OFF, 4),
+            ("slot", GETINFO_VIRTIO_SLOT_OFF, 4),
+            ("access", GETINFO_VIRTIO_ACCESS_OFF, 4),
+        ];
+        assert_eq!(fields.len(), 4, "a GET_VIRTIO_MMIO reply field was added");
+        assert_ordered_and_disjoint(&fields);
+        assert_eq!((8 + GETINFO_VIRTIO_ACCESS_OFF) % 4, 0);
         assert_eq!(
             [GETINFO_DMA_VA_OFF, GETINFO_DMA_PA_OFF, GETINFO_DMA_LEN_OFF],
             [0, 8, 16]
@@ -2206,7 +2275,44 @@ mod tests {
         assert_eq!(SYS_KILL, KERNEL_CALL + 15);
         assert_eq!(SYS_GETKSIG, KERNEL_CALL + 16);
         assert_eq!(SYS_ENDKSIG, KERNEL_CALL + 17);
-        assert_eq!(NR_KERN_CALLS, 18);
+        // Slice 6.10 grew the set by one, after the trio; the count follows.
+        assert_eq!(SYS_DEVIO, KERNEL_CALL + 18);
+        assert_eq!(NR_KERN_CALLS, 19);
+    }
+
+    #[test]
+    fn devio_payload_is_laid_out_and_ops_are_fixed() {
+        // G3's table, field by field: (name, offset, width in bytes).
+        let fields = [
+            ("op", DEVIO_OP_OFF, 4usize),
+            ("width", DEVIO_WIDTH_OFF, 4),
+            ("offset", DEVIO_OFFSET_OFF, 4),
+            ("value", DEVIO_VALUE_OFF, 4),
+        ];
+        assert_eq!(fields.len(), 4, "a SYS_DEVIO request field was added");
+        assert_ordered_and_disjoint(&fields);
+        assert_eq!(
+            [
+                DEVIO_OP_OFF,
+                DEVIO_WIDTH_OFF,
+                DEVIO_OFFSET_OFF,
+                DEVIO_VALUE_OFF
+            ],
+            [0, 4, 8, 12]
+        );
+        assert_eq!(DEVIO_REPLY_VALUE_OFF, 0);
+        assert_ordered_and_disjoint(&[("reply value", DEVIO_REPLY_VALUE_OFF, 4)]);
+        for off in [
+            DEVIO_OP_OFF,
+            DEVIO_WIDTH_OFF,
+            DEVIO_OFFSET_OFF,
+            DEVIO_VALUE_OFF,
+            DEVIO_REPLY_VALUE_OFF,
+        ] {
+            assert_eq!((8 + off) % 4, 0, "offset {off} is not u32-aligned");
+        }
+        assert_eq!(DEVIO_READ, 0);
+        assert_eq!(DEVIO_WRITE, 1);
     }
 
     #[test]

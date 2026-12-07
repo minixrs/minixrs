@@ -11,7 +11,7 @@
 
 use core::cell::UnsafeCell;
 
-use minixrs_kernel_shared::callnr::NR_KERN_CALLS;
+use minixrs_kernel_shared::callnr::{KERNEL_CALL, NR_KERN_CALLS, SYS_DEVIO};
 use minixrs_kernel_shared::com::{
     ASYNCM, CLOCK, DS_PROC_NR, HARDWARE, IDLE, INIT_PROC_NR, MEM_PROC_NR, MFS_PROC_NR,
     NR_BOOT_PROCS, NR_PROCS, NR_SYS_PROCS, NR_TASKS, PFS_PROC_NR, PM_PROC_NR, RS_PROC_NR,
@@ -20,9 +20,10 @@ use minixrs_kernel_shared::com::{
 };
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE, endpoint_proc};
 use minixrs_kernel_shared::error::{EBADSRCDST, EDEADSRCDST};
+use minixrs_kernel_shared::virtio::virtio_driver_index;
 use minixrs_kernel_shared::{PrivId, ProcNr};
 
-use super::bitmap::set_sys_bit;
+use super::bitmap::{clear_call_bit, set_sys_bit};
 use super::flags::{
     BILLABLE, CSK_T, PREEMPTIBLE, ROOT_SYS_PROC, RTS_NO_PRIV, RTS_SLOT_FREE, SRV_T, SYS_PROC,
     TSK_T, USR_T, VM_SYS_PROC,
@@ -561,6 +562,13 @@ fn populate_priv(id: PrivId, entry: &BootEntry, n_active: u16) {
         // tracks the highest `SYS_*` number; slice 4.3 widened it to admit
         // `SYS_SCHEDULE` / `SYS_SCHEDCTL` so SCHED may issue them.
         fill_bits(&mut pr.k_call_mask, NR_KERN_CALLS);
+        // Except `SYS_DEVIO` (slice 6.10, G3), which only the virtio driver slots
+        // hold: it touches device registers, and only a driver with a devio
+        // assignment has any to touch. `devio_check` would refuse anyone else
+        // with `EPERM` anyway; the mask makes it `ECALLDENIED` before that.
+        if virtio_driver_index(entry.nr).is_none() {
+            clear_call_bit(&mut pr.k_call_mask, (SYS_DEVIO - KERNEL_CALL) as usize);
+        }
     }
     // Kernel-task slots leave ipc_to and k_call_mask zeroed.
 

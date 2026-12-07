@@ -9,8 +9,8 @@ use crate::builder::CFile;
 /// Include guard for the generated header.
 pub const GUARD: &str = "_MINIXRS_CALLNR_H";
 
-/// The 18 kernel calls, in numeric order.
-fn kernel_calls() -> [(&'static str, i32); 18] {
+/// The 19 kernel calls, in numeric order (slice 6.10 added `SYS_DEVIO`).
+fn kernel_calls() -> [(&'static str, i32); 19] {
     [
         ("SYS_GETINFO", callnr::SYS_GETINFO),
         ("SYS_PRIVCTL", callnr::SYS_PRIVCTL),
@@ -30,6 +30,7 @@ fn kernel_calls() -> [(&'static str, i32); 18] {
         ("SYS_KILL", callnr::SYS_KILL),
         ("SYS_GETKSIG", callnr::SYS_GETKSIG),
         ("SYS_ENDKSIG", callnr::SYS_ENDKSIG),
+        ("SYS_DEVIO", callnr::SYS_DEVIO),
     ]
 }
 
@@ -731,6 +732,7 @@ mod tests {
             "GETINFO_VIRTIO_VA_OFF",
             "GETINFO_VIRTIO_INTID_OFF",
             "GETINFO_VIRTIO_SLOT_OFF",
+            "GETINFO_VIRTIO_ACCESS_OFF",
             "GET_DMA",
             "GETINFO_DMA_VA_OFF",
             "GETINFO_DMA_PA_OFF",
@@ -749,6 +751,34 @@ mod tests {
                 builder::define_value(&text, name),
                 None,
                 "{name} is a kernel-to-Rust-driver selector and must not be frozen into the C ABI"
+            );
+        }
+    }
+
+    /// Slice 6.10's `SYS_DEVIO` number is emitted like every kernel call (G3),
+    /// but its payload is not: only a Rust virtio driver can be admitted, so
+    /// freezing the ops and offsets under D8 would serve no reader. Emit them
+    /// when a C caller exists and shrink this list in the same commit.
+    #[test]
+    fn the_devio_payload_is_not_emitted_yet() {
+        let text = render();
+        assert_eq!(
+            builder::define_value(&text, "SYS_DEVIO").as_deref(),
+            Some(format!("0x{:X}", callnr::SYS_DEVIO).as_str())
+        );
+        for name in [
+            "DEVIO_READ",
+            "DEVIO_WRITE",
+            "DEVIO_OP_OFF",
+            "DEVIO_WIDTH_OFF",
+            "DEVIO_OFFSET_OFF",
+            "DEVIO_VALUE_OFF",
+            "DEVIO_REPLY_VALUE_OFF",
+        ] {
+            assert_eq!(
+                builder::define_value(&text, name),
+                None,
+                "{name} is a kernel-to-Rust-driver payload constant and must not be frozen into the C ABI"
             );
         }
     }

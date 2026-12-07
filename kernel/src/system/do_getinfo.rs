@@ -15,8 +15,8 @@ use minixrs_kernel_shared::callnr::{
     GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF, GETINFO_FB_BLUE_SHIFT_OFF, GETINFO_FB_BPP_OFF,
     GETINFO_FB_GREEN_SHIFT_OFF, GETINFO_FB_HEIGHT_OFF, GETINFO_FB_PITCH_OFF,
     GETINFO_FB_RED_SHIFT_OFF, GETINFO_FB_VA_OFF, GETINFO_FB_WIDTH_OFF, GETINFO_RAMDISK_LEN_OFF,
-    GETINFO_RAMDISK_VA_OFF, GETINFO_VIRTIO_INTID_OFF, GETINFO_VIRTIO_SLOT_OFF,
-    GETINFO_VIRTIO_VA_OFF, SYS_GETINFO_NAME_LEN,
+    GETINFO_RAMDISK_VA_OFF, GETINFO_VIRTIO_ACCESS_OFF, GETINFO_VIRTIO_INTID_OFF,
+    GETINFO_VIRTIO_SLOT_OFF, GETINFO_VIRTIO_VA_OFF, SYS_GETINFO_NAME_LEN,
 };
 use minixrs_kernel_shared::com::{MEM_PROC_NR, ROOTFS_MODULE_NAME, TTY_PROC_NR};
 use minixrs_kernel_shared::error::{EINVAL, ENOENT, EPERM, OK};
@@ -25,7 +25,7 @@ use minixrs_kernel_shared::message::Message;
 use minixrs_kernel_shared::uspace::{
     DMA_RUN_BYTES, DMA_VA, FB_VA, RAMDISK_VA, VIRTIO_MMIO_PAGE_VA,
 };
-use minixrs_kernel_shared::virtio::virtio_driver_index;
+use minixrs_kernel_shared::virtio::{Access, virtio_driver_index};
 
 use crate::arch::aarch64::framebuffer;
 use crate::arch::aarch64::virtio_mmio::assignment;
@@ -107,14 +107,19 @@ fn fill_ramdisk(caller: &Proc, msg: &mut Message) -> i32 {
     OK
 }
 
-/// `GET_VIRTIO_MMIO` reply (slice 6.2, spec T8) -- where the driver's register
-/// page is mapped, its interrupt line, and its transport slot:
+/// `GET_VIRTIO_MMIO` reply (slice 6.2, spec T8; `access` slice 6.10, G4) --
+/// where the driver's register page is mapped, its interrupt line, its
+/// transport slot, and how it reaches the registers:
 ///
-/// | offset  | type | meaning                                              |
-/// |---------|------|------------------------------------------------------|
-/// |   0..8  | u64  | `VIRTIO_MMIO_PAGE_VA` + the slot's offset in its page |
-/// |   8..12 | u32  | INTID                                                |
-/// |  12..16 | u32  | transport slot                                       |
+/// | offset  | type | meaning                                                         |
+/// |---------|------|-----------------------------------------------------------------|
+/// |   0..8  | u64  | `VIRTIO_MMIO_PAGE_VA` + the slot's offset in its page; 0 for devio |
+/// |   8..12 | u32  | INTID                                                           |
+/// |  12..16 | u32  | transport slot                                                  |
+/// |  16..20 | u32  | access: 0 = MMIO (the page is mapped), 1 = devio (`SYS_DEVIO`)  |
+///
+/// A devio assignment has no mapping, so its VA is 0 rather than an address
+/// that would fault.
 ///
 /// **Gated on the caller being one of the four virtio driver procs**: the VA means
 /// nothing in any other address space, so `EPERM`. A driver with no assignment
@@ -126,15 +131,20 @@ fn fill_virtio_mmio(caller: &Proc, msg: &mut Message) -> i32 {
     let Some(dev) = assignment(caller.nr) else {
         return ENOENT;
     };
-    let va = VIRTIO_MMIO_PAGE_VA
-        .checked_add(dev.in_page_off)
-        .expect("in_page_off is below one page");
+    let va = match dev.access {
+        Access::Mmio => VIRTIO_MMIO_PAGE_VA
+            .checked_add(dev.in_page_off)
+            .expect("in_page_off is below one page"),
+        Access::Devio => 0,
+    };
     msg.payload[GETINFO_VIRTIO_VA_OFF..GETINFO_VIRTIO_VA_OFF + 8]
         .copy_from_slice(&va.to_ne_bytes());
     msg.payload[GETINFO_VIRTIO_INTID_OFF..GETINFO_VIRTIO_INTID_OFF + 4]
         .copy_from_slice(&dev.intid.to_ne_bytes());
     msg.payload[GETINFO_VIRTIO_SLOT_OFF..GETINFO_VIRTIO_SLOT_OFF + 4]
         .copy_from_slice(&dev.slot.to_ne_bytes());
+    msg.payload[GETINFO_VIRTIO_ACCESS_OFF..GETINFO_VIRTIO_ACCESS_OFF + 4]
+        .copy_from_slice(&dev.access.to_wire().to_ne_bytes());
     OK
 }
 
