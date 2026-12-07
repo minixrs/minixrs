@@ -157,8 +157,11 @@ tools/check-boot-log.sh reboot reboot.log
 # with `-device virtio-serial-device,bus=virtio-mmio-bus.8` and
 # `-device virtconsole,chardev=hvc0` -- /dev/hvc0, whose host side is the FIFO
 # pair <base>.in / <base>.out (target/hvc0 unless MINIXRS_HVC0 is set; see "Fed
-# boots" below). The second is the display, `-device ramfb`, with a QMP socket
-# beside it (slice 6.7; "The display and the QMP socket" below). The third is
+# boots" below). The second is the display, with a QMP socket beside it (slice
+# 6.7; "The display and the QMP socket" below): since slice 6.10 a GPU,
+# `-device virtio-gpu-device,bus=virtio-mmio-bus.25,xres=800,yres=600` --
+# transport slot 25, the second slot of the fourth page, PA 0xa003200, beside
+# the network card -- or, with MINIXRS_FB=ramfb, `-device ramfb` instead. The third is
 # the keyboard (slice 6.8): `-device virtio-keyboard-device,bus=virtio-mmio-bus.16`
 # -- transport slot 16, the first slot of the third page, PA 0xa002000 -- which
 # takes no option but its bus and is reached from the host through QEMU's input
@@ -172,11 +175,14 @@ tools/check-boot-log.sh reboot reboot.log
 # Every boot therefore also prints
 # `[virtio] slot=8 pa=0xa001000 id=3 ver=2 drv=vcon` and
 # `[diag vcon] virtio ok features=0x100000000 rxq=8 txq=8 slot=8`; for the
-# display, `[fb] ok ...`, `[devmap] tty fb ...` and `[diag tty] fb ok ...`; for
+# display, `[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio`,
+# `[fb] gpu ...`, `[devmap] tty fb ...`, `[diag tty] fb ok ...` and `vgpu`'s
+# `virtio ok`, `scanout ok` and `flush ok` lines; for
 # the keyboard `[virtio] slot=16 pa=0xa002000 id=18 ver=2 drv=vinput` and
 # `[diag vinput] virtio ok features=0x100000000 evq=8 slot=16 name=QEMU_Virtio_Keyboard`
 # (the name is QEMU's own, read from the device); and for the network card
-# `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet` and
+# `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio` (its page is
+# the GPU's too, so it is mapped to nobody; no `[devmap] vnet`) and
 # `[diag vnet] virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56`.
 # Nothing else is attached. `-M virt` still creates its default devices (the
 # runner passes no `-nodefaults`) -- all but its default NIC, a virtio-net-pci on
@@ -564,23 +570,41 @@ Since slice 6.7 `tools/qemu-run.sh` gives **every** boot a display and a way to 
 unfed, whatever the root backend, the reboot included. The runner's header and its display block
 hold the detail; the rules:
 
-- **`-device ramfb` is unconditional.** CI and a boot somebody watches run one code path, a TTY with
-  a framebuffer. `ramfb` is not a virtio device and is on no virtio-mmio bus. No resolution is
-  requested anywhere — not by the kernel, not in `tools/limine.conf` — so the mode is whatever the
-  firmware sets: 800×600 at 32 bpp with Homebrew's edk2 under QEMU 11.0.3 (measured, 6.7 Task 0).
-  **The geometry in the marker files is therefore a measurement, not a constant**; what moves when
-  it changes is under [Markers](./testing-and-markers.md#markers).
-- **The no-framebuffer path is reached only by hand**, by booting without the device: the kernel
-  prints `[fb] none`, `GET_FRAMEBUFFER` answers `ENOENT`, and TTY prints `fb none rc=-2` and is
-  serial-only. All of those are forbidden markers, so such a boot fails `check-boot-log.sh` by
-  design. There is no runner switch for it.
+- **One display device is unconditional, and `MINIXRS_FB=gpu|ramfb` chooses it** (slice 6.10, G12).
+  CI and a boot somebody watches run one code path, a TTY with a framebuffer.
+  - **`gpu`, the default**: `-device virtio-gpu-device,bus=virtio-mmio-bus.25,xres=800,yres=600`
+    (`BUS_VGPU`), transport slot 25, PA `0xa003200`, **in the network card's page**, so both `vnet`
+    and `vgpu` are devio. edk2 does not drive it (no GOP), so Limine reports no framebuffer and the
+    kernel allocates the GPU surface at a fixed 800×600, pitch 3200, `r=16 g=8 b=0` —
+    `GPU_SURFACE_*` in `kernel-shared::framebuffer`, chosen to be `ramfb`'s measured mode. **The
+    geometry in the marker files is therefore a constant of this repository now**, not the
+    firmware's; `xres`/`yres` only ask the device for a display of the same size. Until `vgpu`'s
+    `SET_SCANOUT` a `screendump` is QEMU's 800×600 "display output is not active" placeholder
+    (measured, 6.10 Task 0), which the screen check refuses. Every checked boot is this one.
+  - **`ramfb`, by hand**: `-device ramfb` **instead** — never both, since QMP `screendump` with no
+    device named dumps the *first* graphic console on the command line, and the GPU ahead of `ramfb`
+    dumped the placeholder (6.10 Task 2). The firmware sets the mode (800×600 at 32 bpp with
+    Homebrew's edk2 under QEMU 11.0.3, measured at 6.7 Task 0), Limine reports it, the kernel prints
+    `[fb] ok … usable=0`, TTY draws on it with no notify, `vgpu` prints `no device`, and `vnet`'s
+    page holds one device again, so it is mapped (`[devmap] vnet` returns). A fallback with no
+    marker pair, like `MINIXRS_ROOT=nodisk`: its log fails the marker files by design. It is the
+    only way to put TTY on a firmware framebuffer, and so **no CI boot covers the firmware
+    framebuffer path** (6.7's device mapping, F5's carve) since 6.10.
+  - Anything else is refused, exit 64.
+- **The no-display path is reached only by hand, with no runner switch** — the runner has no
+  display-less mode any more: run QEMU from the command line the runner prints, minus the display
+  device. The kernel prints `[fb] none`, `GET_FRAMEBUFFER` answers `ENOENT`, and TTY prints `fb none
+  rc=-2` and is serial-only. All of those are forbidden markers, so such a boot fails
+  `check-boot-log.sh` by design.
 - **`MINIXRS_DISPLAY=none|window`** says whether anything *shows* the display. `none`, the default,
   passes `-display none`; the framebuffer is still there and still drawn on. `window` passes
   `-display cocoa,zoom-to-fit=on` (gtk where QEMU has no cocoa; no `-display` at all where it has
   neither), so the window scales the guest's 800×600 screen to the size it is dragged to — the guest
-  draws the same pixels, and the serial console is still on stdio. Keys typed into the window go to
-  the virtio keyboard ([The keyboard](#the-keyboard)). Any other value is refused, exit 64 — a
-  misspelt `window` would otherwise be a healthy headless boot that looks like a broken display.
+  draws the same pixels, and the serial console is still on stdio. Since slice 6.10 the window shows
+  the GPU's scanout (QEMU's placeholder until the first `SET_SCANOUT`), and a `MINIXRS_FB=ramfb`
+  window shows `ramfb`. Keys typed into the window go to the virtio keyboard
+  ([The keyboard](#the-keyboard)). Any other value is refused, exit 64 — a misspelt `window` would
+  otherwise be a healthy headless boot that looks like a broken display.
 - **A QMP socket is unconditional too**: `-qmp unix:<socket>,server=on,wait=off`, at
   `target/qmp.sock`. QEMU listens and does not wait for a client, so a boot nobody connects to is
   unchanged. It is the only way in to a display nobody shows — and, with `send-key`, to a keyboard
@@ -600,8 +624,8 @@ hold the detail; the rules:
   73).** QEMU unlinks its socket on a clean exit but not when it is killed, which is how every
   `timeout` boot ends, and it will not bind over one. The removal is as late as possible so that a
   run refused for another reason leaves an earlier boot's socket alone.
-- **All three checks — the mode, the path's length, what is at the path — run before the image is
-  built**, so a refused boot costs nothing and starts nothing.
+- **All four checks — the display mode, the display device, the path's length, what is at the path —
+  run before the image is built**, so a refused boot costs nothing and starts nothing.
 
 ## The keyboard
 
@@ -620,7 +644,7 @@ and CI runs the driver a window boot uses.
   window of a `MINIXRS_DISPLAY=window` boot, where it is the machine's only keyboard. `-serial
   stdio` is a different path altogether — the PL011 — and is untouched.
 - **Typing in a window boot.** `MINIXRS_DISPLAY=window cargo run -p minixrs-kernel --target
-  aarch64-unknown-none --release` opens the console on the framebuffer; click into the window and
+  aarch64-unknown-none --release` opens the console on the GPU's display; click into the window and
   type. Each key is echoed on the screen (and on the serial terminal behind it) and delivered to
   `read(0)`. Three things to expect. The first fourteen bytes typed after the serial probe has been
   fed go to init's proof child, which will print `kbd FAIL` unless they are its probe — correct on a
@@ -639,7 +663,11 @@ machine to keep working, and CI runs the driver every other boot does.
 
 - **It is pinned to `virtio-mmio-bus.24`** (`BUS_VNET`): transport slot 24, the first slot of the
   fourth register page, PA `0xa003000`, INTID 72 — measured, not inferred (6.9 Task 0). With it all
-  four transport pages H2's one-device-per-page rule spaces out are taken.
+  four pages that give a device a page of its own are taken, and since slice 6.10 the GPU shares
+  this one, on bus 25: a page holding two present devices is mapped to nobody, so on the default
+  machine the card is reached through `SYS_DEVIO` (`[virtio] slot=24 … access=devio`, no `[devmap]
+  vnet`; see [`kernel.md`](./kernel.md#virtio-devices-and-the-dma-window)). A `MINIXRS_FB=ramfb`
+  boot has no GPU, and the card is mapped again.
 - **Its backend is slirp, restricted**: `-netdev user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off`.
   `restrict=on` keeps the guest off the host's network — slirp's own gateway answers and nothing
   else is reachable, so a boot is as hermetic with the card as without it. `net=` pins slirp's
@@ -706,8 +734,8 @@ reply came back; how CI checks it is under [`ci.md`](./ci.md) and what it proves
   and PM in lockstep. The feature is deliberately **not** on `kernel-shared`: a shared-crate default
   feature gets force-enabled by other dependents (`minixrs-ipc`, `server-rt`) via cargo **feature
   unification**, which would make it impossible to turn off — so `NR_STUB_PROCS` stays a constant
-  `4`, and `FORK_POOL_BASE` (= 19) is therefore stable: disabling stubs leaves slots 15–18
-  **unoccupied**, it does **not** renumber the fork pool.
+  `4`, and `FORK_POOL_BASE` (= 20 since slice 6.10's `vgpu` slot) is therefore stable: disabling
+  stubs leaves slots 16–19 **unoccupied**, it does **not** renumber the fork pool.
 - When a `--no-default-features` build doesn't actually drop a feature, suspect cargo **feature
   unification** — diagnose with `cargo tree -p <crate> --no-default-features -e features -i
   <shared-crate>` (the inverted tree shows *who* still activates it) or `cargo tree -p <crate> -f

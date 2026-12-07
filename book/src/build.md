@@ -66,9 +66,9 @@ without the root partition instead, so `virtio-blk` declines it and MFS falls ba
 [The root backend](boot/overview.md#the-root-backend)). The image is rebuilt on every run; to boot
 one again as it was left — the persistence proof — see
 [Booting the same image twice](boot/overview.md#booting-the-same-image-twice). Every boot also has a
-display that nothing shows unless asked, and a keyboard; `MINIXRS_DISPLAY=window` opens a window
-that shows the one and types at the other (see [The screen](#the-screen)). Early serial output looks
-like:
+display that nothing shows unless asked — since slice 6.10 a virtio GPU, or `ramfb` with
+`MINIXRS_FB=ramfb` — and a keyboard; `MINIXRS_DISPLAY=window` opens a window that shows the one and
+types at the other (see [The screen](#the-screen)). Early serial output looks like:
 
 ```text
 minix.rs booting on aarch64
@@ -79,8 +79,8 @@ HHDM offset: 0xffff000000000000
 
 The root `Cargo.toml` declares every crate as a workspace member: `kernel`, `kernel-shared`,
 `minixrs-ipc`, `minixrs-abi-note`, `server-rt`, the six `servers/*`, `drivers/{driver-rt,tty,memory,
-virtio-blk,virtio-console,virtio-input,virtio-net}` and `fs/mfs`, `userland/{init,worker,bigprog}`,
-the umbrella crate `minixrs`, and the four host tools
+virtio-blk,virtio-console,virtio-input,virtio-net,virtio-gpu}` and `fs/mfs`,
+`userland/{init,worker,bigprog}`, the umbrella crate `minixrs`, and the four host tools
 `tools/{gen-c-headers,mkfs-mfs,mkimage,fbcheck}`. Three more members are still empty stubs:
 `fs/pfs`, `userland/sh` and `userland/coreutils`. The C programs `userland/hello` and
 `userland/fileio` are not Cargo members; `kernel/build.rs` builds them.
@@ -139,7 +139,7 @@ when the kernel is stub-free, passes `--no-default-features` to the nested PM bu
 the two in lockstep. The feature is intentionally **not** placed on `kernel-shared`: a shared-crate
 default feature is force-enabled by other dependents (`minixrs-ipc`, `server-rt`) through cargo
 *feature unification* and could not be turned off. So `NR_STUB_PROCS` (= 4) and `FORK_POOL_BASE`
-(= 19) are constant regardless of the feature — disabling stubs merely leaves proc slots 15–18
+(= 20) are constant regardless of the feature — disabling stubs merely leaves proc slots 16–19
 unoccupied; it does not renumber the fork pool.
 
 ## The kernel is not host-buildable
@@ -207,6 +207,7 @@ cargo test -p minixrs-mkimage          # the disk-image writer, read back by ind
 cargo test -p minixrs-tty              # the console renderer and the keymap, and the input ring
 cargo test -p minixrs-virtio-input     # the keyboard driver's pure half: bring-up verdicts, events
 cargo test -p minixrs-virtio-net       # the network driver's pure half: features, layout, frames
+cargo test -p minixrs-virtio-gpu       # the GPU driver's pure half: commands, layout, the flush
 cargo test -p minixrs-fbcheck          # the screen check and the typist, against a mock QMP
 ```
 
@@ -438,7 +439,7 @@ script an instant before truncating it.
 
 ## The screen
 
-Every boot has a display — QEMU's `ramfb`, which TTY
+Every boot has a display — since slice 6.10 a virtio GPU, which shows the surface TTY
 [draws the console on](drivers/overview.md#the-screen) — and by default nothing shows it. To watch a
 boot, ask for a window:
 
@@ -450,7 +451,14 @@ QEMU opens its own display window and the serial log stays on the terminal as be
 screen is 800×600, which a high-density display shows very small, so the window scales: drag it
 larger or maximise it and the picture is zoomed to fit. The window shows only what user space writes
 to the console; the kernel's trace lines and the servers' `[diag]` lines are on the serial line
-alone.
+alone. Until the GPU driver's first scanout the window shows QEMU's own placeholder, "display output
+is not active".
+
+`MINIXRS_FB=ramfb` swaps the GPU for slice 6.7's `ramfb`, the firmware-set framebuffer, for a boot
+run by hand; nothing checks it, and its log fails the marker files, which require the GPU's lines.
+It is the way to see TTY on a firmware framebuffer, as `MINIXRS_ROOT=nodisk` is the way to see the
+ramdisk without a disk. The runner has no display-less mode: a boot with no display at all is run by
+hand from the command line the runner prints.
 
 Since slice 6.8 the window can be typed into. The machine's only keyboard is
 [a virtio keyboard](boot/overview.md#the-keyboard), so keys pressed in the window reach the

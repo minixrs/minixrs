@@ -68,16 +68,17 @@ Two invariants keep callers honest:
   state.
 - `free_frame` pushes the frame back through the HHDM.
 
-A second entry point, `reserve_contiguous(pages)`, serves device DMA. It takes `pages` frames in one
-bump from a **single** region's `next_free_pa` — never from the free list and never across a region
-boundary — zeroes them like `alloc_frame`, and returns the first. Contiguity therefore holds by
-construction, not by the order of earlier calls. It returns `None` for zero pages or for exhaustion,
-and nothing ever returns such a run to the allocator.
+A second entry point, `reserve_contiguous(pages)`, serves device DMA — the drivers' runs and, since
+slice 6.10, the GPU surface. It takes `pages` frames in one bump from a **single** region's
+`next_free_pa` — never from the free list and never across a region boundary — zeroes them like
+`alloc_frame`, and returns the first. Contiguity therefore holds by construction, not by the order
+of earlier calls. It returns `None` for zero pages or for exhaustion, and nothing ever returns such
+a run to the allocator.
 
 Frames inside the kernel image, the embedded boot image, and the static EL0 test-stub pages live in
 Limine's `EXECUTABLE_AND_MODULES` region and are never visible to the allocator, so no explicit
-reservation logic is needed for them. The framebuffer is the one range the allocator is told to keep
-out of.
+reservation logic is needed for them. A firmware framebuffer is the one range the allocator is told
+to keep out of.
 
 ## Per-process address spaces
 
@@ -167,8 +168,9 @@ needs a device-reset path that runs before the run is freed.
 
 The fourth kernel-owned window holds the screen (slice 6.7). When the bootloader reports a
 framebuffer the kernel accepts — [Boot](../boot/overview.md#the-boot-framebuffer) has the conditions
-— its pages are mapped into the TTY driver's address space, and no other, at the base of a window
-one L1 slot above the DMA window:
+— or, since slice 6.10, when the kernel allocates the GPU surface in its place, its pages are mapped
+into the TTY driver's address space, and no other, at the base of a window one L1 slot above the DMA
+window:
 
 ```rust
 pub const FB_WINDOW_BASE: u64 = 0x1_0000_0000;  // 4 GiB — one whole L1 slot
@@ -183,21 +185,32 @@ two others cannot pass by clearing only one of them. Sixteen mebibytes is room f
 bits per pixel (8.3 MiB); a framebuffer whose `pitch * height` does not fit is refused, and the
 machine boots without a screen.
 
-**It is always a device mapping.** `load_boot_server`'s TTY arm maps `ceil(pitch * height / 4096)`
-pages `Prot::DEVICE_RW`, whatever the memory map calls the range: the frames are the display's and
-must never reach `free_frame`, which is exactly what the device flag
-[guarantees](../drivers/overview.md#protdevice-and-the-ramdevice-invariant) in every leaf sweep. It
-is also why TTY touches the mapping only with aligned 32-bit stores and
-[never reads it](../drivers/overview.md#stores-only-never-a-read). The page count is rounded up, so
-the last page can run past the framebuffer's final byte into whatever follows it in physical memory;
-TTY bounds its stores by the screen's size in pixels, not by the pages mapped.
+**Its mapping class follows its source.** `load_boot_server`'s TTY arm maps `ceil(pitch * height
+/ 4096)` pages, and how depends on where they came from:
+
+- **A firmware framebuffer is a device mapping**, `Prot::DEVICE_RW`, whatever the memory map calls
+  the range: the frames are the display's and must never reach `free_frame`, which is exactly what
+  the device flag [guarantees](../drivers/overview.md#protdevice-and-the-ramdevice-invariant) in
+  every leaf sweep. The page count is rounded up, so the last page can run past the framebuffer's
+  final byte into whatever follows it in physical memory.
+- **The GPU surface is a normal mapping**, `Prot::RW_DATA` (slice 6.10). It is RAM the kernel took
+  with `reserve_contiguous`, and `map_page_in` asserts that a device leaf is *not* RAM, so it could
+  not be mapped device if the kernel wanted to. Its last page is the surface's own. What the device
+  flag would have guaranteed it is owed instead: TTY never exits, so no sweep reaches the surface,
+  but nothing would stop one freeing it while the GPU still scans it out — the same debt the DMA
+  runs carry, without their guard.
+
+Either way TTY touches the mapping only with aligned 32-bit stores and
+[never reads it](../drivers/overview.md#stores-only-never-a-read), which is correct on both, and
+bounds its stores by the screen's size in pixels, not by the pages mapped.
 
 ### Carving the framebuffer out of the allocator
 
-`map_page_in` asserts that a device leaf is **not** a frame the allocator owns. A framebuffer the
-memory map reports as usable RAM would fail that assert — and mapping it as ordinary RAM instead
-would pass, and then hand the screen to `free_frame` at teardown. So the kernel removes the
-framebuffer's range from the allocator *before any frame is handed out*, and then maps it device
+This section is about a firmware framebuffer; the GPU surface came out of the allocator and has
+nothing to carve. `map_page_in` asserts that a device leaf is **not** a frame the allocator owns. A
+framebuffer the memory map reports as usable RAM would fail that assert — and mapping it as ordinary
+RAM instead would pass, and then hand the screen to `free_frame` at teardown. So the kernel removes
+the framebuffer's range from the allocator *before any frame is handed out*, and then maps it device
 either way.
 
 The arithmetic is one pure function in `kernel-shared`, where it can be host-tested (the kernel
@@ -224,11 +237,12 @@ removed, which the kernel prints as `usable=` on its `[fb]` line.
 That order is why
 [the kernel reads the framebuffer before it seeds the allocator](../boot/overview.md#boot-flow-aarch64).
 
-On QEMU the count is zero. Its memory map reports the framebuffer under a kind of its own, not as
-usable RAM, so no entry overlaps the hole and the carve removes nothing on any boot CI runs
-(`usable=0` is part of the asserted marker). The arithmetic is held by `memrange`'s host tests and
-the wiring by reading: where there is nothing to carve, no boot can tell a kernel that carves from
-one that does not.
+On QEMU the count is zero. Its memory map reports `ramfb`'s framebuffer under a kind of its own, not
+as usable RAM, so no entry overlaps the hole and the carve removes nothing. Since slice 6.10 no boot
+CI runs has a firmware framebuffer at all — the default display is the GPU, and `ramfb` is attached
+only by a hand-run `MINIXRS_FB=ramfb` boot, which prints `usable=0` — so the carve is not even
+*reached* by a checked boot. The arithmetic is held by `memrange`'s host tests and the wiring by
+reading.
 
 ## `SYS_VMCTL`: kernel mechanism, VM policy
 

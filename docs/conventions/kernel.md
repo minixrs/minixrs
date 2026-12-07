@@ -336,8 +336,11 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
 ## Demo stubs
 
 - Adding a demo stub is discouraged: `NR_STUB_PROCS` feeds `FORK_POOL_BASE`, so a fifth stub shifts
-  init's forked children 19 → 20 and breaks checked-in markers. Put new probe behavior in an
-  existing stub's prologue instead (slice 5.1 — see
+  init's forked children 20 → 21 and breaks checked-in markers. (The stubs are 16–19 and the pool
+  starts at 20 since slice 6.10's `vgpu` slot; a new boot slot moves both by one, the same way.)
+  `user_stub.S` hard-codes the endpoints it sends to, and nothing ties them to `com.rs`: a slot
+  added below the stubs must move them by hand, and a forgotten one fails only at boot Put new probe
+  behavior in an existing stub's prologue instead (slice 5.1 — see
   [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
 
 ## Grants — the governed cross-address-space copy
@@ -399,7 +402,7 @@ follows is the engine and the policy.
 - `Prot` has a third field, `device` (+ `Prot::DEVICE_RW`), which is a compile error at every struct
   literal — the point. `do_vmctl`'s `pt_map` answers `device: false` **permanently**, because D1
   rejected a VM-mediated `VMCTL_MAP_PHYS`, and slice 6.2 did not reopen it: the virtio drivers'
-  register pages are also pre-mapped by the kernel (see
+  register pages are also pre-mapped by the kernel, or not mapped at all (`SYS_DEVIO`; see
   [Virtio devices and the DMA window](#virtio-devices-and-the-dma-window))
 - `pte_prot` decodes `device` **statelessly** (`pte_attr_idx_of(pte) != ATTR_IDX_NORMAL`), sound
   because the kernel emits only two indices and byte 0 is pinned Normal-WB (`const _: () =
@@ -424,13 +427,14 @@ follows is the engine and the policy.
   (one whole L1 slot), `USER_DEVICE_WINDOW_SIZE = 16 MiB`, `TTY_UART_VA` = page 0. For what kind of
   ABI that module is, see [`abi.md`](./abi.md)
 - TTY's pre-map lives in `load_boot_server` gated on `nr == TTY_PROC_NR` (since slice 6.7 that arm
-  maps two things, the UART page and [the framebuffer](#the-framebuffer-window)), **deliberately not
-  in `load_exec_image`** (shared with `do_exec`, so every exec'd binary would inherit a device
-  window — and conversely a proc that exec'd would *lose* its window, which is why `do_exec` drops
-  the device count). **No TLB maintenance**, because the AS was built moments ago and never
-  installed in TTBR0 (a recycled ASID is clean — `teardown_addrspace` flushes before `free_asid`)
-  and `switch_ttbr0_with_asid` already issues `isb; tlbi aside1; dsb ish; isb` on TTY's first
-  schedule — the same reasoning the stack mapping in `load_exec_image` relies on. Do not diverge
+  maps two things, the UART page and [the framebuffer](#the-framebuffer-window) — device for a
+  firmware one, normal for the GPU surface), **deliberately not in `load_exec_image`** (shared with
+  `do_exec`, so every exec'd binary would inherit a device window — and conversely a proc that
+  exec'd would *lose* its window, which is why `do_exec` drops the device count). **No TLB
+  maintenance**, because the AS was built moments ago and never installed in TTBR0 (a recycled ASID
+  is clean — `teardown_addrspace` flushes before `free_asid`) and `switch_ttbr0_with_asid` already
+  issues `isb; tlbi aside1; dsb ish; isb` on TTY's first schedule — the same reasoning the stack
+  mapping in `load_exec_image` relies on. Do not diverge
 - PL011 register offsets are duplicated between the kernel and `drivers/tty`, deliberately; that
   rule lives in [`servers-and-drivers.md`](./servers-and-drivers.md)
 
@@ -467,27 +471,54 @@ follows is the engine and the policy.
   `free_frame`. It reads `MagicValue`, `Version`, `DeviceID` of QEMU's 32 transports (base
   `0x0A00_0000`, stride `0x200`, INTID `48 + slot`) and the decision is the pure
   `kernel-shared::virtio::assign` — the standing carve-out for predicates the kernel crate cannot
-  host-test. Its rules, in the order the code applies them: **a page with more than one *present*
-  device assigns none of them** (even when no driver claims the neighbour — a driver must reach one
-  device's registers and no other's); a device no driver serves is reported and left alone; so is
-  one whose driver has no boot module; of the rest, the lowest slot wins a `DeviceID` and a later
-  one is a duplicate
+  host-test. Its rules, in the order the code applies them: a device no driver serves is reported
+  and left alone; so is one whose driver has no boot module; of the rest, the lowest slot wins a
+  `DeviceID` and a later one is a duplicate; and **an assigned device alone in its 4 KiB page gets
+  `Access::Mmio`, one whose page holds any other *present* device gets `Access::Devio`** — its page
+  is mapped to nobody, and its driver reaches its own 0x200-byte slot only through `SYS_DEVIO`.
+  Presence decides, not claim: a duplicate, module-less or driverless page-mate still makes its
+  neighbour devio, because a driver must reach one device's registers and no other's. (Until slice
+  6.10 such a page assigned **neither** device and the probe printed a refusal; G2 of
+  [`2026-12-06-virtio-gpu-design.md`](../superpowers/specs/2026-12-06-virtio-gpu-design.md) replaced
+  the refusal with devio, and the `SharedPage` verdict is gone)
 - **The probe prints, and its lines are markers.** One `[virtio] slot=… pa=… id=… ver=… drv=<name>`
-  line per assigned device, `skip=no-driver | skip=no-module for=<n> | skip=duplicate for=<n>` for
-  the unassigned, and one `[virtio] refuse slot=… id=… page=… shared` line **per refused device**.
-  `[virtio] refuse` is in `tests/qemu-boot.forbidden`. The kernel does **not** judge `Version`: the
-  transport refuses a legacy device, so the refusal line can name the QEMU flag
+  line per assigned device, ending ` access=devio` for a devio one, and `skip=no-driver |
+  skip=no-module for=<n> | skip=duplicate for=<n>` for the unassigned. `[virtio] refuse` no longer
+  exists and stays in `tests/qemu-boot.forbidden`, which catches a stale kernel. The kernel does
+  **not** judge `Version`: the transport refuses a legacy device, so the refusal line can name the
+  QEMU flag
 - **The arm in `load_boot_server`** (beside TTY's and the ramdisk's, with the same four answers —
   not in `load_exec_image`, no TLB or cache maintenance, every step `.expect()`s) maps the register
-  page `Prot::DEVICE_RW` at `uspace::VIRTIO_MMIO_PAGE_VA`, maps the DMA run `Prot::RW_DATA` at
-  `DMA_VA`, and pushes the assignment's one INTID onto `Priv::irqs`: **the allow-list is exactly one
-  line long** (I4: it follows the mapping), and a driver with no device has an empty list. It logs
-  `[devmap] <name> va=… pa=… intid=…` and `[dma] <name> va=… pages=… pa=…`
+  page `Prot::DEVICE_RW` at `uspace::VIRTIO_MMIO_PAGE_VA` **for an MMIO assignment only**, maps the
+  DMA run `Prot::RW_DATA` at `DMA_VA`, and pushes the assignment's one INTID onto `Priv::irqs`:
+  **the allow-list is exactly one line long** (I4: it follows the device), and a driver with no
+  device has an empty list. It logs `[devmap] <name> va=… pa=… intid=…` for a mapped device and
+  `[dma] <name> va=… pages=… pa=…` for every assigned one
+- **`SYS_DEVIO` (`KERNEL_CALL + 18`, slice 6.10) is the only way to a devio device's registers.**
+  One register access per call, inside the caller's own slot; the rules are the pure, host-tested
+  `kernel-shared::virtio::devio_check` — no `Access::Devio` assignment → **`EPERM`** (a mapped
+  driver has its page and needs no second door); width 4 needs `offset % 4 == 0 && offset < 0x200`,
+  width 1 needs `0x100 <= offset < 0x200` (configuration space, the only place virtio permits a byte
+  access); any other op, width or offset → **`EINVAL`**. `system/do_devio.rs` performs the admitted
+  access through the HHDM, volatile, at exactly the checked width, and **issues `dsb st` before
+  every write — before the store, not after** — so ring stores the driver made through its Normal
+  mapping reach the device before a `QueueNotify` does (`Transport::notify`'s promise). Keep any new
+  rule in `devio_check`, not in the kernel file
+- **The `SYS_DEVIO` bit is in the five virtio driver rows' `k_call_mask` only.** `populate_priv`
+  fills every `SRV_T` row with the full mask and then clears `SYS_DEVIO` from every row that is not
+  a virtio slot, so any other server hears `ECALLDENIED` before `devio_check` runs. **No `SRV_T` row
+  holds the full kernel-call mask any more**; "every server gets every call" is now "every call but
+  `SYS_DEVIO`". A new device-touching call gated to one class of driver is cleared the same way
+- **The devio access goes through the cacheable HHDM alias**, as the probe's reads do — no new risk
+  on QEMU, since the kernel already writes the PL011 and the GIC through it, but **a hardware port
+  must give the kernel Device mappings for all three** (debt; owner Phase 8 or the first non-QEMU
+  target)
 - **The boundaries are bug containment, not isolation.** There is no IOMMU on QEMU `virt` here, so a
   driver with a `DRIVER_OK` queue writes raw physical addresses the device will DMA to: it can make
   its device read or write any guest-physical page. A virtio driver is in the TCB for memory
-  integrity, and every `SRV_T` row (the four driver rows too) holds the full kernel-call mask. Do
-  not cite the one-page mapping, the one-entry allow-list or the DMA window as a security boundary
+  integrity, and the five driver rows hold every kernel call (every other `SRV_T` row holds every
+  call but `SYS_DEVIO`). Do not cite the one-page mapping, the one-slot devio bound, the one-entry
+  allow-list or the DMA window as a security boundary
 - **The DMA window is the third kernel-owned window**: `DMA_WINDOW_BASE = 0xC000_0000` (one L1 slot,
   1 MiB), above the ramdisk window, so VM needs no edit; the same family of geometry asserts as the
   ramdisk window plus `RAMDISK_WINDOW_BASE + RAMDISK_WINDOW_SIZE <= DMA_WINDOW_BASE`.
@@ -507,11 +538,12 @@ follows is the engine and the policy.
   exec, which removes the three guards; and `do_fork` of an assigned driver, which would share the
   register page with a child holding no assignment (unreachable today)
 - **Two `SYS_GETINFO` selectors** report the assignment: `GET_VIRTIO_MMIO = 65` (register base VA,
-  INTID, transport slot) and `GET_DMA = 66` (VA, PA, length). Both are **gated on the caller being
-  one of the four virtio driver slots → `EPERM`** (`virtio_driver_index`), and answer `ENOENT` to a
-  driver slot with no assignment — the driver's "no device", not an error. Each gate is probed
-  separately by TTY's `getinfo.deny` battery (TTY is not a virtio driver). Neither is emitted into
-  the generated C headers ([`abi.md`](./abi.md))
+  INTID, transport slot, and since slice 6.10 the access: 0 MMIO, 1 devio with VA 0) and `GET_DMA =
+  66` (VA, PA, length). Both are **gated on the caller being one of the five virtio driver slots →
+  `EPERM`** (`virtio_driver_index`), and answer `ENOENT` to a driver slot with no assignment — the
+  driver's "no device", not an error. Each gate is probed separately by TTY's `getinfo.deny` battery
+  (TTY is not a virtio driver). Neither is emitted into the generated C headers
+  ([`abi.md`](./abi.md))
 
 ## The framebuffer window
 
@@ -523,58 +555,89 @@ follows is the engine and the policy.
   is the pure `kernel-shared::framebuffer::validate` — the standing carve-out for logic the kernel
   crate cannot host-test, like `virtio::assign`. `arch::aarch64::framebuffer` holds the accepted
   record in a static of the usual shape (`UnsafeCell` newtype, written once by `init` during
-  single-threaded boot, read-only after), and its three consumers — the allocator seed, the loader's
-  TTY arm, `GET_FRAMEBUFFER` — all read that one copy, so the range carved, the range mapped and the
-  geometry reported cannot disagree. Add a fourth consumer the same way; do not re-read Limine
+  single-threaded boot, read-only after), and its consumers — the allocator seed, the loader's TTY
+  arm, `GET_FRAMEBUFFER` and, since slice 6.10, `GET_SCANOUT` — all read that one copy, so the range
+  carved, the range mapped and the geometry reported cannot disagree. Add a consumer the same way;
+  do not re-read Limine
+- **The record has two sources (slice 6.10, G5).** `Accepted { fb, source }`: `FbSource::Firmware`
+  for Limine's, or `FbSource::Gpu` for the **GPU surface**, which `gpu_surface_after_probe`
+  allocates when **no firmware framebuffer was accepted** (none reported, or one refused) **and the
+  probe assigned `vgpu`**: `GPU_SURFACE_PAGES` (469) frames by `reserve_contiguous` — the DMA runs'
+  allocator, never freed, zeroed — at the fixed mode `GPU_SURFACE_WIDTH`×`GPU_SURFACE_HEIGHT`
+  (800×600), pitch 3200, `r=16 g=8 b=0`, `ramfb`'s measured mode, so every geometry marker holds on
+  either display. It runs in `userland_bootstrap` after the probe (it needs its verdict) and before
+  `device_teardown_selftest`'s first `free_frame`, and prints `[fb] gpu …` or `[fb] none`. The
+  geometry is checked by the same `validate` rules through
+  `kernel-shared::framebuffer::gpu_surface`, host-tested. A firmware framebuffer, when accepted,
+  always wins
 - **`framebuffer::init()` runs before `mm::init_from_limine_memmap`, and nothing between them
   allocates.** The allocator is seeded *around* the accepted range; in the other order a frame
-  already handed out could be part of the screen. `init` only follows Limine's pointers. The one
-  `[fb]` line is printed after the seed, not at the decision, because it reports how many pages the
-  seed removed. Whoever adds an early allocation to `kmain` puts it below the seed
+  already handed out could be part of the screen. `init` only follows Limine's pointers. The `[fb]
+  ok` / `[fb] FAIL` line is printed after the seed, not at the decision, because it reports how many
+  pages the seed removed; with no firmware framebuffer accepted, the boot's last `[fb]` word waits
+  for the probe. Whoever adds an early allocation to `kmain` puts it below the seed
 - **The carve is `kernel-shared::memrange::subtract`, applied to every `MEMMAP_USABLE` entry.** One
   entry minus the hole is zero, one or two regions; a split takes a second `MAX_REGIONS` slot and
   running out panics with the existing message. The hole is `Framebuffer::range()` — the physical
   range rounded outward to whole pages — and the seed `assert!`s it non-empty and 4 KiB-aligned,
   because `subtract` treats a malformed hole as "remove nothing", which would silently leave the
-  screen's frames allocatable. **No boot runs the carve**: QEMU's memory map reports the framebuffer
-  as its own kind, so `usable=0` and the marker says so. The arithmetic is host-tested in
-  `memrange`; the call is held by reading
-- **Always a device mapping, whatever the memory map calls the range** (phase decision H9).
-  `load_boot_server`'s TTY arm maps `fb.pages` — `ceil(pitch * height / 4096)` — pages
-  `Prot::DEVICE_RW` at `uspace::FB_VA`, with the same four answers as the other arms (not in
-  `load_exec_image`, no TLB maintenance, no cache maintenance — the kernel never reads or writes
-  these pages — and every step `.expect()`s). `map_page_in`'s device ⇒ ¬RAM assert holds by
-  construction rather than by luck: the range mapped is the range the seed subtracted. As device
-  leaves the pages are skipped by all five leaf sweeps and never reach `free_frame`. The last page
-  may run past the framebuffer's final byte; bounding stores to the screen is TTY's job
-  ([`servers-and-drivers.md`](./servers-and-drivers.md#ttys-screen-a-library-half-and-stores-only))
+  screen's frames allocatable. **No boot runs the carve**: QEMU's memory map reports `ramfb`'s
+  framebuffer as its own kind, so `usable=0`; and since slice 6.10 no checked boot has a firmware
+  framebuffer at all (the default display is the GPU; `MINIXRS_FB=ramfb` is hand-run), so the carve
+  is not even reached by CI. The arithmetic is host-tested in `memrange`; the call is held by
+  reading
+- **The mapping class follows the source.** `load_boot_server`'s TTY arm maps `fb.pages` —
+  `ceil(pitch * height / 4096)` — pages at `uspace::FB_VA`, with the same four answers as the other
+  arms (not in `load_exec_image`, no TLB maintenance, no cache maintenance — the kernel never reads
+  or writes these pages after the surface's zeroing — and every step `.expect()`s):
+  - **a firmware framebuffer is `Prot::DEVICE_RW`, whatever the memory map calls the range** (phase
+    decision H9). `map_page_in`'s device ⇒ ¬RAM assert holds by construction rather than by luck:
+    the range mapped is the range the seed subtracted. As device leaves the pages are skipped by all
+    five leaf sweeps and never reach `free_frame`. The last page may run past the framebuffer's
+    final byte;
+  - **the GPU surface is `Prot::RW_DATA`**, normal memory (G5): it is RAM, and the ¬device ⇒ RAM
+    half of the same invariant forbids mapping it device. So, unlike a firmware framebuffer, **its
+    leaves are freed by any leaf sweep** — TTY never exits, so none runs, but nothing guards it the
+    way `do_exit`/`do_exec`/`pt_unmap` guard a DMA run (debt, paid with the DMA runs' device-reset
+    path). Do not "fix" the mapping to `DEVICE_RW`: `map_page_in`'s assert is predicted to halt the
+    boot (6.10's mutation 8). Bounding stores to the screen is TTY's job either way
+    ([`servers-and-drivers.md`](./servers-and-drivers.md#ttys-screen-a-library-half-and-stores-only)),
+    and its aligned 32-bit volatile stores are correct on both
 - **It is the fourth kernel-owned window**: `FB_WINDOW_BASE = 0x1_0000_0000` (one L1 slot, 16 MiB),
   above the DMA window, so `USER_REGION_LIMIT` does not move and VM needs no edit. Since there are
   four, `uspace.rs` asserts **all six pairs** disjoint through `windows_disjoint` instead of each
   window against its neighbour, and a host test sweeps the same table. A fifth window adds a row to
   that test and its pairs to the `const _` block — a window placed *between* two others can satisfy
   one neighbour's assert and still overlap the other
-- **`GET_FRAMEBUFFER = 67` is gated on `caller.nr == TTY_PROC_NR` → `EPERM`**, and answers `ENOENT`
-  when no framebuffer was accepted — TTY's "serial-only", not an error. **The loader's arm and this
-  gate must name the same process**, the rule `GET_RAMDISK` states for `MEM_PROC_NR`: too narrow and
-  TTY is serial-only beside a mapped screen (`[diag tty] fb none rc=-1`, forbidden), too wide and a
-  process is told about a VA it does not have mapped. **One process probes the too-wide direction,
-  and only for the virtio slots**: since slice 6.9 `vnet` asks for 67 at start-up and requires
-  `EPERM` (`[diag vnet] getinfo.deny ok n=1`), so a gate wide enough to admit slot 14 — every virtio
-  driver, as 6.9's mutation 8 opened it — prints `[diag vnet] getinfo.deny FAIL case=0 rc=0`. TTY's
-  own battery asks for the two virtio selectors only and no other process asks for 67, so a gate
-  opened to some other single process still moves no marker. The reply's layout and why it is not in
-  the C headers are in [`abi.md`](./abi.md#sys_getinfo-selectors-held-back-from-c)
-- **The lines.** `[fb] ok w=… h=… pitch=… r=… g=… b=… usable=… pa=…`, `[fb] none` (no response, or
-  zero framebuffers) or `[fb] FAIL <token>`, exactly one per boot; and `[devmap] tty fb va=… pages=…
-  pa=…` when one was mapped. The tokens are `validate`'s nine, in the order it tests them — `bpp`,
-  `model`, `mask-size`, `shift`, `size`, `pitch`, `address`, `align`, `window` — plus `pointer` for
-  a null array or first entry, and `address` again when there is no HHDM response to judge an
-  address by (`validate` given a zero offset would pass every address, so it is not called).
-  `address` also covers a range whose page-rounded end passes `framebuffer::PA_LIMIT`, 2^48: a page
-  descriptor holds 48 bits of physical address and `map_page_in` masks the rest away, so such a page
-  would be mapped somewhere else with no assert firing (found by the whole-branch review). Which of
-  these are markers is in [`testing-and-markers.md`](./testing-and-markers.md#markers)
+- **`GET_FRAMEBUFFER = 67` is gated on `caller.nr == TTY_PROC_NR` → `EPERM`**, answers from the one
+  record — so its `source` byte (offset 24, slice 6.10: 0 firmware, 1 GPU) is the record's — and
+  answers `ENOENT` when there is no record — TTY's "serial-only", not an error. **The loader's arm
+  and this gate must name the same process**, the rule `GET_RAMDISK` states for `MEM_PROC_NR`: too
+  narrow and TTY is serial-only beside a mapped screen (`[diag tty] fb none rc=-1`, forbidden), too
+  wide and a process is told about a VA it does not have mapped. **One process probes the too-wide
+  direction, and only for the virtio slots**: since slice 6.9 `vnet` asks for 67 at start-up and
+  requires `EPERM` (`[diag vnet] getinfo.deny ok n=2`, which since slice 6.10 counts `GET_SCANOUT`
+  too), so a gate wide enough to admit slot 14 — every virtio driver, as 6.9's mutation 8 opened it
+  — prints `[diag vnet] getinfo.deny FAIL case=0 rc=0`; `vgpu`'s own battery asks for 67 as well.
+  TTY's own battery asks for the two virtio selectors only, so a gate opened to some other single
+  process still moves no marker. The reply's layout and why it is not in the C headers are in
+  [`abi.md`](./abi.md#sys_getinfo-selectors-held-back-from-c)
+- **`GET_SCANOUT = 68` (slice 6.10) is gated on `caller.nr == VGPU_PROC_NR` → `EPERM`** — it
+  discloses a physical address — and answers `ENOENT` unless the record's source is the GPU. `vgpu`
+  never maps the surface; it only names the PA to its device. `vnet`'s battery is its too-wide probe
+- **The lines.** `[fb] ok w=… h=… pitch=… r=… g=… b=… usable=… pa=…` or `[fb] FAIL <token>` for a
+  framebuffer Limine reported (after the seed); `[fb] gpu w=… h=… pitch=… r=… g=… b=… pages=… pa=…`
+  or `[fb] none` when none was accepted (after the probe) — so a boot prints one line, or `FAIL`
+  then `gpu` for a refused firmware framebuffer beside a GPU, which no recorded boot reaches; and
+  `[devmap] tty fb va=… pages=… pa=…` when one was mapped. The tokens are `validate`'s nine, in the
+  order it tests them — `bpp`, `model`, `mask-size`, `shift`, `size`, `pitch`, `address`, `align`,
+  `window` — plus `pointer` for a null array or first entry, and `address` again when there is no
+  HHDM response to judge an address by (`validate` given a zero offset would pass every address, so
+  it is not called). `address` also covers a range whose page-rounded end passes
+  `framebuffer::PA_LIMIT`, 2^48: a page descriptor holds 48 bits of physical address and
+  `map_page_in` masks the rest away, so such a page would be mapped somewhere else with no assert
+  firing (found by the whole-branch review). Which of these are markers is in
+  [`testing-and-markers.md`](./testing-and-markers.md#markers)
 
 ## `exec` — the kernel call
 

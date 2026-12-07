@@ -32,7 +32,10 @@ milestone bar rather than after it.
 - [x] **6.7** — framebuffer console: Limine framebuffer → TTY
 - [x] **6.8** — `virtio-input` keyboard driver — **sub-milestone: non-headless boot**
 - [x] **6.9** — `virtio-net`, packet I/O only — **milestone**
-- [ ] **6.10** — `virtio-gpu` under the same TTY renderer — closes Phase 6
+- [x] **6.10** — `virtio-gpu` under the same TTY renderer — closes Phase 6
+
+**Phase 6 is complete** (slice 6.10). What it leaves open is gathered in one list,
+[Open debts at Phase 6's close](#open-debts-at-phase-6s-close), which is where Phase 7 starts.
 
 ---
 
@@ -47,7 +50,7 @@ Facts the design rests on, each verified against `main` at session time.
 - **The four virtio crates were placeholders** (6.2 filled `driver-rt` and `virtio-blk`).
   `drivers/driver-rt/src/lib.rs` was 4 lines; `drivers/virtio-{blk,console,net}/src/main.rs` were 5
   lines each. All four were workspace members. There was no `virtio-input` crate (6.8 added
-  `drivers/virtio-input`), and there is no `virtio-gpu` crate.
+  `drivers/virtio-input`), and no `virtio-gpu` crate (6.10 added `drivers/virtio-gpu`).
 - **No proc slot existed for a new driver.** Boot slots `0..=10` were all assigned (`PM` … `INIT`),
   the demo stubs held `11..=14`, and PM's `FORK_POOL_BASE` was `NR_BOOT_PROCS + NR_STUB_PROCS` = 15
   (6.2 moved them: [H1](#h1-four-driver-boot-slots-reserved-together-in-62)). `PFS_PROC_NR` (8) has
@@ -93,6 +96,8 @@ measurements:
    11.0.3):** bus 16 is slot 16, the first slot of the third page, `pa=0xa002000`. Three buses are
    now observed; bus 24 is still inferred. **Extended by 6.9 (2026-12-05, QEMU 11.0.3):** bus 24 is
    slot 24, the first slot of the fourth page, `pa=0xa003000`. All four buses are observed.
+   **Extended by 6.10 (2026-12-06, QEMU 11.0.3):** bus 25 is slot 25, the second slot of the fourth
+   page, `pa=0xa003200` — the first bus observed that is not the first slot of its page.
 2. **Whether edk2 boots from a modern virtio-mmio disk** (6.4). H4 forces version 2; the firmware
    has to read the ESP from the same device. **Measured by 6.4 (2026-11-21, QEMU 11.0.3, Homebrew's
    edk2): it does**, and the driver brings the same device up afterwards — see 6.4's figures below.
@@ -112,8 +117,11 @@ measurements:
 `INIT`. `NR_BOOT_PROCS` goes 11 → 15, the stubs move to `15..=18`, and the fork pool base to 19,
 leaving 13 fork slots under `NR_SERVED_PROCS = 32`. Each slot gets its `BootEntry` row, priv slot
 and `ipc_to` wiring in 6.2; a later slice only adds the crate, its `user.ld`, the `kernel/build.rs`
-row and its markers. This is the shape Phase 4 left for Phase 5 — VFS, MEM, TTY and MFS all had
-wired slots before they had ELFs.
+row and its markers. **6.10 added a fifth, unreserved:** `VGPU_PROC_NR` 15, so `NR_BOOT_PROCS` is
+16, the stubs are `16..=19`, the fork pool base is 20 (12 fork slots), `N_IMAGE` is 21 and
+`USER_PRIV_ID` 21 with the stub priv ids at 22–25 — every stub and fork-pool marker moved by one in
+the commit that added the slot (6.10's G1). This is the shape Phase 4 left for Phase 5 — VFS, MEM,
+TTY and MFS all had wired slots before they had ELFs.
 
 Reserving all four at once means the stub markers (`[as] stub A nr=11` …) and every
 fork-pool-derived number in `tests/qemu-boot.expected` change **once**. The constant names above are
@@ -122,22 +130,25 @@ final; 6.2 adopted them.
 **This overturned a written contract, and 6.2 amended it where it was written.** `com.rs` had
 reserved `11..=14` for the stubs "regardless of the `boot-stubs` feature" and kept `FORK_POOL_BASE`
 at 15 so that feature never renumbers a forked child; PM's `mproc.rs` documented the base as 15; and
-`proc/table.rs` asserted `N_IMAGE == 16`, now 20. The property the contract protects survives — with
-the stubs on or off, the pool stays at 19 — and the numbers in all three places were rewritten.
+`proc/table.rs` asserted `N_IMAGE == 16`, which 6.2 made 20 and 6.10 21. The property the contract
+protects survives — with the stubs on or off, the pool stays where it is (19 after 6.2, 20 after
+6.10) — and the numbers in all three places were rewritten each time.
 
 **A boot process's priv id is its `IMAGE` index, which H1 did not count.** The four new rows take
 priv ids `16..=19`, which had been the stubs' dedicated ids, so `install_stub_privs` would have
 overwritten the driver slots' privileges at boot. 6.2 moved the stub priv ids above `USER_PRIV_ID`
-(now `N_IMAGE`, 20) to `USER_PRIV_ID + 1..=4`, and two compile-time asserts pin the order. The
+(`N_IMAGE`, then 20) to `USER_PRIV_ID + 1..=4`, and two compile-time asserts pin the order. The
 collision is invisible stub-free and shows as a hang, not a `FAIL`, on the default boot. Any later
-image row moves `USER_PRIV_ID` and is caught by the asserts.
+image row moves `USER_PRIV_ID` and is caught by the asserts — as 6.10's `vgpu` row did (priv id 20;
+`USER_PRIV_ID` 21; stubs 22–25). One thing the asserts do not cover: `user_stub.S` hard-codes the
+stubs' endpoints, and nothing ties them to `com.rs`, so 6.10 moved them by hand (a debt in the
+[open-debt list](#open-debts-at-phase-6s-close)).
 
 *Rejected:* a slot per slice (four rounds of marker churn); RS-started drivers (MINIX-authentic, but
 needs RS fork/exec, dynamic `SYS_PRIVCTL` allow-lists and VM-mediated device mapping before the
 first register read); reusing the unloaded PFS slot (the name lies until Phase 7 forces the renumber
-anyway). A `virtio-gpu` slot is **not** reserved: 6.10 was a stretch when this was decided, and pays
-for its own. (It is a stretch no longer — the user's ruling of 2026-12-05, 6.9's N12 — but the slot
-was never reserved, and 6.10 still adds it.)
+anyway). A `virtio-gpu` slot was **not** reserved: 6.10 was optional work when this was decided, and
+paid for its own — slot 15, above.
 
 ### H2. The kernel probes the virtio-mmio slots at boot — amends I4 and I9
 
@@ -148,22 +159,33 @@ on its `Priv::irqs` allow-list, and reports `(va, intid)` through a new `SYS_GET
 on the caller's proc number, as `GET_RAMDISK` is.
 
 This amends chunk 3. I4 had the kernel map a set of slots and the driver probe them; I9 made finding
-the device "slice 6.2's problem". With four virtio devices (five with 6.10) that arithmetic fails: a
-driver that may probe any slot needs every slot's SPI allowed, and 32 exceeds `NR_IRQ = 8`. Probing
-in the kernel keeps I4's actual rule — **the allow-list follows the mapping** — and makes the list
-exactly one entry long. The cost is three register reads of virtio knowledge in the kernel; feature
-negotiation and everything else stay in `driver-rt`.
+the device "slice 6.2's problem". With five virtio devices that arithmetic fails: a driver that may
+probe any slot needs every slot's SPI allowed, and 32 exceeds `NR_IRQ = 8`. Probing in the kernel
+keeps I4's actual rule — **the allow-list follows the mapping** — and makes the list exactly one
+entry long. The cost is three register reads of virtio knowledge in the kernel; feature negotiation
+and everything else stay in `driver-rt`.
 
-**Every device is pinned to a transport in its own page.** Slots are `0x200` apart, so eight share a
-4 KiB page and H2 maps whole pages: two devices in one page would each be mapped the other's
-registers. `qemu-run.sh` therefore attaches every virtio device with an explicit
-`bus=virtio-mmio-bus.N`, choosing buses eight slots apart, and the kernel probe **refuses** to map a
-page that holds **any second present device**, whether or not a driver claims it (a stray
-`virtio-rng-device` would otherwise be mapped into its page-mate's driver) — a `[virtio] refuse`
-line per device and an absent driver device, not a silently shared page. The per-driver register
-boundary is then real as **bug containment** — a driver cannot be handed a neighbour's registers by
-mistake — and it is the command line that makes it so. It is not isolation: with no IOMMU a driver's
-device can DMA anywhere (debt 10).
+**A page holding two present devices is mapped to nobody; its drivers reach their registers through
+the kernel** (as amended by 6.10's G2). Slots are `0x200` apart, so eight share a 4 KiB page and H2
+maps whole pages: a driver mapped a page holding a second device would be handed that device's
+registers. So `assign` gives an assigned device alone in its page **`Access::Mmio`** — the kernel
+maps it the page — and one whose page holds **any second present device**, whether or not a driver
+claims it (a stray `virtio-rng-device` counts), **`Access::Devio`**: no page is mapped to anyone,
+the INTID and DMA run are given as for MMIO, and the driver makes each register access with the
+`SYS_DEVIO` kernel call, which admits only offsets inside the caller's own 0x200-byte slot
+(`virtio::devio_check`). The probe prints `access=devio` on such a device's line. The per-driver
+register boundary is then real as **bug containment** — a driver cannot be handed a neighbour's
+registers by mistake — and since 6.10 it is the slot, not the page, so it holds whatever the command
+line does. `qemu-run.sh` still attaches every virtio device with an explicit `bus=virtio-mmio-bus.N`
+and gives the disk, the console and the keyboard pages of their own (buses 0, 8, 16), because devio
+costs a kernel call per register access; the network card (bus 24) and the GPU (bus 25) share the
+fourth page and are both devio. It is not isolation: with no IOMMU a driver's device can DMA
+anywhere (debt 10).
+
+(As first written, and as built by 6.2–6.9, the probe **refused** such a page — neither device
+assigned, a `[virtio] refuse` line per device. That held while every device had a page; 6.10's GPU
+was the fifth device for four pages, and refusal would have cost it or its neighbour. The refusal
+verdict and its line are gone, and the line is forbidden so a stale kernel is caught.)
 
 A device that is absent is not an error: the driver is told so and idles. A **block** driver then
 publishes nothing to DS, which is what makes H5 work — MFS reads the miss as "no disk". That is not
@@ -329,7 +351,16 @@ The kernel adds a Limine framebuffer request; QEMU supplies the device with `-de
 edk2 exposes as GOP. The kernel pre-maps the framebuffer into TTY in its own window and reports
 base, width, height, pitch and pixel format through `SYS_GETINFO`. TTY writes every console byte to
 the UART **and** to the framebuffer, so no serial marker moves and CI — which keeps `-display none`
-but still gets a framebuffer from `ramfb` — runs the same code path a window boot does.
+but still gets a framebuffer — runs the same code path a window boot does.
+
+**Since 6.10 the framebuffer has a second source**, and it is the default one (6.10's G5, G12). The
+runner attaches a `virtio-gpu-device` instead of `ramfb`; edk2 does not drive it, so Limine reports
+no framebuffer, and the kernel — having accepted none and assigned a GPU — allocates the **GPU
+surface** itself (469 contiguous frames, at `ramfb`'s measured mode), records it as the accepted
+framebuffer with `source = GPU`, maps it into TTY at the same `FB_VA`, and reports it through the
+same selector (which gained a `source` byte). TTY draws on it with the unchanged renderer and
+`NOTIFY`s the GPU driver, which scans it out. `ramfb` remains a hand-run fallback
+(`MINIXRS_FB=ramfb`); Limine's framebuffer, when there is one, always wins.
 
 The text renderer is a host-tested library half of `drivers/tty`, in the `fs/mfs` lib/bin shape. The
 font is a bitmap font under a BSD or MIT licence, vendored with its attribution recorded — Spleen
@@ -337,15 +368,19 @@ font is a bitmap font under a BSD or MIT licence, vendored with its attribution 
 screen shows what user space writes to fd 1 and 2, which is what a console is.
 
 **The mapping class follows from `map_page_in`'s invariant**, which asserts that a device mapping is
-not usable RAM and a normal mapping is. A framebuffer outside the frame allocator's usable regions
-can only be mapped **device**. If Limine reports one that overlaps a usable region, the kernel first
-**removes that range from the allocator** — otherwise a normal mapping would pass the assert and
-teardown would `free_frame` the screen — and then maps it device. Either way it is a device mapping,
-and the renderer is written for that: aligned stores only, never an unaligned or merged access,
-which Device memory faults or mishandles.
+not usable RAM and a normal mapping is. A firmware framebuffer outside the frame allocator's usable
+regions can only be mapped **device**. If Limine reports one that overlaps a usable region, the
+kernel first **removes that range from the allocator** — otherwise a normal mapping would pass the
+assert and teardown would `free_frame` the screen — and then maps it device. Either way a firmware
+framebuffer is a device mapping. **The GPU surface is the other case**: it is RAM the kernel took
+from the allocator, so the same invariant makes it a **normal** mapping (6.10's G5), and nothing
+keeps teardown from freeing it but TTY never exiting (a debt, with the DMA runs'). The renderer is
+written for the stricter of the two — aligned stores only, never an unaligned or merged access,
+which Device memory faults or mishandles — and is correct on both.
 
 *Rejected:* virtio-gpu as the milestone path (nothing visible until virtqueues work, and a whole
-driver between TTY and its first pixel — it is 6.10 instead); a kernel log tap onto the screen.
+driver between TTY and its first pixel — it was 6.10 instead, built under the renderer 6.7 had
+already proved); a kernel log tap onto the screen.
 
 ### H10. virtio-net gets no request band in Phase 6
 
@@ -358,8 +393,10 @@ deliberate ABI decision about where it lives.
 ### H11. The transport is a trait
 
 `driver-rt` separates the transport (register access, feature negotiation, queue setup, notify,
-interrupt acknowledge) from the virtqueue and from each device. Phase 8's PCI transport is a second
-implementation. Nothing else is done for x86_64 in this phase.
+interrupt acknowledge) from the virtqueue and from each device. 6.10 added the second
+implementation, `DevioTransport` (the same register layout reached through `SYS_DEVIO`), and an
+`AnyTransport` enum `adopt` hands every driver, so no driver names its transport; Phase 8's PCI
+transport is the third. Nothing else is done for x86_64 in this phase.
 
 ### H12. D8 ruling: all of this is additive
 
@@ -371,6 +408,11 @@ emitted into `com.h`; no C reads it.
 This is a ruling. **If it is wrong** — if some C in the fork depends on `NR_BOOT_PROCS` or on a stub
 endpoint — the cost is a coordinated fork bump and submodule bump in 6.2's PR. 6.2 checks the fork
 for both before relying on it.
+
+6.10 extended it to the phase's one new kernel call: `SYS_DEVIO` (`KERNEL_CALL + 18`) is emitted
+into `callnr.h` and `NR_KERN_CALLS` goes 18 → 19 — additive, no existing value moved — and the fork
+reads none of `NR_KERN_CALLS`, `NR_BOOT_PROCS`, `KERNEL_CALL` or any `SYS_*` kernel-call value
+(checked at 6.10's Task 0 against the fork's `minixrs` branch at `ff8769aa`).
 
 ### Standing rules carried in, not re-decided
 
@@ -470,8 +512,9 @@ of the fork.
 
 **Proof:** virtio-blk reports the negotiated feature bits and the disk's capacity read from device
 configuration space, matching the image's size; a version-1 transport produces the refusal line; two
-devices pinned into one page produce the probe's refusal line; the stub and fork-pool markers carry
-their new numbers.
+devices pinned into one page produce the probe's refusal line (as built; 6.10 replaced that refusal
+with `SYS_DEVIO`, and a host test of `assign` now holds that two devices in one page are both
+devio); the stub and fork-pool markers carry their new numbers.
 
 **Design:** [`2026-11-09-driver-rt-design.md`](../superpowers/specs/2026-11-09-driver-rt-design.md),
 decisions `T1…T14`; the findings beyond H1…H12 (the stub priv ids, the any-second-device sharing
@@ -490,10 +533,13 @@ The default boot passes 148 marker checks. Full figures: the design's §5 T14 an
 
 **Amendments to phase text.** H1 gains the priv-id consequence, H2's shared-page rule is "any second
 present device" (not "more than one driver's device"), and the acknowledge-before-walk order for
-virtio is in the standing rules — each rewritten where it is stated above. One finding touches a
+virtio is in the standing rules — each rewritten where it is stated above. One finding touched a
 later slice: all four transport pages are taken by the four pinned devices (buses 0, 8, 16, 24), so
-**6.10's `virtio-gpu` has no page of its own**. Its options are a page shared under a narrower
-mapping granule (none exists below 4 KiB), dropping a device from that boot, or the PCI transport.
+6.10's `virtio-gpu` had no page of its own. **6.10 shared one**: the GPU is on bus 25 in the network
+card's page, and H2 was amended so that a shared page is mapped to nobody and both its drivers reach
+their registers through a new kernel call, `SYS_DEVIO`, bounded by the 0x200-byte slot (6.10's G2,
+G3). The alternatives this finding named — a narrower granule (none exists), dropping a device, the
+PCI transport (Phase 8) — were not needed.
 
 **Debts carried: the DMA run's lifetime, and what 6.2 left for its consumers.**
 
@@ -547,10 +593,10 @@ mapping granule (none exists below 4 KiB), dropping a device from that boot, or 
 10. **No IOMMU: a virtio driver is in the TCB for memory integrity** (owner: Phase 8, or whichever
     platform gains an IOMMU). A queue enabled with `DRIVER_OK` carries raw physical addresses the
     device DMAs to, so the one-page register mapping, the one-entry allow-list and the 64 KiB DMA
-    window contain a buggy driver, not a hostile one. Every `SRV_T` image row, the four driver rows
-    included, gets the full kernel-call mask (`kernel/src/proc/table.rs`), the same statement from
-    the other side. Pay with an IOMMU (or an SMMU stage-2 per driver) and descriptor addresses the
-    kernel validates or translates.
+    window contain a buggy driver, not a hostile one. The five driver rows get every kernel call,
+    and every other `SRV_T` image row every call but 6.10's `SYS_DEVIO` (`kernel/src/proc/table.rs`)
+    — the same statement from the other side. Pay with an IOMMU (or an SMMU stage-2 per driver) and
+    descriptor addresses the kernel validates or translates.
 
 ### Slice 6.3: `virtio-blk` behind BDEV + root backend selection
 
@@ -2301,14 +2347,256 @@ costs if it was wrong.
 
 ### Slice 6.10: `virtio-gpu` — closes Phase 6
 
-A `virtio-gpu-device` driver presenting the same surface H9's renderer draws into, so TTY's
-rendering code is unchanged. **Proof:** 6.7's `screendump` check with `ramfb` removed from the
-command line. Not in the milestone bar, which 6.9 met; no longer a stretch either — by the user's
-ruling (2026-12-05, 6.9's N12) it is built as the next slice, before Phase 7. **Phase 6 closes
-here.** The closing PR checks the phase's box in `../plan.md` and corrects the book's Phase 6 and
-Phase 7 status lines (6.8's debt 24). It inherits 6.2's finding that all four transport pages are
-taken (above), so the device needs a page shared under a narrower granule, a device dropped from its
-boot, or the PCI transport.
+**Goal:** a `virtio-gpu-device` driver that scans out a surface TTY draws into with its existing
+renderer, unchanged; the full boots switch from `ramfb` to the GPU, and 6.7's screen check, run on
+them with `ramfb` gone, is the proof. Not in the milestone bar, which 6.9 met; built as the next
+slice before Phase 7 by the user's ruling (2026-12-05, 6.9's N12). **Phase 6 closes here.**
+
+**Design:**
+[`2026-12-06-virtio-gpu-design.md`](../superpowers/specs/2026-12-06-virtio-gpu-design.md), decisions
+`G1…G16`; what the built slice does differently from the approved text is its §7. **Plan:**
+[`2026-12-06-virtio-gpu.md`](../superpowers/plans/2026-12-06-virtio-gpu.md), whose ledger records
+every measurement and ruling made during the run. **Status: done** (checked in the Status list
+above); the window boot by hand (the plan's Task 7) is owed to the user, as 6.8's and 6.9's were.
+
+**What it built.** 6.2's finding that all four transport pages were taken was answered by sharing
+one: the GPU is on bus 25, in the network card's page, and **H2 is amended** (rewritten above) — a
+page holding two present devices is mapped to nobody, and both drivers reach their registers through
+a new kernel call, `SYS_DEVIO` (`KERNEL_CALL + 18`, `NR_KERN_CALLS` 19), bounded by the caller's
+0x200-byte slot and gated to the virtio driver rows (G2, G3). `driver-rt` grew `DevioTransport`
+beside `MmioTransport` and an `AnyTransport` that `adopt` chooses from `GET_VIRTIO_MMIO`'s new
+`access` field; `vnet` moved onto devio with nothing changed above `adopt` but a type name, and
+6.9's proofs were its re-proof (G4). The GPU took **boot slot 15**, moving the stubs to 16–19 and
+the fork pool to 20 (G1, H1 above). With no firmware framebuffer accepted and a GPU assigned, the
+kernel allocates the **GPU surface** — 469 contiguous frames at `ramfb`'s measured mode — and maps
+it into TTY **normal**, not device (G5, H9 above); `GET_FRAMEBUFFER` grew a `source` byte and a new
+selector, `GET_SCANOUT` (68), tells `vgpu` the surface's physical address. `vgpu` brings the device
+up on `VERSION_1` alone and one control queue, scans resource 1 out, and on each `NOTIFY` TTY sends
+after a write that changed the grid posts a transfer-and-flush pair, coalesced to one in flight and
+one owed (G6–G9). It does not publish to DS. `qemu-run.sh` attaches the GPU on every boot and
+`ramfb` only for a hand-run `MINIXRS_FB=ramfb` (G12). The book's Phase 6 and Phase 7 status lines
+are corrected (G16; 6.8's debt 24, in part).
+
+**Measured** (QEMU 11.0.3, Homebrew edk2; the ledger has each figure's task): bus 25 is slot 25,
+`pa=0xa003200`, `DeviceID` 16; edk2 does not drive the GPU, so Limine reports no framebuffer; before
+the first `SET_SCANOUT` a `screendump` succeeds as an 800×600 "display output is not active"
+placeholder, which `fbcheck` refuses; `GET_DISPLAY_INFO` reports scanout 0 enabled at 800×600; the
+device offers `0x10130000002` and `QueueNumMax` is 1024 on both queues; the musl fork reads none of
+`NR_KERN_CALLS`, `NR_BOOT_PROCS`, `KERNEL_CALL` or any `SYS_*` value (H12 above). With two displays
+attached, QMP `screendump` dumps the first graphic console on the command line — why the two are
+never attached together. Stubs-on fed, typed boots with `ramfb` absent passed **241** marker checks
+on each full boot, `netdump: ok tx=1 rx=1` on each, and the screen check with `typed=yes` and
+`scrolled=yes` on each — the slice's proof, on the GPU; the reboot 7 of 7; `diff-backends.sh` PASS.
+
+<!-- 6.10 Task 5/6 results: pending -->
+
+**Amendments to phase text.** H1 gains the fifth slot; H2's operative paragraph is rewritten (devio,
+not refusal); H9 gains the second source and its normal mapping; H11 its second transport; H12 the
+kernel call; 6.2's finding is answered where it is stated. Each is rewritten where it stands, not
+bannered. 6.2's debt 10 restates the kernel-call mask.
+
+**Debts this slice paid, or moved.**
+
+- **6.8's debt 24, in part.** The introduction's and the roadmap's phase status lines say Phase 6 is
+  complete and Phase 7 next; `reference/syscalls.md` no longer marks `SYS_COPY`, `SYS_SAFECOPY` and
+  `SYS_SETGRANT` as stubs, nor grants as planned; and the drivers chapter's sentence on who holds
+  `SYS_SAFECOPY` is corrected. The rest of the debt's list stands.
+- **6.9's debt 10, changed shape.** `[devmap] vnet` is no longer printed on the default machine and
+  is forbidden; `[dma] vnet` is still printed and not required.
+- **6.7's debt 2 grew.** The carve was never executed by a boot; since 6.10 no CI boot reaches the
+  firmware framebuffer path at all (below).
+
+## Open debts at Phase 6's close
+
+Every debt the phase's slices left open, in one place, so Phase 7 starts from a single list (6.10's
+G16). Each is named by the slice and number it was recorded under, where its full text and history
+are; this list restates only the gist and the owner. A debt marked paid where it is listed is not
+here. Items that name "this branch's first CI run" were owed to the merged run of each slice's own
+branch; the tracker records no reading of any of them, so they are listed as still owed.
+
+6.10's mutation-observed blind spots (its Task 6) join this list when they are in:
+
+<!-- 6.10 Task 5/6 results: pending -->
+
+**Phase 7 — userland.**
+
+- **6.1** — `[idle] wake ok` is proved only under `idle-probe`; once the default boot idles (at the
+  latest Phase 7's shell), make it required and delete the feature. With it **6.5 debt 2 / 6.6 debt
+  9**: neither proof child runs under `idle-probe`.
+- **6.4 debt 2** — the no-device state has no standing boot. Owner: Phase 7, with H7's ramdisk
+  question.
+- **6.5 debt 5** — no line discipline (canonical mode). Owner: Phase 7. (The echo half was paid by
+  6.8; serial echo is in 6.8 debt 1.)
+- **6.8 debt 2** — nothing reads the console after the proof; echo stops at 256 unread bytes. Owner:
+  Phase 7's shell.
+- **6.8 debt 3** — a US layout, the main block only, no auto-repeat. Owner: Phase 7, with the line
+  discipline.
+- **6.8 debt 5** — `vinput` says nothing when its ring drops a record. Owner: Phase 7's shell, or
+  whoever first sees a stuck modifier.
+- **6.8 debt 7** — the typed look is tied to init's prologue order and needs the stubs on. Owner:
+  whoever next edits init's write battery or the stubs; Phase 7's prompt can replace the gate.
+- **6.8 debt 23** — a keyboard byte dropped first suppresses `[diag tty] rx overflow`. Owner: Phase
+  7's shell, or the next slice to edit TTY's input path.
+
+**Phase 8 — x86_64, the PCI transport, the trust model, real hardware.**
+
+- **6.2 debt 10** — no IOMMU: a virtio driver is in the TCB for memory integrity (and since 6.10
+  `vgpu` is handed a physical address outright). Owner: Phase 8, or a platform with an IOMMU.
+- **6.3 debt 6** — `vblk` is a DS name any server could publish. Owner: Phase 8, with the DS trust
+  model.
+- **6.4 debt 11** — every server can rewrite the boot disk. Owner: Phase 8, with the trust model.
+- **6.10: the kernel touches device registers through the cacheable HHDM alias** — `SYS_DEVIO`'s
+  accesses, like the PL011's and the GIC's before them. Harmless under QEMU; a hardware port must
+  give the kernel Device mappings for all three. Owner: Phase 8, or the first non-QEMU target.
+- **6.7 debt 4** — a firmware framebuffer's range is not checked against the memory map's non-usable
+  kinds. Owner: whoever ports to real hardware, or the x86_64 port.
+- **6.3 debt 2 / 6.5 debt 15** — the interrupt orderings (acknowledge before the walk or the drain,
+  the fence before `QueueNotify`) cannot fail under TCG and are held by reading. Owner: the first
+  run under a non-TCG accelerator or on hardware, or a multi-queue device.
+- **6.8 debt 1** — three serial-primary arrangements (serial echo, `EIO` by the serial line alone,
+  the keyboard proof behind the serial probe). Owner: the slice that makes the framebuffer primary,
+  after Phase 8 (K17).
+
+**The slice that lets a driver exit or restart** (a device-reset path).
+
+- **6.2 debt 1** — a virtio driver cannot exit or exec; `do_fork` of an assigned driver; and **6.1's
+  `Priv::irqs`**, never cleared on exit or exec.
+- **6.10: the GPU surface is mapped normal into TTY**, so a teardown of TTY would free its frames
+  while the GPU scans them out; nothing guards it as the DMA runs are guarded. Pay with 6.2 debt 1.
+- **6.8 debt 18** — `vinput` is named by boot endpoint and has one consumer (and since 6.10 `vgpu`
+  is notified by boot endpoint and published nowhere), right only while no driver can restart.
+- **6.6 debt 6** — a device that never completes a transmit hangs `vcon` with VFS behind it. Owner:
+  whoever gives a user-space driver an alarm.
+
+**The first slice that allocates a network band.**
+
+- **6.2 debt 3 (6.9 debt 4)** — queue depth is fixed at 8.
+- **6.8 debt 6 (6.9 debt 5)** — eight buffers, serviced once a round; or whoever makes an
+  interrupt's `NOTIFY` preempt.
+- **6.9 debt 1** — no boot proves `vnet`'s re-arm.
+- **6.9 debt 2** — `rx ok` does not say the frame was for this card.
+- **6.9 debt 3** — the transmit header's write at the call site has no host test (or whoever next
+  edits `send_boot_frame`).
+
+**Whoever hardens a driver against a hostile device or peer.**
+
+- **6.5 debt 9** — two servers that both answer unknown messages can answer each other for ever
+  (narrowed for TTY↔`vinput` by 6.8). Owner: the first slice that sees a stray `ENOSYS` exchange.
+- **6.6 debt 11** — zero-length used elements for ever spin `vcon`'s receive walk.
+- **6.8 debt 13** — TTY's refusal to answer `vinput` has no boot behind it; neither TTY's pull nor
+  `vinput`'s walk has a cap. **6.9 debt 8** — nor do `vnet`'s two walks.
+- **6.8 debt 21** — two orderings have no mutation that moves anything.
+
+**CI's runner, unmeasured** (owner: as written, each branch's first CI run; see above).
+
+- **6.4 debt 7** (the firmware and image on CI), **6.4 debt 13** (the runner's TCG factor), **6.5
+  debts 4 and 18** (fed boots; the feeder's gap), **6.6 debts 2 and 7** (`SETTLE`/`GAP`; the pipe
+  chardev), **6.7 debts 10 and 11** (QEMU, firmware, Miri time), **6.8 debts 16 and 17** (the
+  keyboard on the runner; the `minixrs-tty` Miri time, and `virtio-input`'s Miri leaks, owned by
+  whoever adds it to the `miri` list), **6.9 debt 7** (slirp, the capture), and 6.10's: whether the
+  runner's firmware leaves the GPU alone and `screendump` reads its scanout
+  ([`ci.md`](../conventions/ci.md)).
+- **6.9 debt 6** — `ipxe-qemu` is kept with no known reason. Owner: a CI run made without it on
+  purpose, the user's to schedule.
+
+**Marker files and the screen check.**
+
+- **6.4 debt 6** — several `FAIL` lines are not forbidden. Owner: the next marker-file pass.
+- **6.9 debt 10** — `[dma] vnet` is printed and not required. Owner: the next marker-file pass.
+- **6.8 debt 11** — two markers pin QEMU's behaviour (the keyboard's name, `key ok code=42`). Owner:
+  the first QEMU upgrade that moves one.
+- **6.6 debt 15 / 6.8 debt 19** — no marker polices `vcon < vfs` or `vinput < vfs`. Owner: none
+  unless the probes move.
+- **6.7 debt 7** — what the screen check does not see (paid for the typed row by 6.8). **6.8 debt
+  12** — the typed row is placed in the log by order alone. **6.7 debt 12 / 6.8 debt 20** — tick
+  bytes inside console lines break `grep -F` markers and can split the feeder's gate. Owner of all
+  four: whoever takes the per-tick byte off the serial line.
+- **6.7 debt 1** — a red/blue swap is invisible on the grey console (since 6.10 `vgpu`'s `fmt=`
+  names the format it gave the device, which is the GPU half). Owner: whoever adds colour.
+- **6.7 debt 8** — CI's `finish_screen` decides by `kill -0` on a pid. **6.7 debt 9** — a second
+  concurrent boot steals the default QMP socket. Owner: whoever next edits that step / with 6.6
+  debt 7.
+- **6.8 debt 10** — the screen check drives the boot it observes. Owner: whoever next splits
+  `fbcheck` or the dumper.
+- **6.8 debt 9** — the window boot is proved by hand, once (owner: none); 6.10's own window boot is
+  owed to the user (the plan's Task 7).
+
+**The firmware framebuffer path, now hand-run only.**
+
+- **6.10: no CI boot covers the firmware framebuffer path.** Since `ramfb` is attached only by
+  `MINIXRS_FB=ramfb`, 6.7's device mapping, `[fb] ok`, F5's carve call and TTY drawing with no
+  notify are reached by no checked boot (the spec's G12 row). Owner: a fourth CI boot, or whoever
+  next touches that path. With it **6.7 debt 2** (the carve never executed by any boot), **6.7 debt
+  13** (the `MAX_REGIONS` message when the carve splits a region) and **6.7 debt 5** (the 0x400
+  bytes past a firmware framebuffer). The refused-firmware-framebuffer-beside-a-GPU path (`[fb]
+  FAIL` then `[fb] gpu`, the spec's §7) is reached by no boot either.
+- **6.7 debt 6** — a fault in a framebuffer store is silent and stalls the boot. Owner: whoever
+  gives VM or RS a way to report a boot driver's death.
+
+**6.10's own.**
+
+- **`user_stub.S` hard-codes the stubs' endpoints**, and nothing ties them to `com.rs`; a future
+  boot slot that forgets them fails only at boot. Owner: the next slice that adds a boot slot or
+  touches the stubs.
+- **DS's margin is three keys**: `CAP` 16, 13 in use (12 publishers and DS's own), with `vgpu`
+  deliberately out of it. Owner: the next slice that adds a publisher, which grows `CAP` or rules
+  again.
+- **No boot proves a mapped driver is refused `SYS_DEVIO`** (G10): one `EPERM` is held by a host
+  test of `devio_check`, not a boot line. Owner: whoever adds one battery line to `vblk`.
+
+**Proofs held by reading, a hand-run boot, or a host test only.**
+
+- **6.2 debt 9** — a wrong register page and a missing `VERSION_1` are caught only indirectly
+  (recorded by 6.4, not paid; no owner since).
+- **6.3 debt 3** — `fs.trunc ok n=0` cannot see a dropped truncate. Owner: the next slice that
+  touches init's write battery.
+- **6.4 debt 1** — the flush is evidenced by one line. Owner: the first device whose flush can fail.
+- **6.4 debt 4** — the reboot is checked against 7 lines. Owner: a slice that makes init's write
+  battery idempotent on a used image.
+- **6.4 debt 5** — two gaps in the GPT parser. Owner: a slice that mounts a second partition.
+- **6.4 debt 9 / 6.8 debt 15** — the read-only gate and `vinput`'s kind check are held by hand-run
+  boots. Owner: a slice that gives CI a boot with device or drive options, or `find_root` a seam.
+- **6.4 debt 10** — what is left of 6.3 debt 7 (a root check accepting a bad label; MFS's revoke).
+  Owner: a slice that builds a third image kind, or the next edit of MFS's `root_device`.
+- **6.5 debt 10** — the kernel's notification-is-never-a-reply rule is proved only by a probe in
+  TTY's loop. **6.5 debt 17** — that probe depends on TTY and VFS sharing a priority band.
+- **6.5 debt 11 / 6.6 debt 4** — TTY's consume-after-copy order is unproved. Owner: the slice that
+  next touches TTY's `do_read`.
+- **6.5 debt 12** — `do_pm_exit`'s free of a parked read. Owner: the slice that first kills a
+  process blocked in VFS.
+- **6.5 debt 13** — init's wait-again is guarded by a hand-measured budget.
+- **6.5 debt 14** — `MF_REPLY_PEND`'s clears off the delivery path. Owner: the slice that first
+  starts a server by fork and exec.
+- **6.5 debt 16** — `rx FAIL storm` is host-tested only. **6.5 debt 7** — its threshold is a guess.
+- **6.6 debt 5 / 6.8 debt 14** — the stopped-device path (`EIO`, the waiter's wake-up) has no boot
+  and no mutation, in `vcon`, TTY or `vinput`.
+- **6.8 debt 4** — a pull fault kills the keyboard for the boot.
+- **6.6 debt 16** — the `hvc0` probe reports lost bytes as a hang. Owner: whoever gives the feeder
+  or the child a timeout.
+
+**Recorded so the next reader does not hunt; owner none unless it bites.**
+
+- **6.3 debt 4** (a root-check hang has one signature), **6.3 debt 5** (one request in flight —
+  owner: the first slice that needs throughput), **6.4 debt 3** (the firmware writes the boot disk),
+  **6.5 debt 3** (`cons.beside ok` is ordered, not synchronised), **6.5 debt 6 / 6.6 debt 8** (one
+  waiter, last asker wins — owner: the slice that gives TTY a second CDEV client), **6.5 debt 8**
+  (the feeder has no stall detection), **6.6 debts 1 and 12** (bytes left in the `hvc0` FIFOs),
+  **6.6 debt 3** (VFS's `grant_test` fix is an ordering fix), **6.6 debt 13** (PM discards its
+  `VFS_PM_EXIT` result — owner: whoever next touches PM's exit path), **6.8 debt 8** (`statusq` is
+  never configured), **6.9 debt 9** (the two hand-written boot frames are not cross-checked).
+
+**Documentation.**
+
+- **6.8 debt 24** — the book's remaining pre-6.8 stale statements (paid in part by 6.10, above):
+  `reference/minix3-mapping.md`'s "Planned" rows and "not yet realized" sentence; `roadmap.md` on
+  grants and file systems; `servers/overview.md`'s and `architecture/overview.md`'s "end of Phase 4"
+  framing; `syscalls.md`'s Phase 4 and Phase 5 framing of the POSIX path. Owner: a book sweep, the
+  user's to schedule.
+- **6.4 debt 12** — three contradictions outside that slice (the exec target in
+  `servers/overview.md`, the `qemu-smoke` budget in `phase-6-prep.md`, "the 9 crates" in
+  `servers-and-drivers.md`). Owner: the next documentation pass.
+- **6.4 debt 8 / 6.7 debt 14** — an unresolved rustdoc link in `execstack.rs`, and `cargo doc -D
+  warnings` failing in `kernel-shared`. Owner: whoever adds a doc gate.
 
 ---
 
@@ -2373,6 +2661,12 @@ between two boots of one tree, so it shows nothing either way; a plausible and u
 hidden default `virtio-net-pci` the merge base still carries and the branch does not. No timeout
 moved: the disk boot's last marker is about 345 s in, against CI's 1200 s. The runner's own figures
 are still 6.4's debt 13 and 6.9's debt 7.
+
+*6.10's outcome:* the GPU adds a driver whose every register access is a kernel call, a 1.9 MB copy
+per coalesced flush, and `vnet`'s register accesses moved onto kernel calls too (G15). The
+prescribed reading against the merge base is recorded here when it is taken.
+
+<!-- 6.10 Task 5/6 results: pending -->
 
 ## Non-goals for Phase 6
 

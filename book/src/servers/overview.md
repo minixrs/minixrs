@@ -782,9 +782,10 @@ The order of the two forks is load-bearing. The `read(0)` child has nothing to d
 and parks at once; the second child opens and writes first. So the serial reader is the older entry
 in VFS's park table when the virtio console's notification arrives, and the retry walk has to
 [pass over it](#parking-a-console-read) to answer the other — which is what `[diag vfs] cons.other
-ok` reports. Both children hold a fork-pool slot for as long as they live (19 and 20, so the
-rotation's first `worker` runs in slot 21), and init's `wait()` loop recognises either by pid and
-waits again whenever it reaped one of them instead of a rotation child.
+ok` reports. Both children hold a fork-pool slot for as long as they live (20 and 21 since slice
+6.10's boot slot moved the pool, so the rotation's first `worker` runs in slot 22), and init's
+`wait()` loop recognises either by pid and waits again whenever it reaped one of them instead of a
+rotation child.
 
 The probe it replaced asserted the opposite. Until 6.5 init called `read()` on fd 1 and expected
 `ENOSYS`, because TTY had no receive side; with one, that read would park init itself for the rest

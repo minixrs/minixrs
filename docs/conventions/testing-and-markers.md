@@ -152,32 +152,53 @@ full boot and one for the reboot:
   for the same one: a kernel rule about notifications and `SENDREC`, stated with its failure line in
   [`kernel.md`](./kernel.md#a-pending-notification-is-never-the-reply-to-a-sendrec). A `cdev.short
   FAIL rc=4096` is that rule broken, not a console-write bug.
-- **The framebuffer console's seven lines are common, and their numbers are a measurement** (slice
-  6.7). Three are required of every full boot — `[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0
-  usable=0`, `[devmap] tty fb va=0x100000000 pages=469` and `[diag tty] fb ok w=800 h=600 cols=100
-  rows=37` — and four are forbidden: `[fb] none`, `[fb] FAIL`, `[diag tty] fb none` and `[diag tty]
-  fb FAIL`. The runner attaches `ramfb` to every boot, so a boot without a screen is a failure
-  whichever side reports it; they are listed as forbidden lines, rather than left to `fb ok` going
-  missing, because after any of the four the console is serial-only and *every other marker still
-  passes*. The geometry is the mode the firmware set, not a constant of this repository
-  ([`build-and-boot.md`](./build-and-boot.md#the-display-and-the-qmp-socket)): a firmware with
-  another default moves **all three expected lines together** — `w`/`h`/`pitch` in the first,
-  `pages=` (`ceil(pitch * h / 4096)`) in the second, `w`/`h`/`cols`/`rows` in the third. Three
-  moving at once is that; one moving alone is a bug. All three are serial evidence that TTY believed
-  it had a screen and that its stores did not fault. That the pixels are right is not theirs to say
-  — it is [the screen check](#the-screen-check)'s. The reboot's pair holds none of the seven.
+- **The framebuffer console's seven lines are common, and their numbers are a constant** (slice 6.7;
+  slice 6.10 changed the first). Three are required of every full boot — `[fb] gpu w=800 h=600
+  pitch=3200 r=16 g=8 b=0 pages=469`, `[devmap] tty fb va=0x100000000 pages=469` and `[diag tty] fb
+  ok w=800 h=600 cols=100 rows=37` — and four are forbidden: `[fb] none`, `[fb] FAIL`, `[diag tty]
+  fb none` and `[diag tty] fb FAIL`. Until slice 6.10 the first was `[fb] ok … usable=0`, the kernel
+  accepting `ramfb`'s framebuffer, which the runner attached to every boot; since 6.10 the runner
+  attaches a GPU instead and `ramfb` only to a hand-run `MINIXRS_FB=ramfb` boot, whose `[fb] ok …
+  usable=0` line no marker file asks for (its log fails them, lacking `[fb] gpu`). A boot without a
+  screen is a failure whichever side reports it; the four are listed as forbidden lines, rather than
+  left to `fb ok` going missing, because after any of them the console is serial-only and *every
+  other marker still passes*. The geometry is the GPU surface's fixed mode (`GPU_SURFACE_*`, chosen
+  to be `ramfb`'s measured one — see
+  [`build-and-boot.md`](./build-and-boot.md#the-display-and-the-qmp-socket)), so all three expected
+  lines move only **together**, when that constant does — `w`/`h`/`pitch` in the first, `pages=`
+  (`ceil(pitch * h / 4096)`) in both kernel lines, `w`/`h`/`cols`/`rows` in the third. Three moving
+  at once is that; one moving alone is a bug. All three are serial evidence that TTY believed it had
+  a screen and that its stores did not fault. That the pixels are right is not theirs to say — it is
+  [the screen check](#the-screen-check)'s, which since 6.10 dumps the GPU's scanout. The reboot's
+  pair holds none of the seven.
+- **The GPU's lines are common too** (slice 6.10). Required: `[as] vgpu nr=15`, the probe's
+  `[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio`, `[dma] vgpu va=0xc0000000
+  pages=16` (unlike `vnet`'s, required), and the driver's `deny ok n=2`, `virtio ok
+  features=0x100000000 q0=8 display=800x600`, `scanout ok res=1 w=800 h=600 fmt=B8G8R8X8` and `flush
+  ok n=1`. `q0=` and `display=` were pinned on the real driver's first boot (QEMU 11.0.3's
+  `QueueNumMax` 1024 clamped to 8; `GET_DISPLAY_INFO` 800×600 for `xres`/`yres` 800×600); `fmt=` is
+  in the line because the grey console makes a red/blue swap invisible to the screen check.
+  Forbidden: `[diag vgpu] no device`, `no surface`, `surface FAIL`, `virtio FAIL`, `FAIL`, `deny
+  FAIL`, `skip=no-module for=vgpu`, and `[diag tty] fb notify FAIL`. A refused devio access anywhere
+  prints `devio FAIL` (forbidden, unprefixed so it catches any driver). `flush ok n=1` says one
+  transfer-and-flush pair completed; that TTY's later notifications keep the display current is the
+  screen check's to say, through `scrolled=yes`, which needs flushes long after bring-up.
 - **The network card's six lines are common, and need no host's help** (slice 6.9). The runner
   attaches the card to every boot, so the common expected file requires `[as] vnet nr=14`, the
-  probe's `[virtio] slot=24 … drv=vnet`, and the driver's `virtio ok … mac=52:54:00:12:34:56`,
-  `getinfo.deny ok n=1`, `tx ok len=42` and `rx ok len=64 type=0x0806 n=1`; the common forbidden
-  file has `[diag vnet] virtio FAIL`, `no device`, `ds FAIL`, `getinfo.deny FAIL` and `tx FAIL`.
-  Nothing feeds or types them: the driver sends its one frame and slirp answers, on a stub-free boot
-  as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply zero-padded to 64 bytes by slirp — a
-  measurement of the backend, as the framebuffer's geometry is of the firmware. In every recorded
-  boot `rx ok` prints **before** `tx ok`; the files test first occurrences, not order, so either
-  order passes. The serial lines say what the driver saw; that the frames crossed the wire, and
-  whose they were, is [the capture's](#the-network-capture) to say. The reboot's pair holds none of
-  the six.
+  probe's `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio` (since slice 6.10 the GPU
+  shares the card's page, so the card is reached through `SYS_DEVIO`), and the driver's `virtio ok …
+  mac=52:54:00:12:34:56`, `getinfo.deny ok n=2` (`n=1` until 6.10 added `GET_SCANOUT` to the
+  battery), `tx ok len=42` and `rx ok len=64 type=0x0806 n=1`; the common forbidden file has `[diag
+  vnet] virtio FAIL`, `no device`, `ds FAIL`, `getinfo.deny FAIL` and `tx FAIL`, and since 6.10
+  `[devmap] vnet` — a mapping of the shared page — beside `[virtio] refuse`, the probe's refusal
+  line that 6.10 deleted and forbids so a stale kernel is caught. `[dma] vnet` is printed and not
+  required (6.9's debt 10). Nothing feeds or types them: the driver sends its one frame and slirp
+  answers, on a stub-free boot as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply
+  zero-padded to 64 bytes by slirp — a measurement of the backend, as the framebuffer's geometry is
+  of the firmware. In every recorded boot `rx ok` prints **before** `tx ok`; the files test first
+  occurrences, not order, so either order passes. The serial lines say what the driver saw; that the
+  frames crossed the wire, and whose they were, is [the capture's](#the-network-capture) to say. The
+  reboot's pair holds none of the six.
 - **A new marker goes in the common pair unless it exists because of one backend.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required of both drivers. A marker moved into a per-backend file stops being
@@ -214,21 +235,26 @@ A few properties of the checker matter when you're reading its output rather tha
   expected and three forbidden lines to the common pair, so 174 and still 7; 6.6 added nine expected
   and seven forbidden, so 190 and still 7; 6.7 added three expected and four forbidden, so 197 and
   still 7; 6.8 added nine expected and seven forbidden, so 213 and still 7; 6.9 added six expected
-  and five forbidden, so **224** and still 7 — counted from the files as committed: 140 + 71 common,
-  8 + 5 per backend, 3 + 4 for the reboot); count the marker files rather than quoting a number from
-  a plan.
+  and five forbidden, so 224 and still 7; 6.10 added seven expected and ten forbidden across three
+  commits — 227 after `vnet` moved to devio (one expected, two forbidden), 233 after the `vgpu` slot
+  and the surface (three and three), and **241** after the driver (three and five), still 7 —
+  counted from the files as committed: 147 + 81 common, 8 + 5 per backend, 3 + 4 for the reboot);
+  count the marker files rather than quoting a number from a plan.
 - **The fork-cycle markers name slots, and a long-lived child of init moves them.** PM's fork pool
-  starts at 19 and init's first forks are its two proof children, so the `read(0)` child holds slot
-  19, the `/dev/hvc0` child slot 20, and the rotation's first `worker` runs in **slot 21** — three
-  `SYS_FORK … child_nr=` lines (19, 20, 21), then `SYS_EXEC target=21 name=worker` and `SYS_EXIT …
-  nr=21`. That holds with the stubs and without them (their slots, 15–18, lie below the pool), and
-  fed or unfed: an unfed child stays parked in its slot, and a fed one that has already exited is
-  still a zombie holding it when the rotation first forks, because init's first `wait()` comes after
-  that fork. Later turns recycle whichever slots are free, so only the *first* worker's slot is
-  fixed — which is all a first-occurrence check needs — and no marker names the slot of the first
-  `hello` (22 with stubs, 21 without). **Recompute these lines from the fork order when a slice adds
-  or removes a child that outlives the first rotation turn; do not edit the digit.** 6.5 moved the
-  worker 19 → 20 and 6.6 moved it 20 → 21.
+  starts at 20 (since slice 6.10's `vgpu` slot) and init's first forks are its two proof children,
+  so the `read(0)` child holds slot 20, the `/dev/hvc0` child slot 21, and the rotation's first
+  `worker` runs in **slot 22** — three `SYS_FORK … child_nr=` lines (20, 21, 22), of which the file
+  asserts the worker's, then `SYS_EXEC target=22 name=worker` and `SYS_EXIT … nr=22`. That holds
+  with the stubs and without them (their slots, 16–19, lie below the pool), and fed or unfed: an
+  unfed child stays parked in its slot, and a fed one that has already exited is still a zombie
+  holding it when the rotation first forks, because init's first `wait()` comes after that fork.
+  Later turns recycle whichever slots are free, so only the *first* worker's slot is fixed — which
+  is all a first-occurrence check needs — and no marker names the slot of the first `hello` (23 with
+  stubs, 22 without). **Recompute these lines from the fork order when a slice adds or removes a
+  child that outlives the first rotation turn, or a boot slot; do not edit the digit.** 6.5 moved
+  the worker 19 → 20, 6.6 moved it 20 → 21, and 6.10's boot slot moved the pool and so the worker 21
+  → 22 (and the stubs' own lines, `[as] stub A nr=16` … and the `[efault]` and `SYS_KILL` lines that
+  name them, by one).
 - **A proof child closes every descriptor it opened before it exits.** VFS prints `[diag vfs]
   pm-exit reset closed=1` for any process that exits with one descriptor open, and that line is
   `fileio`'s to earn, late in the boot, by leaking one on purpose. 6.6's `/dev/hvc0` child first
@@ -247,8 +273,9 @@ A few properties of the checker matter when you're reading its output rather tha
   moved `pages=` ahead of the firmware-dependent `pa=` so that `pages=16` could be asserted. 6.7's
   two kernel lines were drafted with `pa=` in the middle and were reordered for the same reason:
   `[fb] ok … usable=0 pa=…` and `[devmap] tty fb va=… pages=469 pa=…` both end in `pa=`, which
-  follows the firmware's memory map, and everything before it is asserted as one prefix. The second
-  line's text is `tty fb va=` and not `tty va=` so that TTY's UART line cannot satisfy it.
+  follows the firmware's memory map, and everything before it is asserted as one prefix; 6.10's
+  `[fb] gpu … pages=469 pa=…` keeps the shape. The second line's text is `tty fb va=` and not `tty
+  va=` so that TTY's UART line cannot satisfy it.
 - **A marker's `n=` must not be a quantity that is legitimately zero, or that varies with timing.**
   `[diag tty] kbd ok n=` first counted the bytes its first pull *typed*, and read `n=0` on every
   boot whose first key is a Shift — which the probe `Minix.rs kbd!` makes all of them: a pull that
@@ -265,9 +292,13 @@ A few properties of the checker matter when you're reading its output rather tha
 The marker files read the serial log, and the serial log cannot say what is on the screen. Since
 slice 6.7 that is checked separately, from the host: `tools/screendump.sh <qemu-log> <out.ppm>` runs
 **beside** a fed full boot, takes QMP `screendump`s of the running guest, and has `minixrs-fbcheck`
-(`tools/fbcheck`) decide whether each picture is the boot's console. Since slice 6.8 it also
-**types**: it sends a line to the virtio keyboard and requires one dump that shows that line as TTY
-echoed it ([The typed look](#the-typed-look)). A pass is therefore two verdicts, **`typed=yes` and
+(`tools/fbcheck`) decide whether each picture is the boot's console. Since slice 6.10 the picture is
+the virtio GPU's scanout — what `vgpu` last flushed from the surface TTY draws on — not `ramfb`'s
+memory, so a pass also proves TTY's notifications and `vgpu`'s flushes kept the display current; a
+dump taken before the first `SET_SCANOUT` is QEMU's "display output is not active" placeholder,
+which step 2 below refuses (one look used up, never a pass). Since slice 6.8 it also **types**: it
+sends a line to the virtio keyboard and requires one dump that shows that line as TTY echoed it
+([The typed look](#the-typed-look)). A pass is therefore two verdicts, **`typed=yes` and
 `scrolled=yes`** — the typed row seen on the screen, and a console that has scrolled — and the
 script exits 0 only with both. CI runs it beside both full boots and it blocks ([`ci.md`](./ci.md));
 the reboot is not screen-checked. Run it locally beside both full boots for any slice that touches

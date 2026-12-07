@@ -4,14 +4,17 @@ A **driver** in minix.rs is an ordinary user-space process that happens to own a
 It is not a special kind of kernel module and it runs no code in the kernel — it is a
 `#![no_std]`/`#![no_main]` ELF, loaded from the MXBI archive into its own address space, driving a
 SEF receive loop exactly like [a server](../servers/overview.md). Its privilege is a server's too: a
-boot driver's image row carries the same full kernel-call mask every boot server gets, so what
-confines it is its address space and its interrupt allow-list, not a narrower set of kernel calls.
+boot driver's image row carries the same kernel-call mask every boot server gets — all of it but
+`SYS_DEVIO`, which since slice 6.10 only the virtio drivers hold — so what confines it is its
+address space and its interrupt allow-list, not a narrower set of kernel calls.
 
-What separates a driver from a server is memory in its address space that no other process has: a
-page of the device's memory-mapped registers and, for TTY since slice 6.7, the screen's framebuffer
-as well. Everything interesting about this chapter follows from those mappings.
+What separates a driver from a server is a piece of hardware the kernel hands it at boot and no
+other process: usually a page of the device's memory-mapped registers; since slice 6.10, for a
+virtio device that shares its page with another, the right to reach its own registers through the
+kernel instead ([`SYS_DEVIO`](#sys_devio-a-shared-page-is-mapped-to-nobody)); and, for TTY since
+slice 6.7, the screen as well. Everything interesting about this chapter follows from those.
 
-There are six drivers with an ELF today: **TTY** (`drivers/tty/`), the console — the serial line,
+There are seven drivers with an ELF today: **TTY** (`drivers/tty/`), the console — the serial line,
 since slice 6.7 [a screen](#the-screen), and since slice 6.8 [a keyboard](#the-keyboard) it reads
 through another driver; **`memory`** (`drivers/memory/`), the boot ramdisk plus, since slice 5.11,
 the [`/dev/null` and `/dev/zero` character minors](#the-character-minors); since slice 6.2,
@@ -21,12 +24,15 @@ disk, whose partitions it serves as minors when the disk carries a minix.rs root
 at all when it does not; since slice 6.6, **`virtio-console`** (`drivers/virtio-console/`), a
 [second character device](#virtio-console) behind `/dev/hvc0`; since slice 6.8, **`virtio-input`**
 (`drivers/virtio-input/`), [the keyboard](#virtio-input), which serves key records to TTY and to
-nobody else; and, since slice 6.9, **`virtio-net`** (`drivers/virtio-net/`),
+nobody else; since slice 6.9, **`virtio-net`** (`drivers/virtio-net/`),
 [the network card](#virtio-net), which has no clients at all: it sends one frame of its own at boot
-and reports what it receives. All four reserved virtio slots now hold a driver. `drivers/driver-rt`
-is the runtime the drivers share: the interrupt-line helper, the virtio transport, the typed handles
-on DMA memory, the virtqueue, a GPT parser for block drivers, the pure half of the character-driver
-read contract, and two small helpers every virtio driver needs.
+and reports what it receives; and, since slice 6.10, **`virtio-gpu`** (`drivers/virtio-gpu/`),
+[the display](#virtio-gpu), which shows the screen TTY draws on and serves nobody either. Five
+virtio slots hold a driver: the four slice 6.2 reserved, and the GPU's, which 6.10 added.
+`drivers/driver-rt` is the runtime the drivers share: the interrupt-line helper, the virtio
+transport in its two forms (a mapped page, or the kernel's `SYS_DEVIO`), the typed handles on DMA
+memory, the virtqueue, a GPT parser for block drivers, the pure half of the character-driver read
+contract, and two small helpers every virtio driver needs.
 
 `memory` is worth contrasting with the others up front, because it is the counter-example to the
 paragraph above: **its window is ordinary RAM, not MMIO**. It owns no hardware at all. What makes it
@@ -64,8 +70,9 @@ check (`ENOMEM` past it) rather than trusting the 992 MiB of slack. That matters
 is exploitable today: the window's whole purpose is to be kernel-owned in *every* address space, so
 the kernel can pre-map a device page into any driver without first asking whether VM already
 promised that VA to the process's heap. Page 0 is TTY's UART by convention; page 1,
-`VIRTIO_MMIO_PAGE_VA`, is where every virtio driver finds its register page — each has its own
-address space, so one constant serves all four.
+`VIRTIO_MMIO_PAGE_VA`, is where a virtio driver with a register page of its own finds it — each has
+its own address space, so one constant serves them all. A driver reached through `SYS_DEVIO` has
+nothing mapped there.
 
 ## The boot pre-map
 
@@ -102,9 +109,12 @@ are fixed constants and the boot-log checker asserts both; `<n>` is whichever MA
 below settled on, which depends on what the bootloader programmed, so it is deliberately *not*
 asserted.
 
-Since slice 6.7 the same arm installs TTY's second device mapping, when there is one to install: the
-framebuffer the bootloader reported, in
-[a window of its own](../memory/overview.md#the-framebuffer-window) rather than in this one. Both
+Since slice 6.7 the same arm installs TTY's second mapping, when there is one to install, in
+[a window of its own](../memory/overview.md#the-framebuffer-window) rather than in this one: the
+framebuffer the bootloader reported, mapped as device memory, or — since slice 6.10, and on every
+boot the runner makes by default — the **GPU surface** the kernel allocated in its place, which is
+ordinary RAM and is mapped as such, because
+[the invariant below](#protdevice-and-the-ramdevice-invariant) forbids a device mapping of RAM. Both
 placement details above apply to it unchanged. What TTY does with it is under
 [The screen](#the-screen).
 
@@ -194,10 +204,10 @@ one payload:
 Six properties of that table and its replies are load-bearing.
 
 **There is no granter field.** The driver takes the granter from the kernel-stamped `m_source`. TTY
-holds `SYS_SAFECOPY` and its clients do not, so a caller-supplied granter endpoint would let any
-client aim a privileged cross-address-space copy at a third party's memory *through* the driver — a
-confused deputy. This is the same anti-spoof property `DS_PUBLISH` relies on, and it binds every
-grant-id-carrying request in the CDEV, BDEV, and FS bands.
+holds `SYS_SAFECOPY`, so a caller-supplied granter endpoint would let any client aim a privileged
+cross-address-space copy at a third party's memory *through* the driver — a confused deputy. This is
+the same anti-spoof property `DS_PUBLISH` relies on, and it binds every grant-id-carrying request in
+the CDEV, BDEV, and FS bands.
 
 **The reply is a byte count, not a status.** `m_type` comes back as the number of bytes transferred
 (written or read; `>= 0`, zero is legal) or a negative errno — which direction depends on the
@@ -377,24 +387,29 @@ stub-free boot whose `init` parks) proves it with a one-shot `[idle] wake ok`.
 ## VirtIO drivers
 
 A virtio driver is the same kind of process as TTY, with three things delivered by the kernel
-instead of discovered: a register page, an interrupt line and a block of DMA memory. Slice 6.2 built
-that machinery around one device, `virtio-blk`; slice 6.3 put block requests through it; slice 6.4
-made that device the disk the machine boots from; slice 6.6 added a second device and a second
-driver, [`virtio-console`](#virtio-console); slice 6.8 a third, [`virtio-input`](#virtio-input), the
-keyboard; and slice 6.9 a fourth, [`virtio-net`](#virtio-net), the network card, which serves no
-requests at all.
+instead of discovered: a way to its device's registers, an interrupt line and a block of DMA memory.
+Slice 6.2 built that machinery around one device, `virtio-blk`; slice 6.3 put block requests through
+it; slice 6.4 made that device the disk the machine boots from; slice 6.6 added a second device and
+a second driver, [`virtio-console`](#virtio-console); slice 6.8 a third,
+[`virtio-input`](#virtio-input), the keyboard; slice 6.9 a fourth, [`virtio-net`](#virtio-net), the
+network card, which serves no requests at all; and slice 6.10 a fifth, [`virtio-gpu`](#virtio-gpu),
+the display, which serves none either. The fifth device had no register page of its own to be given,
+and that is why the first of the three things comes in two forms.
 
-### Four slots, one device each
+### Five slots, one device each
 
-`kernel-shared/src/com.rs` names four driver slots, appended after `init`: `VBLK_PROC_NR` 11
-(`vblk`, virtio `DeviceID` 2), `VCON_PROC_NR` 12 (`vcon`, 3), `VINPUT_PROC_NR` 13 (`vinput`, 18) and
-`VNET_PROC_NR` 14 (`vnet`, 1). `NR_BOOT_PROCS` is therefore 15, the demo stubs sit at 15–18 and PM's
-fork pool starts at 19. Every slot has a `BootEntry` row and a privilege slot, and since slice 6.9
-every one of the four has an ELF. A boot process's priv id is its `IMAGE` index, so the four rows
-take priv ids 16–19 and the stubs' dedicated priv ids sit above the shared user slot
-(`USER_PRIV_ID` = 20), at 21–24; two compile-time asserts pin that ordering: `USER_PRIV_ID >=
-N_IMAGE` in `kernel/src/proc/table.rs`, and the stub assert in `kernel/src/arch/aarch64/userland.rs`
-(gated on `boot-stubs`).
+``kernel-shared/src/com.rs`` names five driver slots, appended after ``init``: ``VBLK_PROC_NR`` 11
+(``vblk``, virtio ``DeviceID`` 2), ``VCON_PROC_NR`` 12 (``vcon``, 3), ``VINPUT_PROC_NR`` 13
+(``vinput``, 18), ``VNET_PROC_NR`` 14 (``vnet``, 1) and ``VGPU_PROC_NR`` 15 (``vgpu``, 16). The
+first four were reserved together by slice 6.2; the fifth was added by slice 6.10, which moved
+everything above it by one. ``NR_BOOT_PROCS`` is therefore 16, the demo stubs sit at 16–19 and PM's
+fork pool starts at 20. Every slot has a ``BootEntry`` row, a privilege slot and an ELF. A boot
+process's priv id is its ``IMAGE`` index, so the five rows take priv ids 16–20 and the stubs'
+dedicated priv ids sit above the shared user slot (``USER_PRIV_ID`` = 21), at 22–25; two
+compile-time asserts pin that ordering: `USER_PRIV_ID
+
+> = N_IMAGE``in``kernel/src/proc/table.rs``, and the stub assert
+> in ``kernel/src/arch/aarch64/userland.rs``(gated on``boot-stubs`).
 
 ### The kernel finds the device
 
@@ -402,47 +417,100 @@ Nothing in a driver probes for hardware. `userland_bootstrap` runs
 `arch::aarch64::virtio_mmio::probe` before it loads any boot server. QEMU `virt` has 32 virtio-mmio
 transports at `0x0A00_0000`, `0x200` apart, SPI `16 + slot` (INTID `48 + slot`); the probe reads
 `MagicValue`, `Version` and `DeviceID` of each through the HHDM and hands the triples to a pure
-function, `kernel-shared::virtio::assign`, which applies four rules in order:
+function, `kernel-shared::virtio::assign`, which applies four rules to each *present* device
+(`MagicValue` right, `DeviceID` non-zero), in order:
 
-1. A 4 KiB page with more than one *present* device (`MagicValue` right, `DeviceID` non-zero)
-   assigns none of them. Eight slots share a page and the kernel maps whole pages, so a driver would
-   otherwise be handed a neighbour's registers — and that holds for a neighbour no driver claims,
-   such as a stray `virtio-rng-device`.
-2. A device no driver serves (an unknown `DeviceID`) is reported and left alone.
-3. A device whose driver has no module in the boot archive is reported and left alone.
-4. Of the devices left, the lowest slot wins each `DeviceID`; a later one is reported and left
-   alone.
+1. A device no driver serves (an unknown `DeviceID`) is reported and left alone.
+2. A device whose driver has no module in the boot archive is reported and left alone.
+3. Of the devices left, the lowest slot wins each `DeviceID`; a later one is reported and left
+   alone. The winner is **assigned** to its driver.
+4. An assigned device alone in its 4 KiB page is reached through a **mapped page** (`Access::Mmio`).
+   One whose page holds any other present device — claimed or not, assigned or not — is reached
+   through **`SYS_DEVIO`** (`Access::Devio`), and its page is mapped to nobody. Eight slots share a
+   page and the kernel maps whole pages, so a mapping would hand its driver a neighbour's registers;
+   that holds for a neighbour no driver claims, such as a stray `virtio-rng-device`, too.
 
-The probe prints one line per present device, and a refusal is one line per refused device:
+The probe prints one line per present device:
 
 ```text
 [virtio] slot=0 pa=0xa000000 id=2 ver=2 drv=vblk
 [virtio] slot=1 pa=0xa000200 id=4 ver=2 skip=no-driver
-[virtio] refuse slot=0 id=2 page=0xa000000 shared
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
 ```
 
-(`skip=no-module for=<name>` and `skip=duplicate for=<name>` are the other two skips.) The kernel
-does not judge `Version`: it prints it and leaves a legacy transport's refusal to the driver, which
-is the one place that knows what the version means and can name the QEMU flag that fixes it. For
-that reason `tools/qemu-run.sh` passes `-global virtio-mmio.force-legacy=false` and pins every
-device with `bus=virtio-mmio-bus.N`; `N` is the transport slot, and the buses are eight apart so
-each device owns its page. The disk is on bus 0, the console on bus 8 — slot 8, the first slot of
-the second page, `[virtio] slot=8 pa=0xa001000 id=3 ver=2 drv=vcon` — and, since slice 6.8, a
-`virtio-keyboard-device` on bus 16: slot 16, the first slot of the third page, `[virtio] slot=16
-pa=0xa002000 id=18 ver=2 drv=vinput`; and, since slice 6.9, a `virtio-net-device` on bus 24: slot
-24, the first slot of the fourth page, `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet`. Like the
-console, the keyboard and the network card are attached to **every** boot, so there is no machine
-without them to keep working. All four pages are taken, so a fifth device would have no page of its
-own.
+(`skip=no-module for=<name>` and `skip=duplicate for=<name>` are the other two skips.) A mapped
+device's line is as it has been since slice 6.2; a devio one ends in `access=devio`. Until slice
+6.10 a page holding two devices assigned **neither**, and the probe printed a `[virtio] refuse …
+shared` line for each; that verdict and its line are gone, and the line is forbidden in every marker
+set so that a stale kernel is caught. The kernel does not judge `Version`: it prints it and leaves a
+legacy transport's refusal to the driver, which is the one place that knows what the version means
+and can name the QEMU flag that fixes it.
+
+For that reason `tools/qemu-run.sh` passes `-global virtio-mmio.force-legacy=false` and pins every
+device with `bus=virtio-mmio-bus.N`; `N` is the transport slot. The disk is on bus 0, the console on
+bus 8 — slot 8, the first slot of the second page, `[virtio] slot=8 pa=0xa001000 id=3 ver=2
+drv=vcon` — since slice 6.8 a `virtio-keyboard-device` on bus 16: slot 16, the first slot of the
+third page, `[virtio] slot=16 pa=0xa002000 id=18 ver=2 drv=vinput`; and since slice 6.9 a
+`virtio-net-device` on bus 24, the first slot of the fourth page. Those four buses are eight apart,
+so each of those devices has a page of its own — which leaves no fifth page among the four. Slice
+6.10's `virtio-gpu-device` is on **bus 25, beside the network card**: `[virtio] slot=25 pa=0xa003200
+id=16 ver=2 drv=vgpu access=devio`. Its presence makes the network card devio too, so on the default
+machine **`vnet` and `vgpu` both reach their registers through the kernel** and `vblk`, `vcon` and
+`vinput` through their pages. The GPU went beside the card rather than beside the disk, whose every
+block request would pay three kernel calls, or the keyboard, whose proofs are timed keystrokes; the
+card's proof is a capture of the wire, which does not care how the frame got there. Like the console
+and the keyboard, the network card and the GPU are attached to **every** boot, so there is no
+machine without them to keep working — except a `MINIXRS_FB=ramfb` boot, run by hand, which swaps
+the GPU for slice 6.7's `ramfb`; its network card is then alone in its page again and is mapped as
+before.
+
+### `SYS_DEVIO`: a shared page is mapped to nobody
+
+A devio driver gets everything a mapped one does — its INTID on the allow-list, its DMA run — except
+the page. In its place it may make one kernel call, `SYS_DEVIO` (`KERNEL_CALL + 18`, slice 6.10),
+MINIX 3's port-I/O call of the same name (`kernel/system/do_devio.c`) with the privilege's I/O table
+replaced by the caller's one assignment. Each call is one register access:
+
+| request offset | meaning                                        |
+| -------------- | ---------------------------------------------- |
+| `0..4`         | `DEVIO_READ` (0) or `DEVIO_WRITE` (1)          |
+| `4..8`         | width in bytes: 1 or 4                         |
+| `8..12`        | register offset within the caller's own slot   |
+| `12..16`       | value to write (ignored for a read)            |
+| reply `0..4`   | value read (zero-extended for width 1), or `0` |
+
+The rules are a pure function, `kernel-shared::virtio::devio_check`, host-tested at every boundary:
+
+- the caller must hold an assignment with `Access::Devio`, else **`EPERM`** — a mapped driver has
+  its page and needs no second door, and a process with no assignment has nothing to reach;
+- width 4 needs an offset that is a multiple of 4 and below `0x200`; width 1 an offset in
+  `0x100..0x200`, the device configuration space, which is the only place virtio permits a byte
+  access; any other op, width or offset is **`EINVAL`**.
+
+So the boundary is the **slot**, 0x200 bytes, not the page: the probe's rule that no driver is
+handed a neighbour's registers holds more tightly for a devio driver than for a mapped one. The
+kernel performs the admitted access through the HHDM, as the probe's own reads are made, volatile
+and at exactly the checked width (`kernel/src/system/do_devio.rs`). **Before every write it issues
+`dsb st`**: the driver filled its rings through its own Normal mapping of the DMA run, and those
+stores must reach the device before a write such as `QueueNotify` does — the ordering
+`Transport::notify` promises. Only the five virtio driver rows have the call in their kernel-call
+mask; every other `SRV_T` row has it cleared, so anyone else hears `ECALLDENIED` before the check
+runs.
+
+The price is a kernel call per register access: bring-up is a few dozen, and the steady state a
+handful per interrupt — read `InterruptStatus`, acknowledge it, notify. On the default machine that
+is `vnet`'s and `vgpu`'s cost, and nobody else's.
 
 ### What the kernel hands over
 
-For a driver the probe assigned, `load_boot_server` adds one arm beside TTY's and the ramdisk's. It
-maps the register page `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA`, pushes the device's INTID onto
-the driver's `Priv::irqs` — so the allow-list is exactly one line long — and maps the driver's
-[DMA run](../memory/overview.md#the-dma-window) at `DMA_VA`. It logs two lines per driver, and the
-runner attaches all four devices to every boot, so both full boots print all eight (the hand-run
-`nodisk` boot puts the disk on PCI, so its `vblk` has no device and prints neither of its two):
+For a driver the probe assigned, `load_boot_server` adds one arm beside TTY's and the ramdisk's. For
+a mapped device it maps the register page `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA`; for a devio
+device it maps nothing. Either way it pushes the device's INTID onto the driver's `Priv::irqs` — so
+the allow-list is exactly one line long — and maps the driver's
+[DMA run](../memory/overview.md#the-dma-window) at `DMA_VA`. It logs a `[devmap]` line for a mapped
+device and a `[dma]` line for every assigned one. The runner attaches all five devices to every
+boot, so both full boots print all of these (the hand-run `nodisk` boot puts the disk on PCI, so its
+`vblk` has no device and prints neither of its two):
 
 ```text
 [devmap] vblk va=0x40001000 pa=0xa000000 intid=48
@@ -451,43 +519,48 @@ runner attaches all four devices to every boot, so both full boots print all eig
 [dma] vcon va=0xc0000000 pages=16 pa=0x...
 [devmap] vinput va=0x40001000 pa=0xa002000 intid=64
 [dma] vinput va=0xc0000000 pages=16 pa=0x...
-[devmap] vnet va=0x40001000 pa=0xa003000 intid=72
 [dma] vnet va=0xc0000000 pages=16 pa=0x...
+[dma] vgpu va=0xc0000000 pages=16 pa=0x...
 ```
 
-The four drivers' virtual addresses are the same numbers because each has its own address space;
-`pa=` and `intid=` are what tell the lines apart. The first six are required markers of both full
-boots; `vnet`'s two are printed and not required — slice 6.9 required its probe line and its
-driver's verdict instead, and left these two out.
+The drivers' virtual addresses are the same numbers because each has its own address space; `pa=`
+and `intid=` are what tell the lines apart. All of them are required markers of both full boots but
+`[dma] vnet` — slice 6.9 required its probe line and its driver's verdict instead and left the
+card's mapping lines out, and since 6.10 there is no `[devmap] vnet` to require: it is forbidden,
+like the refusal line, because printing it would mean the shared page had been mapped.
 
-The driver learns the addresses through two more `SYS_GETINFO` selectors,
+The driver learns what it was given through two more `SYS_GETINFO` selectors,
 [`GET_VIRTIO_MMIO` (65) and `GET_DMA` (66)](../reference/syscalls.md#sys_getinfo-selectors). Both
-answer `EPERM` to any process that is not one of the four driver slots, and a driver slot with no
-device gets `ENOENT` — which is how a driver is told it has no device, not an error. A driver then
-prints `no device` and answers `ENXIO` to every request it would otherwise serve (`virtio-net`
-serves none, and answers every request `ENOSYS` with a device or without). What it does about DS
-differs, because a miss means something different to each one's client: `virtio-blk` publishes
-nothing, and `virtio-console`, `virtio-input` and `virtio-net`
-[publish regardless](#always-published). The register base a driver uses is the reply's VA, which
-already includes the device's offset inside its page.
+answer `EPERM` to any process that is not one of the five driver slots, and a driver slot with no
+device gets `ENOENT` — which is how a driver is told it has no device, not an error.
+`GET_VIRTIO_MMIO`'s reply carries the register base VA, the INTID, the slot and, since slice 6.10,
+the **access**: 0 for a mapped page, whose VA already includes the device's offset inside it, or 1
+for devio, whose VA is 0. A driver with no device prints `no device` and answers `ENXIO` to every
+request it would otherwise serve (`virtio-net` and `virtio-gpu` serve none, and answer every request
+`ENOSYS` with a device or without). What it does about DS differs, because a miss means something
+different to each one's client: `virtio-blk` publishes nothing, `virtio-console`, `virtio-input` and
+`virtio-net` [publish regardless](#always-published), and `virtio-gpu`, which nothing looks up,
+[never publishes](#virtio-gpu).
 
 ### What the boundaries do not stop
 
-The register mapping (one page), the interrupt allow-list (one line) and the DMA window (one 64 KiB
-run) stop a *buggy* driver from touching another device, another line or another process's memory
-*through the CPU*. They do not stop a hostile one. QEMU `virt` as run here has no IOMMU, and once a
-queue is enabled with `DRIVER_OK` the descriptor addresses the driver writes are raw guest-physical
-addresses that the device will read or write by DMA. A driver can therefore point its device at any
-physical page, the kernel's included. A virtio driver is in the trusted computing base for memory
-integrity, which fits how the image table treats it: every `SRV_T` row, the four driver rows
-included, gets the full kernel-call mask (`kernel/src/proc/table.rs`). The boundaries contain
-mistakes; isolating a driver from the rest of the machine needs an IOMMU, which this platform
-configuration does not offer.
+The register mapping (one page, or one 0x200-byte slot through `SYS_DEVIO`), the interrupt
+allow-list (one line) and the DMA window (one 64 KiB run) stop a *buggy* driver from touching
+another device, another line or another process's memory *through the CPU*. They do not stop a
+hostile one. QEMU `virt` as run here has no IOMMU, and once a queue is enabled with `DRIVER_OK` the
+descriptor addresses the driver writes are raw guest-physical addresses that the device will read or
+write by DMA. A driver can therefore point its device at any physical page, the kernel's included —
+and the GPU driver is handed one physical address outright, the surface's, which it names to its
+device as the memory to scan out. A virtio driver is in the trusted computing base for memory
+integrity, which fits how the image table treats it: the five driver rows get every kernel call, and
+every other `SRV_T` row every call but `SYS_DEVIO` (`kernel/src/proc/table.rs`). The boundaries
+contain mistakes; isolating a driver from the rest of the machine needs an IOMMU, which this
+platform configuration does not offer.
 
 The trust runs the other way too. The same table gives every `SRV_T` row an IPC mask covering every
 other boot process, so each server and driver — PM, VFS, RS, `memory`, TTY, DS, MFS, VM, SCHED,
-`vcon`, `vinput`, `vnet` — may send `virtio-blk` a `BDEV_WRITE`; a user process may not (its mask is
-PM, VFS and VM). Since slice 6.4 that reaches further than the root filesystem:
+`vcon`, `vinput`, `vnet`, `vgpu` — may send `virtio-blk` a `BDEV_WRITE`; a user process may not (its
+mask is PM, VFS and VM). Since slice 6.4 that reaches further than the root filesystem:
 [every minor is read-write](#minors), the disk behind the driver is the one the machine boots from,
 and so any of those servers could overwrite the kernel on the ESP (minor 2) or the partition table
 and its backup (minor 1), and the damage would outlast a reboot. In 6.3 the same request could reach
@@ -503,10 +576,17 @@ it.
   `HARDWARE` notification. It owns nothing else; the order of draining, acknowledging and re-arming
   stays the caller's, because only the caller knows what acknowledging its device means. TTY uses it
   too.
-- **The transport** (`transport.rs`, `mmio.rs`) is the `Transport` trait — status, features, queue
-  setup, notify, interrupt status and acknowledge, configuration — with `MmioTransport` as its only
-  implementation (a PCI transport for x86_64 is a second one, later). `MmioTransport::new` checks
-  the magic and refuses any version but 2. `negotiate` writes the virtio 1.x sequence once for every
+- **The transport** (`transport.rs`, `mmio.rs`, `devio.rs`) is the `Transport` trait — status,
+  features, queue setup, notify, interrupt status and acknowledge, configuration — with two
+  implementations of the same virtio-mmio version-2 register layout (a PCI transport for x86_64 is a
+  third, later). `MmioTransport` makes each register access a volatile load or store through the
+  driver's mapped page; `DevioTransport` (slice 6.10) makes each one
+  [`SYS_DEVIO`](#sys_devio-a-shared-page-is-mapped-to-nobody) call. Both implement a private `Regs`
+  trait — one 32-bit access, or one byte-wide configuration access — and call the same sequence
+  helpers in `mmio.rs` for everything built from several accesses (the feature words, a queue's
+  programming, the configuration reads), so the order of the writes cannot drift between them; a
+  host test holds every access those helpers make to `devio_check`. Each constructor checks the
+  magic and refuses any version but 2. `negotiate` writes the virtio 1.x sequence once for every
   device: reset (and one read-back that the reset took), `ACKNOWLEDGE`, `DRIVER`, the feature
   exchange, `FEATURES_OK` and a read-back. `VIRTIO_F_VERSION_1` is always requested and required; a
   device that clears `FEATURES_OK` is left `FAILED`. `driver_ok` refuses to write if the device
@@ -514,24 +594,31 @@ it.
   abandoned; `config_read` re-reads until the configuration generation is stable, a bounded number
   of times. `MmioTransport::notify` issues a full barrier before its `QueueNotify` write, so the
   store that published the available index is ordered before the device is told to look, whatever
-  the caller did in between. Nothing in the crate waits on a register or a ring.
+  the caller did in between; `DevioTransport::notify` leaves the hardware barrier to the kernel,
+  which issues `dsb st` before every devio write, and keeps only a compiler fence so no ring store
+  moves past the call. The kernel refuses a devio call only for a defect — no devio assignment, a
+  call outside the mask, an access `devio_check` does not admit — so a refusal prints `devio FAIL
+  op=… width=… off=… rc=…` once (a forbidden line) and every refused access then behaves as an
+  access outside the slot does on MMIO: a read answers 0, a write does nothing, and the driver fails
+  its own bring-up step with its own line. A panic was rejected, because a driver's panic handler
+  spins without a word. Nothing in the crate waits on a register or a ring.
 
   **Configuration access comes in two widths** (slice 6.8). virtio requires a driver to access a
   configuration field at the field's own width. `config_read` is built on aligned 32-bit loads, so
   it is right for 32- and 64-bit fields — `virtio-blk`'s capacity — and for nothing narrower. The
   8-bit fields go through a second pair of trait methods, `config_read_u8_raw` and
-  `config_write_u8_raw`, which on MMIO are one byte-wide volatile load or store each: that byte and
-  no neighbour, and an offset outside the device's slot reads as 0 or writes nothing. Three
-  functions sit on them. `config_read_u8` is `config_read`'s loop and bound around one byte.
-  `config_write_u8` is a lone write with no generation check — the generation guards what the
-  *device* changes under a read, and a write on its own reads nothing. And
-  `config_write_then_read_u8(writes, reads)` is what a configuration space with **selector** fields
-  needs, which is what `virtio-input` has: it writes every `(offset, value)` in order, samples
-  `ConfigGeneration`, fills each read buffer byte by byte, and samples the generation again; if the
-  two differ the whole attempt — writes included — is repeated, a bounded number of times. The first
-  sample is taken *after* the writes on purpose: a device may count the driver's own selector write
-  as a configuration change, and a sample taken before it would then never match. (QEMU's keyboard
-  does count it, once the device is live — which is why
+  `config_write_u8_raw`, which on MMIO are one byte-wide volatile load or store each and on devio
+  one width-1 `SYS_DEVIO` each: that byte and no neighbour, and an offset outside the device's slot
+  reads as 0 or writes nothing. Three functions sit on them. `config_read_u8` is `config_read`'s
+  loop and bound around one byte. `config_write_u8` is a lone write with no generation check — the
+  generation guards what the *device* changes under a read, and a write on its own reads nothing.
+  And `config_write_then_read_u8(writes, reads)` is what a configuration space with **selector**
+  fields needs, which is what `virtio-input` has: it writes every `(offset, value)` in order,
+  samples `ConfigGeneration`, fills each read buffer byte by byte, and samples the generation again;
+  if the two differ the whole attempt — writes included — is repeated, a bounded number of times.
+  The first sample is taken *after* the writes on purpose: a device may count the driver's own
+  selector write as a configuration change, and a sample taken before it would then never match.
+  (QEMU's keyboard does count it, once the device is live — which is why
   [`virtio-input` asks its questions earlier](#bringing-the-keyboard-up).) There is still no 16-bit
   accessor, because no driver has a 16-bit field to touch; `virtio-console` reads no configuration
   at all.
@@ -588,11 +675,17 @@ it.
   driver, which never says `EAGAIN`, does not.
 - **Adopting the device** (`adopt.rs`, slice 6.9's fix round). `adopt(expected_id)` is the first
   three bring-up steps of every virtio driver, which were four nearly identical copies until then:
-  `GET_VIRTIO_MMIO` (`ENOENT` is `no device`), `GET_DMA` and the kernel's stamp on the run, and
-  `MmioTransport::new` with the `DeviceID` the caller names. It returns the transport, the whole
-  `DmaRegion`, the run as reported, the INTID and the slot, or prints the failing step's one line
-  (`virtio FAIL step=getinfo|dma|transport|id …`) and returns `None`. It is where the crate calls
-  its two `unsafe` constructors, `DmaRegion::new` and `MmioTransport::new`, so no driver has an
+  `GET_VIRTIO_MMIO` (`ENOENT` is `no device`), `GET_DMA` and the kernel's stamp on the run, and the
+  transport the reply's `access` names, with the `DeviceID` the caller names. Since slice 6.10 the
+  pure `window_verdict` decides the transport from that reply: MMIO with a VA that is non-zero and
+  0x200-aligned, or devio, whose VA is not looked at; an unknown `access`, or an MMIO answer whose
+  VA no slot's mapping can have, is refused (`virtio FAIL step=getinfo access=…` / `va=…`). The
+  transport comes back as an `AnyTransport` — an enum over `MmioTransport` and `DevioTransport` that
+  implements `Transport` by delegation — so every driver stays generic and none names which
+  transport it got. `adopt` returns it, the whole `DmaRegion`, the run as reported, the INTID and
+  the slot, or prints the failing step's one line (`virtio FAIL step=getinfo|dma|transport|id …`)
+  and returns `None`. It is where the crate calls its two `unsafe` constructors, `DmaRegion::new`
+  and `MmioTransport::new` (a devio transport needs none: nothing is mapped), so no driver has an
   `unsafe` block for them; and it is a safe function only because it runs once per process — a
   second call is refused (`virtio FAIL step=adopt again`) before any kernel call, so no two regions
   or transports ever cover the same memory. Which line each refusal prints is the pure half,
@@ -609,18 +702,20 @@ it.
 `unsafe` is confined to `mmio.rs` (volatile register accesses, 32 bits wide and, for the 8-bit
 configuration fields, one byte wide), `dma.rs` (every access to the memory the device shares) and
 `adopt.rs` (the one call of each of the two `unsafe` constructors); `queue.rs` has none, because its
-ring accesses go through the handle it holds, and neither have `gpt.rs`, `cdev.rs` and `reply.rs`.
-Because `VirtQueue::new`, `add` and `queue_enable` take handles instead of addresses, all three are
-safe functions, and safe driver code cannot aim the device at memory outside its own run through
-them — nor behind their backs, because the ring memory was split off before any buffer handle
-existed and no `DmaBuf` can overlap it. That is a guard against mistakes and not a new boundary:
+ring accesses go through the handle it holds, and neither have `devio.rs` (it maps nothing and makes
+kernel calls), `gpt.rs`, `cdev.rs` and `reply.rs`. Because `VirtQueue::new`, `add` and
+`queue_enable` take handles instead of addresses, all three are safe functions, and safe driver code
+cannot aim the device at memory outside its own run through them — nor behind their backs, because
+the ring memory was split off before any buffer handle existed and no `DmaBuf` can overlap it. That
+is a guard against mistakes and not a new boundary:
 [the trust model above](#what-the-boundaries-do-not-stop) is unchanged, and two data buffers can
-still overlap each other. `irq.rs`, `reply.rs` and `adopt.rs` are the only pieces that trap into the
-kernel — kernel calls and a `SEND` — and no host test reaches those traps. The rest is host-tested
-against a mock transport and hand-written rings, with a second handle on the same memory playing the
-device's half (the mock's configuration space has selector fields and can bump its generation on
-every write, as the keyboard's does); the parser's tests build headers and entry arrays by hand,
-flipping one field at a time and recomputing the CRC so each refusal is for its stated reason.
+still overlap each other. `irq.rs`, `devio.rs`, `reply.rs` and `adopt.rs` are the only pieces that
+trap into the kernel — kernel calls and a `SEND` — and no host test reaches those traps. The rest is
+host-tested against a mock transport and hand-written rings, with a second handle on the same memory
+playing the device's half (the mock's configuration space has selector fields and can bump its
+generation on every write, as the keyboard's does); the parser's tests build headers and entry
+arrays by hand, flipping one field at a time and recomputing the CRC so each refusal is for its
+stated reason.
 
 ### The driver loop
 
@@ -638,7 +733,8 @@ line, and the walk, which runs afterwards, still sees everything already publish
 A driver with more than one queue keeps the order and adds a walk: `virtio-console` acknowledges,
 walks its receive queue to empty, walks its transmit queue to empty, and re-arms — on every
 interrupt, whichever queue caused it. `virtio-net` does the same with its `receiveq1` and
-`transmitq1`. `virtio-input` has one queue it uses and keeps the order as written.
+`transmitq1`. `virtio-input` and `virtio-gpu` each have one queue they use and keep the order as
+written.
 
 ### `virtio-blk`
 
@@ -715,10 +811,10 @@ right after it, and page 2 is the one 4096-byte bounce buffer — a BDEV block o
 the device. The transport, the queue, the interrupt line, the three buffer handles and the accepted
 feature word are kept in `main`'s frame for the life of the process.
 
-`main.rs` holds the crate's `unsafe`: the two `driver-rt` constructors (the DMA run in step 2, the
-register window in step 3), and the static buffer the partition table is read into — a
-`#[repr(transparent)]` `UnsafeCell` newtype with a hand-written `Sync`, borrowed once per boot. The
-buffer is 20 480 bytes, five blocks, which is why it is a static and not a local in a 64 KiB stack.
+`main.rs` holds the crate's one `unsafe`: the static buffer the partition table is read into — a
+`#[repr(transparent)]` `UnsafeCell` newtype with a hand-written `Sync`, borrowed once per boot. (The
+two `driver-rt` constructors are called inside `adopt`.) The buffer is 20 480 bytes, five blocks,
+which is why it is a static and not a local in a 64 KiB stack.
 
 #### The root check
 
@@ -940,8 +1036,8 @@ getting mixed.
 The crate has `virtio-blk`'s shape. The pure half is host-tested: where the two queues and two
 buffers sit in the DMA run (`bringup.rs`), and the port's state — who holds the receive buffer,
 whether a transmit is in flight, and every step taken out of turn (`port.rs`). `main.rs` does the
-kernel calls, the queues and the interrupt around them, and holds the crate's only two `unsafe`
-blocks: the `driver-rt` constructors for the DMA run and for the register window.
+kernel calls, the queues and the interrupt around them. The crate has no `unsafe` block: the
+`driver-rt` constructors for the DMA run and the register window are called inside `adopt`.
 
 #### Always published
 
@@ -1183,8 +1279,8 @@ The crate has `virtio-console`'s shape. The pure half is host-tested: where the 
 buffers sit in the DMA run, where the configuration fields are and whether what the device says
 about itself makes it a keyboard (`bringup.rs`); decoding a used buffer, the ring of records, how
 one read is answered and who may ask (`events.rs`). `main.rs` does the kernel calls, the queue and
-the interrupt around them, and holds the crate's only two `unsafe` blocks: the `driver-rt`
-constructors for the DMA run and for the register window.
+the interrupt around them. The crate has no `unsafe` block: the `driver-rt` constructors for the DMA
+run and the register window are called inside `adopt`.
 
 #### Published, and looked up by nobody
 
@@ -1417,14 +1513,20 @@ frames it receives. Nothing else in the system talks to it.
 The device is a QEMU `virtio-net-device`, attached to **every** boot on `virtio-mmio-bus.24` with a
 fixed MAC, `52:54:00:12:34:56`, on a `user` (slirp) backend that reaches nothing past slirp's own
 gateway, and with a `filter-dump` writing every frame that crosses it to a capture file on the host
-([the runner](../boot/overview.md#the-network-card) has the arguments).
+([the runner](../boot/overview.md#the-network-card) has the arguments). Since slice 6.10 the GPU
+sits in the next slot of the same page, so on the default machine the card's registers are reached
+through [`SYS_DEVIO`](#sys_devio-a-shared-page-is-mapped-to-nobody), not a mapped page. The driver
+did not change for it above `adopt`: it is generic over `Transport` and was handed a devio one, and
+slice 6.9's proofs, unchanged, are its proof on the new transport. On a hand-run `MINIXRS_FB=ramfb`
+boot the card is alone in its page again and is mapped as before.
 
 The crate has `virtio-input`'s shape. The pure half is host-tested: the feature word, the queue
 indices, where the MAC sits in configuration space and where the queues and buffers sit in the DMA
 run (`bringup.rs`); the boot frame, how a used receive buffer is decoded, which buffer came back,
 how many frames are reported, and the transmit buffer's one-shot life (`frames.rs`). `main.rs` does
-the kernel calls, the queues and the interrupt around them, and holds the crate's only two `unsafe`
-blocks: the `driver-rt` constructors for the DMA run and the register window.
+the kernel calls, the queues and the interrupt around them. Outside its tests the crate has no
+`unsafe` block: the `driver-rt` constructors for the DMA run and the register window are called
+inside `adopt`.
 
 #### What "packet I/O only" means
 
@@ -1452,7 +1554,8 @@ and steps 1–3 are [`adopt`](#driver-rt), as for every virtio driver:
 1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. The runner attaches the card to every boot, so
    that line is a forbidden marker.
 2. `GET_DMA`, then the kernel's stamp in the run's first eight bytes ([`cookie_ok`](#driver-rt)).
-3. `MmioTransport::new`, then `DeviceID` must be 1.
+3. The transport the kernel's reply names — on the default machine `DevioTransport` — then
+   `DeviceID` must be 1.
 4. `negotiate`, requesting **`VIRTIO_NET_F_MAC` (bit 5) and nothing else**, so the accepted word is
    `MAC | VERSION_1`, `0x100000020`: no checksum or segmentation offload, no `MRG_RXBUF`, no control
    queue, no `STATUS`, no multiqueue. A card that does not offer `MAC` is `virtio FAIL step=features
@@ -1566,22 +1669,24 @@ a `SENDREC` must not be left waiting. The driver never polls, and, like every vi
 Every boot, fed or not and with the stubs on or off, prints:
 
 ```text
-[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet
-[devmap] vnet va=0x40001000 pa=0xa003000 intid=72
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
 [dma] vnet va=0xc0000000 pages=16 pa=0x...
 [diag vnet] virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=52:54:00:12:34:56
-[diag vnet] getinfo.deny ok n=1
+[diag vnet] getinfo.deny ok n=2
 [diag vnet] rx ok len=64 type=0x0806 n=1
 [diag vnet] tx ok len=42
 ```
 
-All but the two mappings are required markers of both full boots.
+All but the `[dma]` line are required markers of both full boots. There is no `[devmap] vnet` line
+on the default machine — nothing is mapped — and the line is forbidden there.
 
-`getinfo.deny ok n=1` is a gate in the kernel, not in the driver. `GET_FRAMEBUFFER` is TTY's alone —
-the kernel maps the screen into one address space — and `vnet` holds the two virtio selectors, so a
-gate that let every virtio driver through would answer it. The driver asks once and requires
-`EPERM`; opened to every virtio driver, the kernel's gate makes the line read `getinfo.deny FAIL
-case=0 rc=0`. It is the probe of the gate's too-wide direction, which TTY's own battery cannot make.
+`getinfo.deny ok n=2` is two gates in the kernel, not in the driver. `GET_FRAMEBUFFER` is TTY's
+alone — the kernel maps the screen into one address space — and, since slice 6.10, `GET_SCANOUT` is
+`vgpu`'s alone, since it discloses a physical address. `vnet` holds the two virtio selectors, so a
+gate that let every virtio driver through would answer either. The driver asks for each and requires
+`EPERM`; opened to every virtio driver, the framebuffer gate makes the line read `getinfo.deny FAIL
+case=0 rc=0`. It is the probe of both gates' too-wide direction, which TTY's own battery cannot
+make.
 
 **`rx ok` comes before `tx ok`**, on every boot recorded. slirp answers inside the device's send, so
 the reply is in `receiveq1` before the guest takes its first interrupt, and the handler walks
@@ -1597,6 +1702,160 @@ source zeroed, slirp answered `00:00:00:00:00:00`, the device delivered the answ
 printed as on a healthy boot; only the capture check failed. Together they are the round trip: the
 frame left through the device, the answer came back through it, and the driver saw it arrive.
 
+### `virtio-gpu`
+
+`drivers/virtio-gpu/` (slice 6.10) is the fifth consumer of `driver-rt` and the machine's display.
+Its process name is `vgpu`, it sits in boot slot 15, and it serves nobody: it shows on the display
+the screen [TTY draws](#the-screen), and nothing else. TTY's renderer did not change for it. TTY
+still stores pixels into memory mapped at `FB_VA`; what changed is whose memory that is, and that
+somebody now has to tell the device to look at it.
+
+The device is a QEMU `virtio-gpu-device` asked for an 800×600 display, attached to **every** boot on
+`virtio-mmio-bus.25`, beside the network card in the fourth page — so its registers are reached
+through [`SYS_DEVIO`](#sys_devio-a-shared-page-is-mapped-to-nobody), like the card's. It replaced
+`ramfb` as the machine's display; a `MINIXRS_FB=ramfb` boot, run by hand, attaches `ramfb` instead
+and no GPU (see [the build chapter](../build.md#the-screen)).
+
+The crate has `virtio-input`'s shape. The pure half is host-tested: every command and response the
+driver sends or reads, encoded and decoded as bytes against the virtio 1.2 §5.7 layouts (`cmds.rs`);
+the feature word, where the queue and the command buffers sit in the DMA run, and whether the
+kernel's surface is one the device can scan out (`bringup.rs`); the `GET_SCANOUT` reply
+(`scanout.rs`); and the flush's state machine (`flush.rs`). `main.rs` does the kernel calls, the
+queue and the interrupt around them. The crate has no `unsafe` block.
+
+#### The surface is the kernel's
+
+The firmware does not drive a virtio GPU — edk2 has no driver for one, so Limine reports no
+framebuffer — and so the kernel provides the memory itself. When it accepted no firmware framebuffer
+and its probe assigned a GPU, the kernel reserves the **GPU surface**: 469 contiguous frames from
+the allocator that serves the DMA runs (never freed, never on the free list), zeroed, at one fixed
+mode — 800×600, pitch 3200, 32 bits per pixel, red at bit 16, green at 8, blue at 0. That is the
+mode `ramfb` was measured at in slice 6.7, chosen so that every geometry figure the boot log and the
+screen check know stays as it was. The kernel records it as the accepted framebuffer with its
+**source** set to GPU, prints `[fb] gpu …`, and maps it into TTY at `FB_VA` as **normal** memory,
+not device memory: it is RAM, and `map_page_in`'s
+[invariant](#protdevice-and-the-ramdevice-invariant) forbids a device mapping of RAM. TTY's renderer
+does only aligned 32-bit volatile stores, which are right on either.
+
+`vgpu` never maps the surface. It asks the kernel where it is with one more `SYS_GETINFO` selector,
+[`GET_SCANOUT` (68)](../reference/syscalls.md#sys_getinfo-selectors), which answers the surface's
+physical address, size, pitch and channel shifts to `vgpu` and `EPERM` to everyone else, and
+`ENOENT` when there is no surface. It checks the answer (`bringup::surface_verdict`: 32 bits per
+pixel, the shifts that make `B8G8R8X8`, a pitch of exactly four bytes a pixel) before it touches the
+device, and then only ever names that address to the device.
+
+#### Bringing the display up
+
+Bring-up runs once, after `sef_startup`, in straight-line code:
+
+1. [`adopt`](#driver-rt) — `GET_VIRTIO_MMIO`, `GET_DMA` and its stamp, the transport (devio on the
+   default machine), `DeviceID` 16. `no device` is what a `MINIXRS_FB=ramfb` boot prints.
+2. `GET_SCANOUT` and the surface's verdict — `no surface rc=…` when the kernel allocated none (a
+   firmware framebuffer won), `surface FAIL why=…` for one the device could not be given.
+3. `negotiate`, requesting **nothing**: the accepted word is `VERSION_1` alone, `0x100000000`. No
+   3D, no EDID, no blob resources. QEMU 11.0.3 offers `0x10130000002`.
+4. `controlq` (queue 0) sized under its `QueueNumMax` (1024 on QEMU 11.0.3, so `driver-rt`'s 8),
+   laid out and enabled. `cursorq` (queue 1) is never touched, which virtio permits.
+5. `DRIVER_OK`, read back; the INTID claimed, and a claim on `INTID + 1` must answer `EPERM`.
+6. Four commands, each one request/response chain, the device notified, and the answer **waited for
+   by interrupt** — a receive filtered to `HARDWARE`, blocked, never polling, as `virtio-blk` waits;
+   TTY's notifications arriving meanwhile stay pending in the kernel. `GET_DISPLAY_INFO` (scanout 0
+   must be enabled; its size is reported, not required), then `[diag vgpu] virtio ok …`;
+   `RESOURCE_CREATE_2D` — resource 1, `B8G8R8X8_UNORM`, whose little-endian pixel is `0x00RRGGBB`,
+   TTY's format; `RESOURCE_ATTACH_BACKING` — one entry, the surface's physical address and length,
+   enough because the surface is contiguous; `SET_SCANOUT` — scanout 0 shows resource 1, the whole
+   surface; then `[diag vgpu] scanout ok …`.
+7. One flush, so that whatever TTY drew before the scanout existed is shown. The main loop completes
+   it, like every later one.
+
+A transport step that fails prints `virtio FAIL step=…`, as every virtio driver's does; a command
+answered with anything but `OK_NODATA` (`OK_DISPLAY_INFO` for the first) prints `FAIL <step>
+type=…`, and the driver idles with the device left as it is. Every one of those lines is forbidden.
+
+The DMA run uses two of its sixteen pages: `controlq` on page 0, and two **command slots** on page
+1, each a 512-byte request buffer and a 512-byte response buffer. Bring-up uses slot 0 and a flush
+uses both. The surface is not in the run — at 469 pages it is the kernel's, not the driver's.
+
+#### The flush: TTY notifies, `vgpu` copies
+
+The device scans out its own copy of the resource, so a store TTY makes to the surface reaches the
+display only when the driver tells the device to fetch it. After any `console_write` that changed
+the grid on a GPU surface, TTY sends `vgpu` one `NOTIFY`; it never waits on the display, and a
+failed notification is reported once, `[diag tty] fb notify FAIL rc=…` (forbidden), and the write
+carries on. On a firmware framebuffer TTY notifies nobody: there the device reads the memory TTY
+draws in.
+
+A flush is a **pair** of chains: `TRANSFER_TO_HOST_2D` in slot 0 and `RESOURCE_FLUSH` in slot 1,
+both over the whole surface, posted together with one queue notification. The pure `flush::Flush`
+decides when, and it allows at most one pair in flight and one owed:
+
+| State     | Event                      | Then                                                |
+| --------- | -------------------------- | --------------------------------------------------- |
+| idle      | TTY's notification         | post a pair; in flight                              |
+| in flight | TTY's notification         | owe one (`dirty`); post nothing                     |
+| in flight | the pair's last chain back | if owed, post the next pair; else idle              |
+| idle      | any chain back             | a fault: the device returned something never posted |
+
+Any number of writes therefore cost at most one transfer in flight and one owed, and the kernel's
+pending-notify bit has already coalesced the notifications that arrived while the driver was not
+receiving — the keyboard's notify-then-pull in reverse. The transfer is the whole surface, about 1.9
+MB copied by QEMU per flush, which is the honest cost of having no dirty rectangles; the boot budget
+measured it. The first completed pair of a boot prints `[diag vgpu] flush ok n=1`; every later one
+is silent.
+
+The interrupt handler is [the driver loop](#the-driver-loop) with one walk. A used element whose
+head is not one of the pair's, a response that is not `OK_NODATA`, a completion the flush machine
+did not expect, a chain that will not post, any `QueueFault` or a refused re-arm ends the device —
+`FAIL io …` (or `FAIL flush …` for a response of the wrong type), once, and the line stays masked.
+TTY's later notifications are then dropped, and the display keeps what it last showed.
+
+#### What a caller hears
+
+Nothing it asked for. A `NOTIFY_MESSAGE` from `HARDWARE` is the interrupt, one from TTY asks for a
+flush, and any other is dropped; none is answered. **Every request, from anyone, is answered
+`ENOSYS`**, with a device or without. The driver never polls, and, like every virtio driver,
+[it cannot exit](#a-virtio-driver-cannot-exit).
+
+Unlike every other virtio driver it **does not publish to DS**. Nothing looks it up: TTY, the one
+process that sends it anything, names it by its boot endpoint, and no driver in the boot image can
+restart, so a lookup could never answer anything else.
+
+#### What the boot log says about the display
+
+Every boot the runner makes by default prints:
+
+```text
+[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio
+[dma] vgpu va=0xc0000000 pages=16 pa=0x...
+[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469 pa=0x...
+[devmap] tty fb va=0x100000000 pages=469 pa=0x...
+[diag tty] fb ok w=800 h=600 cols=100 rows=37
+[diag vgpu] virtio ok features=0x100000000 q0=8 display=800x600
+[diag vgpu] scanout ok res=1 w=800 h=600 fmt=B8G8R8X8
+[diag vgpu] deny ok n=2
+[diag vgpu] flush ok n=1
+```
+
+All of them are required markers of both full boots, each as far as its last asserted field (the
+`pa=` fields follow the firmware's memory map). The format is in `scanout ok` on purpose: the
+console is grey on black, whose channels are equal, so a red/blue swap is invisible to the screen
+check, and only the line can say which format the device was given.
+
+`deny ok n=2` is the driver's battery of two gates the kernel must hold, run after bring-up whatever
+its verdict: `GET_FRAMEBUFFER`, TTY's selector, must answer `EPERM`; and a `SYS_DEVIO` read at
+offset `0x200`, one past the end of the driver's own slot, must answer `EINVAL` — or `EPERM` on a
+boot where no device was adopted, since without a devio assignment the kernel refuses the caller
+before it looks at the offset.
+
+**That the right pixels reach the display is proved from the host**, by the same
+[screen check](../build.md#the-screen-check) slice 6.7 built for `ramfb`, now run on the GPU: it
+dumps the display QEMU shows — the scanned-out resource — decodes every cell with TTY's renderer and
+finds the text in the serial log. Both of its verdicts, `typed=yes` and `scrolled=yes`, need flushes
+long after bring-up, so a TTY that stopped notifying, or a driver that stopped flushing, leaves a
+screen that never scrolls. Before the first `SET_SCANOUT` QEMU shows a placeholder of its own —
+"display output is not active", in grey on black — which the check refuses as not glyphs, so a dump
+taken too early uses up one try and cannot pass.
+
 ### A virtio driver cannot exit
 
 The DMA run is ordinary RAM, so every address-space teardown would free it while the device may
@@ -1606,6 +1865,12 @@ the kernel halts with a message naming the missing reset path; and `VMCTL_PT_UNM
 for an address inside the DMA window of a process that holds one. Boot drivers never exit, so none
 of the guards fires on a healthy boot; a mutation that made `vblk` send `PM_EXIT` showed the exit
 guard firing.
+
+Since slice 6.10 one more piece of RAM is in the same position without a guard of its own: the GPU
+surface, which the device reads and which is mapped into **TTY** as ordinary memory. TTY holds no
+virtio assignment, so nothing would stop its teardown from freeing the surface's frames while the
+GPU still scans them out. TTY never exits either; the reset path that pays for the DMA runs has to
+cover the surface too.
 
 ## TTY
 
@@ -1629,7 +1894,8 @@ minor.)
   kernel crate is bare-metal-only and pinned by `forced-target`, so it can never be a user-space
   dependency — and a register layout is a hardware fact, not a shared ABI.
 - **`main.rs`** — the SEF loop, the two handlers, the keyboard pull, and `console_write`, the one
-  path every console byte takes out of the driver.
+  path every console byte takes out of the driver, which since slice 6.10 ends by notifying the GPU
+  driver when it drew on a GPU surface.
 
 The library half is `lib.rs` and five modules: `font`, `grid`, `paint` and `reply`, described under
 [The screen](#the-screen), and `keymap`, described under [The keyboard](#the-keyboard).
@@ -1649,15 +1915,17 @@ mapped") are different bugs on the client's side. Transmission is polled; no int
 in it.
 
 `console_write` has **two sinks, and the UART comes first**. It writes the whole buffer to the
-PL011, and only then, when TTY has a screen, draws the same bytes on it. The order means that no
-byte reaches the serial line later for being painted first, and adding the screen changed the text
-of no serial marker. (The boot as a whole does run slower for the painting done between writes;
-[the cost is measured below](#a-scroll-repaints-only-what-changed).) The banner goes through the
-same function, and so does [the echo of what the keyboard typed](#echo), so there is one output path
-and not three. What does *not* go through it is everything the kernel prints — its own trace lines
-and the `[diag …]` lines servers print through `SYS_DIAGCTL` — because the kernel writes the UART
-itself. Those stay on the serial line only: the screen shows what user space writes to the console,
-and nothing else.
+PL011, and only then, when TTY has a screen, draws the same bytes on it — and, when the screen is
+the GPU surface and the bytes changed the grid, sends [`vgpu`](#virtio-gpu) one `NOTIFY` so that the
+display catches up (a notification never blocks, so the console never waits on the display). The
+order means that no byte reaches the serial line later for being painted first, and adding the
+screen changed the text of no serial marker. (The boot as a whole does run slower for the painting
+done between writes; [the cost is measured below](#a-scroll-repaints-only-what-changed).) The banner
+goes through the same function, and so does [the echo of what the keyboard typed](#echo), so there
+is one output path and not three. What does *not* go through it is everything the kernel prints —
+its own trace lines and the `[diag …]` lines servers print through `SYS_DIAGCTL` — because the
+kernel writes the UART itself. Those stay on the serial line only: the screen shows what user space
+writes to the console, and nothing else.
 
 Two departures from the server template are worth naming. The staging buffer lives in `main`'s
 frame, never in the init callback's — the kernel reads and writes it while TTY is blocked inside the
@@ -1667,9 +1935,10 @@ since each use is finished before the next message is received. And an **unknown
 reply**, where DS harmlessly drops one: a driver's clients all SENDREC, so a dropped request blocks
 the caller forever.
 
-A notification is the exception, because its sender is not waiting for anything. The loop settles
-three sources before it dispatches a request, each identified by the kernel-stamped `m_source`. A
-`NOTIFY_MESSAGE` from `HARDWARE` is the interrupt line
+A notification is the exception, because its sender is not waiting for anything. (TTY sends one of
+its own after a write that drew on the GPU surface, [above](#transmit); it receives none from the
+GPU driver.) The loop settles three sources before it dispatches a request, each identified by the
+kernel-stamped `m_source`. A `NOTIFY_MESSAGE` from `HARDWARE` is the interrupt line
 ([below](#the-interrupt-line-a-proof-then-receive)). **Everything** from the keyboard driver is
 settled next: its notification starts [a pull](#the-pull), and any other message from it is dropped
 — TTY never answers `vinput`, for a reason given there. And a `NOTIFY_MESSAGE` from anybody else is
@@ -1687,14 +1956,19 @@ outcome. To VFS it is one spurious "ask again", which the read contract already 
 
 ### The screen
 
-Since slice 6.7 TTY draws the console as well as transmitting it. The framebuffer is the one the
-firmware set a mode on and
-[Limine reported to the kernel](../boot/overview.md#the-boot-framebuffer). The kernel validated it,
-kept its pages out of the frame allocator and mapped them into TTY — and into nothing else — at
-`FB_VA`, the base of [the framebuffer window](../memory/overview.md#the-framebuffer-window), as
-device memory. TTY draws text on it in an 8×16 bitmap font: light grey (`0xAAAAAA`) on black,
-wrapping and scrolling. There is no cursor, no colour and no escape-sequence terminal. What is typed
-on [the keyboard](#echo) appears here because TTY writes it to the console like any other text.
+Since slice 6.7 TTY draws the console as well as transmitting it. The framebuffer has one of two
+sources. It is either the one the firmware set a mode on and
+[Limine reported to the kernel](../boot/overview.md#the-boot-framebuffer), which the kernel
+validated, kept out of the frame allocator and mapped as device memory — `ramfb` on a
+`MINIXRS_FB=ramfb` boot — or, since slice 6.10 and on every boot the runner makes by default, the
+[GPU surface](#the-surface-is-the-kernels): RAM the kernel allocated because the firmware offered
+none, mapped as normal memory, and shown by [`virtio-gpu`](#virtio-gpu). Either way it is mapped
+into TTY — and into nothing else — at `FB_VA`, the base of
+[the framebuffer window](../memory/overview.md#the-framebuffer-window), and TTY draws on both the
+same way, with the one difference that after a write to the GPU surface it tells the GPU driver. TTY
+draws text on it in an 8×16 bitmap font: light grey (`0xAAAAAA`) on black, wrapping and scrolling.
+There is no cursor, no colour and no escape-sequence terminal. What is typed on
+[the keyboard](#echo) appears here because TTY writes it to the console like any other text.
 
 #### Asking for it
 
@@ -1709,10 +1983,10 @@ three lines:
 [diag tty] fb FAIL <reason>
 ```
 
-`fb none` is the kernel declining. `rc=-2` (`ENOENT`) means the kernel accepted no framebuffer,
-which is the ordinary answer on a machine without a display; any other value is a defect — `rc=-1`
-(`EPERM`) would mean the kernel's gate on the selector and the loader that mapped the screen name
-two different processes.
+`fb none` is the kernel declining. `rc=-2` (`ENOENT`) means the kernel has no framebuffer — it
+accepted none from the firmware and allocated no GPU surface — which is the ordinary answer on a
+machine without a display; any other value is a defect — `rc=-1` (`EPERM`) would mean the kernel's
+gate on the selector and the loader that mapped the screen name two different processes.
 
 `fb FAIL` is a reply TTY will not draw on. The reply is the only thing between a wrong number and a
 store through a device mapping, so TTY **validates it again rather than trusting it**
@@ -1721,6 +1995,7 @@ store through a device mapping, so TTY **validates it again rather than trusting
 | `<reason>`       | What was wrong                                                         |
 | ---------------- | ---------------------------------------------------------------------- |
 | `va`             | the reported address is not `FB_VA`, the one address TTY stores at     |
+| `source`         | the source byte is neither firmware (0) nor GPU surface (1)            |
 | `bpp`            | not 32 bits per pixel                                                  |
 | `shift`          | a colour channel's shift is not 0, 8, 16 or 24                         |
 | `shifts-overlap` | two channels share a shift                                             |
@@ -1729,24 +2004,24 @@ store through a device mapping, so TTY **validates it again rather than trusting
 | `window`         | `pitch * height` is more than the framebuffer window could hold mapped |
 | `grid`           | the screen is smaller than one 8×16 cell                               |
 
-The kernel applied the format conditions to Limine's answer before it mapped anything, and it wrote
-the address and bounded the size by the same window, so an `fb FAIL` for any of the first seven
-reasons means the kernel's validator and TTY's disagree. `grid` is the exception, and an honest
-refusal: the kernel accepts any screen with a non-zero width and height, including one smaller than
-a character cell, and it is TTY that has no use for it. After `fb none` or `fb FAIL` TTY is
-**serial-only** for the rest of the boot: the screen half of `console_write` does nothing, and every
-serial marker still passes. The runner gives every boot a display, so both lines are forbidden
-markers.
+The kernel applied the format conditions to Limine's answer — and to its own surface — before it
+mapped anything, and it wrote the address and the source and bounded the size by the same window, so
+an `fb FAIL` for any of the first eight reasons means the kernel and TTY disagree. `grid` is the
+exception, and an honest refusal: the kernel accepts any screen with a non-zero width and height,
+including one smaller than a character cell, and it is TTY that has no use for it. After `fb none`
+or `fb FAIL` TTY is **serial-only** for the rest of the boot: the screen half of `console_write`
+does nothing, and every serial marker still passes. The runner gives every boot a display, so both
+lines are forbidden markers.
 
 On acceptance TTY stores the background colour in every pixel of the screen, and only then prints
 `fb ok` — so that line also says that a whole screen of stores through the mapping did not fault —
 and only then writes the banner, which is therefore the screen's first line.
 
 `cols` and `rows` are the width divided by 8 and the height by 16, rounded down, and capped at 160
-and 64. QEMU's `ramfb` comes up at 800×600 under edk2, which is 100 columns by 37 rows with eight
-rows of pixels left over at the bottom; a margin like that is cleared once and never drawn on again.
-A screen larger than 160×64 cells is used that far from its top-left corner and the rest stays
-background.
+and 64. The GPU surface is 800×600, the mode QEMU's `ramfb` comes up at under edk2 and was measured
+at in slice 6.7, which is 100 columns by 37 rows with eight rows of pixels left over at the bottom;
+a margin like that is cleared once and never drawn on again. A screen larger than 160×64 cells is
+used that far from its top-left corner and the rest stays background.
 
 #### The library half
 
@@ -1805,8 +2080,9 @@ the bytes as given, with LF translated to CRLF.)
 
 #### Stores only, never a read
 
-The framebuffer is a **device** mapping, like the UART's page, and TTY touches it in exactly one
-way: an aligned, volatile, 32-bit store of one pixel.
+A firmware framebuffer is a **device** mapping, like the UART's page, and the GPU surface a normal
+one; TTY cannot tell which it has, and touches either in exactly one way: an aligned, volatile,
+32-bit store of one pixel.
 
 ```text
 write_volatile((FB_VA + y * pitch + x * 4) as *mut u32, pixel)
@@ -1823,8 +2099,9 @@ call that would read.
 renderer never asks for a pixel outside them: it is the last line before the device, and a renderer
 bug should cost a missing pixel, not a store somewhere else. The bound is in pixels, not in mapped
 pages, and the difference is real — the kernel maps whole pages, 800×600 at 32 bits is 468.75 of
-them, and the last quarter-page of the 469th belongs to whatever follows the framebuffer in physical
-memory.
+them, and the last quarter-page of the 469th belongs, on a firmware framebuffer, to whatever follows
+it in physical memory (on the GPU surface it is the surface's own slack: the kernel reserved whole
+pages).
 
 A drawn character is 128 stores: every pixel of its 8×16 cell, foreground or background.
 
@@ -2302,19 +2579,21 @@ non-notification from `vinput` has no boot that could show it, because no such m
 Since slice 6.7 three more lines, required of every full boot, say that the console has a screen:
 
 ```text
-[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0 usable=0 pa=0x...
+[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469 pa=0x...
 [devmap] tty fb va=0x100000000 pages=469 pa=0x...
 [diag tty] fb ok w=800 h=600 cols=100 rows=37
 ```
 
-The first is the kernel accepting
-[the bootloader's framebuffer](../boot/overview.md#the-boot-framebuffer), the second the loader
-mapping it into TTY, the third [TTY's own verdict](#asking-for-it). The two kernel lines end in the
-one field that follows the firmware's memory map, `pa=`, so that everything before it can be
-asserted; TTY's line has no such field and is asserted whole. None of the numbers is a constant of
-this repository: they are the mode the firmware set, so a firmware with another default moves all
-three lines together — the size in the first, `pages=` in the second, and the size and the grid in
-the third.
+The first is the kernel allocating [the GPU surface](#the-surface-is-the-kernels) (since slice 6.10;
+until then it was `[fb] ok … usable=0`, the kernel accepting
+[the bootloader's framebuffer](../boot/overview.md#the-boot-framebuffer), which is still what a
+hand-run `MINIXRS_FB=ramfb` boot prints), the second the loader mapping it into TTY, the third
+[TTY's own verdict](#asking-for-it). The two kernel lines end in the one field that follows the
+firmware's memory map, `pa=`, so that everything before it can be asserted; TTY's line has no such
+field and is asserted whole. The numbers are the GPU surface's fixed mode, `GPU_SURFACE_WIDTH` and
+`GPU_SURFACE_HEIGHT` in `kernel-shared::framebuffer`, which were chosen to be the mode `ramfb` was
+measured at, so the second and third lines read the same on either display. `[fb] none` — no display
+at all — is forbidden.
 
 Those lines are serial evidence, and the most they can say is that TTY believed it had a screen and
 that its stores did not fault. **That the right pixels arrived is not something a driver can print

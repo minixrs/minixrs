@@ -544,20 +544,19 @@ crate, which also flipped `clippy-kernel` and `qemu-smoke` to blocking) is `✓ 
 merged 2026-07-24); chunk 6 — the Phase 5 design + slicing session that gates Phase 5 and produced
 the slice plan below — is `✓ shipped` (PR #39, merged 2026-07-24).
 
-### Phase 5: musl Fork + File Systems
+### Phase 5: musl Fork + File Systems (complete)
 
-Next up. Designed and sliced by the chunk-6 session (2026-07-24) — full design record with locked
-decisions, rationale, and per-slice scope/proof in
-[`docs/plans/phase-5-musl-fs.md`](plans/phase-5-musl-fs.md). Headline decisions: a minimal TX-only
-TTY server is the stdio sink (with a real `SYS_DIAGCTL` as the servers' debug channel); the root
-image is an MFS-formatted blob in the MXBI archive served by the `memory` ramdisk driver over a new
-BDEV band; real MINIX-style grants (direct + magic, table in the granter's address space) plus
-`SYS_COPY`, all copying via explicit page-table walks through the HHDM — which also makes the
-fault-safe user copy exception-fixup-free; the kernel keeps ELF-loading authority with a
-grant-sourced `SYS_EXEC` form; `error.rs` is renumbered to classic-MINIX (≡ Linux/musl) values
-before any C exists; C headers are generated from `kernel-shared` by a hand-rolled host tool; musl
-enters as a submodule at `external/musl` built with clang `--target` + rust-lld. PFS/pipes moved out
-to Phase 7; TTY input/IRQs to Phase 6.
+Designed and sliced by the chunk-6 session (2026-07-24) — full design record with locked decisions,
+rationale, and per-slice scope/proof in [`docs/plans/phase-5-musl-fs.md`](plans/phase-5-musl-fs.md).
+Headline decisions: a minimal TX-only TTY server is the stdio sink (with a real `SYS_DIAGCTL` as the
+servers' debug channel); the root image is an MFS-formatted blob in the MXBI archive served by the
+`memory` ramdisk driver over a new BDEV band; real MINIX-style grants (direct + magic, table in the
+granter's address space) plus `SYS_COPY`, all copying via explicit page-table walks through the HHDM
+— which also makes the fault-safe user copy exception-fixup-free; the kernel keeps ELF-loading
+authority with a grant-sourced `SYS_EXEC` form; `error.rs` is renumbered to classic-MINIX (≡
+Linux/musl) values before any C exists; C headers are generated from `kernel-shared` by a
+hand-rolled host tool; musl enters as a submodule at `external/musl` built with clang `--target` +
+rust-lld. PFS/pipes moved out to Phase 7; TTY input/IRQs to Phase 6.
 
 - **5.0** errno renumber (classic-MINIX/Linux values) + `tools/gen-c-headers` ✓ shipped (PR #40,
   merged 2026-07-25)
@@ -619,12 +618,15 @@ land before any virtio code; chunk 4 gates starting Phase 6 proper.
 - [x] **Chunk 5** — musl syscall surface
 - [x] **Chunk 6** — SDK flavor CI coverage (gap kept; CI job deferred)
 
-### Phase 6: VirtIO Drivers
+### Phase 6: VirtIO Drivers (complete)
 
 Designed and sliced by the pre-Phase-6 chunk-4 session (2026-09-30) — locked decisions `H1…H12`,
-rationale, and per-slice scope/proof in [`docs/plans/phase-6-virtio.md`](plans/phase-6-virtio.md).
-Headline decisions: four driver boot slots reserved together; the kernel probes the virtio-mmio
-slots at boot and pre-maps each driver's device page, DMA memory and one IRQ line; modern
+rationale, and per-slice scope/proof in [`docs/plans/phase-6-virtio.md`](plans/phase-6-virtio.md),
+which also holds the one list of
+[debts open at Phase 6's close](plans/phase-6-virtio.md#open-debts-at-phase-6s-close) that Phase 7
+starts from. Headline decisions: four driver boot slots reserved together (6.10 added a fifth); the
+kernel probes the virtio-mmio slots at boot and gives each driver its device page (or, for a device
+sharing its page, `SYS_DEVIO` — 6.10's amendment of H2), DMA memory and one IRQ line; modern
 virtio-mmio only; the root backend is chosen by whether the attached virtio disk carries a root,
 with the ramdisk kept as the second backend for the whole phase; one GPT disk built by a host Rust
 tool; and a framebuffer console plus a keyboard driver inside the milestone bar.
@@ -642,12 +644,17 @@ tool; and a framebuffer console plus a keyboard driver inside the milestone bar.
       non-headless boot**
 - [x] **6.9** `virtio-net`, packet I/O only: one ARP request sent at boot, slirp's reply reported,
       both found in a host-side packet capture — **milestone**
-- [ ] **6.10** `virtio-gpu` under the same TTY renderer — closes Phase 6
+- [x] **6.10** `virtio-gpu` under the same TTY renderer, its registers through a new `SYS_DEVIO`
+      kernel call; the full boots' screen check run on the GPU, `ramfb` hand-run only — closes Phase
+      6
 - **Milestone:** a QEMU window boot from one virtio GPT disk — MinixFS root through virtio-blk under
   completion interrupts, console on the framebuffer, keyboard input reaching `read(0)`, and
   virtio-console and virtio-net each passing a round-trip proof
 
 ### Phase 7: Userland
+
+Next up. Starts from Phase 6's
+[open-debt list](plans/phase-6-virtio.md#open-debts-at-phase-6s-close).
 
 - `userland/init/`: Run /etc/rc, respawn gettys
 - `userland/sh/`: Simple shell (pipes, redirects, background jobs, builtins)

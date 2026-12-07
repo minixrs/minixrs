@@ -222,9 +222,9 @@ whole-project picture.
   install step asks for `virtio-gpu-device` by name, as it asks for slirp. So is the typing (slice
   6.8): what the runner's firmware does with the virtio keyboard, and whether a key every half
   second loses none on a host that slow — a lost key shows as a missing `kbd ok`, never as a `FAIL`
-  line. A different default mode moves three expected markers together
-  ([Markers](./testing-and-markers.md#markers)); `[fb] none` on both boots is the firmware or the
-  device, not the driver
+  line. The screen's mode is the kernel's constant since 6.10, so a different firmware default no
+  longer moves the three geometry markers ([Markers](./testing-and-markers.md#markers)); `[fb] none`
+  on both boots is the GPU not reaching the probe (the device, or the runner's QEMU), not the driver
 - **The boots run in sequence in one job, not as a matrix.** A matrix would rename the required
   "QEMU boot smoke" check, which needs a branch-protection edit, and two QEMUs on one runner would
   starve each other. The price is the job's `timeout-minutes`, **90** since slice 6.4 (50 before
