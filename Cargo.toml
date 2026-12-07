@@ -16,6 +16,7 @@ members = [
     "drivers/tty",
     "drivers/virtio-blk",
     "drivers/virtio-net",
+    "drivers/virtio-gpu",
     "drivers/virtio-console",
     "drivers/virtio-input",
     "drivers/memory",

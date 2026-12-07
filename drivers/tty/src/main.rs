@@ -170,6 +170,7 @@ mod pl011;
 // The renderer and the keymap are the crate's library half, used as a
 // dependency — never `mod`-included a second time, which would compile a
 // private copy of it.
+use minixrs_kernel_shared::framebuffer::FbSource;
 use minixrs_tty::grid::{Damage, Grid};
 use minixrs_tty::keymap::Keymap;
 use minixrs_tty::paint::{self, Format, Shown, Surface};
@@ -235,6 +236,11 @@ const BANNER: &str = "minix.rs console: tty online (EL0)\n";
 #[cfg_attr(test, allow(dead_code))]
 struct Screen {
     fmt: Format,
+    /// Which framebuffer this is (slice 6.10, G5): the firmware's, or the GPU
+    /// surface the kernel allocated. Recorded now; read by Task 3b, whose
+    /// `console_write` notifies `vgpu` after drawing on a GPU surface (G8).
+    #[allow(dead_code)]
+    source: FbSource,
 }
 
 impl Surface for Screen {
@@ -269,8 +275,10 @@ impl Surface for Screen {
         // * **Mapped.** `self.fmt` came from `reply::accept(_, FB_VA,
         //   FB_WINDOW_SIZE)`: the kernel reported this framebuffer at `FB_VA`,
         //   where its loader mapped `ceil(pitch * height / 4096)` pages
-        //   read-write with Device attributes before TTY's first instruction
-        //   (`load_boot_server`'s TTY arm), and never unmaps them.
+        //   read-write before TTY's first instruction (`load_boot_server`'s
+        //   TTY arm) — with Device attributes for the firmware's framebuffer,
+        //   Normal ones for the GPU surface (slice 6.10, G5) — and never
+        //   unmaps them.
         // * **In bounds.** `x < width` and `y < height` were checked above, and
         //   `accept` established `width * 4 <= pitch`. So `off = y * pitch +
         //   x * 4 <= (height - 1) * pitch + pitch - 4`, and the four bytes
@@ -281,7 +289,8 @@ impl Surface for Screen {
         // * **Unaliased.** No reference or slice to this memory exists anywhere
         //   in the driver; it is written only here and never read. `volatile`
         //   keeps the compiler from merging, widening or eliding the store,
-        //   which a device mapping does not tolerate (H9).
+        //   which a device mapping does not tolerate (H9); on the GPU
+        //   surface's normal mapping it is merely correct.
         unsafe { core::ptr::write_volatile(addr as *mut u32, pixel) };
     }
 }
@@ -329,14 +338,19 @@ fn fb_bring_up() -> Option<Screen> {
         diag_fmt(format_args!("fb none rc={rc}"));
         return None;
     }
-    let fmt = match reply::accept(&Reply::decode(&m.payload), FB_VA, FB_WINDOW_SIZE) {
-        Ok(fmt) => fmt,
+    let reply = Reply::decode(&m.payload);
+    // `accept` has already refused an unknown source, so `source` cannot fail
+    // after it; it is asked rather than unwrapped.
+    let verdict = reply::accept(&reply, FB_VA, FB_WINDOW_SIZE)
+        .and_then(|fmt| Ok((fmt, reply::source(&reply)?)));
+    let (fmt, source) = match verdict {
+        Ok(v) => v,
         Err(why) => {
             diag_fmt(format_args!("fb FAIL {}", why.as_str()));
             return None;
         }
     };
-    let mut screen = Screen { fmt };
+    let mut screen = Screen { fmt, source };
     paint::clear(&mut screen, &fmt);
     diag_fmt(format_args!(
         "fb ok w={} h={} cols={} rows={}",

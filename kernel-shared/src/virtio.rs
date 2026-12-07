@@ -27,7 +27,7 @@
 //! job.
 
 use crate::callnr::{DEVIO_READ, DEVIO_WRITE};
-use crate::com::{VBLK_PROC_NR, VCON_PROC_NR, VINPUT_PROC_NR, VNET_PROC_NR};
+use crate::com::{VBLK_PROC_NR, VCON_PROC_NR, VGPU_PROC_NR, VINPUT_PROC_NR, VNET_PROC_NR};
 use crate::endpoint::ProcNr;
 use crate::error::{EINVAL, EPERM};
 
@@ -48,9 +48,11 @@ pub const VIRTIO_ID_BLOCK: u32 = 2;
 pub const VIRTIO_ID_CONSOLE: u32 = 3;
 /// virtio `DeviceID` of an input device.
 pub const VIRTIO_ID_INPUT: u32 = 18;
+/// virtio `DeviceID` of a GPU (slice 6.10).
+pub const VIRTIO_ID_GPU: u32 = 16;
 
 /// Number of virtio driver slots in the boot image.
-pub const NR_VIRTIO_DRIVERS: usize = 4;
+pub const NR_VIRTIO_DRIVERS: usize = 5;
 
 /// One virtio driver slot: its proc number, the device it serves, and its name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,7 +62,7 @@ pub struct VirtioDriver {
     pub name: &'static str,
 }
 
-/// Index order is slot order: vblk, vcon, vinput, vnet.
+/// Index order is slot order: vblk, vcon, vinput, vnet, vgpu.
 pub const VIRTIO_DRIVERS: [VirtioDriver; NR_VIRTIO_DRIVERS] = [
     VirtioDriver {
         nr: VBLK_PROC_NR,
@@ -81,6 +83,11 @@ pub const VIRTIO_DRIVERS: [VirtioDriver; NR_VIRTIO_DRIVERS] = [
         nr: VNET_PROC_NR,
         device_id: VIRTIO_ID_NET,
         name: "vnet",
+    },
+    VirtioDriver {
+        nr: VGPU_PROC_NR,
+        device_id: VIRTIO_ID_GPU,
+        name: "vgpu",
     },
 ];
 
@@ -323,7 +330,7 @@ mod tests {
     fn empty_bus_assigns_nothing() {
         let (v, a) = assign(&bus(&[]), PAGE, ALL);
         assert_eq!(v, [SlotVerdict::Empty; 32]);
-        assert_eq!(a, [None; 4]);
+        assert_eq!(a, [None; NR_VIRTIO_DRIVERS]);
         let zero = SlotProbe {
             magic: 0,
             version: 0,
@@ -331,7 +338,7 @@ mod tests {
         };
         let (v, a) = assign(&[zero; 32], PAGE, ALL);
         assert_eq!(v, [SlotVerdict::Empty; 32]);
-        assert_eq!(a, [None; 4]);
+        assert_eq!(a, [None; NR_VIRTIO_DRIVERS]);
     }
 
     #[test]
@@ -339,7 +346,7 @@ mod tests {
         let (v, a) = assign(&bus(&[(0, VIRTIO_ID_BLOCK)]), PAGE, ALL);
         // Alone in its page: mapped, as before 6.10.
         assert_eq!(v[0], SlotVerdict::Assigned(0, Access::Mmio));
-        assert_eq!(a, [mmio(0), None, None, None]);
+        assert_eq!(a, [mmio(0), None, None, None, None]);
     }
 
     #[test]
@@ -352,7 +359,7 @@ mod tests {
         };
         let (v, a) = assign(&b, PAGE, ALL);
         assert_eq!(v[3], SlotVerdict::Empty);
-        assert_eq!(a, [None; 4]);
+        assert_eq!(a, [None; NR_VIRTIO_DRIVERS]);
     }
 
     #[test]
@@ -362,18 +369,30 @@ mod tests {
         let (v, a) = assign(&bus(&[(0, 2), (1, 3)]), PAGE, ALL);
         assert_eq!(v[0], SlotVerdict::Assigned(0, Access::Devio));
         assert_eq!(v[1], SlotVerdict::Assigned(1, Access::Devio));
-        assert_eq!(a, [devio(0), devio(1), None, None]);
+        assert_eq!(a, [devio(0), devio(1), None, None, None]);
     }
 
     #[test]
     fn the_default_machines_shared_page_makes_vnet_and_its_mate_devio() {
-        // 6.10's machine: `vnet` on slot 24 and the GPU on 25, one page. No
-        // driver serves DeviceID 16 in this table yet, so the GPU is NoDriver,
-        // but its presence alone moves `vnet` to devio.
-        let (v, a) = assign(&bus(&[(24, VIRTIO_ID_NET), (25, 16)]), PAGE, ALL);
+        // 6.10's machine: `vnet` on slot 24 and the GPU on 25, one page. Since
+        // G1 the GPU has its driver row, `vgpu`, and both page-mates are
+        // assigned as devio — neither page is mapped to anyone.
+        let (v, a) = assign(&bus(&[(24, VIRTIO_ID_NET), (25, VIRTIO_ID_GPU)]), PAGE, ALL);
         assert_eq!(v[24], SlotVerdict::Assigned(3, Access::Devio));
-        assert_eq!(v[25], SlotVerdict::NoDriver);
-        assert_eq!(a, [None, None, None, devio(24)]);
+        assert_eq!(v[25], SlotVerdict::Assigned(4, Access::Devio));
+        assert_eq!(a, [None, None, None, devio(24), devio(25)]);
+    }
+
+    #[test]
+    fn the_gpu_without_its_module_is_no_module_and_vnet_stays_devio() {
+        // A kernel packed without the `vgpu` ELF: the GPU is reported as
+        // `skip=no-module for=vgpu`, and its presence still makes `vnet` devio.
+        let mut m = ALL;
+        m[4] = false;
+        let (v, a) = assign(&bus(&[(24, VIRTIO_ID_NET), (25, VIRTIO_ID_GPU)]), PAGE, m);
+        assert_eq!(v[24], SlotVerdict::Assigned(3, Access::Devio));
+        assert_eq!(v[25], SlotVerdict::NoModule(4));
+        assert_eq!(a, [None, None, None, devio(24), None]);
     }
 
     #[test]
@@ -384,7 +403,7 @@ mod tests {
         let (v, a) = assign(&bus(&[(0, 2), (7, 4)]), PAGE, ALL);
         assert_eq!(v[0], SlotVerdict::Assigned(0, Access::Devio));
         assert_eq!(v[7], SlotVerdict::NoDriver);
-        assert_eq!(a, [devio(0), None, None, None]);
+        assert_eq!(a, [devio(0), None, None, None, None]);
     }
 
     #[test]
@@ -419,7 +438,7 @@ mod tests {
         let (v, a) = assign(&bus(&[(0, 2), (24, 1), (25, 4)]), PAGE, ALL);
         assert_eq!(v[0], SlotVerdict::Assigned(0, Access::Mmio));
         assert_eq!(v[24], SlotVerdict::Assigned(3, Access::Devio));
-        assert_eq!(a, [mmio(0), None, None, devio(24)]);
+        assert_eq!(a, [mmio(0), None, None, devio(24), None]);
     }
 
     #[test]
@@ -427,7 +446,7 @@ mod tests {
         let (v, a) = assign(&bus(&[(0, 2), (8, 3)]), PAGE, ALL);
         assert_eq!(v[0], SlotVerdict::Assigned(0, Access::Mmio));
         assert_eq!(v[8], SlotVerdict::Assigned(1, Access::Mmio));
-        assert_eq!(a, [mmio(0), mmio(8), None, None]);
+        assert_eq!(a, [mmio(0), mmio(8), None, None, None]);
     }
 
     #[test]
@@ -457,7 +476,7 @@ mod tests {
         m[1] = false;
         let (v, a) = assign(&bus(&[(8, VIRTIO_ID_CONSOLE)]), PAGE, m);
         assert_eq!(v[8], SlotVerdict::NoModule(1));
-        assert_eq!(a, [None; 4]);
+        assert_eq!(a, [None; NR_VIRTIO_DRIVERS]);
     }
 
     #[test]
@@ -468,7 +487,7 @@ mod tests {
         let (v, a) = assign(&bus(&[(0, 2), (8, 2)]), PAGE, m);
         assert_eq!(v[0], SlotVerdict::NoModule(0));
         assert_eq!(v[8], SlotVerdict::NoModule(0));
-        assert_eq!(a, [None; 4]);
+        assert_eq!(a, [None; NR_VIRTIO_DRIVERS]);
     }
 
     #[test]
@@ -482,14 +501,14 @@ mod tests {
         let (v, a) = assign(&bus(&[(0, 2), (1, 3)]), PAGE, m);
         assert_eq!(v[0], SlotVerdict::Assigned(0, Access::Devio));
         assert_eq!(v[1], SlotVerdict::NoModule(1));
-        assert_eq!(a, [devio(0), None, None, None]);
+        assert_eq!(a, [devio(0), None, None, None, None]);
     }
 
     #[test]
     fn an_unknown_device_alone_in_its_page_is_no_driver() {
         let (v, a) = assign(&bus(&[(16, 4)]), PAGE, ALL);
         assert_eq!(v[16], SlotVerdict::NoDriver);
-        assert_eq!(a, [None; 4]);
+        assert_eq!(a, [None; NR_VIRTIO_DRIVERS]);
     }
 
     #[test]
@@ -510,7 +529,17 @@ mod tests {
         assert_eq!(virtio_driver_index(VCON_PROC_NR), Some(1));
         assert_eq!(virtio_driver_index(VINPUT_PROC_NR), Some(2));
         assert_eq!(virtio_driver_index(VNET_PROC_NR), Some(3));
+        assert_eq!(virtio_driver_index(VGPU_PROC_NR), Some(4));
         assert_eq!(virtio_driver_index(ProcNr::new(0)), None);
+        assert_eq!(NR_VIRTIO_DRIVERS, 5);
+        assert_eq!(
+            VIRTIO_DRIVERS[4],
+            VirtioDriver {
+                nr: VGPU_PROC_NR,
+                device_id: 16,
+                name: "vgpu",
+            }
+        );
     }
 
     #[test]

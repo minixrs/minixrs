@@ -13,12 +13,13 @@
 # Kernel banner (kernel/src/main.rs)
 minix.rs booting on aarch64
 
-# Address-space bring-up: 13 servers + init (arch/aarch64/userland.rs). The tty
+# Address-space bring-up: 14 servers + init (arch/aarch64/userland.rs). The tty
 # line is new in slice 5.3, the memory line in 5.7, the mfs line in 5.8, the
 # vblk line (the virtio-blk driver, proc slot 11) in 6.2, the vcon line (the
 # virtio-console driver, proc slot 12) in 6.6, the vinput line (the
-# virtio-input driver, proc slot 13) in 6.8, and the vnet line (the
-# virtio-net driver, proc slot 14) in 6.9.
+# virtio-input driver, proc slot 13) in 6.8, the vnet line (the virtio-net
+# driver, proc slot 14) in 6.9, and the vgpu line (the virtio-gpu driver, proc
+# slot 15, a slot slice 6.10 added) in 6.10.
 #
 # The order below is `kernel/build.rs`'s `servers` array, and it is load-bearing
 # rather than cosmetic: DS first so every later DS_PUBLISH lands, then each
@@ -39,7 +40,8 @@ minix.rs booting on aarch64
 # by boot endpoint (the `kbd.deny` probe, in the slice 6.8 block near the end
 # of this file), a blocking call with no lookup and so no fallback line behind it.
 # vnet sits directly after vinput. Nothing sends it anything and nothing looks
-# it up; its one link is ds < vnet, for its unconditional publish.
+# it up; its one link is ds < vnet, for its unconditional publish. vgpu sits
+# directly after vnet, for the same one link, ds < vgpu.
 [as] vm nr=7 ttbr0_pa=
 [as] ds nr=5 ttbr0_pa=
 [as] tty nr=4 ttbr0_pa=
@@ -48,6 +50,7 @@ minix.rs booting on aarch64
 [as] vcon nr=12 ttbr0_pa=
 [as] vinput nr=13 ttbr0_pa=
 [as] vnet nr=14 ttbr0_pa=
+[as] vgpu nr=15 ttbr0_pa=
 [as] mfs nr=6 ttbr0_pa=
 [as] vfs nr=1 ttbr0_pa=
 [as] sched nr=9 ttbr0_pa=
@@ -55,40 +58,41 @@ minix.rs booting on aarch64
 [as] pm nr=0 ttbr0_pa=
 [as] init nr=10 ttbr0_pa=
 
-# ...plus the 4 boot stubs (18 [as] lines total)
-[as] stub A nr=15 ttbr0_pa=
-[as] stub B nr=16 ttbr0_pa=
-[as] stub C nr=17 ttbr0_pa=
-[as] stub D nr=18 ttbr0_pa=
+# ...plus the 4 boot stubs (19 [as] lines total). Slice 6.10's vgpu slot (15)
+# moved them from 15..=18 to 16..=19, and the fork pool from 19 to 20.
+[as] stub A nr=16 ttbr0_pa=
+[as] stub B nr=17 ttbr0_pa=
+[as] stub C nr=18 ttbr0_pa=
+[as] stub D nr=19 ttbr0_pa=
 
-# init's fork/exec/wait cycle (head-carved kernel traces; slot 19 is the
+# init's fork/exec/wait cycle (head-carved kernel traces; slot 20 is the
 # fork-pool base; exec renames the child to "worker").
 #
 # init's first TWO forks are its proof children, not rotation children: the
 # console-read child (slice 6.5) and then the /dev/hvc0 child (slice 6.6). So
-# slot 19 is the first's, slot 20 the second's, and the rotation's first
-# `worker` runs in slot 21 -- with the boot stubs (the default, which is what
+# slot 20 is the first's, slot 21 the second's, and the rotation's first
+# `worker` runs in slot 22 -- with the boot stubs (the default, which is what
 # this file describes) and without them (--no-default-features) alike, since
-# the stubs' slots, 15-18, lie below the pool either way. It also holds on a
+# the stubs' slots, 16-19, lie below the pool either way. It also holds on a
 # fed boot and an unfed one alike: an unfed child stays parked in its slot for
 # good, and a fed one that has already exited is still a zombie holding its
 # slot when the rotation forks for the first time, because init's first wait()
-# comes after that fork. Later turns recycle whichever slots are free, 19 and
-# 20 among them once their children have been fed and reaped, so only the
+# comes after that fork. Later turns recycle whichever slots are free, 20 and
+# 21 among them once their children have been fed and reaped, so only the
 # first worker's slot is fixed -- which is all a first-occurrence check needs.
 # (Under the hand-run `idle-probe` feature there is neither proof child and
-# worker is back in slot 19; no marker file is checked against that boot.)
-[ksys SYS_FORK] parent=i nr=10 child_nr=19
+# worker is back in slot 20; no marker file is checked against that boot.)
 [ksys SYS_FORK] parent=i nr=10 child_nr=20
 [ksys SYS_FORK] parent=i nr=10 child_nr=21
-[ksys SYS_EXEC] target=21 name=worker src=name entry=
-[ksys SYS_EXIT] target=w nr=21 freed=
+[ksys SYS_FORK] parent=i nr=10 child_nr=22
+[ksys SYS_EXEC] target=22 name=worker src=name entry=
+[ksys SYS_EXIT] target=w nr=22 freed=
 
 # Stub D's designed SIGSEGV chain: page fault -> VM -> SYS_KILL sig=11 -> PM
 # tears the stub down with SYS_EXIT
 [pf] proc=D far=
-[ksys SYS_KILL] target=D nr=18 sig=11 -> pm
-[ksys SYS_EXIT] target=D nr=18 freed=
+[ksys SYS_KILL] target=D nr=19 sig=11 -> pm
+[ksys SYS_EXIT] target=D nr=19 freed=
 
 # RS's periodic kernel alarm: assert only the FIRST fire (always inside the
 # head carve-out) -- timing-robust under slow CI TCG, unlike a fire count
@@ -102,12 +106,12 @@ minix.rs booting on aarch64
 # parked x0, and probe 4 names A's *mapped but read-only* code page -- the only
 # check on that path is the copy engine's own Prot::writable test, since the
 # kernel writes through the HHDM alias where EL0 permission bits do not apply.
-# call=1 is SEND; nr=15 is stub A. These lines are unsampled, so unlike
+# call=1 is SEND; nr=16 is stub A. These lines are unsampled, so unlike
 # `[ipc N]` they cannot drift with IPC ordering.
-[efault] proc=A nr=15 call=1 va=0x900000
-[efault] proc=A nr=15 call=1 va=0x800ff8
-[efault deliver] proc=A nr=15 va=0x900000
-[efault deliver] proc=A nr=15 va=0x400000
+[efault] proc=A nr=16 call=1 va=0x900000
+[efault] proc=A nr=16 call=1 va=0x800ff8
+[efault deliver] proc=A nr=16 va=0x900000
+[efault deliver] proc=A nr=16 va=0x400000
 
 # Slice 5.1: SYS_DIAGCTL is real -- every SEF server announces itself from EL0
 # through the kernel debug channel. The name prefix comes from the kernel's own
@@ -1512,10 +1516,12 @@ minix.rs init: kbd ok n=14
 [virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
 
 # Slot 25: the GPU (slice 6.10, G12), DeviceID 16, in vnet's page at PA
-# 0xa003200 (measured, 6.10 Task 0). No ELF is packed for it yet, so the probe
-# finds no driver row for DeviceID 16 and skips it; it is still a present
-# device, which is what makes its page-mate vnet devio.
-[virtio] slot=25 pa=0xa003200 id=16 ver=2 skip=no-driver
+# 0xa003200 (measured, 6.10 Task 0), assigned to vgpu (proc slot 15, G1) --
+# and, its page being vnet's, as devio too: no `[devmap] vgpu` line, only its
+# interrupt line and its DMA run, the 16 pages every virtio driver gets. Until
+# slice 6.10 Task 3 packed an ELF for the slot it printed `skip=no-driver`.
+[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio
+[dma] vgpu va=0xc0000000 pages=16
 
 # The driver's verdict on its bring-up (spec N3, N4): the mapping, the DMA
 # cookie, magic/version/DeviceID 1, the negotiation, the MAC read, both queues
@@ -1543,9 +1549,12 @@ minix.rs init: kbd ok n=14
 # GET_FRAMEBUFFER is TTY's alone (6.7, spec F4): the kernel maps the screen
 # into one address space, so a virtio driver holding the two virtio selectors
 # must hear EPERM for it (spec N8 -- 6.7's debt 3, the too-wide direction of
-# the gate). n=1 is the one case asked. A gate opened to every virtio driver
-# prints `getinfo.deny FAIL case=0 rc=<rc>` instead (forbidden).
-[diag vnet] getinfo.deny ok n=1
+# the gate). And GET_SCANOUT is vgpu's alone (slice 6.10, G5, G10): the GPU
+# surface's physical address is no other driver's business, so vnet must hear
+# EPERM for that too. n=2 is the two cases asked. A gate opened to every
+# virtio driver prints `getinfo.deny FAIL case=<i> rc=<rc>` instead
+# (forbidden): case=0 is GET_FRAMEBUFFER, case=1 GET_SCANOUT.
+[diag vnet] getinfo.deny ok n=2
 
 # The boot frame went out (spec N5): one 42-byte ARP request, "who has
 # 10.0.2.2, tell 10.0.2.15", broadcast from the card's MAC, posted once after
@@ -1577,3 +1586,16 @@ minix.rs init: kbd ok n=14
 # or `restrict=` moved), or the driver's receive path is broken -- the capture
 # tells the two apart.
 [diag vnet] rx ok len=64 type=0x0806 n=1
+
+# ---------------------------------------------------------------------------
+# Slice 6.10: virtio-gpu -- Task 3a's placeholder driver in slot 15.
+# ---------------------------------------------------------------------------
+
+# Task 3a packs a placeholder `vgpu` (drivers/virtio-gpu) so the slot and the
+# kernel's GPU surface can be proved before the driver exists: it asks the
+# kernel GET_SCANOUT once and idles. On this boot `ramfb` is still attached,
+# so the firmware's framebuffer is accepted (`[fb] ok`, above), it wins, and
+# the kernel allocates no GPU surface (G5): GET_SCANOUT answers ENOENT (-2).
+# TEMPORARY: Task 3b removes `ramfb` from the default machine, and this line
+# becomes `surface ok`'s successors (`virtio ok`, `scanout ok`, `flush ok`).
+[diag vgpu] no surface rc=-2

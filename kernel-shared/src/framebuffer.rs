@@ -10,9 +10,15 @@
 //! [`Framebuffer::range`]), the mapping into TTY at [`crate::uspace::FB_VA`],
 //! and the `SYS_GETINFO(GET_FRAMEBUFFER)` reply.
 //!
+//! Since slice 6.10 (G5) there is a second source: when the bootloader reports
+//! no framebuffer and a GPU was assigned, the kernel allocates a surface of a
+//! fixed mode itself ([`gpu_surface`], [`GPU_SURFACE_PAGES`]), and the reply
+//! says which source it describes ([`FbSource`]).
+//!
 //! Nothing here is an ABI: [`RawFramebuffer`] and [`Framebuffer`] never cross a
-//! process boundary (the reply's wire layout is `callnr`'s `GETINFO_FB_*_OFF`),
-//! and nothing is emitted into the generated C headers.
+//! process boundary (the reply's wire layout is `callnr`'s `GETINFO_FB_*_OFF`;
+//! [`FbSource`]'s values are its `source` byte), and nothing is emitted into
+//! the generated C headers.
 
 use crate::memrange::Range;
 use crate::message::USER_PAGE_SIZE;
@@ -234,6 +240,103 @@ pub fn validate(raw: &RawFramebuffer, hhdm_offset: u64) -> Result<Framebuffer, R
         blue_shift: b,
         pages,
     })
+}
+
+/// Where the framebuffer the kernel reports came from: the wire value of
+/// `GET_FRAMEBUFFER`'s `source` byte (`callnr::GETINFO_FB_SOURCE_OFF`, slice
+/// 6.10, G5).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FbSource {
+    /// The bootloader's framebuffer, which [`validate`] accepted. The kernel
+    /// maps it into TTY as device memory (H9).
+    Firmware = 0,
+    /// The GPU surface the kernel allocated itself ([`gpu_surface`]): RAM,
+    /// mapped into TTY as normal memory and scanned out by the GPU driver.
+    Gpu = 1,
+}
+
+impl FbSource {
+    /// The byte `GET_FRAMEBUFFER` carries for this source.
+    pub const fn to_wire(self) -> u8 {
+        self as u8
+    }
+
+    /// Decode `GET_FRAMEBUFFER`'s `source` byte; `None` for an unknown value.
+    pub const fn from_wire(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Firmware),
+            1 => Some(Self::Gpu),
+            _ => None,
+        }
+    }
+}
+
+// --- The GPU surface (slice 6.10, G5) ---------------------------------------
+//
+// When the bootloader reports no framebuffer and the probe assigned a GPU, the
+// kernel allocates the scanout memory itself, at one fixed mode: `ramfb`'s
+// measured 800×600, pitch 3200, `r=16 g=8 b=0`, 32 bpp (6.7 Task 0), so every
+// geometry figure in the marker files stays. The GPU driver names this memory
+// to the device as its resource's backing (`B8G8R8X8_UNORM`, whose
+// little-endian `u32` is `0x00RRGGBB`).
+
+/// Width of the GPU surface in pixels.
+pub const GPU_SURFACE_WIDTH: u32 = 800;
+/// Height of the GPU surface in pixels.
+pub const GPU_SURFACE_HEIGHT: u32 = 600;
+/// Bytes per row of the GPU surface: `width * 4`, no padding.
+pub const GPU_SURFACE_PITCH: u32 = 3200;
+/// Bit offset of the red channel in a GPU-surface pixel.
+pub const GPU_SURFACE_RED_SHIFT: u8 = 16;
+/// Bit offset of the green channel.
+pub const GPU_SURFACE_GREEN_SHIFT: u8 = 8;
+/// Bit offset of the blue channel.
+pub const GPU_SURFACE_BLUE_SHIFT: u8 = 0;
+
+/// `ceil(pitch * height / 4096)`: the frames the kernel reserves for the
+/// surface, contiguous. Computed with checked arithmetic; a mode whose size
+/// overflowed or did not fit [`FB_WINDOW_SIZE`] would fail the build here.
+pub const GPU_SURFACE_PAGES: u64 = {
+    let bytes = match (GPU_SURFACE_PITCH as u64).checked_mul(GPU_SURFACE_HEIGHT as u64) {
+        Some(b) => b,
+        None => panic!("GPU surface size overflows"),
+    };
+    assert!(
+        bytes <= FB_WINDOW_SIZE,
+        "GPU surface does not fit the window"
+    );
+    bytes.div_ceil(USER_PAGE_SIZE)
+};
+
+const _: () = assert!(GPU_SURFACE_PAGES > 0);
+const _: () = assert!(GPU_SURFACE_PITCH as u64 >= GPU_SURFACE_WIDTH as u64 * 4);
+const _: () = assert!(GPU_SURFACE_PITCH.is_multiple_of(4));
+
+/// The GPU surface as a [`Framebuffer`], at physical address `pa`.
+///
+/// The fixed mode is put through [`validate`] — with the physical address as
+/// the "direct-map address" and a zero offset, which is exact here, since `pa`
+/// is physical already — so the surface obeys every rule a firmware
+/// framebuffer does: page alignment, the window bound, and the end at or below
+/// [`PA_LIMIT`]. The kernel's caller got `pa` from its contiguous-run
+/// allocator, so a refusal is a defect it should halt on.
+pub fn gpu_surface(pa: u64) -> Result<Framebuffer, Reject> {
+    let raw = RawFramebuffer {
+        address: pa,
+        width: GPU_SURFACE_WIDTH as u64,
+        height: GPU_SURFACE_HEIGHT as u64,
+        pitch: GPU_SURFACE_PITCH as u64,
+        bpp: FB_BPP as u16,
+        memory_model: MEMORY_MODEL_RGB,
+        red_mask_size: CHANNEL_BITS,
+        red_mask_shift: GPU_SURFACE_RED_SHIFT,
+        green_mask_size: CHANNEL_BITS,
+        green_mask_shift: GPU_SURFACE_GREEN_SHIFT,
+        blue_mask_size: CHANNEL_BITS,
+        blue_mask_shift: GPU_SURFACE_BLUE_SHIFT,
+    };
+    validate(&raw, 0)
 }
 
 #[cfg(test)]
@@ -636,6 +739,64 @@ mod tests {
             for b in &all[i + 1..] {
                 assert_ne!(a.token(), b.token());
             }
+        }
+    }
+
+    // --- the GPU surface (slice 6.10, G5) ----------------------------------
+
+    #[test]
+    fn the_gpu_surface_has_ramfbs_measured_mode() {
+        // G5: the fixed mode is the one `ramfb` was measured at (6.7 Task 0),
+        // so every geometry marker stays.
+        assert_eq!(GPU_SURFACE_WIDTH, 800);
+        assert_eq!(GPU_SURFACE_HEIGHT, 600);
+        assert_eq!(GPU_SURFACE_PITCH, 3200);
+        assert_eq!(
+            (
+                GPU_SURFACE_RED_SHIFT,
+                GPU_SURFACE_GREEN_SHIFT,
+                GPU_SURFACE_BLUE_SHIFT
+            ),
+            (16, 8, 0)
+        );
+        // 3200 * 600 = 1 920 000 bytes = 468 pages and 3072 bytes: 469 pages,
+        // computed by hand, not by the code under test.
+        assert_eq!(GPU_SURFACE_PAGES, 469);
+        let bytes = GPU_SURFACE_PAGES * 4096;
+        assert_eq!(bytes.min(FB_WINDOW_SIZE), bytes, "past the window");
+    }
+
+    #[test]
+    fn the_gpu_surface_at_a_page_is_the_measured_framebuffer_there() {
+        let fb = gpu_surface(0x4c7a_0000).expect("a page-aligned PA is accepted");
+        assert_eq!(
+            fb,
+            validate(&MEASURED, HHDM).expect("the measured ramfb is accepted")
+        );
+        assert_eq!(fb.pages, GPU_SURFACE_PAGES);
+        assert_eq!(fb.range(), (0x4c7a_0000, 0x4c7a_0000 + 469 * 4096));
+    }
+
+    #[test]
+    fn the_gpu_surface_is_refused_where_the_firmwares_would_be() {
+        // The same F2 rules: an unaligned PA, or one whose end passes what a
+        // page descriptor can name.
+        assert_eq!(gpu_surface(0x4c7a_0004), Err(Reject::Align));
+        assert_eq!(gpu_surface(PA_LIMIT - 4096), Err(Reject::Address));
+        assert_eq!(gpu_surface(!0xFFF), Err(Reject::Address));
+        // The last PA whose 469 pages end exactly at the limit is accepted.
+        assert!(gpu_surface(PA_LIMIT - 469 * 4096).is_ok());
+        assert_eq!(gpu_surface(0).map(|fb| fb.pa), Ok(0));
+    }
+
+    #[test]
+    fn the_source_byte_is_fixed_on_the_wire() {
+        assert_eq!(FbSource::Firmware.to_wire(), 0);
+        assert_eq!(FbSource::Gpu.to_wire(), 1);
+        assert_eq!(FbSource::from_wire(0), Some(FbSource::Firmware));
+        assert_eq!(FbSource::from_wire(1), Some(FbSource::Gpu));
+        for v in [2, 0x7F, 0x80, u8::MAX] {
+            assert_eq!(FbSource::from_wire(v), None, "{v}");
         }
     }
 }

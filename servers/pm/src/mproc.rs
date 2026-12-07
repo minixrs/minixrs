@@ -30,9 +30,9 @@ use minixrs_kernel_shared::com::{
 };
 use minixrs_kernel_shared::endpoint::{Endpoint, ProcNr};
 
-/// Table capacity. Slots `0..FORK_POOL_BASE` (= 19), reserved for boot servers
-/// (including the four virtio driver slots 11..=14) plus demo stubs, are seeded
-/// at init — though the stub slots 15..=18 are only *occupied* when the
+/// Table capacity. Slots `0..FORK_POOL_BASE` (= 20), reserved for boot servers
+/// (including the five virtio driver slots 11..=15) plus demo stubs, are seeded
+/// at init — though the stub slots 16..=19 are only *occupied* when the
 /// `boot-stubs` feature is on. The pool above that
 /// ([`FORK_POOL_BASE`]`..NR_MPROCS`) is where 4.6's fork allocates children.
 /// Sized from the shared [`NR_SERVED_PROCS`] ceiling so PM's mproc table, VM's
@@ -42,7 +42,7 @@ pub const NR_MPROCS: usize = NR_SERVED_PROCS;
 /// First slot fork may allocate. Boot servers + reserved stub slots own
 /// `[0, FORK_POOL_BASE)`; forked children land in `[FORK_POOL_BASE, NR_MPROCS)`.
 /// Constant regardless of `boot-stubs` (`NR_STUB_PROCS` is fixed), so child proc
-/// numbers don't shift when stubs are disabled — slots 15..=18 are just left
+/// numbers don't shift when stubs are disabled — slots 16..=19 are just left
 /// empty. A child's slot index is also its kernel proc number, so this range
 /// must stay within the kernel proc table and VM's `MAX_CLIENTS` cap (both hold).
 pub const FORK_POOL_BASE: usize = NR_BOOT_PROCS + NR_STUB_PROCS;
@@ -153,9 +153,9 @@ fn seed_in(t: &mut [MProc; NR_MPROCS]) {
 
     // Demo stubs (`boot-stubs` feature, default-on): ordinary user processes,
     // parented to INIT, pids continuing past the boot servers and virtio driver
-    // slots (slots 15..=18 → pids 15..=18). Skipped entirely when the feature is
-    // off, leaving 15..=18 empty to match the stub-free kernel; `FORK_POOL_BASE`
-    // (19) is unaffected.
+    // slots (slots 16..=19 → pids 16..=19). Skipped entirely when the feature is
+    // off, leaving 16..=19 empty to match the stub-free kernel; `FORK_POOL_BASE`
+    // (20) is unaffected.
     #[cfg(feature = "boot-stubs")]
     for (slot, e) in t
         .iter_mut()
@@ -463,8 +463,8 @@ mod tests {
         // VM's parent is RS (pid 3).
         assert_eq!(getpid_in(&t, VM_PROC_NR.get() as usize), Some((8, 3)));
         // Stubs are parented to INIT (pid 1).
-        assert_eq!(getpid_in(&t, STUB_A_PROC_NR.get() as usize), Some((15, 1)));
-        assert_eq!(getpid_in(&t, STUB_D_PROC_NR.get() as usize), Some((18, 1)));
+        assert_eq!(getpid_in(&t, STUB_A_PROC_NR.get() as usize), Some((16, 1)));
+        assert_eq!(getpid_in(&t, STUB_D_PROC_NR.get() as usize), Some((19, 1)));
     }
 
     #[test]
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn alloc_slot_returns_first_free_fork_pool_slot() {
         let mut t = seeded();
-        // Seeded slots stop at FORK_POOL_BASE (19); the first free slot is it.
+        // Seeded slots stop at FORK_POOL_BASE (20); the first free slot is it.
         assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
         // Occupy it, and the next free slot moves up by one.
         set_child_in(
@@ -547,16 +547,16 @@ mod tests {
     #[test]
     fn set_child_assigns_monotonic_pid_and_records_fields() {
         let mut t = seeded();
-        let parent = STUB_D_PROC_NR.get() as usize; // pid 18 — a childless seeded proc
+        let parent = STUB_D_PROC_NR.get() as usize; // pid 19 — a childless seeded proc
         let slot = alloc_slot_in(&t).unwrap();
         let pid = set_child_in(&mut t, slot, parent, 0xABCD);
-        // Highest seeded pid is 18 (stub D) → child gets 19.
-        assert_eq!(pid, 19);
+        // Highest seeded pid is 19 (stub D) → child gets 20.
+        assert_eq!(pid, 20);
         assert!(in_use_in(&t, slot));
         assert_eq!(parent_of_in(&t, slot), Some(parent));
         assert_eq!(endpoint_of_in(&t, slot), Some(0xABCD));
         // A live child is getpid-visible: (child pid, parent pid).
-        assert_eq!(getpid_in(&t, slot), Some((19, 18)));
+        assert_eq!(getpid_in(&t, slot), Some((20, 19)));
     }
 
     #[test]

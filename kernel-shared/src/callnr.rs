@@ -284,7 +284,7 @@ const _: () = assert!(NR_SYS_CALLS.is_multiple_of(32));
 //
 // `0..=31` is reserved for selectors that mirror a MINIX 3 one, so a future
 // import can keep MINIX's number. minix.rs-specific selectors start at 32;
-// [`GET_RAMDISK`] is the first, at 64, and [`GET_FRAMEBUFFER`] the latest, at 67.
+// [`GET_RAMDISK`] is the first, at 64, and [`GET_SCANOUT`] the latest, at 68.
 // ---------------------------------------------------------------------------
 
 /// `SYS_GETINFO` request: return the caller's endpoint, priv flags, init
@@ -380,6 +380,12 @@ pub const GETINFO_DMA_LEN_OFF: usize = 16;
 /// | `21..22` | u8 | [`GETINFO_FB_GREEN_SHIFT_OFF`] | green channel's bit offset |
 /// | `22..23` | u8 | [`GETINFO_FB_BLUE_SHIFT_OFF`] | blue channel's bit offset |
 /// | `23..24` | u8 | [`GETINFO_FB_BPP_OFF`] | bits per pixel (32 is all the kernel accepts) |
+/// | `24..25` | u8 | [`GETINFO_FB_SOURCE_OFF`] | source: 0 = firmware, 1 = GPU surface (slice 6.10) |
+///
+/// The `source` byte (slice 6.10, G5) is `framebuffer::FbSource`'s wire value:
+/// 0 for the bootloader's framebuffer, mapped into TTY as device memory, and 1
+/// for the GPU surface the kernel allocated when there was none, mapped as
+/// normal memory and scanned out by the GPU driver.
 ///
 /// **Gated on the caller being the TTY driver** (`TTY_PROC_NR`); anyone else
 /// gets `EPERM`. The framebuffer is pre-mapped into exactly one address space,
@@ -407,6 +413,54 @@ pub const GETINFO_FB_GREEN_SHIFT_OFF: usize = 21;
 pub const GETINFO_FB_BLUE_SHIFT_OFF: usize = 22;
 /// Offset of the bits-per-pixel count in a [`GET_FRAMEBUFFER`] reply (u8).
 pub const GETINFO_FB_BPP_OFF: usize = 23;
+/// Offset of the source (`framebuffer::FbSource` as u8) in a
+/// [`GET_FRAMEBUFFER`] reply (slice 6.10, G5).
+pub const GETINFO_FB_SOURCE_OFF: usize = 24;
+
+/// `SYS_GETINFO` request: report the GPU surface the kernel allocated, for the
+/// GPU driver to name to its device (slice 6.10, decision G5). Reply payload,
+/// with `m_type == OK`:
+///
+/// | offset | type | constant | meaning |
+/// |---|---|---|---|
+/// | `0..8` | u64 | [`GETINFO_SCANOUT_PA_OFF`] | the surface's physical address (page-aligned, contiguous) |
+/// | `8..12` | u32 | [`GETINFO_SCANOUT_WIDTH_OFF`] | width in pixels |
+/// | `12..16` | u32 | [`GETINFO_SCANOUT_HEIGHT_OFF`] | height in pixels |
+/// | `16..20` | u32 | [`GETINFO_SCANOUT_PITCH_OFF`] | pitch: bytes per row |
+/// | `20..21` | u8 | [`GETINFO_SCANOUT_RED_SHIFT_OFF`] | red channel's bit offset in a pixel |
+/// | `21..22` | u8 | [`GETINFO_SCANOUT_GREEN_SHIFT_OFF`] | green channel's bit offset |
+/// | `22..23` | u8 | [`GETINFO_SCANOUT_BLUE_SHIFT_OFF`] | blue channel's bit offset |
+/// | `23..24` | u8 | [`GETINFO_SCANOUT_BPP_OFF`] | bits per pixel (32) |
+///
+/// The same geometry [`GET_FRAMEBUFFER`] reports to TTY, with the physical
+/// address in place of TTY's VA: the GPU driver never maps the surface, it
+/// only names it to the device as its resource's backing. The surface is
+/// `pitch * height` bytes rounded up to whole pages, physically contiguous.
+///
+/// **Gated on the caller being the GPU driver** (`com::VGPU_PROC_NR`); anyone
+/// else gets `EPERM` — a physical address is the GPU driver's business alone.
+/// `ENOENT` when there is no GPU surface: the bootloader's framebuffer was
+/// accepted (it wins, and the kernel allocates no surface), or no GPU was
+/// assigned.
+///
+/// Not emitted into the C headers, like its four driver-gated neighbours.
+pub const GET_SCANOUT: i32 = 68;
+/// Offset of the surface's physical address in a [`GET_SCANOUT`] reply (u64).
+pub const GETINFO_SCANOUT_PA_OFF: usize = 0;
+/// Offset of the width in pixels in a [`GET_SCANOUT`] reply (u32).
+pub const GETINFO_SCANOUT_WIDTH_OFF: usize = 8;
+/// Offset of the height in pixels in a [`GET_SCANOUT`] reply (u32).
+pub const GETINFO_SCANOUT_HEIGHT_OFF: usize = 12;
+/// Offset of the pitch, in bytes per row, in a [`GET_SCANOUT`] reply (u32).
+pub const GETINFO_SCANOUT_PITCH_OFF: usize = 16;
+/// Offset of the red channel's bit offset in a [`GET_SCANOUT`] reply (u8).
+pub const GETINFO_SCANOUT_RED_SHIFT_OFF: usize = 20;
+/// Offset of the green channel's bit offset in a [`GET_SCANOUT`] reply (u8).
+pub const GETINFO_SCANOUT_GREEN_SHIFT_OFF: usize = 21;
+/// Offset of the blue channel's bit offset in a [`GET_SCANOUT`] reply (u8).
+pub const GETINFO_SCANOUT_BLUE_SHIFT_OFF: usize = 22;
+/// Offset of the bits-per-pixel count in a [`GET_SCANOUT`] reply (u8).
+pub const GETINFO_SCANOUT_BPP_OFF: usize = 23;
 
 const _: () = assert!(GET_VIRTIO_MMIO > 31);
 const _: () = assert!(GET_DMA > 31);
@@ -420,6 +474,12 @@ const _: () = assert!(GET_FRAMEBUFFER != GET_DMA);
 const _: () = assert!(GET_FRAMEBUFFER != GET_VIRTIO_MMIO);
 const _: () = assert!(GET_FRAMEBUFFER != GET_RAMDISK);
 const _: () = assert!(GET_FRAMEBUFFER != GET_WHOAMI);
+const _: () = assert!(GET_SCANOUT > 31);
+const _: () = assert!(GET_SCANOUT != GET_FRAMEBUFFER);
+const _: () = assert!(GET_SCANOUT != GET_DMA);
+const _: () = assert!(GET_SCANOUT != GET_VIRTIO_MMIO);
+const _: () = assert!(GET_SCANOUT != GET_RAMDISK);
+const _: () = assert!(GET_SCANOUT != GET_WHOAMI);
 
 // `GET_VIRTIO_MMIO`: u64 then three u32, ordered, disjoint, naturally aligned
 // within the message (payload starts at byte 8).
@@ -449,11 +509,26 @@ const _: () = assert!(GETINFO_FB_PITCH_OFF + 4 <= GETINFO_FB_RED_SHIFT_OFF);
 const _: () = assert!(GETINFO_FB_RED_SHIFT_OFF < GETINFO_FB_GREEN_SHIFT_OFF);
 const _: () = assert!(GETINFO_FB_GREEN_SHIFT_OFF < GETINFO_FB_BLUE_SHIFT_OFF);
 const _: () = assert!(GETINFO_FB_BLUE_SHIFT_OFF < GETINFO_FB_BPP_OFF);
-const _: () = assert!(GETINFO_FB_BPP_OFF < 96);
+const _: () = assert!(GETINFO_FB_BPP_OFF < GETINFO_FB_SOURCE_OFF);
+const _: () = assert!(GETINFO_FB_SOURCE_OFF < 96);
 const _: () = assert!((8 + GETINFO_FB_VA_OFF).is_multiple_of(8));
 const _: () = assert!((8 + GETINFO_FB_WIDTH_OFF).is_multiple_of(4));
 const _: () = assert!((8 + GETINFO_FB_HEIGHT_OFF).is_multiple_of(4));
 const _: () = assert!((8 + GETINFO_FB_PITCH_OFF).is_multiple_of(4));
+// `GET_SCANOUT`: one u64, three u32, four u8 — the same shape and the same
+// rules as `GET_FRAMEBUFFER`'s first 24 bytes.
+const _: () = assert!(GETINFO_SCANOUT_PA_OFF + 8 <= GETINFO_SCANOUT_WIDTH_OFF);
+const _: () = assert!(GETINFO_SCANOUT_WIDTH_OFF + 4 <= GETINFO_SCANOUT_HEIGHT_OFF);
+const _: () = assert!(GETINFO_SCANOUT_HEIGHT_OFF + 4 <= GETINFO_SCANOUT_PITCH_OFF);
+const _: () = assert!(GETINFO_SCANOUT_PITCH_OFF + 4 <= GETINFO_SCANOUT_RED_SHIFT_OFF);
+const _: () = assert!(GETINFO_SCANOUT_RED_SHIFT_OFF < GETINFO_SCANOUT_GREEN_SHIFT_OFF);
+const _: () = assert!(GETINFO_SCANOUT_GREEN_SHIFT_OFF < GETINFO_SCANOUT_BLUE_SHIFT_OFF);
+const _: () = assert!(GETINFO_SCANOUT_BLUE_SHIFT_OFF < GETINFO_SCANOUT_BPP_OFF);
+const _: () = assert!(GETINFO_SCANOUT_BPP_OFF < 96);
+const _: () = assert!((8 + GETINFO_SCANOUT_PA_OFF).is_multiple_of(8));
+const _: () = assert!((8 + GETINFO_SCANOUT_WIDTH_OFF).is_multiple_of(4));
+const _: () = assert!((8 + GETINFO_SCANOUT_HEIGHT_OFF).is_multiple_of(4));
+const _: () = assert!((8 + GETINFO_SCANOUT_PITCH_OFF).is_multiple_of(4));
 
 // ---------------------------------------------------------------------------
 // `SYS_PRIVCTL` subcodes.
@@ -1938,7 +2013,7 @@ mod tests {
 
     #[test]
     fn every_getinfo_selector_is_pairwise_distinct() {
-        // All five share one kernel call and one `match`, so any collision
+        // All six share one kernel call and one `match`, so any collision
         // routes one driver's question into another's answer. Swept pairwise so
         // the next selector is one row here rather than `n` new `assert_ne!`s.
         let selectors = [
@@ -1947,6 +2022,7 @@ mod tests {
             ("GET_VIRTIO_MMIO", GET_VIRTIO_MMIO),
             ("GET_DMA", GET_DMA),
             ("GET_FRAMEBUFFER", GET_FRAMEBUFFER),
+            ("GET_SCANOUT", GET_SCANOUT),
         ];
         for (i, &(a, a_nr)) in selectors.iter().enumerate() {
             for &(b, b_nr) in &selectors[i + 1..] {
@@ -1976,10 +2052,12 @@ mod tests {
             ("green shift", GETINFO_FB_GREEN_SHIFT_OFF, 1),
             ("blue shift", GETINFO_FB_BLUE_SHIFT_OFF, 1),
             ("bpp", GETINFO_FB_BPP_OFF, 1),
+            // Slice 6.10 (G5): which source the framebuffer is.
+            ("source", GETINFO_FB_SOURCE_OFF, 1),
         ];
         assert_eq!(
             fields.map(|(_, off, _)| off),
-            [0, 8, 12, 16, 20, 21, 22, 23]
+            [0, 8, 12, 16, 20, 21, 22, 23, 24]
         );
         let mut next = 0;
         for (name, off, width) in fields {
@@ -1990,6 +2068,44 @@ mod tests {
             );
             // Naturally aligned within the message, whose payload starts at
             // byte 8.
+            assert_eq!((8 + off) % width, 0, "{name} is misaligned");
+            next = off.checked_add(width).expect("offset overflows");
+        }
+        assert_eq!(next, 25);
+        assert!(next <= 96, "the reply runs past the payload");
+    }
+
+    #[test]
+    fn scanout_getinfo_selector_is_distinct_and_laid_out() {
+        assert_eq!(GET_SCANOUT, 68);
+        assert_ne!(GET_SCANOUT, GET_FRAMEBUFFER);
+        assert_ne!(GET_SCANOUT, GET_DMA);
+        assert_ne!(GET_SCANOUT, GET_VIRTIO_MMIO);
+        assert_ne!(GET_SCANOUT, GET_RAMDISK);
+        assert_ne!(GET_SCANOUT, GET_WHOAMI);
+        assert_eq!(GET_SCANOUT.min(32), 32);
+
+        // G5's reply, field by field: (name, offset, width in bytes).
+        let fields = [
+            ("pa", GETINFO_SCANOUT_PA_OFF, 8_usize),
+            ("width", GETINFO_SCANOUT_WIDTH_OFF, 4),
+            ("height", GETINFO_SCANOUT_HEIGHT_OFF, 4),
+            ("pitch", GETINFO_SCANOUT_PITCH_OFF, 4),
+            ("red shift", GETINFO_SCANOUT_RED_SHIFT_OFF, 1),
+            ("green shift", GETINFO_SCANOUT_GREEN_SHIFT_OFF, 1),
+            ("blue shift", GETINFO_SCANOUT_BLUE_SHIFT_OFF, 1),
+            ("bpp", GETINFO_SCANOUT_BPP_OFF, 1),
+        ];
+        assert_eq!(
+            fields.map(|(_, off, _)| off),
+            [0, 8, 12, 16, 20, 21, 22, 23]
+        );
+        let mut next = 0;
+        for (name, off, width) in fields {
+            assert_eq!(
+                off, next,
+                "{name} does not start where the last field ended"
+            );
             assert_eq!((8 + off) % width, 0, "{name} is misaligned");
             next = off.checked_add(width).expect("offset overflows");
         }

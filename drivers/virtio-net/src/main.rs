@@ -76,8 +76,10 @@
 //!
 //! After bring-up, whatever its verdict, [`getinfo_deny_probe`] asks the
 //! kernel for `GET_FRAMEBUFFER` — the screen is TTY's alone, so this driver
-//! must hear `EPERM` (spec N8, 6.7's debt 3) — and prints `getinfo.deny ok
-//! n=1` or `getinfo.deny FAIL case=0 rc=<rc>`. Then, on a card that came up,
+//! must hear `EPERM` (spec N8, 6.7's debt 3) — and for `GET_SCANOUT`, the GPU
+//! surface's address, which is `vgpu`'s alone (slice 6.10, G10), and prints
+//! `getinfo.deny ok n=2` or `getinfo.deny FAIL case=<i> rc=<rc>`. Then, on a
+//! card that came up,
 //! [`send_boot_frame`] writes `frames::boot_frame` into the transmit buffer
 //! and posts **exactly its first `BOOT_TX_LEN` bytes** — header and frame,
 //! nothing past them — as one device-readable chain on `transmitq1`, and
@@ -146,7 +148,7 @@ use minixrs_driver_rt::{
 };
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
-    GET_FRAMEBUFFER, NOTIFY_IRQ_PENDING_OFF, SYS_GETINFO_NAME_LEN,
+    GET_FRAMEBUFFER, GET_SCANOUT, NOTIFY_IRQ_PENDING_OFF, SYS_GETINFO_NAME_LEN,
 };
 use minixrs_kernel_shared::com::{HARDWARE, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
@@ -283,14 +285,15 @@ fn vnet_init(_endpoint: Endpoint, name: &[u8; SYS_GETINFO_NAME_LEN]) -> i32 {
     OK
 }
 
-/// This driver's own `getinfo.deny` battery (spec N8): one case,
-/// `GET_FRAMEBUFFER`, which only TTY may have. `vnet` holds the two virtio
-/// selectors, so a gate that let every virtio driver through would answer it
-/// here — the too-wide direction 6.7's mutation 4 could not reach. TTY's
-/// `getinfo_deny_probe` is the shape.
+/// This driver's own `getinfo.deny` battery (spec N8): `GET_FRAMEBUFFER`,
+/// which only TTY may have, and since slice 6.10 (G10) `GET_SCANOUT`, which
+/// only `vgpu` may have. `vnet` holds the two virtio selectors, so a gate that
+/// let every virtio driver through would answer it here — the too-wide
+/// direction 6.7's mutation 4 could not reach. TTY's `getinfo_deny_probe` is
+/// the shape.
 #[cfg_attr(test, allow(dead_code))]
 fn getinfo_deny_probe() {
-    const DENIED: [i32; 1] = [GET_FRAMEBUFFER];
+    const DENIED: [i32; 2] = [GET_FRAMEBUFFER, GET_SCANOUT];
     let mut m = Message {
         m_source: 0,
         m_type: 0,

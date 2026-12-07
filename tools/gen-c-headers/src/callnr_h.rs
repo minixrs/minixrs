@@ -723,7 +723,9 @@ mod tests {
     /// proc numbers, so no C can call them, and emitting them would freeze their
     /// values under D8 for no reader. Emit when a C caller exists and delete this
     /// test in the same commit. Slice 6.7's `GET_FRAMEBUFFER`, gated to the Rust
-    /// TTY driver, is held back by the same rule and listed here with them.
+    /// TTY driver, is held back by the same rule and listed here with them, and
+    /// so are slice 6.10's `source` offset in its reply and `GET_SCANOUT`, gated
+    /// to the Rust GPU driver.
     #[test]
     fn no_virtio_selectors_are_emitted_yet() {
         let text = render();
@@ -746,6 +748,16 @@ mod tests {
             "GETINFO_FB_GREEN_SHIFT_OFF",
             "GETINFO_FB_BLUE_SHIFT_OFF",
             "GETINFO_FB_BPP_OFF",
+            "GETINFO_FB_SOURCE_OFF",
+            "GET_SCANOUT",
+            "GETINFO_SCANOUT_PA_OFF",
+            "GETINFO_SCANOUT_WIDTH_OFF",
+            "GETINFO_SCANOUT_HEIGHT_OFF",
+            "GETINFO_SCANOUT_PITCH_OFF",
+            "GETINFO_SCANOUT_RED_SHIFT_OFF",
+            "GETINFO_SCANOUT_GREEN_SHIFT_OFF",
+            "GETINFO_SCANOUT_BLUE_SHIFT_OFF",
+            "GETINFO_SCANOUT_BPP_OFF",
         ] {
             assert_eq!(
                 builder::define_value(&text, name),

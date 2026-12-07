@@ -348,3 +348,12 @@ kbd FAIL
 # buffer would not take the frame, or `transmitq1` had no descriptor for it.
 # Nothing is ever re-sent, so `tx ok` is then missing too.
 [diag vnet] tx FAIL
+
+# Slice 6.10: virtio-gpu (Task 3a's placeholder). The probe must hand slot 25
+# to vgpu (`no device` is the driver hearing ENOENT from GET_VIRTIO_MMIO --
+# printed by Task 3b's driver, forbidden from now so a stale kernel cannot
+# pass), and vgpu publishes its name unconditionally (`ds FAIL`: DS full or
+# down). `skip=no-module for=vgpu` is a kernel packed without the ELF.
+[diag vgpu] no device
+[diag vgpu] ds FAIL
+skip=no-module for=vgpu
