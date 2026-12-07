@@ -1502,7 +1502,20 @@ minix.rs init: kbd ok n=14
 # (measured, 6.9 Task 0) -- and assigns it to vnet: DeviceID 1, `ver=2` the
 # modern transport. Until this slice packed an ELF for proc slot 14 the same
 # device printed `skip=no-module for=vnet`.
-[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet
+#
+# Since slice 6.10 (G2, G4) the card shares its page: tools/qemu-run.sh puts a
+# virtio-gpu-device on bus 25, the next slot of the same page. A page holding
+# two present devices is mapped to nobody, so vnet is assigned `access=devio`
+# -- no `[devmap] vnet` line (forbidden), every register access one SYS_DEVIO
+# kernel call through driver-rt's DevioTransport -- and every vnet line below
+# is the same driver's, above the Transport trait, re-proved over the kernel.
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
+
+# Slot 25: the GPU (slice 6.10, G12), DeviceID 16, in vnet's page at PA
+# 0xa003200 (measured, 6.10 Task 0). No ELF is packed for it yet, so the probe
+# finds no driver row for DeviceID 16 and skips it; it is still a present
+# device, which is what makes its page-mate vnet devio.
+[virtio] slot=25 pa=0xa003200 id=16 ver=2 skip=no-driver
 
 # The driver's verdict on its bring-up (spec N3, N4): the mapping, the DMA
 # cookie, magic/version/DeviceID 1, the negotiation, the MAC read, both queues

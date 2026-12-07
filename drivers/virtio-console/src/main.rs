@@ -151,7 +151,7 @@ use bringup::{
 };
 use minixrs_driver_rt::transport::{NegotiateError, driver_ok, fail, negotiate};
 use minixrs_driver_rt::{
-    Adopted, DmaBuf, IrqLine, MmioTransport, Transport, VirtQueue, adopt, cdev, clamp_queue_size,
+    Adopted, AnyTransport, DmaBuf, IrqLine, Transport, VirtQueue, adopt, cdev, clamp_queue_size,
     queue_layout, reply,
 };
 use minixrs_ipc::{ipc_notify, ipc_receive};
@@ -186,7 +186,7 @@ pub extern "C" fn _start() -> ! {
 /// A console that came up: everything a request needs, kept for the life of
 /// the process in `main`'s frame.
 struct Port {
-    t: MmioTransport,
+    t: AnyTransport,
     /// `receiveq` (queue 0): the one receive buffer, when it is posted.
     rxq: VirtQueue,
     /// `transmitq` (queue 1): the one chain in flight, while a write waits.
@@ -386,7 +386,7 @@ fn break_and_wake(port: &mut Port, wake: &mut Wake, why: core::fmt::Arguments<'_
 /// Takes the three fields rather than a [`Port`] because bring-up posts the
 /// buffer before a `Port` exists.
 #[cfg_attr(test, allow(dead_code))]
-fn post_rx(t: &mut MmioTransport, rxq: &mut VirtQueue, rx_buf: DmaBuf) -> bool {
+fn post_rx(t: &mut AnyTransport, rxq: &mut VirtQueue, rx_buf: DmaBuf) -> bool {
     if rxq.add(&[], &[rx_buf]).is_none() {
         return false;
     }

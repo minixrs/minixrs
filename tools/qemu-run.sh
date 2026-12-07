@@ -11,7 +11,7 @@
 # holds a kernel, so a kernel banner in the log is itself the proof that edk2
 # and Limine read the image (slice 6.4, spec P3/P4).
 #
-# The script attaches FOUR other devices, on every boot whatever the root
+# The script attaches FIVE other devices, on every boot whatever the root
 # backend. One is a virtio console (slice 6.6, spec C1/C2) -- a
 # `virtio-serial-device` on virtio-mmio-bus.8 with a single `virtconsole` port
 # -- which minix.rs's `vcon` driver serves as /dev/hvc0. Its host side is a pair
@@ -31,7 +31,13 @@
 # reaches nothing past slirp's own gateway, and a `filter-dump` writing every
 # frame either way to a pcap capture. minix.rs's `vnet` driver sends one ARP
 # request at boot and reports slirp's reply. It is described at the network
-# block below. (`-M virt`'s own default devices are still there: no
+# block below. The fifth is a GPU (slice 6.10, spec G12): a
+# `virtio-gpu-device` on virtio-mmio-bus.25 asked for an 800x600 display, in
+# the network card's register page. Until slice 6.10's driver arrives nothing
+# serves it, and `ramfb` is still the display; but it is a present device, so
+# the kernel's probe maps that page to nobody and `vnet` reaches its registers
+# through the kernel (`access=devio`). It is described at the bus block below.
+# (`-M virt`'s own default devices are still there: no
 # -nodefaults -- all but its default NIC, a `virtio-net-pci` on an
 # unrestricted slirp, which QEMU adds only when the command line names no
 # network at all. This card's `-netdev` removes it: every boot before slice 6.9
@@ -90,10 +96,20 @@ esac
 # -- and the keyboard is bus 16 -- slot 16, the first slot of the third page, PA
 # 0xa002000 (slice 6.8) -- and the network card is bus 24 -- slot 24, the first
 # slot of the fourth page, PA 0xa003000 (measured, slice 6.9 Task 0).
+#
+# The GPU breaks the one-per-page rule on purpose (slice 6.10, spec G2): it is
+# bus 25 -- slot 25, the second slot of the fourth page, PA 0xa003200, DeviceID
+# 16 (measured, slice 6.10 Task 0) -- and so shares the network card's page.
+# The kernel maps a page holding two present devices to neither driver: both
+# are assigned `access=devio` and reach their own 0x200-byte slot only through
+# the SYS_DEVIO kernel call. The network card was chosen as the page-mate
+# because its proofs read the wire, not the clock; the block device's hot path
+# and the keyboard's typed proofs stay mapped.
 BUS_VBLK=0
 BUS_VCON=8
 BUS_VINPUT=16
 BUS_VNET=24
+BUS_VGPU=25
 
 # The display (slice 6.7, spec F1): `-device ramfb` on EVERY boot, so that CI
 # and a boot somebody watches run one code path -- a TTY with a framebuffer.
@@ -436,6 +452,22 @@ VNET_ARGS=(
     -object "filter-dump,id=netdump,netdev=net0,file=${NETDUMP//,/,,}"
 )
 
+# The GPU (slice 6.10, spec G12): one `virtio-gpu-device`, on EVERY boot, on
+# bus 25 beside the network card (the bus block above has why that page).
+# `xres`/`yres` ask the device for the 800x600 display the kernel's fixed
+# surface mode will have (spec G5); before any scanout a QMP `screendump` of it
+# is QEMU's 800x600 "display output is not active" placeholder (measured, 6.10
+# Task 0). The firmware does not drive it -- edk2 has no GOP for it -- so while
+# `ramfb` is still attached (below) the firmware's framebuffer is ramfb's and
+# the console is drawn there, as in 6.7. ORDER MATTERS while both are attached:
+# QMP's `screendump` with no device named dumps the FIRST graphic console, and
+# consoles are numbered in command-line order, so `ramfb` (FB_ARGS) goes before
+# the GPU in the QEMU array below. With the GPU first the screen check dumped
+# its "not active" placeholder and failed (measured, 6.10 Task 2).
+VGPU_ARGS=(
+    -device "virtio-gpu-device,bus=virtio-mmio-bus.$BUS_VGPU,xres=800,yres=600"
+)
+
 # The display and the QMP socket (the display block above has the why). The
 # stale socket goes now, as late as possible, so that a run refused further up
 # leaves an earlier boot's socket alone.
@@ -468,6 +500,7 @@ QEMU=(
     "${VINPUT_ARGS[@]}"
     "${VNET_ARGS[@]}"
     "${FB_ARGS[@]}"
+    "${VGPU_ARGS[@]}"
     ${DISPLAY_ARGS[@]+"${DISPLAY_ARGS[@]}"}
     -serial stdio
     -no-reboot

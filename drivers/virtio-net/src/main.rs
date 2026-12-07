@@ -141,7 +141,7 @@ use frames::{
 };
 use minixrs_driver_rt::transport::{NegotiateError, config_read_u8, driver_ok, fail, negotiate};
 use minixrs_driver_rt::{
-    Adopted, DmaBuf, IrqLine, MmioTransport, Transport, VirtQueue, adopt, clamp_queue_size,
+    Adopted, AnyTransport, DmaBuf, IrqLine, Transport, VirtQueue, adopt, clamp_queue_size,
     queue_layout, reply,
 };
 use minixrs_kernel_shared::Message;
@@ -171,7 +171,7 @@ pub extern "C" fn _start() -> ! {
 /// A card that came up: everything an interrupt needs, kept for the life of
 /// the process in `main`'s frame.
 struct Nic {
-    t: MmioTransport,
+    t: AnyTransport,
     /// `receiveq1` (queue 0): every receive buffer, whenever the device has it.
     rxq: VirtQueue,
     /// `transmitq1` (queue 1): the boot frame, once.
@@ -498,7 +498,7 @@ fn walk_tx(nic: &mut Nic) -> bool {
 /// its layout. `None`, after `FAILED` and a `virtio FAIL step=queue` line, if
 /// the device has no usable queue there.
 #[cfg_attr(test, allow(dead_code))]
-fn size_queue(t: &mut MmioTransport, q: u16) -> Option<minixrs_driver_rt::QueueLayout> {
+fn size_queue(t: &mut AnyTransport, q: u16) -> Option<minixrs_driver_rt::QueueLayout> {
     let device_max = t.queue_max(q);
     let layout = clamp_queue_size(device_max).and_then(queue_layout);
     if layout.is_none() {

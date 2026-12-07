@@ -167,6 +167,15 @@ hvc0 FAIL
 # selector (GET_VIRTIO_MMIO, GET_DMA) that did not answer EPERM.
 [virtio] refuse
 [diag tty] getinfo.deny FAIL
+# Slice 6.10 (G2, G4): vnet shares its page with the GPU and is devio, so the
+# kernel maps it nothing. A `[devmap] vnet` line is a probe that mapped a
+# shared page. And a SYS_DEVIO the kernel refused, from any driver on
+# driver-rt's DevioTransport: `devio FAIL op=<read|write> width=<w> off=<o>
+# rc=<rc>`, printed once per driver -- the transport only asks for accesses
+# devio_check admits, so this is a defect, not a device state. Unprefixed, so
+# every driver is covered.
+[devmap] vnet
+devio FAIL
 
 # virtio-blk's bring-up failed at the named step (slice 6.2, spec T12), or the
 # device misbehaved while serving (`step=io`, slice 6.3: a queue fault, a failed

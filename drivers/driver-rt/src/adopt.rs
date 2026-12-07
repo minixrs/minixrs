@@ -6,14 +6,19 @@
 //!
 //! [`adopt`] does, in this order, and stops at the first that fails:
 //!
-//! 1. `SYS_GETINFO(GET_VIRTIO_MMIO)` — the register window, the INTID and the
-//!    transport slot. `ENOENT` is the no-device path: the kernel's probe gave
-//!    this driver nothing.
+//! 1. `SYS_GETINFO(GET_VIRTIO_MMIO)` — the register window, the INTID, the
+//!    transport slot and, since slice 6.10 (G4), how the registers are reached
+//!    ([`window_verdict`]): a mapped page at a VA (`Access::Mmio`), or the
+//!    kernel's `SYS_DEVIO` (`Access::Devio`, VA 0). `ENOENT` is the no-device
+//!    path: the kernel's probe gave this driver nothing.
 //! 2. `SYS_GETINFO(GET_DMA)` — the DMA run, adopted as a [`DmaRegion`], and the
 //!    proof that its VA and PA name the same memory: the kernel's stamp in the
 //!    run's first eight bytes ([`cookie_ok`]).
-//! 3. [`MmioTransport::new`] (magic, version 2), and the `DeviceID` the caller
-//!    names.
+//! 3. The transport the reply named — [`MmioTransport::new`] or
+//!    [`DevioTransport`]'s constructor, each checking magic and version 2 —
+//!    handed over as an [`AnyTransport`], and the `DeviceID` the caller names.
+//!    Drivers stay generic over [`Transport`]: none names which transport it
+//!    got.
 //!
 //! A failure prints the step's one `[diag]` verdict line and returns `None`; the
 //! caller prints nothing more for it and abandons the rest of its bring-up. The
@@ -26,25 +31,98 @@
 //! safe function only because it runs **once per process**: a second call
 //! (which no driver makes) is refused with `virtio FAIL step=adopt again` before
 //! any system call, so no two regions or transports ever cover the same memory.
+//! A devio transport needs no `unsafe` (nothing is mapped), and a VA is
+//! dereferenced only when the reply said MMIO and the VA passed
+//! [`window_verdict`] — never the devio reply's 0.
 
+use crate::devio::DevioTransport;
 use crate::dma::{DmaRegion, DmaRun, cookie_ok};
 use crate::mmio::{MmioError, MmioTransport};
+use crate::queue::VirtQueue;
 use crate::transport::Transport;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     GET_DMA, GET_VIRTIO_MMIO, GETINFO_DMA_LEN_OFF, GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF,
-    GETINFO_VIRTIO_INTID_OFF, GETINFO_VIRTIO_SLOT_OFF, GETINFO_VIRTIO_VA_OFF,
+    GETINFO_VIRTIO_ACCESS_OFF, GETINFO_VIRTIO_INTID_OFF, GETINFO_VIRTIO_SLOT_OFF,
+    GETINFO_VIRTIO_VA_OFF,
 };
 use minixrs_kernel_shared::error::{ENOENT, OK};
+use minixrs_kernel_shared::virtio::Access;
 use minixrs_server_rt::{diag_fmt, rd_i32, rd_u64, sys_getinfo};
+
+/// The transport [`adopt`] built: whichever the kernel's `GET_VIRTIO_MMIO`
+/// reply named (slice 6.10, G4). It implements [`Transport`] by delegating
+/// every method to the one inside, so a driver written against the trait runs
+/// on either without naming one.
+pub enum AnyTransport {
+    /// The slot is mapped in this process (`Access::Mmio`).
+    Mmio(MmioTransport),
+    /// The slot is reached through `SYS_DEVIO` (`Access::Devio`).
+    Devio(DevioTransport),
+}
+
+/// Call `$call` on whichever transport `$self` holds.
+macro_rules! delegate {
+    ($self:ident, $t:ident => $call:expr) => {
+        match $self {
+            AnyTransport::Mmio($t) => $call,
+            AnyTransport::Devio($t) => $call,
+        }
+    };
+}
+
+impl Transport for AnyTransport {
+    fn device_id(&self) -> u32 {
+        delegate!(self, t => t.device_id())
+    }
+    fn status(&self) -> u32 {
+        delegate!(self, t => t.status())
+    }
+    fn set_status(&mut self, status: u32) {
+        delegate!(self, t => t.set_status(status))
+    }
+    fn device_features(&mut self) -> u64 {
+        delegate!(self, t => t.device_features())
+    }
+    fn set_driver_features(&mut self, features: u64) {
+        delegate!(self, t => t.set_driver_features(features))
+    }
+    fn queue_max(&mut self, queue: u16) -> u16 {
+        delegate!(self, t => t.queue_max(queue))
+    }
+    fn queue_enable(&mut self, queue: u16, q: &VirtQueue) {
+        delegate!(self, t => t.queue_enable(queue, q))
+    }
+    fn notify(&mut self, queue: u16) {
+        delegate!(self, t => t.notify(queue))
+    }
+    fn interrupt_status(&self) -> u32 {
+        delegate!(self, t => t.interrupt_status())
+    }
+    fn interrupt_ack(&mut self, bits: u32) {
+        delegate!(self, t => t.interrupt_ack(bits))
+    }
+    fn config_generation(&self) -> u32 {
+        delegate!(self, t => t.config_generation())
+    }
+    fn config_read_raw(&self, offset: usize, buf: &mut [u8]) {
+        delegate!(self, t => t.config_read_raw(offset, buf))
+    }
+    fn config_read_u8_raw(&self, offset: usize) -> u8 {
+        delegate!(self, t => t.config_read_u8_raw(offset))
+    }
+    fn config_write_u8_raw(&mut self, offset: usize, val: u8) {
+        delegate!(self, t => t.config_write_u8_raw(offset, val))
+    }
+}
 
 /// What [`adopt`] hands a driver: everything the kernel assigned it, checked.
 pub struct Adopted {
-    /// The device's register window; its magic, version and `DeviceID` are
-    /// checked, and nothing has been written to it.
-    pub transport: MmioTransport,
+    /// The device's registers, mapped or through the kernel; its magic,
+    /// version and `DeviceID` are checked, and nothing has been written to it.
+    pub transport: AnyTransport,
     /// The whole DMA run. Only [`DmaRegion::peek`] has touched it, so the
     /// kernel's stamp is still in its first eight bytes: clearing it would take
     /// a writable handle on what becomes the first queue's page
@@ -68,6 +146,10 @@ pub enum AdoptFail {
     NoDevice,
     /// `GET_VIRTIO_MMIO` answered another error.
     GetInfo { rc: i32 },
+    /// `GET_VIRTIO_MMIO`'s `access` is no `Access` this runtime knows.
+    Access { access: u32 },
+    /// `GET_VIRTIO_MMIO` said MMIO with a VA no slot mapping can have.
+    Va { va: u64 },
     /// `GET_DMA` answered an error.
     Dma { rc: i32 },
     /// The reported run cannot hold the 8-aligned stamp, or
@@ -75,9 +157,9 @@ pub enum AdoptFail {
     DmaRun { va: u64, len: u64 },
     /// The run's first eight bytes are not the kernel's stamp for its PA.
     Cookie { word: u64, pa: u64 },
-    /// [`MmioTransport::new`] read a wrong magic.
+    /// The transport's constructor read a wrong magic.
     Magic { magic: u32 },
-    /// [`MmioTransport::new`] read a version other than 2.
+    /// The transport's constructor read a version other than 2.
     Version { version: u32 },
     /// The device is not the kind the driver serves.
     Id { id: u32 },
@@ -90,6 +172,8 @@ impl fmt::Display for AdoptFail {
         match *self {
             Self::NoDevice => f.write_str("no device"),
             Self::GetInfo { rc } => write!(f, "virtio FAIL step=getinfo rc={rc}"),
+            Self::Access { access } => write!(f, "virtio FAIL step=getinfo access={access}"),
+            Self::Va { va } => write!(f, "virtio FAIL step=getinfo va={va:#x}"),
             Self::Dma { rc } => write!(f, "virtio FAIL step=dma rc={rc}"),
             Self::DmaRun { va, len } => write!(f, "virtio FAIL step=dma va={va:#x} len={len}"),
             Self::Cookie { word, pa } => {
@@ -121,6 +205,31 @@ pub fn mmio_verdict(rc: i32) -> Result<(), AdoptFail> {
         OK => Ok(()),
         ENOENT => Err(AdoptFail::NoDevice),
         rc => Err(AdoptFail::GetInfo { rc }),
+    }
+}
+
+/// How step 3 will reach the registers, decided from `GET_VIRTIO_MMIO`'s reply.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Window {
+    /// Through this process's mapping at `va`.
+    Mmio { va: u64 },
+    /// Through `SYS_DEVIO`; the reply's VA is not looked at.
+    Devio,
+}
+
+/// Step 1's verdict on `GET_VIRTIO_MMIO`'s `access` wire value and `va`.
+///
+/// An unknown `access` is refused (a kernel newer than this runtime, or a
+/// garbled reply), and so is an MMIO answer whose VA cannot be a slot's
+/// mapping: 0 (what a devio reply carries — dereferencing it is the fault 6.10
+/// Task 1 saw) or not 0x200-aligned (a slot's window always is). A devio
+/// answer's VA is ignored: nothing is dereferenced through it.
+pub fn window_verdict(access: u32, va: u64) -> Result<Window, AdoptFail> {
+    match Access::from_wire(access) {
+        Some(Access::Mmio) if va != 0 && va.is_multiple_of(0x200) => Ok(Window::Mmio { va }),
+        Some(Access::Mmio) => Err(AdoptFail::Va { va }),
+        Some(Access::Devio) => Ok(Window::Devio),
+        None => Err(AdoptFail::Access { access }),
     }
 }
 
@@ -208,9 +317,12 @@ fn try_adopt(expected_id: u32) -> Result<Adopted, AdoptFail> {
         payload: [0u8; 96],
     };
 
-    // Step 1: where the registers are.
+    // Step 1: where the registers are, and how they are reached.
     mmio_verdict(sys_getinfo(GET_VIRTIO_MMIO, &mut m))?;
-    let regs_va = rd_u64(&m, GETINFO_VIRTIO_VA_OFF);
+    let window = window_verdict(
+        rd_i32(&m, GETINFO_VIRTIO_ACCESS_OFF) as u32,
+        rd_u64(&m, GETINFO_VIRTIO_VA_OFF),
+    )?;
     let intid = rd_i32(&m, GETINFO_VIRTIO_INTID_OFF) as u32;
     let slot = rd_i32(&m, GETINFO_VIRTIO_SLOT_OFF) as u32;
 
@@ -242,13 +354,21 @@ fn try_adopt(expected_id: u32) -> Result<Adopted, AdoptFail> {
     cookie_verdict(run, read, word)?;
 
     // Step 3: the transport, and that it is the device the driver serves.
-    // SAFETY: `regs_va` is `VIRTIO_MMIO_PAGE_VA` plus the slot's 0x200-aligned
-    // offset in its page, which the kernel mapped Device-RW in this address
-    // space alone (T5) and reported through `GET_VIRTIO_MMIO`; the 0x200-byte
-    // window lies inside that page, and nothing else touches it — `ADOPTED`
-    // makes this the only transport built over it. `new` re-checks the magic,
-    // which is the proof the VA is the device the kernel probed.
-    let transport = unsafe { MmioTransport::new(regs_va) }?;
+    let transport = match window {
+        Window::Mmio { va } => {
+            // SAFETY: the reply said `Access::Mmio`, so `va` is
+            // `VIRTIO_MMIO_PAGE_VA` plus the slot's 0x200-aligned offset in its
+            // page, which the kernel mapped Device-RW in this address space
+            // alone (T5) and reported through `GET_VIRTIO_MMIO` — and
+            // `window_verdict` refused the 0 a devio reply carries. The 0x200-byte
+            // window lies inside that page, and nothing else touches it —
+            // `ADOPTED` makes this the only transport built over it. `new`
+            // re-checks the magic, which is the proof the VA is the device the
+            // kernel probed.
+            AnyTransport::Mmio(unsafe { MmioTransport::new(va) }?)
+        }
+        Window::Devio => AnyTransport::Devio(DevioTransport::new(slot)?),
+    };
     id_verdict(transport.device_id(), expected_id)?;
 
     Ok(Adopted {
@@ -276,6 +396,11 @@ mod tests {
                 AdoptFail::GetInfo { rc: -1 },
                 "virtio FAIL step=getinfo rc=-1",
             ),
+            (
+                AdoptFail::Access { access: 2 },
+                "virtio FAIL step=getinfo access=2",
+            ),
+            (AdoptFail::Va { va: 0 }, "virtio FAIL step=getinfo va=0x0"),
             (AdoptFail::Dma { rc: -13 }, "virtio FAIL step=dma rc=-13"),
             (
                 AdoptFail::DmaRun {
@@ -324,6 +449,52 @@ mod tests {
         assert_eq!(mmio_verdict(OK), Ok(()));
         assert_eq!(mmio_verdict(ENOENT), Err(AdoptFail::NoDevice));
         assert_eq!(mmio_verdict(EPERM), Err(AdoptFail::GetInfo { rc: EPERM }));
+    }
+
+    /// The wire values are written out, not taken from `Access::to_wire`: the
+    /// test pins the protocol, not the encoder.
+    #[test]
+    fn the_reply_access_picks_the_transport() {
+        // MMIO: the slot's mapping, as the kernel reports it (page VA plus a
+        // 0x200-aligned in-page offset).
+        assert_eq!(
+            window_verdict(0, 0x4000_1000),
+            Ok(Window::Mmio { va: 0x4000_1000 })
+        );
+        assert_eq!(
+            window_verdict(0, 0x4000_1200),
+            Ok(Window::Mmio { va: 0x4000_1200 })
+        );
+        // Devio: VA 0, and the VA is not looked at even if a kernel sent one.
+        assert_eq!(window_verdict(1, 0), Ok(Window::Devio));
+        assert_eq!(window_verdict(1, 0x4000_1000), Ok(Window::Devio));
+    }
+
+    #[test]
+    fn an_mmio_reply_without_a_slot_va_is_refused() {
+        // The devio reply's 0, read as MMIO, must never be dereferenced.
+        assert_eq!(window_verdict(0, 0), Err(AdoptFail::Va { va: 0 }));
+        // Not a slot boundary.
+        assert_eq!(
+            window_verdict(0, 0x4000_1004),
+            Err(AdoptFail::Va { va: 0x4000_1004 })
+        );
+        assert_eq!(
+            window_verdict(0, 0x4000_1100),
+            Err(AdoptFail::Va { va: 0x4000_1100 })
+        );
+    }
+
+    #[test]
+    fn an_unknown_access_is_refused_whatever_the_va() {
+        for access in [2, 3, 0x100, u32::MAX] {
+            for va in [0, 0x4000_1000] {
+                assert_eq!(
+                    window_verdict(access, va),
+                    Err(AdoptFail::Access { access })
+                );
+            }
+        }
     }
 
     #[test]

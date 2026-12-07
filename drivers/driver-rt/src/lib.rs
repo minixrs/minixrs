@@ -34,6 +34,12 @@
 //! no driver needs an `unsafe` block to take its device; a once-per-process
 //! latch is what makes [`adopt()`] safe to call.
 //!
+//! `devio.rs` (slice 6.10, G4) has none: [`DevioTransport`] is the transport of
+//! a device whose register page is mapped to nobody, and each of its register
+//! accesses is one `SYS_DEVIO` kernel call. [`adopt()`] hands a driver an
+//! [`AnyTransport`] over the two, chosen by the kernel's `GET_VIRTIO_MMIO`
+//! reply, and drivers are written against [`Transport`] alone.
+//!
 //! [`gpt`] is apart from all of that: a pure parser for a GUID Partition Table
 //! over byte slices a block driver has already read. It does no I/O, touches no
 //! device memory and has no `unsafe`.
@@ -55,6 +61,7 @@
 
 pub mod adopt;
 pub mod cdev;
+pub mod devio;
 pub mod dma;
 pub mod gpt;
 pub mod irq;
@@ -63,7 +70,8 @@ pub mod queue;
 pub mod reply;
 pub mod transport;
 
-pub use adopt::{AdoptFail, Adopted, adopt};
+pub use adopt::{AdoptFail, Adopted, AnyTransport, Window, adopt};
+pub use devio::DevioTransport;
 pub use dma::{DmaBuf, DmaRegion, DmaRun, QueueMem, cookie_ok};
 pub use irq::IrqLine;
 pub use mmio::{MmioError, MmioTransport};
