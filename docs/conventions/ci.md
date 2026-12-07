@@ -51,9 +51,11 @@ whole-project picture.
   its own `unsafe` is the same two constructors: its tests lay its DMA pages out over `driver-rt`'s
   virtqueue and drive that queue's `unsafe` ring accesses, and its test helper frees the pages it
   takes (where `virtio-input`'s leaks them), so Miri's leak check passes. Its 54 tests took 7.5 s of
-  wall clock under Miri on a dev machine (2026-12-05). The byte-wide configuration accessors 6.8
-  added are `driver-rt`'s, so their tests run under Miri with the rest of that crate's. `geiger`'s
-  per-package sweep filters out `minixrs-kernel` (it can't host-build)
+  wall clock under Miri on a dev machine (2026-12-05). `minixrs-virtio-gpu` (slice 6.10) is on it
+  for the same reason — its tests lay its control queue and command slots out over `driver-rt`'s DMA
+  region on freed host pages — at 3.5 s for 33 tests (2026-12-06). The byte-wide configuration
+  accessors 6.8 added are `driver-rt`'s, so their tests run under Miri with the rest of that
+  crate's. `geiger`'s per-package sweep filters out `minixrs-kernel` (it can't host-build)
 - The `clippy` job runs a **second `run:` step**, `cargo clippy -p minixrs-mfs --features server
   --all-targets -- -D warnings`, and it blocks like the first. It exists because `fs/mfs`'s
   `[[bin]]` carries `required-features = ["server"]`, so `main.rs` is **invisible to every other CI
@@ -211,12 +213,16 @@ whole-project picture.
   reason the default FIFO pair is: the boots run one after the other. A job that ran two at once
   would give each its own `MINIXRS_QMP` as well as its own `MINIXRS_HVC0` (its own `MINIXRS_NETDUMP`
   every boot has already, run in sequence or not — the capture bullet below). Like the feeder,
-  **none of this has run on CI**: `ramfb` under the runner's QEMU and `qemu-efi-aarch64` firmware —
-  whether Limine reports a framebuffer there at all, in what mode, and whether `screendump` over a
-  unix QMP socket behaves as on macOS — is unmeasured until the branch's first CI run. So is the
-  typing (slice 6.8): what the runner's firmware does with the virtio keyboard, and whether a key
-  every half second loses none on a host that slow — a lost key shows as a missing `kbd ok`, never
-  as a `FAIL` line. A different default mode moves three expected markers together
+  **none of this has run on CI**: since slice 6.10 the screen is the `virtio-gpu-device`'s, not
+  `ramfb`'s — whether the runner's QEMU and `qemu-efi-aarch64` firmware leave the GPU alone as
+  Homebrew's edk2 does (no GOP, so Limine reports no framebuffer), and whether `screendump` over a
+  unix QMP socket behaves as on macOS — is unmeasured until the branch's first CI run. A firmware
+  that **did** drive the GPU would hand Limine a framebuffer, the kernel would allocate no GPU
+  surface, and `vgpu` would print the forbidden `no surface` — a loud failure, not a silent one. The
+  install step asks for `virtio-gpu-device` by name, as it asks for slirp. So is the typing (slice
+  6.8): what the runner's firmware does with the virtio keyboard, and whether a key every half
+  second loses none on a host that slow — a lost key shows as a missing `kbd ok`, never as a `FAIL`
+  line. A different default mode moves three expected markers together
   ([Markers](./testing-and-markers.md#markers)); `[fb] none` on both boots is the firmware or the
   device, not the driver
 - **The boots run in sequence in one job, not as a matrix.** A matrix would rename the required

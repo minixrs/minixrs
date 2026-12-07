@@ -297,3 +297,14 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   ~567), `testing-and-markers.md` (157–168, the totals history), `ci.md` (~214), `ci.yml` (~675,
   "the ramfb screen"), `servers-and-drivers.md` (every virtio driver publishes), the book's driver
   chapter, the 6.7 block heading in `qemu-boot.expected`; CI lists (Task 4).
+
+- **Task 4 (this commit; the coordinator's).** `minixrs-virtio-gpu` joins the `miri` job's list (its
+  tests drive `driver-rt`'s DMA region over host pages, as `vnet`'s do: 33 tests, 3.5 s under Miri
+  locally); the workspace-wide test, clippy and coverage jobs and the per-member geiger loop need no
+  edit. The QEMU install step asks for `virtio-gpu-device` by name (`-M none -device help`), as
+  6.9's asks for slirp — run by hand, `guard-ok`. `ci.yml`'s screen-check comment and `ci.md`'s Miri
+  and unmeasured-on-CI paragraphs say the screen is the GPU's. `actionlint`: four SC2094 notes, all
+  four present on `main`, none new. `screendump.sh` is unchanged (Task 0). **Ruling:** *a runner
+  firmware that drove the GPU (a GOP) would fail loudly* — Limine would report a framebuffer, no GPU
+  surface would be allocated, and `vgpu` would print the forbidden `no surface` — so no guard for it
+  beyond the marker files. *If wrong:* CI's first run says so by name.
