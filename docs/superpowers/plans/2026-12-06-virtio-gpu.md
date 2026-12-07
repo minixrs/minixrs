@@ -195,3 +195,27 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   `NR_KERN_CALLS`, `NR_BOOT_PROCS`, `KERNEL_CALL` or any `SYS_*` kernel-call value; its only
   `SYS_EXIT` is in a comment. G3 stands. The slot line is `[virtio] slot=25 pa=0xa003200 id=16 ver=2
   skip=no-driver`, and the firmware still offers no framebuffer (`[fb] none`).
+
+- **Task 1 (`af1b82f`).** `SYS_DEVIO` (`KERNEL_CALL + 18`, `NR_KERN_CALLS` 19), the pure
+  `devio_check`, `Access` on every assignment, `GET_VIRTIO_MMIO`'s `access` at offset 16, the
+  refusal verdict and line gone. Host tests: kernel-shared 270 passed / 13 failed against stubs,
+  then 283 passed (273 at the base); gen-c-headers 59 (58). The generated headers differ from the
+  base by `SYS_DEVIO 0x612` and `NR_KERN_CALLS 19` only. Clippy (workspace, kernel both feature
+  sets, `mfs --features server`), `fmt`, `dprint` clean. A stubs-on fed, typed disk boot passed all
+  224 marker checks, `screendump.sh` (typed, scrolled) and `netdump: ok tx=1 rx=1`, `vnet` still
+  MMIO. A scratch boot with a GPU on bus 25 printed `[virtio] slot=24 … drv=vnet access=devio`, no
+  `[devmap] vnet`, and `vnet` faulting at VA 0 (`[pf] proc=v far=0x0`, SIGSEGV) — Task 2's to fix;
+  note that this failure prints **no** `FAIL` line, only a missing `virtio ok`. Reviewed by the
+  coordinator against G2/G3: barrier before the store on both write arms, the mask, the error paths.
+  **Rulings:** *the task's boot was stubs-on, not the plan's stub-free* (a stub-free boot cannot
+  pass `check-boot-log.sh` — the plan was wrong; corrected here). *`devio_check` returns a typed
+  `DevioReq`; the `DEVIO_*` payload constants are not emitted into C, by a new test* — if wrong, a C
+  caller needs them emitted, additive. *`SYS_DEVIO` is cleared from every non-virtio `SRV_T` mask*,
+  so such a caller hears `ECALLDENIED`, not `EPERM`; held by reading, no boot line — and
+  `kernel.md`'s "every `SRV_T` row holds the full kernel-call mask" is now stale (Task 8).
+  *Presence, not claim, decides devio:* a duplicate, module-less or driverless page-mate still makes
+  its neighbour devio. *The access goes through the cacheable HHDM alias*, as the spec says — no new
+  risk, since the kernel already writes the PL011 (`main.rs`) and the GIC (`gic.rs`) through it, but
+  a hardware port must give the kernel Device mappings for all three; **debt** for Task 8's list,
+  owner Phase 8 or the first non-QEMU target. Task 3 must update
+  `the_default_machines_shared_page_makes_vnet_and_its_mate_devio` (slot 25 becomes `Assigned`).
