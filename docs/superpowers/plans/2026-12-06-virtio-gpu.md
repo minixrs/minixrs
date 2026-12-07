@@ -181,3 +181,17 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   Q3 are pinned at Task 3's first driver boot (6.9's precedent). *If wrong:* a display size other
   than 800×600 surfaces at Task 3 and moves G5's fixed mode or the device's `xres`/`yres` — one
   constant or one command-line option.
+
+- **Task 0 (2026-12-06; no commit of code).** QEMU 11.0.3, Homebrew edk2, `main`'s image, `ramfb`
+  replaced by `-device virtio-gpu-device,bus=virtio-mmio-bus.25,xres=800,yres=600`, no driver.
+  **Q2:** `screendump` before any `SET_SCANOUT` **succeeds**, at 3 s and at 43 s, as an 800×600 PPM
+  (the `xres`/`yres` size): QEMU's "display output is not active" placeholder, 684 pixels of
+  `0xAAAAAA` on black — the console's own colours, in QEMU's VGA font. `fbcheck check` refuses it
+  (`FAIL the cell at col=35 row=18 is not a glyph`, exit 1), so a dump caught before the scanout
+  uses up one try and cannot pass; `screendump.sh` needs no change, and its gate (`stdin ok`) comes
+  long after bring-up anyway. **Q5:** the same placeholder is what a window shows until the scanout
+  (inferred from the dump, not looked at in a window). **Q4:** the musl fork (`origin/minixrs` at
+  `ff8769aa`, read in the forks volume — GitHub code search does not index it) reads none of
+  `NR_KERN_CALLS`, `NR_BOOT_PROCS`, `KERNEL_CALL` or any `SYS_*` kernel-call value; its only
+  `SYS_EXIT` is in a comment. G3 stands. The slot line is `[virtio] slot=25 pa=0xa003200 id=16 ver=2
+  skip=no-driver`, and the firmware still offers no framebuffer (`[fb] none`).
