@@ -1,0 +1,183 @@
+# Slice 6.10 — `virtio-gpu` under the same TTY renderer — Implementation Plan
+
+**Goal:** a `virtio-gpu-device` driver on slot 15 that scans out a kernel-allocated surface TTY
+draws into with its unchanged renderer, its registers reached through a new `SYS_DEVIO` kernel call
+because it shares `vnet`'s transport page; the full boots switch from `ramfb` to the GPU, and 6.7's
+screen check on them is the proof. Phase 6 closes in the same PR.
+
+**Spec:** [`../specs/2026-12-06-virtio-gpu-design.md`](../specs/2026-12-06-virtio-gpu-design.md),
+decisions `G1…G16`, under the phase decisions `H1…H12` of
+[`../../plans/phase-6-virtio.md`](../../plans/phase-6-virtio.md), 6.2's `T1…T14`, 6.7's `F1…F13`,
+6.8's `K1…K17` and 6.9's `N1…N15`. Where this plan and the spec disagree, **the spec wins** and the
+plan gets corrected.
+
+## Global Constraints
+
+- **Branch `feature/6.10-virtio-gpu`.** Every commit `--signoff`ed and GPG-signed; never
+  `--no-gpg-sign`, never `--no-verify`. **No push, no PR, no CI trigger.** Commit with an explicit
+  pathspec.
+- **SPDX header** first in every new `.rs` file.
+- **ABI (D8):** additive only. The generated C headers are diffed against `origin/main` after Task 1
+  and Task 2; the only differences allowed are `SYS_DEVIO`, `NR_KERN_CALLS` 18 → 19, the `vgpu` name
+  and `NR_BOOT_PROCS` 15 → 16. If Task 0 finds the musl fork reads `NR_KERN_CALLS` or a moved value,
+  **stop** and bring it to the user (G3).
+- **The kernel is bare-metal only**: every kernel rule that can be pure goes in `kernel-shared` with
+  host tests (`assign`, `devio_check`, the surface's geometry); `kernel/src` is proved by markers.
+- **The renderer is not touched.** `drivers/tty/src/{font,grid,paint}.rs` have no diff; `reply.rs`
+  only decodes the new `source` byte; `main.rs` only adds the notify.
+- **`unsafe`:** new `unsafe` only in `kernel/src/system/do_devio.rs` (the volatile access) and the
+  surface's mapping/zeroing in the kernel; none in `driver-rt` (`DevioTransport` is syscalls) or in
+  `virtio-gpu` beyond the `driver-rt` constructors.
+- **No polling** (I12): `vgpu` blocks in `receive`; every wait is an interrupt notification.
+- **Overflow-safe arithmetic** for every size and offset — the surface's `pitch * height`, the devio
+  offset, response lengths read from the device.
+- **Boots.** `$S` is the session scratch directory. Build, then run fed with the dumper beside it as
+  [`build-and-boot.md`](../../conventions/build-and-boot.md) gives the command, with per-boot
+  `MINIXRS_NETDUMP`/`MINIXRS_QMP`. One boot at a time; nobody edits a `.rs` while one runs. Iterate
+  stub-free, judging by the specific marker; read `check-boot-log.sh`'s whole output; apply the
+  starved-boot check before believing a missing marker.
+- **Mutation discipline** per
+  [`testing-and-markers.md`](../../conventions/testing-and-markers.md#mutation-testing).
+- **Markdown** wraps at 100; `~/.dprint/bin/dprint fmt` + `check` and `python3
+  tools/check-md-links.py` on anything edited.
+
+## Marker text (kernel lines' exact form is read from boots, not derived)
+
+```text
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
+[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio
+[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469          pa= last, not asserted
+[devmap] tty fb va=0x100000000 pages=469                        unchanged prefix
+[diag tty] fb ok w=800 h=600 cols=100 rows=37                   unchanged
+[diag vgpu] deny ok n=2
+[diag vgpu] virtio ok features=0x100000000 q0=<n> display=<w>x<h>   q0/display pinned from Task 0
+[diag vgpu] scanout ok res=1 w=800 h=600 fmt=B8G8R8X8
+[diag vgpu] flush ok n=1
+[diag vnet] getinfo.deny ok n=2
+[fb] none / [virtio] refuse / [diag vgpu] FAIL / no device / no surface    forbidden
+```
+
+## Review Focus
+
+1. **`assign`**: a page holding two present devices gives each claimed one `Access::Devio`, a lone
+   device `Access::Mmio`, an unclaimed page-mate `NoDriver` — and the page-mate of a devio device is
+   never mapped to anyone. `kernel-shared::virtio` tests, including a stray unclaimed device in a
+   page beside a claimed one.
+2. **`devio_check`**: width 4 aligned below `0x200`; width 1 only in `0x100..0x200`; `0x1FC` ok,
+   `0x200` refused, `0x1FF` width 4 refused, `0xFF` width 1 refused, `u32::MAX` refused, unknown op
+   and width 2 refused; a caller with `Access::Mmio` or no assignment `EPERM`. Verify each boundary
+   by hand; mutation 4.
+3. **The barrier**: `dsb st` precedes every devio write in `do_devio.rs`, before the volatile store,
+   not after — read; mutation 6.
+4. **The surface**: allocated only when Limine accepted none **and** `vgpu` was assigned; its page
+   count from checked arithmetic; zeroed; mapped normal `RW` at `FB_VA`; `GET_SCANOUT` gated to
+   `vgpu`, `ENOENT` when the firmware's framebuffer won. Read `framebuffer.rs` and `userland.rs`;
+   mutation 8.
+5. **Selector tripwires grow in the commit that adds them** (abi.md): `GET_SCANOUT`'s `const _`
+   asserts and pairwise table row, its offsets in gen-c-headers' not-emitted list;
+   `GET_VIRTIO_MMIO`'s and `GET_FRAMEBUFFER`'s new offsets added to their layout tests;
+   `NR_KERN_CALLS`'s `== 18` assertion and the call-list test grown, not deleted.
+6. **Command encoding**: every `cmds.rs` struct's size and field offsets against virtio 1.2 §5.7
+   (`ctrl_hdr` 24 bytes; `resource_create_2d` 40; `attach_backing` 32 + 16 per entry; `set_scanout`
+   48; `transfer_to_host_2d` 56; `resource_flush` 48; `resp_display_info` 24 + 16×24). Hand-computed
+   in the test, not copied from the encoder.
+7. **The flush state machine**: idle + notify → in flight; in flight + notify → dirty; completion
+   with dirty → in flight again; completion without → idle; a completion while idle is a fault.
+   Pure, in `bringup.rs` or its own module, host-tested; mutation 2.
+8. **TTY notifies only for `source = GPU`**, after the UART and the paint, and never blocks; a
+   failed notify is reported once. Read `console_write`.
+9. **`vnet` over devio is 6.9's driver above `adopt`** — the diff to `drivers/virtio-net` is the
+   `adopt` call and the deny battery's new row, nothing else.
+10. **Renumbering**: stubs 16–19, fork pool 20, `USER_PRIV_ID`, and every marker/comment/book line
+    that names the old numbers. `grep -rn` for `FORK_POOL`, `15..`, `= 19` in the touched trees.
+11. **Stale claims**: "four virtio drivers", "all four transport pages", `[virtio] refuse`, "the
+    framebuffer is always a device mapping", "`ramfb` on every boot", "Phase 6 in progress", "6.10 …
+    stretch" across `kernel/ drivers/ tools/ tests/ book/ docs/`.
+
+## Tasks
+
+### Task 0: Measure first (G14)
+
+No commit of code. Boot `main`'s image with `-device virtio-gpu-device,bus=virtio-mmio-bus.25,
+xres=800,yres=600` replacing `ramfb` (a scratch copy of `qemu-run.sh` or direct QEMU), and answer:
+spec §1 Q2 (`screendump` before any scanout: error or placeholder, and its size) and Q5 (window
+boot: what shows before the kernel), by QMP. Q1 and Q3 (display info, offered features,
+`QueueNumMax`) are answered on Task 3's first boot of the real driver, before any marker pins them —
+6.9's precedent. Q4: mount the forks volume (or read `minixrs/musl-minixrs`'s `minixrs` branch via
+GitHub MCP) and grep for `NR_KERN_CALLS`, `NR_BOOT_PROCS`, `KERNEL_CALL`. Results in the ledger; a
+contradiction rewrites the spec before Task 1.
+
+### Task 1: `SYS_DEVIO` and the amended probe (G2, G3)
+
+Files: `kernel-shared/src/{virtio,callnr}.rs`, `kernel/src/system/{mod.rs,do_devio.rs}`,
+`kernel/src/arch/aarch64/virtio_mmio.rs`, `kernel/src/system/do_getinfo.rs`,
+`kernel/src/proc/table.rs` (k_call_mask), `tools/gen-c-headers`. Tests first: Review Focus 1, 2, 5
+(the `GET_VIRTIO_MMIO` `access` field). Then the kernel. Proof: `cargo test -p
+minixrs-kernel-shared`; gen-c-headers diff; a stub-free disk boot with **only `vnet`'s page shared
+by a scratch second device** is not possible yet — the boot proof of this task is that the default
+boot still passes `check-boot-log.sh disk` (nothing is shared yet) with `vnet` unchanged.
+
+### Task 2: `DevioTransport`, `adopt`, `vnet` on it (G4)
+
+Files: `drivers/driver-rt/src/{transport.rs,adopt.rs,lib.rs}` (+ a `devio.rs`),
+`drivers/virtio-net/src/main.rs`. Failing check first: `vnet`'s `[virtio]` line with `access=devio`
+added to the expected file, with the GPU device attached on bus 25 in `qemu-run.sh` (and `ramfb`
+still there — the GPU has no driver yet, so `skip=no-module for=vgpu` needs G1's row; until Task 3
+the line reads `skip=no-driver`). Proof: disk boot passes with 6.9's `vnet` lines and `netdump: ok`
+over devio; `[devmap] vnet` gone.
+
+### Task 3: the slot, the surface, the driver (G1, G5–G11)
+
+Files: `kernel-shared/src/{com,virtio,callnr,framebuffer,uspace}.rs`, `kernel/build.rs`,
+`kernel/src/proc/table.rs`, `kernel/src/arch/aarch64/framebuffer.rs`, `kernel/src/main.rs`,
+`userland.rs`, `do_getinfo.rs`, `drivers/virtio-gpu/**`, `drivers/tty/src/{main,reply}.rs`,
+`drivers/virtio-net/src/main.rs` (deny row), `tools/qemu-run.sh` (`ramfb` dropped, `MINIXRS_FB`),
+the marker files. Tests first: Review Focus 4–7 as host tests (`cmds.rs`, the flush machine, the
+surface geometry, the new selector's tripwires), observed failing against `todo!()`. Then the
+expected-file lines (G13) observed failing, then the code. Answer Task 0's deferred Q1/Q3 on the
+first boot and pin `q0=`/`display=`. May be split into 3a (slot + surface + selectors, proved by
+`[fb] gpu` and `[diag tty] fb ok` with no scanout yet) and 3b (the driver) if 3a's review wants it.
+Proof: stub-free disk and ramdisk boots pass `check-boot-log.sh`; `screendump.sh` + `fbcheck
+--scrolled` passes on the GPU.
+
+### Task 4: CI and the screen check (G12, G13)
+
+Files: `.github/workflows/ci.yml`, `tools/screendump.sh` (only if Task 0's Q2 says the pre-scanout
+dump needs handling), `docs/conventions/ci.md`. `minixrs-virtio-gpu` on the test/clippy/miri lists
+as 6.9 did. Proof: `actionlint`; each changed step's shell run by hand.
+
+### Task 5: recorded boots (spec §3, G15)
+
+Both full boots fed and dumped with netdumps and screen verdicts; the reboot; `diff-backends.sh`;
+every run-locally gate in `ci.md`; the `MINIXRS_FB=ramfb` hand boot (TTY on `ramfb`, `vgpu no
+device`); the boot-budget reading against a merge-base worktree, back to back.
+
+### Task 6: mutations (spec §3)
+
+The eight of the spec, one at a time, predicted beside observed, reverted by snapshot and restore,
+results in the ledger and the phase file.
+
+### Task 7: the window boot, by hand
+
+`MINIXRS_DISPLAY=window`, disk root, typed at: the console on the GPU, `kbd ok`, `vcon`'s round
+trip, `netdump: ok`. The user's to run; recorded dated in the phase file. The slice may be marked
+done with it owed, as 6.8's and 6.9's were.
+
+### Task 8: documentation, trackers, Phase 6 close, the whole-branch sweep (spec §4, G16)
+
+Everything §4 lists; H2's operative paragraph rewritten in the phase file and 6.2's spec; 6.10's and
+Phase 6's boxes; the book's Phase 6/7 status lines; the phase's open-debt list; the stale-claim
+sweep (Review Focus 10, 11); every touched `book/` chapter read end to end. Then the fresh
+whole-branch review (diff file, spec, this Review Focus — no implementer summary) and its fix
+rounds. Nothing is pushed.
+
+## Ledger
+
+One entry per task: its commit, what was verified, and every ruling made in it.
+
+- **Spec approved (2026-12-06)** by the user ("Go ahead with the plan"), with the two shape rulings
+  made before it: kernel-mediated registers, the GPU as the default display.
+- **Plan (2026-12-06).** **Ruling:** Task 0 measures only what needs no driver (Q2, Q4, Q5); Q1 and
+  Q3 are pinned at Task 3's first driver boot (6.9's precedent). *If wrong:* a display size other
+  than 800×600 surfaces at Task 3 and moves G5's fixed mode or the device's `xres`/`yres` — one
+  constant or one command-line option.

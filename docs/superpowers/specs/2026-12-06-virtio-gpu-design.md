@@ -1,6 +1,6 @@
 # Slice 6.10 — `virtio-gpu` under the same TTY renderer: Phase 6 closes
 
-**Status:** draft 2026-12-06, awaiting approval. **Phase file:**
+**Status:** approved 2026-12-06. **Phase file:**
 [`phase-6-virtio.md`](../../plans/phase-6-virtio.md#slice-610-virtio-gpu--closes-phase-6). Decisions
 here are labelled `G1…G16`; the phase's `H1…H12`, 6.2's `T1…T14`, 6.7's `F1…F13`, 6.8's `K1…K17` and
 6.9's `N1…N15` stay in force and are cited by their own labels.
