@@ -338,7 +338,7 @@ const _: () = assert!((8 + GETINFO_RAMDISK_LEN_OFF).is_multiple_of(8));
 /// [`GETINFO_VIRTIO_ACCESS_OFF`] — `virtio::Access`'s wire value, 0 = MMIO,
 /// 1 = devio — with `m_type == OK`. For devio nothing is mapped and the VA is 0.
 ///
-/// Gated on the caller being one of the four virtio driver proc numbers (else
+/// Gated on the caller being one of the five virtio driver proc numbers (else
 /// `EPERM`); a driver with no assigned device gets `ENOENT`. Like
 /// [`GET_RAMDISK`] it is deliberately not emitted into the C headers.
 pub const GET_VIRTIO_MMIO: i32 = 65;

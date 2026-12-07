@@ -143,7 +143,7 @@ BUS_VGPU=25
 #   none    (default) `-display none`: no window. The framebuffer is still
 #           there and still drawn on; QMP's `screendump` reads it.
 #   window  QEMU opens a window, and the window SCALES: the guest's screen is
-#           the firmware's 800x600, which a high-density display shows very
+#           the GPU's 800x600, which a high-density display shows very
 #           small, so the UI is asked to zoom the picture to whatever size the
 #           window is dragged or maximised to (`zoom-to-fit=on`). The guest
 #           still draws 800x600 -- nothing it prints and no screendump

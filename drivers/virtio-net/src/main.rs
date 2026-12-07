@@ -38,7 +38,9 @@
 //! 1. `GET_VIRTIO_MMIO` — `ENOENT` means the kernel's probe assigned this
 //!    driver no device: `no device`.
 //! 2. `GET_DMA`; check the kernel's cookie (step 6's queue zeroes over it).
-//! 3. `MmioTransport::new` (magic, version 2); `DeviceID` must be 1.
+//! 3. `driver-rt`'s `adopt` builds the transport the reply named — MMIO, or
+//!    `SYS_DEVIO` on the default machine, where `vnet` shares its page with
+//!    the GPU (6.10, G4) — and checks magic, version 2 and `DeviceID` 1.
 //! 4. `negotiate`, requesting `VIRTIO_NET_F_MAC` alone (spec N3), and
 //!    `bringup::vnet_features` on the word it **accepted**: a card that
 //!    offers no MAC is `virtio FAIL step=features why=no-mac`, after
@@ -119,8 +121,8 @@
 //! The driver never polls — it blocks in `receive` between messages — and
 //! never exits: the kernel halts if a process holding a virtio assignment
 //! exits or execs (the DMA-run debt). Outside its tests it has no `unsafe`
-//! block: the two constructors that adopt the kernel's mappings are called
-//! once, inside `driver-rt`'s `adopt`.
+//! block: the constructors that adopt the kernel's DMA run and (on MMIO) its
+//! register mapping are called once, inside `driver-rt`'s `adopt`.
 
 // Freestanding for the real (bare-metal) build, but a normal host binary under
 // `cargo test` so `bringup`'s and `frames`'s logic get host-runnable unit

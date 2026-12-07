@@ -16,8 +16,8 @@
 //!    TTY (spec F4), and its `GET_SCANOUT`, which reports a GPU surface's
 //!    physical address to the GPU driver (6.10, G5).
 //!
-//! **The second source (6.10, G5).** When Limine reported no framebuffer the
-//! kernel may provide one itself: [`gpu_surface_after_probe`], run once the
+//! **The second source (6.10, G5).** When no firmware framebuffer was accepted
+//! the kernel may provide one itself: [`gpu_surface_after_probe`], run once the
 //! virtio probe has decided whether a GPU was assigned, reserves
 //! `GPU_SURFACE_PAGES` contiguous frames, records them as the accepted
 //! framebuffer with [`FbSource::Gpu`], and prints `[fb] gpu …`. The surface is

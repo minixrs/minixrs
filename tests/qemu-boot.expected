@@ -1301,7 +1301,8 @@ minix.rs init: persist gen=0
 [diag vfs] vcon.ds ok ep=
 
 # ---------------------------------------------------------------------------
-# Slice 6.7: the framebuffer console -- Limine's framebuffer, mapped into TTY.
+# Slice 6.7: the framebuffer console -- the accepted framebuffer (since 6.10
+# the GPU surface), mapped into TTY.
 # ---------------------------------------------------------------------------
 
 # Every checked boot has a screen, so these three lines are common. Since

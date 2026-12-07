@@ -241,8 +241,8 @@ pub unsafe fn userland_bootstrap() {
     // `mm::set_hhdm_offset` (this function's own precondition).
     unsafe { crate::arch::aarch64::virtio_mmio::probe() };
 
-    // 2.21. The GPU surface (slice 6.10, G5): when Limine reported no
-    //       framebuffer and the probe assigned a GPU, the kernel reserves the
+    // 2.21. The GPU surface (slice 6.10, G5): when no firmware
+    //       framebuffer was accepted and the probe assigned a GPU, the kernel reserves the
     //       scanout memory itself, and prints the boot's last word on the
     //       framebuffer — `[fb] gpu …` or `[fb] none`. After the probe (the
     //       surface depends on its verdict), before the selftest's first

@@ -125,7 +125,7 @@ fn fill_ramdisk(caller: &Proc, msg: &mut Message) -> i32 {
 /// A devio assignment has no mapping, so its VA is 0 rather than an address
 /// that would fault.
 ///
-/// **Gated on the caller being one of the four virtio driver procs**: the VA means
+/// **Gated on the caller being one of the five virtio driver procs**: the VA means
 /// nothing in any other address space, so `EPERM`. A driver with no assignment
 /// gets `ENOENT` -- how it is told there is no device, not an error path.
 fn fill_virtio_mmio(caller: &Proc, msg: &mut Message) -> i32 {

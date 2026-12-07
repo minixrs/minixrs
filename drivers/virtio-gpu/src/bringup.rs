@@ -197,7 +197,7 @@ pub enum SurfaceRefusal {
 }
 
 impl SurfaceRefusal {
-    /// One token for the `FAIL surface why=…` line.
+    /// One token for the `surface FAIL why=…` line.
     pub const fn as_str(&self) -> &'static str {
         match self {
             SurfaceRefusal::Pa => "pa",

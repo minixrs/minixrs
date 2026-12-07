@@ -71,7 +71,7 @@ extern "C" fn kmain() -> ! {
     // out can be part of the screen. Nothing between the two calls allocates —
     // `framebuffer::init` only reads Limine's response. The `[fb]` line waits
     // for the seed because it reports how many pages had to be carved. When
-    // Limine reported no framebuffer there is no line here: since slice 6.10
+    // no firmware framebuffer was accepted there is no line here: since slice 6.10
     // (G5) the kernel may allocate a GPU surface instead, which needs the
     // virtio probe's verdict, so `userland_bootstrap` prints `[fb] gpu …` or
     // `[fb] none` after the probe.
