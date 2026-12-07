@@ -53,6 +53,12 @@ pub(crate) fn set_call_bit(map: &mut [u32], call_idx: usize) {
     set_bit(map, call_idx);
 }
 
+/// Clear bit `call_idx` in a call-indexed bitmap (`k_call_mask`).
+#[inline]
+pub(crate) fn clear_call_bit(map: &mut [u32], call_idx: usize) {
+    clear_bit(map, call_idx);
+}
+
 /// Test bit `call_idx` in a call-indexed bitmap (`k_call_mask`).
 #[inline]
 pub(crate) fn get_call_bit(map: &[u32], call_idx: usize) -> bool {

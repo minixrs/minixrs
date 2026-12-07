@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
 //! Kernel-call clients for the cross-address-space copy engine (slice 5.2's
-//! `SYS_SAFECOPY` / `SYS_COPY`), plus `SYS_GETINFO` and, as of slice 6.1,
-//! `SYS_IRQCTL`.
+//! `SYS_SAFECOPY` / `SYS_COPY`), plus `SYS_GETINFO`, as of slice 6.1
+//! `SYS_IRQCTL`, and as of slice 6.10 `SYS_DEVIO`.
 //!
 //! Lifted out of PM in slice 5.3, when the TTY driver became the second holder of
 //! `SYS_SAFECOPY` and the marshaling would otherwise have been copied verbatim.
@@ -25,8 +25,9 @@
 
 use minixrs_ipc::ipc_sendrec;
 use minixrs_kernel_shared::callnr::{
+    DEVIO_OFFSET_OFF, DEVIO_OP_OFF, DEVIO_REPLY_VALUE_OFF, DEVIO_VALUE_OFF, DEVIO_WIDTH_OFF,
     IRQCTL_HOOK_ID_OFF, IRQCTL_NOTIFY_ID_OFF, IRQCTL_POLICY_OFF, IRQCTL_REQUEST_OFF,
-    IRQCTL_VECTOR_OFF, SYS_COPY, SYS_GETINFO, SYS_IRQCTL, SYS_SAFECOPY,
+    IRQCTL_VECTOR_OFF, SYS_COPY, SYS_DEVIO, SYS_GETINFO, SYS_IRQCTL, SYS_SAFECOPY,
 };
 use minixrs_kernel_shared::com::{SYSTEM, boot_endpoint};
 use minixrs_kernel_shared::error::OK;
@@ -44,7 +45,7 @@ use crate::payload::{rd_i32, wr_i32, wr_u64};
 ///
 /// Returns `OK`, or a negative errno — `EINVAL` for an unknown selector, `EPERM`
 /// for one the caller is not allowed to ask (`GET_RAMDISK` is gated on the
-/// `memory` driver; `GET_VIRTIO_MMIO` and `GET_DMA` are gated on the four virtio
+/// `memory` driver; `GET_VIRTIO_MMIO` and `GET_DMA` are gated on the five virtio
 /// driver procs, and answer `ENOENT` to one the probe gave no device).
 pub fn sys_getinfo(request: i32, m: &mut Message) -> i32 {
     m.m_source = 0;
@@ -132,6 +133,33 @@ pub fn sys_irqctl(request: i32, vector: i32, policy: i32, id: i32) -> (i32, i32)
     wr_i32(&mut m, IRQCTL_NOTIFY_ID_OFF, id);
     let rc = sendrec_to_system(&mut m);
     (rc, rd_i32(&m, IRQCTL_HOOK_ID_OFF))
+}
+
+/// `SYS_DEVIO` — one register access inside the caller's own virtio-mmio
+/// transport slot (slice 6.10, G3).
+///
+/// `op` is `DEVIO_READ` or `DEVIO_WRITE`, `width` 1 or 4, `offset` the register
+/// offset within the slot, and `value` what to write (ignored for a read). The
+/// kernel admits only a caller assigned `Access::Devio`, and only the accesses
+/// `kernel-shared::virtio::devio_check` allows; it issues `dsb st` before every
+/// write, so stores the caller made before this call reach the device first.
+///
+/// Returns `(result, value)`: the kernel-call result (`OK` or a negative errno)
+/// and, on a successful read, the value read (a width-1 read in its low byte).
+/// The value is meaningless on any other outcome.
+pub fn sys_devio(op: u32, width: u32, offset: u32, value: u32) -> (i32, u32) {
+    let mut m = Message {
+        m_source: 0,
+        m_type: SYS_DEVIO,
+        payload: [0u8; 96],
+    };
+    // The four fields are u32s on the wire; `as i32` keeps each one's bits.
+    wr_i32(&mut m, DEVIO_OP_OFF, op as i32);
+    wr_i32(&mut m, DEVIO_WIDTH_OFF, width as i32);
+    wr_i32(&mut m, DEVIO_OFFSET_OFF, offset as i32);
+    wr_i32(&mut m, DEVIO_VALUE_OFF, value as i32);
+    let rc = sendrec_to_system(&mut m);
+    (rc, rd_i32(&m, DEVIO_REPLY_VALUE_OFF) as u32)
 }
 
 /// SENDREC a prepared kernel call to `SYSTEM` and flatten the two failure routes.

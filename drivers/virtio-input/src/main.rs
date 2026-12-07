@@ -197,7 +197,7 @@ use minixrs_driver_rt::transport::{
     NegotiateError, config_write_then_read_u8, driver_ok, fail, negotiate,
 };
 use minixrs_driver_rt::{
-    Adopted, DmaBuf, IrqLine, MmioTransport, Transport, VirtQueue, adopt, cdev, clamp_queue_size,
+    Adopted, AnyTransport, DmaBuf, IrqLine, Transport, VirtQueue, adopt, cdev, clamp_queue_size,
     queue_layout, reply,
 };
 use minixrs_ipc::ipc_notify;
@@ -231,7 +231,7 @@ pub extern "C" fn _start() -> ! {
 /// A keyboard that came up: everything an interrupt or a request needs, kept
 /// for the life of the process in `main`'s frame.
 struct Kbd {
-    t: MmioTransport,
+    t: AnyTransport,
     /// `eventq` (queue 0): every event buffer, whenever the device has it.
     evq: VirtQueue,
     line: IrqLine,
@@ -665,7 +665,7 @@ fn do_read(
 /// when the configuration never held still, and `payload` is then not to be
 /// believed.
 #[cfg_attr(test, allow(dead_code))]
-fn config_select(t: &mut MmioTransport, select: u8, subsel: u8, payload: &mut [u8]) -> Option<u8> {
+fn config_select(t: &mut AnyTransport, select: u8, subsel: u8, payload: &mut [u8]) -> Option<u8> {
     let mut size = [0u8; 1];
     let stable = config_write_then_read_u8(
         t,

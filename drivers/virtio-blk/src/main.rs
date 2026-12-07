@@ -204,7 +204,7 @@ use bringup::{
 use core::cell::UnsafeCell;
 use minixrs_driver_rt::transport::{NegotiateError, config_read, driver_ok, fail, negotiate};
 use minixrs_driver_rt::{
-    Adopted, DmaBuf, IrqLine, MmioTransport, Transport, VirtQueue, adopt, clamp_queue_size,
+    Adopted, AnyTransport, DmaBuf, IrqLine, Transport, VirtQueue, adopt, clamp_queue_size,
     queue_layout, reply,
 };
 use minixrs_ipc::ipc_receive;
@@ -244,7 +244,7 @@ pub extern "C" fn _start() -> ! {
 /// A device that came up: everything a request needs, kept for the life of the
 /// process in `main`'s frame.
 struct Disk {
-    t: MmioTransport,
+    t: AnyTransport,
     queue: VirtQueue,
     line: IrqLine,
     /// The 16-byte request header (device-readable).

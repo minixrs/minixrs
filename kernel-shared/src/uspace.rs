@@ -75,7 +75,8 @@
 //!
 //! [`VIRTIO_MMIO_PAGE_VA`] is page 1 of the device window (page 0 stays TTY's
 //! UART by convention): every virtio driver has its own address space, so one
-//! constant serves all four.
+//! constant serves all five. A driver whose device is reached by `SYS_DEVIO`
+//! (6.10, G3) has nothing mapped there.
 //!
 //! ## The framebuffer window
 //!

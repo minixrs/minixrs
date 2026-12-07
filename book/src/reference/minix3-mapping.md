@@ -28,6 +28,7 @@ grouped under [Planned](#planned) so the table never points at a file that isn't
 | `kernel/system/do_vmctl.c`                | `kernel/src/system/do_vmctl.rs`                                |
 | `kernel/system/do_copy.c`                 | `kernel/src/system/do_copy.rs`                                 |
 | `kernel/system/do_irqctl.c`               | `kernel/src/system/do_irqctl.rs`                               |
+| `kernel/system/do_devio.c`                | `kernel/src/system/do_devio.rs` (a virtio slot, not a port)    |
 | `kernel/clock.c`                          | `kernel/src/clock.rs`                                          |
 | `kernel/interrupt.c`                      | `kernel/src/arch/aarch64/irq.rs`, `gic.rs`                     |
 | `kernel/main.c` — `kmain`                 | `kernel/src/main.rs`                                           |

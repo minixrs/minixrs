@@ -41,7 +41,8 @@ use minixrs_kernel_shared::com::{
     STUB_D_PROC_NR, SYSTEM, VM_PROC_NR, boot_endpoint,
 };
 
-use minixrs_kernel_shared::com::{MEM_PROC_NR, ROOTFS_MODULE_NAME, TTY_PROC_NR};
+use minixrs_kernel_shared::com::{MEM_PROC_NR, ROOTFS_MODULE_NAME, TTY_PROC_NR, VGPU_PROC_NR};
+use minixrs_kernel_shared::framebuffer::FbSource;
 // Gated to match its only users: the stub-VA collision asserts below. Every
 // other declared VA is a stub VA too, so with `boot-stubs` off there is nothing
 // left for the ceiling to be compared against and an ungated import is unused.
@@ -53,6 +54,7 @@ use minixrs_kernel_shared::uspace::{
 };
 
 use minixrs_kernel_shared::error::{EFAULT, ENOEXEC, ENOMEM};
+use minixrs_kernel_shared::virtio::Access;
 
 use crate::arch::aarch64::addrspace::{AddrSpace, MapError, Prot, map_page_in, walk_leaves};
 use crate::arch::aarch64::asid::alloc_asid;
@@ -110,15 +112,15 @@ pub const USER_STACK_VA_D: u64 = 0x0083_0000;
 // grow its heap, then touches it. The kernel needs no heap-window constant —
 // faults route to VM, which gates them on its per-proc region table.
 
-// Stub proc numbers (slots 15..=18, just past the boot image) live in
+// Stub proc numbers (slots 16..=19, just past the boot image) live in
 // `kernel-shared::com` since slice 4.5 — PM's mproc table seeds them, so the
 // kernel and PM must agree on one source.
 
 /// Privilege-table slots for the dedicated-priv stubs A–D. A boot-image row's
-/// priv id is its `IMAGE` index, so the image owns `0..=19` (the four virtio
-/// driver rows are 16..=19) and the shared USER priv
-/// (`proc::table::USER_PRIV_ID` = 20, used by init (PID 1) and every forked
-/// child) sits at `N_IMAGE`. The stubs take the four slots above it, 21..=24,
+/// priv id is its `IMAGE` index, so the image owns `0..=20` (the five virtio
+/// driver rows are 16..=20) and the shared USER priv
+/// (`proc::table::USER_PRIV_ID` = 21, used by init (PID 1) and every forked
+/// child) sits at `N_IMAGE`. The stubs take the four slots above it, 22..=25,
 /// so a future image row can never be overwritten by `install_stub_privs`.
 #[cfg(feature = "boot-stubs")]
 const STUB_A_PRIV_ID: PrivId = PrivId::new(USER_PRIV_ID.get() + 1);
@@ -238,6 +240,22 @@ pub unsafe fn userland_bootstrap() {
     // SAFETY: single-threaded boot, after `mm::init_from_limine_memmap` and
     // `mm::set_hhdm_offset` (this function's own precondition).
     unsafe { crate::arch::aarch64::virtio_mmio::probe() };
+
+    // 2.21. The GPU surface (slice 6.10, G5): when no firmware
+    //       framebuffer was accepted and the probe assigned a GPU, the kernel reserves the
+    //       scanout memory itself, and prints the boot's last word on the
+    //       framebuffer — `[fb] gpu …` or `[fb] none`. After the probe (the
+    //       surface depends on its verdict), before the selftest's first
+    //       `free_frame` (a contiguous run, bumped like the DMA runs) and before
+    //       the loader maps it into TTY.
+    // SAFETY: single-threaded boot, after the allocator, the HHDM and
+    // `framebuffer::init`; nothing holds a reference into its state.
+    unsafe {
+        crate::arch::aarch64::framebuffer::gpu_surface_after_probe(
+            &mut crate::arch::aarch64::uart::Pl011::new(),
+            assignment(VGPU_PROC_NR).is_some(),
+        );
+    }
 
     // 2.25. Prove the device arm of the address-space teardown path works, before
     //        anything depends on it. Unconditional (so the stub-free boot covers
@@ -696,27 +714,42 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
             .expect("TTY IRQ allow-list has room");
 
         // The framebuffer, when the kernel accepted one at boot (slice 6.7, spec
-        // F3): every page of it, `Prot::DEVICE_RW`, at `FB_VA`. The UART page
-        // above answers the standing questions and they apply unchanged — not
-        // in `load_exec_image`, no TLB maintenance. No cache maintenance
-        // either: the kernel never reads or writes these pages, so there is no
-        // second alias to be coherent with.
+        // F3) or allocated the GPU surface (slice 6.10, G5): every page of it at
+        // `FB_VA`. The UART page above answers the standing questions and they
+        // apply unchanged — not in `load_exec_image`, no TLB maintenance. No
+        // cache maintenance either: the kernel never reads or writes a firmware
+        // framebuffer's pages, and the GPU surface's only kernel write is
+        // `reserve_contiguous`'s zeroing through the cacheable HHDM, the same
+        // memory type TTY's normal mapping has.
         //
-        // **Always device, whatever the memory map calls the range** (phase
-        // decision H9). `map_page_in` asserts a device leaf is not allocator
-        // RAM, and that holds by construction rather than by luck: the range
-        // mapped here is `Framebuffer::range`, the very range
-        // `mm::init_from_limine_memmap` subtracted from every usable entry
-        // before the first frame was handed out. Being device leaves, the pages
-        // are skipped by all five leaf sweeps (`map_page_in` lists them) and so
-        // can never reach `free_frame` — which is right, since they were never
-        // the allocator's. TTY is a boot driver and is never torn down; the
-        // sweeps' device arm is what `device_teardown_selftest` exercises.
+        // **The mapping class follows the source**, because `map_page_in`
+        // asserts `device ⇒ ¬RAM` and `¬device ⇒ RAM`:
+        //
+        // - **Firmware: always device, whatever the memory map calls the
+        //   range** (phase decision H9). The device ⇒ ¬RAM assert holds by
+        //   construction rather than by luck: the range mapped here is
+        //   `Framebuffer::range`, the very range `mm::init_from_limine_memmap`
+        //   subtracted from every usable entry before the first frame was
+        //   handed out. Being device leaves, the pages are skipped by all five
+        //   leaf sweeps (`map_page_in` lists them) and so can never reach
+        //   `free_frame` — which is right, since they were never the
+        //   allocator's.
+        // - **GPU surface: normal `RW_DATA`** (G5). It is RAM from
+        //   `reserve_contiguous`, so a device mapping would trip the assert;
+        //   the renderer's aligned 32-bit volatile stores are correct on
+        //   either. As normal leaves these pages *would* reach `free_frame` in a
+        //   sweep — while the GPU may still be scanning them out — but TTY is a
+        //   boot driver that never exits, execs or forks, and nothing unmaps
+        //   its window. That is the DMA run's debt (T7), here without the
+        //   guards: a TTY restart path must exempt the surface first.
+        //
+        // TTY is a boot driver and is never torn down; the sweeps' device arm
+        // is what `device_teardown_selftest` exercises.
         //
         // The page count is `ceil(pitch * height / 4096)`, so the last page may
         // run past the framebuffer's final byte into whatever follows it (on
-        // QEMU, firmware-reserved memory). TTY stores only below `pitch *
-        // height`.
+        // QEMU, firmware-reserved memory, or the rest of the surface's last
+        // frame). TTY stores only below `pitch * height`.
         //
         // This gate and `do_getinfo`'s `GET_FRAMEBUFFER` gate must name the
         // same proc: the reply's VA means something only in the address space
@@ -725,20 +758,26 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
         // Every step `.expect()`s, for the ramdisk arm's reason: a non-advancing
         // loop must panic on `AlreadyMapped` here, not hand TTY one page of
         // screen.
-        if let Some(fb) = crate::arch::aarch64::framebuffer::accepted() {
+        if let Some(crate::arch::aarch64::framebuffer::Accepted { fb, source }) =
+            crate::arch::aarch64::framebuffer::accepted()
+        {
             let window_pages = FB_WINDOW_SIZE / PAGE_SIZE as u64;
             assert!(
                 fb.pages > 0 && fb.pages <= window_pages,
                 "framebuffer of {} pages does not fit the {window_pages}-page window",
                 fb.pages,
             );
+            let prot = match source {
+                FbSource::Firmware => Prot::DEVICE_RW,
+                FbSource::Gpu => Prot::RW_DATA,
+            };
             for page in 0..fb.pages {
                 let off = page.checked_mul(PAGE_SIZE as u64).expect("fb offset");
                 map_page_in(
                     img.ttbr0_pa,
                     FB_VA.checked_add(off).expect("fb VA"),
                     fb.pa.checked_add(off).expect("fb PA"),
-                    Prot::DEVICE_RW,
+                    prot,
                 )
                 .expect("TTY framebuffer pre-map");
             }
@@ -844,7 +883,10 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
     // must panic before `sched::run`, not become a driver that faults later.
     //
     // The register page is `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA` (the driver
-    // adds `in_page_off`, reported by `GET_VIRTIO_MMIO`). The allow-list is exactly
+    // adds `in_page_off`, reported by `GET_VIRTIO_MMIO`) -- for an `Access::Mmio`
+    // assignment only. A devio assignment (its page holds another present device,
+    // slice 6.10 G2) maps no page and prints no `[devmap]` line: the driver
+    // reaches its slot only through `SYS_DEVIO`. The allow-list is exactly
     // the assignment's one INTID (T6). The DMA run is the `DMA_RUN_PAGES` frames
     // `probe` reserved, already stamped, mapped `Prot::RW_DATA` at `DMA_VA`.
     //
@@ -858,13 +900,16 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
     // register written 0) that runs before the run is freed, or exempting the run
     // from the leaf sweeps.
     if let Some(dev) = assignment(nr) {
-        map_page_in(
-            img.ttbr0_pa,
-            VIRTIO_MMIO_PAGE_VA,
-            dev.page_pa,
-            Prot::DEVICE_RW,
-        )
-        .expect("virtio register page pre-map");
+        let mapped = dev.access == Access::Mmio;
+        if mapped {
+            map_page_in(
+                img.ttbr0_pa,
+                VIRTIO_MMIO_PAGE_VA,
+                dev.page_pa,
+                Prot::DEVICE_RW,
+            )
+            .expect("virtio register page pre-map");
+        }
 
         // SAFETY: single-threaded boot. The proc-slot borrow ends inside this
         // statement (only the `priv_id` copy escapes), and `PRIV_TABLE` is a
@@ -898,18 +943,20 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
                 .unwrap_or("?")
                 .trim_end_matches('\0');
             let mut uart = Pl011::new();
-            let _ = writeln!(
-                uart,
-                "[devmap] {} va={:#x} pa={:#x} intid={}",
-                name,
-                VIRTIO_MMIO_PAGE_VA
-                    .checked_add(dev.in_page_off)
-                    .expect("virtio register VA"),
-                dev.page_pa
-                    .checked_add(dev.in_page_off)
-                    .expect("virtio register PA"),
-                dev.intid,
-            );
+            if mapped {
+                let _ = writeln!(
+                    uart,
+                    "[devmap] {} va={:#x} pa={:#x} intid={}",
+                    name,
+                    VIRTIO_MMIO_PAGE_VA
+                        .checked_add(dev.in_page_off)
+                        .expect("virtio register VA"),
+                    dev.page_pa
+                        .checked_add(dev.in_page_off)
+                        .expect("virtio register PA"),
+                    dev.intid,
+                );
+            }
             let _ = writeln!(
                 uart,
                 "[dma] {} va={:#x} pages={} pa={:#x}",
@@ -1149,7 +1196,7 @@ unsafe fn install_stub_c_priv() {
 /// check).
 ///
 /// VM's own `ipc_to` was filled by `init_boot_image` only for the active boot
-/// priv slots `[0, n_active)` (0..20); stub D's slot is `STUB_D_PRIV_ID` (24), so VM cannot
+/// priv slots `[0, n_active)` (0..21); stub D's slot is `STUB_D_PRIV_ID` (25), so VM cannot
 /// reply to D's SENDREC out of the box. This helper also opens that reverse
 /// direction (VM → D) as a separate, sequential priv-slot borrow.
 ///
@@ -1216,7 +1263,7 @@ unsafe fn install_one_stub_priv(id: PrivId, owner: ProcNr, peer_priv_id: PrivId)
 /// the end of `userland_bootstrap`; proves each stub has a distinct
 /// per-proc address space.
 ///
-/// SAFETY: single-threaded boot; read-only borrows on proc slots 15..=18.
+/// SAFETY: single-threaded boot; read-only borrows on proc slots 16..=19.
 #[cfg(feature = "boot-stubs")]
 unsafe fn print_addrspace_summary() {
     use crate::arch::aarch64::uart::Pl011;

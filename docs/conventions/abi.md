@@ -211,14 +211,14 @@ DMA cookie. It is deliberately **not** emitted in the generated C headers.
 
 ## `SYS_GETINFO` selectors held back from C
 
-`GET_WHOAMI` (12) describes any process and is emitted. The four driver-gated selectors —
-`GET_RAMDISK` (64, `memory` only), `GET_VIRTIO_MMIO` (65) and `GET_DMA` (66) (the four virtio driver
-slots), and `GET_FRAMEBUFFER` (67, TTY only) — are **deliberately not emitted**: a selector a Rust
-driver alone can call would freeze its value under D8 for no reader, so renumbering stays free for
-as long as no C ever calls one. Each is named in a "deliberately not emitted" test in
-`tools/gen-c-headers/src/callnr_h.rs`, and their payload offsets (`GETINFO_*_OFF`) are named
-constants with layout asserts in `callnr.rs`. A new selector that C could call is a different
-matter: it is additive but must be emitted and tested.
+`GET_WHOAMI` (12) describes any process and is emitted. The five driver-gated selectors —
+`GET_RAMDISK` (64, `memory` only), `GET_VIRTIO_MMIO` (65) and `GET_DMA` (66) (the five virtio driver
+slots), `GET_FRAMEBUFFER` (67, TTY only) and `GET_SCANOUT` (68, `vgpu` only, slice 6.10) — are
+**deliberately not emitted**: a selector a Rust driver alone can call would freeze its value under
+D8 for no reader, so renumbering stays free for as long as no C ever calls one. Each is named in a
+"deliberately not emitted" test in `tools/gen-c-headers/src/callnr_h.rs`, and their payload offsets
+(`GETINFO_*_OFF`) are named constants with layout asserts in `callnr.rs`. A new selector that C
+could call is a different matter: it is additive but must be emitted and tested.
 
 **Adding a driver-gated selector grows three tripwires, in the commit that adds it** — slice 6.7's
 `GET_FRAMEBUFFER` is the worked example, and a tripwire the adding branch does not grow reads as
@@ -230,25 +230,57 @@ coverage without being any:
   swept pairwise (new in 6.7, so the next selector is one row rather than a set of `assert_ne!`s),
   beside a per-selector layout test that walks the reply field by field;
 - the gen-c-headers list in `no_virtio_selectors_are_emitted_yet`, which names the selector **and
-  every one of its offset constants** — nine names for `GET_FRAMEBUFFER`. The test's name is
-  historical: it holds 6.2's virtio selectors and 6.7's framebuffer one.
+  every one of its offset constants** — nine names for `GET_FRAMEBUFFER`, nine for `GET_SCANOUT`.
+  The test's name is historical: it holds 6.2's virtio selectors, 6.7's framebuffer one and 6.10's
+  scanout one.
 
-`GET_FRAMEBUFFER`'s reply is one `u64`, three `u32`s and four `u8`s, 24 bytes with no padding: the
-mapping's VA, width, height, pitch, the three channel shifts as bit offsets, and bits per pixel. No
-mask sizes are on the wire, since only 8-bit channels are accepted. Under D8 it is **additive**
-(phase decision H12): no `Message` layout, call number, endpoint or errno moved, nothing was added
-to the generated headers (the test above is what holds that), and the musl fork did not move. The
-kernel's side of the selector — its two gates — is in
-[`kernel.md`](./kernel.md#the-framebuffer-window).
+**A reply that grows a field grows the same tripwires** — its new `GETINFO_*_OFF` constant gets its
+layout asserts and its row in the per-selector layout test, and joins the not-emitted list. Slice
+6.10 grew two: `GET_VIRTIO_MMIO`'s `access` (u32 at 16, `GETINFO_VIRTIO_ACCESS_OFF`: 0 MMIO, 1
+devio, `virtio::Access`'s wire value) and `GET_FRAMEBUFFER`'s `source` (u8 at 24,
+`GETINFO_FB_SOURCE_OFF`: 0 firmware, 1 GPU surface). Both are appended after the existing fields, so
+no offset moved and a reader of the old reply reads the same bytes.
 
-The four virtio process names and `NR_BOOT_PROCS` (now 15) **are** emitted into `com.h`, which lists
-every boot process; the array length there is computed from `NR_TASKS + NR_BOOT_PROCS`, so the next
-boot slot fails the build until its name is added. That is additive under D8 (no existing value
-moves) — and the musl fork needs only regenerated headers, since generated headers are never
-committed.
+`GET_FRAMEBUFFER`'s reply is one `u64`, three `u32`s and five `u8`s, 25 bytes with no padding: the
+mapping's VA, width, height, pitch, the three channel shifts as bit offsets, bits per pixel, and
+since slice 6.10 the source. No mask sizes are on the wire, since only 8-bit channels are accepted.
+`GET_SCANOUT`'s reply is the same geometry with the surface's physical address in place of the VA,
+24 bytes, and no source byte (it answers only for a GPU surface). Under D8 it is **additive** (phase
+decision H12): no `Message` layout, call number, endpoint or errno moved, nothing was added to the
+generated headers (the test above is what holds that), and the musl fork did not move. The kernel's
+side of the selector — its two gates — is in [`kernel.md`](./kernel.md#the-framebuffer-window).
+
+The five virtio process names and `NR_BOOT_PROCS` (now 16, since slice 6.10's `vgpu`) **are**
+emitted into `com.h`, which lists every boot process; the array length there is computed from
+`NR_TASKS + NR_BOOT_PROCS`, so the next boot slot fails the build until its name is added. A new
+name is additive under D8; `NR_BOOT_PROCS`'s *value* does move (11 → 15 in 6.2, 15 → 16 in 6.10),
+which is safe only because the musl fork reads none of `NR_BOOT_PROCS`, `NR_KERN_CALLS` or any
+`SYS_*` value (checked in 6.10) — so it needs only regenerated headers, since generated headers are
+never committed. A slice that makes the fork read one of them owes an ABI bump.
 
 (slice 6.2 — see [the design](../superpowers/specs/2026-11-09-driver-rt-design.md); slice 6.7 — see
-[the design](../superpowers/specs/2026-11-26-framebuffer-console-design.md))
+[the design](../superpowers/specs/2026-11-26-framebuffer-console-design.md); slice 6.10 — see
+[the design](../superpowers/specs/2026-12-06-virtio-gpu-design.md))
+
+## `SYS_DEVIO`: a kernel call is emitted, its payload is not
+
+`SYS_DEVIO` (`KERNEL_CALL + 18` = `0x612`, slice 6.10) is the first kernel call added since Phase 4:
+`NR_KERN_CALLS` 18 → 19, still under `NR_SYS_CALLS` = 32, the mask's size. Like every `SYS_*`, its
+number **is** emitted into `callnr.h`, and `NR_KERN_CALLS` with it; the payload constants
+(`DEVIO_READ`, `DEVIO_WRITE`, `DEVIO_*_OFF`) are **not** — no C caller exists — and
+`the_devio_payload_is_not_emitted_yet` in `tools/gen-c-headers/src/callnr_h.rs` names all seven. The
+tripwires a new kernel call grows, in the commit that adds it: `callnr.rs`'s `NR_KERN_CALLS` value
+and its doc; `kernel_calls()` in gen-c-headers (a fixed-length array, so a missing row is a compile
+error) and `the_kernel_call_list_is_complete_and_contiguous`; the `NR_KERN_CALLS == 19` const assert
+in `kernel/src/system/mod.rs`'s dispatch, which fails the build until the new arm is added; and the
+payload's ordered/aligned `const _` asserts.
+
+**D8:** additive. No existing value moved; the generated headers differ from the base by `SYS_DEVIO`
+and `NR_KERN_CALLS` only. **`NR_KERN_CALLS` does change value**, which is safe only because the musl
+fork reads neither it nor `KERNEL_CALL` nor any `SYS_*` kernel-call value — checked for 6.10 against
+`origin/minixrs` at `ff8769aa` (the forks volume; GitHub code search does not index the fork). The
+next kernel call repeats that check; if the fork ever reads one, adding a call becomes a deliberate
+ABI-bump question.
 
 ## D8: the ABI freeze
 

@@ -40,9 +40,10 @@ kmain()  (kernel/src/main.rs)
   │  3. proc::init() — clear the process/privilege tables; dump them
   │  4. framebuffer::init() — read and validate Limine's framebuffer; allocates nothing
   │  5. mm::set_hhdm_offset() + mm::init_from_limine_memmap(hole) — seed the frame allocator
-  │     around the framebuffer; then print the one [fb] line
+  │     around the framebuffer; then print [fb] ok or [fb] FAIL, if Limine reported one
   │  6. gic::init() + enable the virtual-timer PPI + timer::init(100 Hz)
-  │  7. arch::userland_bootstrap() — probe virtio-mmio, load the boot image, install the demo stubs
+  │  7. arch::userland_bootstrap() — probe virtio-mmio; with no framebuffer accepted, allocate the
+  │     GPU surface ([fb] gpu) or print [fb] none; load the boot image, install the demo stubs
   │  8. proc::sched::run() — first ERET into EL0
   ▼
 User processes run  (scheduler picks the highest-priority runnable proc)
@@ -76,8 +77,21 @@ framebuffer's pages out of the allocator; the boot loader's TTY arm, which maps 
 range kept out, the range mapped and the geometry reported cannot disagree.
 
 No resolution is requested, in the kernel or in `limine.conf`: the kernel takes whatever mode the
-firmware set. Under QEMU that is `ramfb`'s default with edk2 — 800×600, 32 bits per pixel — as
-measured on QEMU 11.0.3. Only the **first** framebuffer Limine lists is looked at.
+firmware set. Under QEMU with `ramfb` that is its default with edk2 — 800×600, 32 bits per pixel —
+as measured on QEMU 11.0.3. Only the **first** framebuffer Limine lists is looked at.
+
+**Since slice 6.10 the firmware's framebuffer is the exception, not the rule.** The runner's default
+display is a virtio GPU, which edk2 does not drive, so Limine reports no framebuffer at all; `ramfb`
+is attached only by a hand-run `MINIXRS_FB=ramfb` boot (see [The display](#the-display)). When the
+kernel accepted no firmware framebuffer — none was reported, or the one reported was refused — and
+its [virtio probe](#the-virtio-probe) assigned a GPU, it provides the screen itself: the **GPU
+surface**, 469 contiguous frames reserved like a DMA run, at one fixed mode, 800×600 with the
+channel shifts and pitch `ramfb` was measured at. It is recorded as the accepted framebuffer with
+its *source* set to GPU, so the same three steps act on it — except that it needs no carving (it was
+taken from the allocator, not hidden from it) and is mapped into TTY as normal memory rather than
+device memory, because it is RAM. The GPU driver is told its physical address and shows it; see
+[`virtio-gpu`](../drivers/overview.md#virtio-gpu). A firmware framebuffer, when there is one, still
+wins.
 
 ### What the kernel accepts
 
@@ -105,32 +119,41 @@ null array or a null first entry, and `address` again when there is no HHDM resp
 direct-map address by. One pixel format is accepted because one is all the renderer has: 24 or 16
 bits per pixel would need unaligned or merged stores, which a device mapping does not tolerate.
 
-The kernel prints exactly one line:
+The kernel prints one line for the firmware's answer when Limine reported a framebuffer, and one for
+the GPU surface or its absence when the firmware's was not accepted:
 
 ```text
 [fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0 usable=0 pa=0x...
-[fb] none
 [fb] FAIL <token>
+[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469 pa=0x...
+[fb] none
 ```
+
+The default boot prints only `[fb] gpu …`; a `MINIXRS_FB=ramfb` boot prints only `[fb] ok …`; a
+refused firmware framebuffer beside a GPU prints `[fb] FAIL <token>` and then `[fb] gpu …`, which no
+recorded boot has reached.
 
 `r=`, `g=` and `b=` are the channel shifts (16, 8, 0 is XRGB8888). `usable=` is the number of pages
 that had to be
 [carved out of the frame allocator](../memory/overview.md#carving-the-framebuffer-out-of-the-allocator)
 — zero wherever the firmware's memory map reports the framebuffer as its own kind, as QEMU's does.
 `pa=` is last because it follows the firmware's memory map, so the boot-marker file can assert
-everything before it. `[fb] none` is Limine answering with no framebuffer, or not answering; `[fb]
-FAIL` is one it reported and the kernel refused. After either there is no screen: nothing is mapped,
-`GET_FRAMEBUFFER` answers `ENOENT`, and TTY runs
+everything before it. `[fb] FAIL` is a framebuffer Limine reported and the kernel refused; `[fb]
+none` is no firmware framebuffer accepted and no GPU to provide one. With no screen of either kind
+nothing is mapped, `GET_FRAMEBUFFER` answers `ENOENT`, and TTY runs
 [serial-only](../drivers/overview.md#asking-for-it). The runner attaches a display to every boot, so
-both lines are forbidden markers.
+both lines are forbidden markers. The marker files require `[fb] gpu …`, so a boot that came up on a
+firmware framebuffer instead fails them by its absence.
 
 ### Why it comes before the allocator
 
 The framebuffer is read and validated **before** the frame allocator is seeded, and nothing between
 the two allocates — the read only follows Limine's pointers and records the result. The allocator is
 then seeded *around* the accepted range. Done in the other order, a frame already handed out could
-turn out to be part of the screen. The `[fb]` line is printed after the seed rather than at the
-decision, because it reports how many pages the seed removed.
+turn out to be part of the screen. The `[fb] ok` line is printed after the seed rather than at the
+decision, because it reports how many pages the seed removed. The GPU surface is the opposite case:
+it is allocated *from* the seeded allocator, after the virtio probe — the only thing that can say
+whether there is a GPU — and before the first frame is ever freed.
 
 The mapping itself happens later, when `userland_bootstrap` loads TTY, and prints its own line:
 
@@ -165,16 +188,16 @@ target binary — the mechanism `worker` rides on.
 
 ### Boot modules
 
-The archive holds seventeen modules: sixteen ELFs (`kernel/build.rs`'s `servers` array) and one that
-is not a program at all, the `rootfs` filesystem image. Fourteen of the ELFs have non-negative proc
-numbers and are loaded into a process slot at boot; `worker` and `bigprog` (a fixture for the user
-VA map) are tagged with the sentinel `EXEC_ONLY_PROC_NR = -1`, so the loader skips them — they have
-no boot slot and exist only to be resolved by name at `exec` time. `rootfs` carries `-1` too and is
-never loaded as a process: the kernel copies it into the ramdisk. The array's order is the order the
-boot log's `[as]` lines appear in, and it is load-bearing: DS first so every later publish lands,
-then each server before its first client's lookup (`ds < tty < memory < vblk < mfs < vfs < pm`,
-`vcon < vfs`, since slice 6.8 `vinput < vfs`, and since slice 6.9 `ds < vnet`). `vblk` sits before
-`mfs` because MFS asks DS for it first when it
+The archive holds eighteen modules: seventeen ELFs (`kernel/build.rs`'s `servers` array) and one
+that is not a program at all, the `rootfs` filesystem image. Fifteen of the ELFs have non-negative
+proc numbers and are loaded into a process slot at boot; `worker` and `bigprog` (a fixture for the
+user VA map) are tagged with the sentinel `EXEC_ONLY_PROC_NR = -1`, so the loader skips them — they
+have no boot slot and exist only to be resolved by name at `exec` time. `rootfs` carries `-1` too
+and is never loaded as a process: the kernel copies it into the ramdisk. The array's order is the
+order the boot log's `[as]` lines appear in, and it is load-bearing: DS first so every later publish
+lands, then each server before its first client's lookup (`ds < tty < memory < vblk < mfs < vfs <
+pm`, `vcon < vfs`, since slice 6.8 `vinput < vfs`, and since slice 6.9 `ds < vnet`). `vblk` sits
+before `mfs` because MFS asks DS for it first when it
 [chooses its root device](../servers/overview.md#choosing-the-root-device), and a `vblk` that had
 not yet published would read as "no virtio-mmio disk attached". `vcon` sits directly after `vblk`;
 all its place has to satisfy is that it comes before `vfs`, which looks it up at start-up and, on a
@@ -193,6 +216,11 @@ polices this row's place; like `vcon`'s, it is kept for the reason the chain exi
 vnet`, for the name it publishes at start-up. It has no client: nothing looks it up and nothing
 sends it a request.
 
+`vgpu`, the GPU's driver (slice 6.10), sits directly after `vnet` and needs no order at all: it
+publishes nothing to DS, and the one process that sends it anything, TTY, notifies it by boot
+endpoint — a notification to a process that has not yet reached its receive loop is latched, not
+lost.
+
 | Module    | Proc nr | Loaded at boot?          |
 | --------- | ------: | ------------------------ |
 | `vm`      |       7 | yes                      |
@@ -203,6 +231,7 @@ sends it a request.
 | `vcon`    |      12 | yes — the virtio console |
 | `vinput`  |      13 | yes — the keyboard       |
 | `vnet`    |      14 | yes — the network card   |
+| `vgpu`    |      15 | yes — the display        |
 | `mfs`     |       6 | yes                      |
 | `vfs`     |       1 | yes                      |
 | `sched`   |       9 | yes                      |
@@ -217,14 +246,14 @@ Proc number 8 (`PFS`) is reserved in `kernel-shared/src/com.rs` for a server tha
 exist; since slice 6.9 it is the only boot slot without a module. A reserved slot is fully wired — a
 `BootEntry` row, a privilege slot, `ipc_to` edges — and stays blocked on `RTS_NO_PRIV` until its
 module arrives. Kernel tasks (`ASYNCM`, `IDLE`, `CLOCK`, `SYSTEM`, `HARDWARE`) occupy the negative
-proc numbers and are internal to the kernel — they have no ELF binary. `NR_BOOT_PROCS` is 15: slots
-`0..=14`.
+proc numbers and are internal to the kernel — they have no ELF binary. `NR_BOOT_PROCS` is 16: slots
+`0..=15`.
 
 Alongside the boot modules, `userland_bootstrap` hand-installs four demo stubs (A–D) at proc numbers
-15–18, just past the boot image; PM's fork pool starts at 19. They are not part of the archive; they
+16–19, just past the boot image; PM's fork pool starts at 20. They are not part of the archive; they
 are small EL0 programs kept as a live regression battery for the IPC primitives, SCHED delegation,
 and the page-fault / SIGSEGV paths that `init` and `worker` do not exercise. So the boot trace shows
-eighteen address-space (`[as]`) lines — thirteen servers and drivers, `init`, and the four stubs —
+nineteen address-space (`[as]`) lines — fourteen servers and drivers, `init`, and the four stubs —
 but neither exec-only module, which is never loaded until an `exec` names it.
 
 ### The virtio probe
@@ -246,8 +275,8 @@ a single virtio-blk device. The firmware reads the kernel from it, and minix.rs'
 the root partition from it. Nothing else on the machine holds a kernel, so a kernel banner in the
 log is itself the proof that edk2 and Limine read the image. The runner attaches four other devices,
 on every boot: a virtio console, which is [a second character device](#the-second-console) and has
-nothing to boot from, [a display](#the-display), [a keyboard](#the-keyboard), and
-[a network card](#the-network-card).
+nothing to boot from, [a display](#the-display) — since slice 6.10 a virtio GPU —
+[a keyboard](#the-keyboard), and [a network card](#the-network-card).
 
 ### The disk image
 
@@ -371,7 +400,7 @@ qemu-system-aarch64 \
     -netdev user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off \
     -device virtio-net-device,bus=virtio-mmio-bus.24,netdev=net0,mac=52:54:00:12:34:56 \
     -object filter-dump,id=netdump,netdev=net0,file=target/net.pcap \
-    -device ramfb \
+    -device virtio-gpu-device,bus=virtio-mmio-bus.25,xres=800,yres=600 \
     -qmp unix:target/qmp.sock,server=on,wait=off \
     -display none -serial stdio -no-reboot
 ```
@@ -383,7 +412,7 @@ one; a later `-global` on the command line overrides it, which is how the versio
 produced. The `hvc0` chardev and the two device lines after it are
 [the second console](#the-second-console); the `virtio-keyboard-device` line is
 [the keyboard](#the-keyboard); the `-netdev`, `virtio-net-device` and `filter-dump` lines are
-[the network card](#the-network-card); `ramfb`, the QMP socket and `-display none` are
+[the network card](#the-network-card); `virtio-gpu-device`, the QMP socket and `-display none` are
 [the display](#the-display). There is no directory-as-FAT drive, and on this default command line
 the runner attaches no PCI device of its own (the `nodisk` backend below is the one case where it
 does). The runner does not pass `-nodefaults`, so `-M virt` still creates its default devices — but
@@ -425,23 +454,48 @@ looking, and why unread boots with no fed boot between them accumulate.
 
 ### The display
 
-Since slice 6.7 every boot also has a display: `-device ramfb`, a plain framebuffer the firmware
-sets a mode on, Limine [reports to the kernel](#the-boot-framebuffer) and TTY draws the console on.
-It is not a virtio device and sits on no virtio-mmio bus. It is attached to **every** boot for the
-second console's reason — one machine shape, not two — so that CI and a boot somebody watches run
-the same code: a TTY with a screen. Dropping the device by hand is the way to see the other path,
-where the kernel prints `[fb] none` and TTY is serial-only.
+Since slice 6.7 every boot also has a display, attached to **every** boot for the second console's
+reason — one machine shape, not two — so that CI and a boot somebody watches run the same code: a
+TTY with a screen. Since slice 6.10 it is one device of two, chosen by `MINIXRS_FB`:
+
+| `MINIXRS_FB`    | Device                                                                                |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `gpu` (default) | `-device virtio-gpu-device,bus=virtio-mmio-bus.25,xres=800,yres=600`                  |
+| `ramfb`         | `-device ramfb` **instead** — a hand-run fallback with no marker files, like `nodisk` |
+
+**The GPU** is pinned to transport slot 25, the second slot of the fourth register page, at physical
+address `0xa003200` — beside [the network card](#the-network-card), because the four pages that give
+a device a page of its own are taken. The kernel's probe assigns it to the
+[`virtio-gpu` driver](../drivers/overview.md#virtio-gpu) (`vgpu`, boot slot 15), and because its
+page holds two devices neither it nor the card is mapped: both reach their registers through the
+kernel's [`SYS_DEVIO`](../drivers/overview.md#sys_devio-a-shared-page-is-mapped-to-nobody). The
+firmware does not drive a virtio GPU, so Limine reports no framebuffer, and the kernel
+[allocates the screen itself](#the-boot-framebuffer) — the GPU surface TTY draws on and `vgpu` hands
+the device to scan out. `xres` and `yres` ask the device for the display size the surface has. Until
+`vgpu`'s first scanout QEMU shows a placeholder of its own, "display output is not active", grey on
+black.
+
+**`ramfb`** is the display slice 6.7 was built on: a plain framebuffer the firmware sets a mode on,
+Limine [reports to the kernel](#the-boot-framebuffer) and TTY draws the console on. It is not a
+virtio device and sits on no virtio-mmio bus. With it attached there is no GPU, so `vgpu` prints `no
+device` and the network card is alone in its page and mapped again. The two are never attached
+together: QMP's `screendump` with no device named dumps the *first* graphic console on the command
+line, and with the GPU ahead of `ramfb` the screen check dumped the placeholder. Any other value is
+refused (exit 64). There is no longer a runner option for a machine with no display at all — the
+kernel's `[fb] none` and a serial-only TTY — and a boot without one is run by hand, from the command
+line the runner prints.
 
 Whether anything *shows* the display is separate, and is chosen by `MINIXRS_DISPLAY`:
 
 | `MINIXRS_DISPLAY` | What the runner does                                                           |
 | ----------------- | ------------------------------------------------------------------------------ |
-| `none` (default)  | passes `-display none`: no window. The framebuffer is still there and drawn on |
+| `none` (default)  | passes `-display none`: no window. The display is still there and drawn on     |
 | `window`          | passes `-display cocoa,zoom-to-fit=on` (gtk where there is no cocoa): a window |
 
-The window scales the guest's 800×600 screen to whatever size it is dragged to; the guest draws the
-same pixels either way, so no marker and no screendump depends on it. A QEMU built with neither UI
-gets no `-display` argument at all and opens its default, unscaled.
+The window shows whichever display `MINIXRS_FB` chose — by default the GPU's scanout — and scales
+the guest's 800×600 screen to whatever size it is dragged to; the guest draws the same pixels either
+way, so no marker and no screendump depends on it. A QEMU built with neither UI gets no `-display`
+argument at all and opens its default, unscaled.
 
 Any other value is refused (exit 64): a misspelt `window` would otherwise run as a perfectly good
 headless boot and look like a display that does not work. The serial console stays on stdio either
@@ -491,7 +545,8 @@ on the boot's standard input still reach `read(0)`,
 input they are not echoed.
 
 With the disk on bus 0, the console on bus 8 and the keyboard on bus 16, three of the four transport
-pages are taken; the fourth, bus 24, is [the network card's](#the-network-card).
+pages are taken; the fourth, bus 24, is [the network card's](#the-network-card), which since slice
+6.10 shares it with [the GPU](#the-display) on bus 25.
 
 ### The network card
 
@@ -499,7 +554,9 @@ Since slice 6.9 every boot also has a network card: one `virtio-net-device` pinn
 `virtio-mmio-bus.24` — transport slot 24, the first slot of the fourth register page, at physical
 address `0xa003000`. The kernel's probe assigns it to the
 [`virtio-net` driver](../drivers/overview.md#virtio-net) (`vnet`, boot slot 14), which brings it up,
-sends one ARP request at boot and reports slirp's reply. Like the console and the keyboard it is
+sends one ARP request at boot and reports slirp's reply. Since slice 6.10 the GPU is in the same
+page, so on the default machine the card's page is mapped to nobody and `vnet` reaches its registers
+through `SYS_DEVIO` (`[virtio] slot=24 … access=devio`). Like the console and the keyboard it is
 attached to **every** boot — disk, ramdisk, the reboot, the hand-run `nodisk` boot — so there is no
 NIC-less machine to keep working. Three arguments make it:
 

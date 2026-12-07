@@ -170,6 +170,7 @@ mod pl011;
 // The renderer and the keymap are the crate's library half, used as a
 // dependency — never `mod`-included a second time, which would compile a
 // private copy of it.
+use minixrs_kernel_shared::framebuffer::FbSource;
 use minixrs_tty::grid::{Damage, Grid};
 use minixrs_tty::keymap::Keymap;
 use minixrs_tty::paint::{self, Format, Shown, Surface};
@@ -183,7 +184,7 @@ use minixrs_kernel_shared::callnr::{
     CDEV_OFFSET_OFF, CDEV_READ, CDEV_WRITE, GET_DMA, GET_FRAMEBUFFER, GET_VIRTIO_MMIO,
     NOTIFY_IRQ_PENDING_OFF, SAFECOPY_FROM, SAFECOPY_TO, SYS_GETINFO_NAME_LEN,
 };
-use minixrs_kernel_shared::com::{HARDWARE, VINPUT_PROC_NR, boot_endpoint};
+use minixrs_kernel_shared::com::{HARDWARE, VGPU_PROC_NR, VINPUT_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
 use minixrs_kernel_shared::error::{EAGAIN, EIO, ENOSYS, EPERM, OK};
 use minixrs_kernel_shared::grant::CPF_WRITE;
@@ -235,6 +236,12 @@ const BANNER: &str = "minix.rs console: tty online (EL0)\n";
 #[cfg_attr(test, allow(dead_code))]
 struct Screen {
     fmt: Format,
+    /// Which framebuffer this is (slice 6.10, G5): the firmware's, or the GPU
+    /// surface the kernel allocated. On the GPU surface nothing reaches the
+    /// display until `vgpu` copies it there, so [`console_write`] notifies
+    /// `vgpu` after drawing on it (G8); a firmware framebuffer is scanned out
+    /// by the device itself and nobody is told.
+    source: FbSource,
 }
 
 impl Surface for Screen {
@@ -269,8 +276,10 @@ impl Surface for Screen {
         // * **Mapped.** `self.fmt` came from `reply::accept(_, FB_VA,
         //   FB_WINDOW_SIZE)`: the kernel reported this framebuffer at `FB_VA`,
         //   where its loader mapped `ceil(pitch * height / 4096)` pages
-        //   read-write with Device attributes before TTY's first instruction
-        //   (`load_boot_server`'s TTY arm), and never unmaps them.
+        //   read-write before TTY's first instruction (`load_boot_server`'s
+        //   TTY arm) — with Device attributes for the firmware's framebuffer,
+        //   Normal ones for the GPU surface (slice 6.10, G5) — and never
+        //   unmaps them.
         // * **In bounds.** `x < width` and `y < height` were checked above, and
         //   `accept` established `width * 4 <= pitch`. So `off = y * pitch +
         //   x * 4 <= (height - 1) * pitch + pitch - 4`, and the four bytes
@@ -281,7 +290,8 @@ impl Surface for Screen {
         // * **Unaliased.** No reference or slice to this memory exists anywhere
         //   in the driver; it is written only here and never read. `volatile`
         //   keeps the compiler from merging, widening or eliding the store,
-        //   which a device mapping does not tolerate (H9).
+        //   which a device mapping does not tolerate (H9); on the GPU
+        //   surface's normal mapping it is merely correct.
         unsafe { core::ptr::write_volatile(addr as *mut u32, pixel) };
     }
 }
@@ -304,6 +314,9 @@ struct Console {
     /// paint after [`fb_bring_up`]'s `clear` goes through it ([`console_write`]
     /// is the only painter), which is what keeps it true.
     shown: Shown,
+    /// Whether a failed `NOTIFY` to `vgpu` has been reported (slice 6.10, G8):
+    /// `fb notify FAIL` is printed once per boot.
+    gpu_notify_failed: bool,
 }
 
 /// Ask the kernel for the framebuffer once, decide whether to draw on it, and
@@ -329,14 +342,19 @@ fn fb_bring_up() -> Option<Screen> {
         diag_fmt(format_args!("fb none rc={rc}"));
         return None;
     }
-    let fmt = match reply::accept(&Reply::decode(&m.payload), FB_VA, FB_WINDOW_SIZE) {
-        Ok(fmt) => fmt,
+    let reply = Reply::decode(&m.payload);
+    // `accept` has already refused an unknown source, so `source` cannot fail
+    // after it; it is asked rather than unwrapped.
+    let verdict = reply::accept(&reply, FB_VA, FB_WINDOW_SIZE)
+        .and_then(|fmt| Ok((fmt, reply::source(&reply)?)));
+    let (fmt, source) = match verdict {
+        Ok(v) => v,
         Err(why) => {
             diag_fmt(format_args!("fb FAIL {}", why.as_str()));
             return None;
         }
     };
-    let mut screen = Screen { fmt };
+    let mut screen = Screen { fmt, source };
     paint::clear(&mut screen, &fmt);
     diag_fmt(format_args!(
         "fb ok w={} h={} cols={} rows={}",
@@ -360,6 +378,14 @@ fn fb_bring_up() -> Option<Screen> {
 /// cell that already shows its byte costs no store at all. Repainting every
 /// cell on every scroll, which this replaced, cut console throughput about
 /// sixfold (spec F13.2). Serial-only, the second half does nothing.
+///
+/// On the GPU surface (slice 6.10, G8) a write that changed the grid ends with
+/// one `NOTIFY` to `vgpu`, which copies the surface to the display. A
+/// notification never blocks — the kernel latches it if `vgpu` is busy, and
+/// coalesces any number into one — so the console never waits on the
+/// display. One that fails is reported once, `fb notify FAIL rc=…`, and the
+/// write carries on: the text is on the serial line and in the surface
+/// either way, and the next write tries again.
 #[cfg_attr(test, allow(dead_code))]
 fn console_write(console: &mut Console, bytes: &[u8]) {
     pl011::write(bytes);
@@ -367,14 +393,26 @@ fn console_write(console: &mut Console, bytes: &[u8]) {
         return;
     };
     let fmt = screen.fmt;
+    let mut drew = false;
     for &byte in bytes {
         match console.grid.put(byte) {
             Damage::None => {}
             Damage::Cell { col, row } => {
                 let byte = console.grid.cell(col, row);
                 paint::paint_cell_diff(screen, &fmt, &mut console.shown, col, row, byte);
+                drew = true;
             }
-            Damage::All => paint::paint_diff(screen, &fmt, &console.grid, &mut console.shown),
+            Damage::All => {
+                paint::paint_diff(screen, &fmt, &console.grid, &mut console.shown);
+                drew = true;
+            }
+        }
+    }
+    if drew && screen.source == FbSource::Gpu {
+        let rc = ipc_notify(boot_endpoint(VGPU_PROC_NR));
+        if rc != OK && !console.gpu_notify_failed {
+            console.gpu_notify_failed = true;
+            diag_fmt(format_args!("fb notify FAIL rc={rc}"));
         }
     }
 }
@@ -422,6 +460,7 @@ fn main() -> ! {
         screen,
         grid: Grid::new(cols, rows),
         shown: Shown::new(),
+        gpu_notify_failed: false,
     };
 
     // The banner: TTY's first console output, and so the screen's first line.

@@ -157,14 +157,16 @@ before it and sends it nothing until its first `NOTIFY` (see
 [TTY is a CDEV client of the keyboard](#tty-is-a-cdev-client-of-the-keyboard)). `vnet` (proc 14,
 slice 6.9) is packed directly after `vinput` and needs one link, `ds < vnet`, for its unconditional
 publish: it has no client, nothing looks it up and nothing sends it anything (see
-[A driver with no band](#a-driver-with-no-band-answers-every-request-enosys)). The `vblk < mfs` link
-is the one with **no fallback line behind it**: MFS reads a missing `vblk` as "no virtio-mmio disk
-attached" and mounts the ramdisk without a word, so a `vblk` that had not published when MFS looked
-would give a ramdisk root, not a FAIL line. Only the per-backend marker pairs catch it, and since
-slice 6.4 both do: the disk boot requires `bdev.ds ok name=vblk` and forbids `name=memory`, and the
-ramdisk boot requires the `bdev.root vblk rc=-6 fallback=memory` line, which MFS prints only after
-finding `vblk` (slices 6.3 and 6.4 — see
-[the 6.3 design](../superpowers/specs/2026-11-21-virtio-blk-design.md) and
+[A driver with no band](#a-driver-with-no-band-answers-every-request-enosys)). `vgpu` (proc 15,
+slice 6.10) is packed directly after `vnet` and needs **no** link: it does not publish to DS, and
+TTY, the one process that sends it anything, notifies it by boot endpoint — a notification to a
+process not yet in its receive loop is latched, not lost. The `vblk < mfs` link is the one with **no
+fallback line behind it**: MFS reads a missing `vblk` as "no virtio-mmio disk attached" and mounts
+the ramdisk without a word, so a `vblk` that had not published when MFS looked would give a ramdisk
+root, not a FAIL line. Only the per-backend marker pairs catch it, and since slice 6.4 both do: the
+disk boot requires `bdev.ds ok name=vblk` and forbids `name=memory`, and the ramdisk boot requires
+the `bdev.root vblk rc=-6 fallback=memory` line, which MFS prints only after finding `vblk` (slices
+6.3 and 6.4 — see [the 6.3 design](../superpowers/specs/2026-11-21-virtio-blk-design.md) and
 [the 6.4 design](../superpowers/specs/2026-11-21-mkimage-gpt-disk-design.md)).
 
 ## DS: discovering peers
@@ -203,12 +205,13 @@ not occasionally. DS has no blocking lookup and a retry loop in the client is po
 ## Privilege wiring
 
 `init_boot_image` fills a boot server's `ipc_to` only for active boot priv slots `[0, n_active)`
-(0–19). A hand-installed stub in a higher priv slot (21+) that a server must *reply* to needs the
-reverse `ipc_to` bit opened explicitly — see `install_stub_d_priv` opening VM→D after setting D→VM.
+(0–20 since slice 6.10). A hand-installed stub in a higher priv slot (22+) that a server must
+*reply* to needs the reverse `ipc_to` bit opened explicitly — see `install_stub_d_priv` opening VM→D
+after setting D→VM.
 
 A boot process's priv id is its `IMAGE` index in `kernel/src/proc/table.rs`, so adding image rows
-moves what is "above the image". The four virtio driver rows take priv ids 16–19, `USER_PRIV_ID` is
-`N_IMAGE` (20), and the four demo stubs' dedicated priv ids are `USER_PRIV_ID + 1..=4` (21–24) —
+moves what is "above the image". The five virtio driver rows take priv ids 16–20, `USER_PRIV_ID` is
+`N_IMAGE` (21), and the four demo stubs' dedicated priv ids are `USER_PRIV_ID + 1..=4` (22–25) —
 above the user slot, so `install_stub_privs` can never overwrite an image row's privileges. Two
 compile-time asserts pin it (`USER_PRIV_ID >= N_IMAGE`; the lowest stub priv id above
 `USER_PRIV_ID`); the next row added to the image fails the build instead of colliding. With the
@@ -216,7 +219,7 @@ stubs on, a collision does not show as a `FAIL` line: it hangs the boot, and `--
 cannot see it at all.
 
 The shared user priv slot is the same shape: `populate_user_priv`'s `USER_IPC_TO` widens
-`USER_PRIV_ID` (slot 20), and **every entry costs a pair of bits**, because the slot is above
+`USER_PRIV_ID` (slot 21), and **every entry costs a pair of bits**, because the slot is above
 `n_active`. Drop the forward bit and a client's SENDREC is refused and every downstream marker
 vanishes; drop the reverse and the request still *happens* and only the reply is refused, so the
 client hangs mid-SENDREC and takes the rest of its cycle's markers with it (slice 5.4 — see
@@ -668,16 +671,22 @@ Beyond the shared contracts above, the driver-specific rules:
   FAIL step=<step>`), abandons the rest, and leaves the driver in its receive loop, replying to
   every request rather than dropping it. A driver whose `SYS_GETINFO(GET_VIRTIO_MMIO)` answers
   `ENOENT` has no device: it prints `no device` and stays in its receive loop, answering `ENXIO`.
-  For `vblk` that is healthy, not a failure; for `vcon` and `vinput` the line is forbidden, because
-  the runner attaches a console and a keyboard to every boot. The one thing that **does** belong in
-  `init_fresh` is the DS publish, and nothing in it touches the device. **Whether a driver without a
-  device publishes is decided by what a miss means to its client.** `vblk` publishes only when
-  `GET_VIRTIO_MMIO` assigned it a device, because MFS reads a miss as "no disk" (see
-  [Block drivers](#block-drivers)). `vcon` publishes unconditionally (slice 6.6, C4): nothing
-  selects between consoles, so a miss would carry no meaning, and with the name always there VFS's
-  lookup keeps the ordinary rule — a `boot_endpoint` fallback and a distinguishable line. `vinput`
-  publishes unconditionally too (slice 6.8, K2), for a weaker reason: nothing looks its name up at
-  all, and it is there because every process in the boot image can be found
+  For `vblk` that is healthy, not a failure; for `vcon`, `vinput`, `vnet` and `vgpu` the line is
+  forbidden, because the runner attaches a console, a keyboard, a network card and (unless
+  `MINIXRS_FB=ramfb`, a hand-run boot) a GPU to every boot. The one thing that **does** belong in
+  `init_fresh` is the DS publish, and nothing in it touches the device. **Whether a driver publishes
+  at all, and whether it does without a device, is decided by what a miss means to its client.**
+  `vblk` publishes only when `GET_VIRTIO_MMIO` assigned it a device, because MFS reads a miss as "no
+  disk" (see [Block drivers](#block-drivers)). `vcon` publishes unconditionally (slice 6.6, C4):
+  nothing selects between consoles, so a miss would carry no meaning, and with the name always there
+  VFS's lookup keeps the ordinary rule — a `boot_endpoint` fallback and a distinguishable line.
+  `vinput` publishes unconditionally too (slice 6.8, K2), for a weaker reason: nothing looks its
+  name up at all, and it is there because every process in the boot image can be found; so does
+  `vnet` (slice 6.9). **`vgpu` does not publish at all** (slice 6.10's ruling): nothing looks it up,
+  TTY names it by boot endpoint, no boot driver can restart so a lookup could never answer anything
+  else, and DS's table is a fixed `[Entry; 16]` — 13 keys are in use with `vgpu` out of it (12
+  publishers and DS's own), so publishing would have spent one of three spare slots on a name nobody
+  reads. **Not every virtio driver publishes**; a driver that has a client to find it does
 - **Read a device's configuration space before `DRIVER_OK`, never after** (slice 6.8, measured on
   QEMU 11.0.3). A selector write to a *live* virtio device is a configuration change, and the device
   reports it: one write to `virtio-input`'s `select` after `DRIVER_OK` moved `ConfigGeneration` 0 →
@@ -704,31 +713,32 @@ Beyond the shared contracts above, the driver-specific rules:
   `negotiate`; a driver passes the optional features it wants and decides what a refusal means
 - **`driver-rt`'s `unsafe` is confined to `mmio.rs` (register accesses, the byte-wide configuration
   ones of slice 6.8 included), `dma.rs` (every access to memory the device shares) and `adopt.rs`
-  (the one call of each `unsafe` constructor, slice 6.9's fix round); keep `queue.rs`, `gpt.rs`,
-  `cdev.rs`, `reply.rs` and every driver's bring-up and request path free of it.** (`gpt.rs`, the
-  partition-table parser added in 6.4, is pure: byte slices in, no I/O, no `unsafe`, `checked_*`
-  arithmetic throughout — see [Block drivers](#block-drivers).) `DmaRegion::new` is the one `unsafe`
-  constructor — its contract is that the kernel-reported run stays mapped for the life of the
-  process and that **no Rust reference to it ever exists**, since the device writes it too, and that
-  the run is adopted **once**. Queue memory comes off the front with `DmaRegion::split_queue`, which
-  consumes the region, refuses one that has already lent a buffer, and returns a `QueueMem` (not
-  `Copy`, no writable view) plus the remainder; data buffers are `DmaBuf`s from the remainder's
-  `buf`, bounds-checked and volatile. `VirtQueue::new` takes the `QueueMem`, `VirtQueue::add` takes
-  `DmaBuf`s and `Transport::queue_enable` takes the queue. That is why those three are safe
-  functions: every address the device is given derives from the one constructor, and **no buffer
-  handle can ever overlap a ring**, so safe code cannot rewrite a descriptor and aim the device
-  outside the run. (The first cut handed the queue a `Copy` `DmaBuf` like any other, and review
-  found exactly that hole: keep a copy, `write_from` over a descriptor's address, notify.) Read the
-  run before the split with `DmaRegion::peek`, which lends nothing. A new driver gets its region
-  from `adopt` and its buffers the same way, and adds **no** `unsafe` block for either — never a raw
-  `(pa, len)` pair and never a `&mut [u8]` over the run — 6.2's queue held one, which was a contract
-  the driver could not keep once the queue outlived bring-up. A driver with two queues calls
-  `split_queue` twice, on the region and then on its remainder, before it takes any buffer
-  (`virtio-console`'s `vcon_layout`). A transfer shorter than the buffer it is staged in chains
-  `DmaBuf::prefix(len)`, which can only narrow — a driver-to-device chain must carry exactly the
-  bytes to send. What the handles do not buy: two data buffers can still overlap each other (a logic
-  bug: the device corrupts the driver's own data), and none of it constrains a hostile driver —
-  there is no IOMMU
+  (the one call of each `unsafe` constructor, slice 6.9's fix round); keep `queue.rs`, `devio.rs`,
+  `gpt.rs`, `cdev.rs`, `reply.rs` and every driver's bring-up and request path free of it.**
+  (`devio.rs`, slice 6.10, maps nothing and makes kernel calls, so it has nothing to vouch for.)
+  (`gpt.rs`, the partition-table parser added in 6.4, is pure: byte slices in, no I/O, no `unsafe`,
+  `checked_*` arithmetic throughout — see [Block drivers](#block-drivers).) `DmaRegion::new` is the
+  one `unsafe` constructor — its contract is that the kernel-reported run stays mapped for the life
+  of the process and that **no Rust reference to it ever exists**, since the device writes it too,
+  and that the run is adopted **once**. Queue memory comes off the front with
+  `DmaRegion::split_queue`, which consumes the region, refuses one that has already lent a buffer,
+  and returns a `QueueMem` (not `Copy`, no writable view) plus the remainder; data buffers are
+  `DmaBuf`s from the remainder's `buf`, bounds-checked and volatile. `VirtQueue::new` takes the
+  `QueueMem`, `VirtQueue::add` takes `DmaBuf`s and `Transport::queue_enable` takes the queue. That
+  is why those three are safe functions: every address the device is given derives from the one
+  constructor, and **no buffer handle can ever overlap a ring**, so safe code cannot rewrite a
+  descriptor and aim the device outside the run. (The first cut handed the queue a `Copy` `DmaBuf`
+  like any other, and review found exactly that hole: keep a copy, `write_from` over a descriptor's
+  address, notify.) Read the run before the split with `DmaRegion::peek`, which lends nothing. A new
+  driver gets its region from `adopt` and its buffers the same way, and adds **no** `unsafe` block
+  for either — never a raw `(pa, len)` pair and never a `&mut [u8]` over the run — 6.2's queue held
+  one, which was a contract the driver could not keep once the queue outlived bring-up. A driver
+  with two queues calls `split_queue` twice, on the region and then on its remainder, before it
+  takes any buffer (`virtio-console`'s `vcon_layout`). A transfer shorter than the buffer it is
+  staged in chains `DmaBuf::prefix(len)`, which can only narrow — a driver-to-device chain must
+  carry exactly the bytes to send. What the handles do not buy: two data buffers can still overlap
+  each other (a logic bug: the device corrupts the driver's own data), and none of it constrains a
+  hostile driver — there is no IOMMU
 - **A helper every virtio driver needs has one home, in `driver-rt`** (slice 6.8, K5). `cookie_ok`
   (`dma.rs`), the check of the kernel's stamp on the DMA run, and `reply` (`reply.rs`), the one
   function in the crate that sends a message, were private copies in `virtio-blk` and
@@ -736,14 +746,33 @@ Beyond the shared contracts above, the driver-specific rules:
   driver does not grow a fourth copy. TTY, which is not a virtio driver, still has its own `reply`.
   Bring-up steps 1–3 got the same treatment once a fourth driver carried them (slice 6.9's fix
   round, when SonarCloud's duplication gate failed on the fourth copy): `adopt::adopt(expected_id)`
-  asks `GET_VIRTIO_MMIO` and `GET_DMA`, checks the cookie, builds the `MmioTransport` and checks
-  `DeviceID`, printing each refusal's line itself, and is refused on a second call (`virtio FAIL
-  step=adopt again`) — that once-only latch is what lets a safe function make the two adoptions. A
-  driver calls it as its first step and prints nothing for those three
+  asks `GET_VIRTIO_MMIO` and `GET_DMA`, checks the cookie, builds the transport the reply's `access`
+  names and checks `DeviceID`, printing each refusal's line itself, and is refused on a second call
+  (`virtio FAIL step=adopt again`) — that once-only latch is what lets a safe function make the two
+  adoptions. A driver calls it as its first step and prints nothing for those three
+- **A driver is generic over its transport, and `adopt` chooses it** (slice 6.10, G4). Since 6.10 a
+  device whose register page holds another present device is mapped to nobody and its driver reaches
+  it through `SYS_DEVIO` ([`kernel.md`](./kernel.md#virtio-devices-and-the-dma-window)). `driver-rt`
+  has two transports over one register layout — `MmioTransport` (volatile accesses through the
+  mapped page) and `DevioTransport` (one `SYS_DEVIO` per access) — which share every multi-access
+  sequence through `mmio.rs`'s private `Regs` trait, so the order of writes cannot drift between
+  them; a host test holds every access those sequences make to `devio_check`. `adopt` decides which
+  from `GET_VIRTIO_MMIO`'s `access` with the pure `window_verdict` (an unknown access, or an MMIO
+  answer with a VA of 0 or not 0x200-aligned, is refused) and hands back an `AnyTransport`, an enum
+  that implements `Transport` by delegation. **A driver names `AnyTransport` and nothing more
+  specific** — none knows, and none needs to know, which it got; `vnet` moved to devio in 6.10 with
+  no change above `adopt` but that type name, and 6.9's proofs were its re-proof. A refused devio
+  access is a defect, not a device state: it prints `devio FAIL op=… width=… off=… rc=…` once
+  (forbidden) and then reads 0 / drops the write, so the driver fails its own bring-up step with its
+  own line rather than spinning in a silent panic. The price of devio is a kernel call per register
+  access, so a driver whose steady state touches registers often (a disk) belongs in a page of its
+  own
 - **`Transport::notify` carries its own barrier.** `MmioTransport::notify` issues a `SeqCst` fence
   before the `QueueNotify` write, so the store that published `avail.idx` is ordered before the
   device is told to look whatever the caller did in between. Do not rely on `VirtQueue::add`
-  happening to end in one, and give a second transport the same property
+  happening to end in one. `DevioTransport` keeps the same promise differently: the kernel issues
+  `dsb st` before every devio write, and the user side adds a `compiler_fence` so no ring store
+  moves past the call. A third transport owes the property too
 - **A mock device must model the device's refusals, not accept every write.** 6.2's `negotiate`
   re-set a status bit the device had just cleared; the mock transport stored whatever it was sent,
   so the host test passed while QEMU dropped the whole write. A mock that cannot say no proves only
@@ -781,14 +810,17 @@ kernel's half — the window, the mapping, the carve — is in
 - **The device-store rule: the framebuffer is touched by one aligned volatile `u32` store, and by
   nothing else.** `Screen::store` — `write_volatile` at `FB_VA + y * pitch + x * 4` — is the only
   code that names the mapping. No load, ever; no reference or slice over it; no
-  `copy_nonoverlapping`, `copy_within`, `fill` or `memset`. The mapping has Device attributes (phase
-  decision H9), and a bulk operation is exactly where a compiler emits the unaligned, merged or
-  widened accesses device memory does not tolerate. The rule is structural — `paint::Surface` has a
-  `store` and no load — so the way to break it is to add a method to that trait. Do not.
+  `copy_nonoverlapping`, `copy_within`, `fill` or `memset`. A firmware framebuffer's mapping has
+  Device attributes (phase decision H9), and a bulk operation is exactly where a compiler emits the
+  unaligned, merged or widened accesses device memory does not tolerate. The GPU surface (slice
+  6.10) is mapped Normal; TTY knows the source (it notifies the GPU driver only for that one) but
+  `Screen::store` does not, so the rule holds for both. The rule is structural — `paint::Surface`
+  has a `store` and no load — so the way to break it is to add a method to that trait. Do not.
 - **The store checks its own bound, in pixels.** `x < width && y < height` on every call, although
   `paint` never asks for more: it is the last line before a device. In pixels and not in mapped
   pages, because the kernel maps `ceil(pitch * height / 4096)` pages and the last of them can run
-  past the framebuffer (0x400 bytes on QEMU) into memory that is not the screen's.
+  past the framebuffer (0x400 bytes on QEMU) into memory that is not the screen's — on a firmware
+  framebuffer; on the GPU surface the slack is the surface's own.
 - **A scroll shifts the grid and repaints only the cells whose byte changed.** With no reads there
   is no moving pixels; the screen is brought up to date from the grid, against `paint::Shown`, the
   byte last painted in each cell. Repainting every cell on every scroll was the first cut and cost
@@ -801,12 +833,15 @@ kernel's half — the window, the mapping, the carve — is in
   stale glyphs behind every later scroll.
 - **One output path: `console_write`, UART first.** The banner, every `CDEV_WRITE` and, since slice
   6.8, the echo of what the keyboard typed go through it, and it writes the whole buffer to the
-  PL011 before it draws a byte, so no serial marker's timing depends on painting. A new place that
-  emits console bytes calls `console_write`; one that called `pl011::write` directly would put text
-  on the serial line that the screen never shows. Kernel output and `[diag]` lines are not console
-  output and never reach the screen.
+  PL011 before it draws a byte, so no serial marker's timing depends on painting. Since slice 6.10
+  it ends, on a GPU surface and only when the grid changed, with one `NOTIFY` to `vgpu` — see
+  [A driver notified by TTY](#a-driver-notified-by-tty-the-gpu). A new place that emits console
+  bytes calls `console_write`; one that called `pl011::write` directly would put text on the serial
+  line that the screen never shows. Kernel output and `[diag]` lines are not console output and
+  never reach the screen.
 - **TTY re-validates the kernel's reply instead of trusting it**, and prints exactly one `fb` line:
-  `fb ok …`, `fb none rc=…` or `fb FAIL <reason>`. The reply is all that stands between a wrong
+  `fb ok …`, `fb none rc=…` or `fb FAIL <reason>` — `source` among the reasons since slice 6.10, for
+  a source byte that is neither firmware nor GPU. The reply is all that stands between a wrong
   number and a store through a device mapping. The kernel applied the format conditions first, so
   `fb FAIL` for any reason but one means the kernel's validator and TTY's have drifted apart — when
   one side's conditions change, change the other's (`kernel-shared::framebuffer::validate` and
@@ -1192,12 +1227,41 @@ no request band, so no message type means anything to it and no client exists. W
   neither is answered, and both are handled ahead of the `ENOSYS` arm, so a notification can never
   start the answer-for-answer exchange [Always reply](#always-reply) warns of.
 - **It publishes to DS unconditionally** and is in its receive loop whatever its device did, as
-  `vcon` and `vinput` are; its one ordering link is `ds < vnet` ([above](#the-mxbi-archive)).
+  `vcon` and `vinput` are; its one ordering link is `ds < vnet` ([above](#the-mxbi-archive)). `vgpu`
+  (slice 6.10), the second request-free driver, owes the same two things and differs in one: it does
+  not publish ([Drivers](#drivers), the bring-up rules).
 - **What it does on its own is limited to bring-up and the proofs** — one boot frame, sent once, and
   a report of what arrives (the driver's module documentation and
   [the book](../../book/src/drivers/overview.md#virtio-net)). **A slice that needs a client to
   trigger a send has outgrown H10**: it allocates a band first, as a deliberate ABI decision under
   [the D8 freeze](./abi.md), and replaces the `ENOSYS` arm.
+
+### A driver notified by TTY: the GPU
+
+`virtio-gpu` (`vgpu`, slice 6.10 — see
+[the design](../superpowers/specs/2026-12-06-virtio-gpu-design.md)) shows a surface another process
+draws on. The kernel allocates the GPU surface, maps it Normal into TTY, and tells `vgpu` only its
+physical address (`GET_SCANOUT`); `vgpu` never maps it. The rules the pair keeps:
+
+- **TTY notifies, and never waits.** After a `console_write` that changed the grid on a surface
+  whose `source` is GPU, TTY sends `vgpu` one `NOTIFY` by boot endpoint. A notification cannot
+  block, and the kernel's pending bit coalesces any number into one, so the console never waits on
+  the display. A failed notify prints `[diag tty] fb notify FAIL rc=…` once (forbidden) and the
+  write carries on. On a firmware framebuffer TTY notifies nobody. No new `ipc_to` edge was needed:
+  `SRV_T` rows reach every active slot.
+- **`vgpu` coalesces in a pure state machine** (`flush.rs`): idle + notify → post a pair
+  (`TRANSFER_TO_HOST_2D` then `RESOURCE_FLUSH`, one queue notification); in flight + notify → owe
+  one; the pair's last completion → post the owed pair or go idle; a completion while idle → a
+  fault. At most one pair in flight and one owed, whatever the write rate. The transfer is the whole
+  surface; a dirty-rectangle protocol would need TTY to report what it painted, which is a request
+  band for one consumer.
+- **The notify is the only edge between them.** TTY sends `vgpu` nothing else, `vgpu` sends TTY
+  nothing, and neither is the other's client, so the answer-for-answer exchange
+  [Always reply](#always-reply) warns of cannot start between them: `vgpu` drops every notification
+  that is not `HARDWARE`'s or TTY's, and answers every request `ENOSYS`.
+- **Bring-up waits by a receive filtered to `HARDWARE`**, as `virtio-blk`'s submit does, so TTY's
+  early notifications stay pending in the kernel until the main loop; bring-up ends by posting one
+  flush, so whatever TTY drew before the scanout existed is shown.
 
 ## VFS
 

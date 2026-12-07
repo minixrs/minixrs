@@ -38,7 +38,9 @@
 //! 1. `GET_VIRTIO_MMIO` — `ENOENT` means the kernel's probe assigned this
 //!    driver no device: `no device`.
 //! 2. `GET_DMA`; check the kernel's cookie (step 6's queue zeroes over it).
-//! 3. `MmioTransport::new` (magic, version 2); `DeviceID` must be 1.
+//! 3. `driver-rt`'s `adopt` builds the transport the reply named — MMIO, or
+//!    `SYS_DEVIO` on the default machine, where `vnet` shares its page with
+//!    the GPU (6.10, G4) — and checks magic, version 2 and `DeviceID` 1.
 //! 4. `negotiate`, requesting `VIRTIO_NET_F_MAC` alone (spec N3), and
 //!    `bringup::vnet_features` on the word it **accepted**: a card that
 //!    offers no MAC is `virtio FAIL step=features why=no-mac`, after
@@ -76,8 +78,10 @@
 //!
 //! After bring-up, whatever its verdict, [`getinfo_deny_probe`] asks the
 //! kernel for `GET_FRAMEBUFFER` — the screen is TTY's alone, so this driver
-//! must hear `EPERM` (spec N8, 6.7's debt 3) — and prints `getinfo.deny ok
-//! n=1` or `getinfo.deny FAIL case=0 rc=<rc>`. Then, on a card that came up,
+//! must hear `EPERM` (spec N8, 6.7's debt 3) — and for `GET_SCANOUT`, the GPU
+//! surface's address, which is `vgpu`'s alone (slice 6.10, G10), and prints
+//! `getinfo.deny ok n=2` or `getinfo.deny FAIL case=<i> rc=<rc>`. Then, on a
+//! card that came up,
 //! [`send_boot_frame`] writes `frames::boot_frame` into the transmit buffer
 //! and posts **exactly its first `BOOT_TX_LEN` bytes** — header and frame,
 //! nothing past them — as one device-readable chain on `transmitq1`, and
@@ -117,8 +121,8 @@
 //! The driver never polls — it blocks in `receive` between messages — and
 //! never exits: the kernel halts if a process holding a virtio assignment
 //! exits or execs (the DMA-run debt). Outside its tests it has no `unsafe`
-//! block: the two constructors that adopt the kernel's mappings are called
-//! once, inside `driver-rt`'s `adopt`.
+//! block: the constructors that adopt the kernel's DMA run and (on MMIO) its
+//! register mapping are called once, inside `driver-rt`'s `adopt`.
 
 // Freestanding for the real (bare-metal) build, but a normal host binary under
 // `cargo test` so `bringup`'s and `frames`'s logic get host-runnable unit
@@ -141,12 +145,12 @@ use frames::{
 };
 use minixrs_driver_rt::transport::{NegotiateError, config_read_u8, driver_ok, fail, negotiate};
 use minixrs_driver_rt::{
-    Adopted, DmaBuf, IrqLine, MmioTransport, Transport, VirtQueue, adopt, clamp_queue_size,
+    Adopted, AnyTransport, DmaBuf, IrqLine, Transport, VirtQueue, adopt, clamp_queue_size,
     queue_layout, reply,
 };
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
-    GET_FRAMEBUFFER, NOTIFY_IRQ_PENDING_OFF, SYS_GETINFO_NAME_LEN,
+    GET_FRAMEBUFFER, GET_SCANOUT, NOTIFY_IRQ_PENDING_OFF, SYS_GETINFO_NAME_LEN,
 };
 use minixrs_kernel_shared::com::{HARDWARE, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
@@ -171,7 +175,7 @@ pub extern "C" fn _start() -> ! {
 /// A card that came up: everything an interrupt needs, kept for the life of
 /// the process in `main`'s frame.
 struct Nic {
-    t: MmioTransport,
+    t: AnyTransport,
     /// `receiveq1` (queue 0): every receive buffer, whenever the device has it.
     rxq: VirtQueue,
     /// `transmitq1` (queue 1): the boot frame, once.
@@ -283,14 +287,15 @@ fn vnet_init(_endpoint: Endpoint, name: &[u8; SYS_GETINFO_NAME_LEN]) -> i32 {
     OK
 }
 
-/// This driver's own `getinfo.deny` battery (spec N8): one case,
-/// `GET_FRAMEBUFFER`, which only TTY may have. `vnet` holds the two virtio
-/// selectors, so a gate that let every virtio driver through would answer it
-/// here — the too-wide direction 6.7's mutation 4 could not reach. TTY's
-/// `getinfo_deny_probe` is the shape.
+/// This driver's own `getinfo.deny` battery (spec N8): `GET_FRAMEBUFFER`,
+/// which only TTY may have, and since slice 6.10 (G10) `GET_SCANOUT`, which
+/// only `vgpu` may have. `vnet` holds the two virtio selectors, so a gate that
+/// let every virtio driver through would answer it here — the too-wide
+/// direction 6.7's mutation 4 could not reach. TTY's `getinfo_deny_probe` is
+/// the shape.
 #[cfg_attr(test, allow(dead_code))]
 fn getinfo_deny_probe() {
-    const DENIED: [i32; 1] = [GET_FRAMEBUFFER];
+    const DENIED: [i32; 2] = [GET_FRAMEBUFFER, GET_SCANOUT];
     let mut m = Message {
         m_source: 0,
         m_type: 0,
@@ -498,7 +503,7 @@ fn walk_tx(nic: &mut Nic) -> bool {
 /// its layout. `None`, after `FAILED` and a `virtio FAIL step=queue` line, if
 /// the device has no usable queue there.
 #[cfg_attr(test, allow(dead_code))]
-fn size_queue(t: &mut MmioTransport, q: u16) -> Option<minixrs_driver_rt::QueueLayout> {
+fn size_queue(t: &mut AnyTransport, q: u16) -> Option<minixrs_driver_rt::QueueLayout> {
     let device_max = t.queue_max(q);
     let layout = clamp_queue_size(device_max).and_then(queue_layout);
     if layout.is_none() {

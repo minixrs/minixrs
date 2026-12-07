@@ -3,29 +3,32 @@
 //! `SYS_GETINFO` — kernel-state introspection.
 //!
 //! The request sub-type lives in the first 4 bytes of the message payload
-//! (mirrors MINIX 3 `mess_lsys_krn_sys_getinfo.request`). Five sub-types are
+//! (mirrors MINIX 3 `mess_lsys_krn_sys_getinfo.request`). Six sub-types are
 //! implemented: `GET_WHOAMI` (Phase 2), `GET_RAMDISK` (slice 5.7),
-//! `GET_VIRTIO_MMIO` / `GET_DMA` (slice 6.2), and `GET_FRAMEBUFFER` (slice
-//! 6.7). Every other
+//! `GET_VIRTIO_MMIO` / `GET_DMA` (slice 6.2), `GET_FRAMEBUFFER` (slice 6.7),
+//! and `GET_SCANOUT` (slice 6.10). Every other
 //! sub-type returns `EINVAL` so a caller that sends an unsupported request gets a
 //! recognizable error rather than a silently-zeroed reply.
 
 use minixrs_kernel_shared::callnr::{
-    GET_DMA, GET_FRAMEBUFFER, GET_RAMDISK, GET_VIRTIO_MMIO, GET_WHOAMI, GETINFO_DMA_LEN_OFF,
-    GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF, GETINFO_FB_BLUE_SHIFT_OFF, GETINFO_FB_BPP_OFF,
-    GETINFO_FB_GREEN_SHIFT_OFF, GETINFO_FB_HEIGHT_OFF, GETINFO_FB_PITCH_OFF,
-    GETINFO_FB_RED_SHIFT_OFF, GETINFO_FB_VA_OFF, GETINFO_FB_WIDTH_OFF, GETINFO_RAMDISK_LEN_OFF,
-    GETINFO_RAMDISK_VA_OFF, GETINFO_VIRTIO_INTID_OFF, GETINFO_VIRTIO_SLOT_OFF,
-    GETINFO_VIRTIO_VA_OFF, SYS_GETINFO_NAME_LEN,
+    GET_DMA, GET_FRAMEBUFFER, GET_RAMDISK, GET_SCANOUT, GET_VIRTIO_MMIO, GET_WHOAMI,
+    GETINFO_DMA_LEN_OFF, GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF, GETINFO_FB_BLUE_SHIFT_OFF,
+    GETINFO_FB_BPP_OFF, GETINFO_FB_GREEN_SHIFT_OFF, GETINFO_FB_HEIGHT_OFF, GETINFO_FB_PITCH_OFF,
+    GETINFO_FB_RED_SHIFT_OFF, GETINFO_FB_SOURCE_OFF, GETINFO_FB_VA_OFF, GETINFO_FB_WIDTH_OFF,
+    GETINFO_RAMDISK_LEN_OFF, GETINFO_RAMDISK_VA_OFF, GETINFO_SCANOUT_BLUE_SHIFT_OFF,
+    GETINFO_SCANOUT_BPP_OFF, GETINFO_SCANOUT_GREEN_SHIFT_OFF, GETINFO_SCANOUT_HEIGHT_OFF,
+    GETINFO_SCANOUT_PA_OFF, GETINFO_SCANOUT_PITCH_OFF, GETINFO_SCANOUT_RED_SHIFT_OFF,
+    GETINFO_SCANOUT_WIDTH_OFF, GETINFO_VIRTIO_ACCESS_OFF, GETINFO_VIRTIO_INTID_OFF,
+    GETINFO_VIRTIO_SLOT_OFF, GETINFO_VIRTIO_VA_OFF, SYS_GETINFO_NAME_LEN,
 };
-use minixrs_kernel_shared::com::{MEM_PROC_NR, ROOTFS_MODULE_NAME, TTY_PROC_NR};
+use minixrs_kernel_shared::com::{MEM_PROC_NR, ROOTFS_MODULE_NAME, TTY_PROC_NR, VGPU_PROC_NR};
 use minixrs_kernel_shared::error::{EINVAL, ENOENT, EPERM, OK};
-use minixrs_kernel_shared::framebuffer::FB_BPP;
+use minixrs_kernel_shared::framebuffer::{FB_BPP, FbSource};
 use minixrs_kernel_shared::message::Message;
 use minixrs_kernel_shared::uspace::{
     DMA_RUN_BYTES, DMA_VA, FB_VA, RAMDISK_VA, VIRTIO_MMIO_PAGE_VA,
 };
-use minixrs_kernel_shared::virtio::virtio_driver_index;
+use minixrs_kernel_shared::virtio::{Access, virtio_driver_index};
 
 use crate::arch::aarch64::framebuffer;
 use crate::arch::aarch64::virtio_mmio::assignment;
@@ -51,6 +54,7 @@ pub(super) fn do_getinfo(caller: &mut Proc, caller_priv: &Priv, msg: &mut Messag
         GET_VIRTIO_MMIO => fill_virtio_mmio(caller, msg),
         GET_DMA => fill_dma(caller, msg),
         GET_FRAMEBUFFER => fill_framebuffer(caller, msg),
+        GET_SCANOUT => fill_scanout(caller, msg),
         _ => EINVAL,
     }
 }
@@ -107,16 +111,21 @@ fn fill_ramdisk(caller: &Proc, msg: &mut Message) -> i32 {
     OK
 }
 
-/// `GET_VIRTIO_MMIO` reply (slice 6.2, spec T8) -- where the driver's register
-/// page is mapped, its interrupt line, and its transport slot:
+/// `GET_VIRTIO_MMIO` reply (slice 6.2, spec T8; `access` slice 6.10, G4) --
+/// where the driver's register page is mapped, its interrupt line, its
+/// transport slot, and how it reaches the registers:
 ///
-/// | offset  | type | meaning                                              |
-/// |---------|------|------------------------------------------------------|
-/// |   0..8  | u64  | `VIRTIO_MMIO_PAGE_VA` + the slot's offset in its page |
-/// |   8..12 | u32  | INTID                                                |
-/// |  12..16 | u32  | transport slot                                       |
+/// | offset  | type | meaning                                                         |
+/// |---------|------|-----------------------------------------------------------------|
+/// |   0..8  | u64  | `VIRTIO_MMIO_PAGE_VA` + the slot's offset in its page; 0 for devio |
+/// |   8..12 | u32  | INTID                                                           |
+/// |  12..16 | u32  | transport slot                                                  |
+/// |  16..20 | u32  | access: 0 = MMIO (the page is mapped), 1 = devio (`SYS_DEVIO`)  |
 ///
-/// **Gated on the caller being one of the four virtio driver procs**: the VA means
+/// A devio assignment has no mapping, so its VA is 0 rather than an address
+/// that would fault.
+///
+/// **Gated on the caller being one of the five virtio driver procs**: the VA means
 /// nothing in any other address space, so `EPERM`. A driver with no assignment
 /// gets `ENOENT` -- how it is told there is no device, not an error path.
 fn fill_virtio_mmio(caller: &Proc, msg: &mut Message) -> i32 {
@@ -126,15 +135,20 @@ fn fill_virtio_mmio(caller: &Proc, msg: &mut Message) -> i32 {
     let Some(dev) = assignment(caller.nr) else {
         return ENOENT;
     };
-    let va = VIRTIO_MMIO_PAGE_VA
-        .checked_add(dev.in_page_off)
-        .expect("in_page_off is below one page");
+    let va = match dev.access {
+        Access::Mmio => VIRTIO_MMIO_PAGE_VA
+            .checked_add(dev.in_page_off)
+            .expect("in_page_off is below one page"),
+        Access::Devio => 0,
+    };
     msg.payload[GETINFO_VIRTIO_VA_OFF..GETINFO_VIRTIO_VA_OFF + 8]
         .copy_from_slice(&va.to_ne_bytes());
     msg.payload[GETINFO_VIRTIO_INTID_OFF..GETINFO_VIRTIO_INTID_OFF + 4]
         .copy_from_slice(&dev.intid.to_ne_bytes());
     msg.payload[GETINFO_VIRTIO_SLOT_OFF..GETINFO_VIRTIO_SLOT_OFF + 4]
         .copy_from_slice(&dev.slot.to_ne_bytes());
+    msg.payload[GETINFO_VIRTIO_ACCESS_OFF..GETINFO_VIRTIO_ACCESS_OFF + 4]
+        .copy_from_slice(&dev.access.to_wire().to_ne_bytes());
     OK
 }
 
@@ -175,6 +189,11 @@ fn fill_dma(caller: &Proc, msg: &mut Message) -> i32 {
 /// |  21..22  | u8   | green channel's bit offset           |
 /// |  22..23  | u8   | blue channel's bit offset            |
 /// |  23..24  | u8   | bits per pixel (always 32)           |
+/// |  24..25  | u8   | source: 0 firmware, 1 GPU surface    |
+///
+/// `source` (slice 6.10, G5) says which framebuffer this is: the bootloader's,
+/// mapped device, or the GPU surface the kernel allocated, mapped normal and
+/// scanned out by `vgpu`.
 ///
 /// **Gated on the caller being the TTY driver.** The framebuffer is pre-mapped
 /// into exactly one address space — `arch::aarch64::userland::load_boot_server`
@@ -184,9 +203,9 @@ fn fill_dma(caller: &Proc, msg: &mut Message) -> i32 {
 /// the loader's arm either leaves TTY serial-only beside a mapped screen (too
 /// narrow) or aims a driver at an unmapped VA (too wide).
 ///
-/// `ENOENT` when the kernel accepted no framebuffer — Limine reported none, or
-/// reported one `kernel-shared::framebuffer::validate` refused. That is how TTY
-/// learns it is serial-only, not an error path.
+/// `ENOENT` when the kernel has no framebuffer — Limine reported none (or one
+/// `kernel-shared::framebuffer::validate` refused) and no GPU surface was
+/// allocated. That is how TTY learns it is serial-only, not an error path.
 ///
 /// The values are the ones recorded once at boot in
 /// `arch::aarch64::framebuffer`, the same record the loader's arm maps from, so
@@ -197,7 +216,7 @@ fn fill_framebuffer(caller: &Proc, msg: &mut Message) -> i32 {
     if caller.nr != TTY_PROC_NR {
         return EPERM;
     }
-    let Some(fb) = framebuffer::accepted() else {
+    let Some(framebuffer::Accepted { fb, source }) = framebuffer::accepted() else {
         return ENOENT;
     };
     msg.payload[GETINFO_FB_VA_OFF..GETINFO_FB_VA_OFF + 8].copy_from_slice(&FB_VA.to_ne_bytes());
@@ -211,5 +230,54 @@ fn fill_framebuffer(caller: &Proc, msg: &mut Message) -> i32 {
     msg.payload[GETINFO_FB_GREEN_SHIFT_OFF] = fb.green_shift;
     msg.payload[GETINFO_FB_BLUE_SHIFT_OFF] = fb.blue_shift;
     msg.payload[GETINFO_FB_BPP_OFF] = FB_BPP;
+    msg.payload[GETINFO_FB_SOURCE_OFF] = source.to_wire();
+    OK
+}
+
+/// `GET_SCANOUT` reply (slice 6.10, spec G5) — the GPU surface, for the GPU
+/// driver to name to its device:
+///
+/// | offset   | type | meaning                              |
+/// |----------|------|--------------------------------------|
+/// |   0..8   | u64  | the surface's physical address       |
+/// |   8..12  | u32  | width in pixels                      |
+/// |  12..16  | u32  | height in pixels                     |
+/// |  16..20  | u32  | pitch: bytes per row                 |
+/// |  20..21  | u8   | red channel's bit offset in a pixel  |
+/// |  21..22  | u8   | green channel's bit offset           |
+/// |  22..23  | u8   | blue channel's bit offset            |
+/// |  23..24  | u8   | bits per pixel (always 32)           |
+///
+/// **Gated on the caller being the GPU driver** (`VGPU_PROC_NR`) → `EPERM`: a
+/// physical address is its business alone, and it never maps the surface.
+/// `ENOENT` when there is no GPU surface — the firmware's framebuffer won (the
+/// kernel then allocates none), or there was no GPU to allocate one for.
+///
+/// The values are the record `GET_FRAMEBUFFER` reports from and the loader
+/// mapped TTY's window from, so the memory TTY draws into and the memory the
+/// device is told to scan out are the same frames.
+fn fill_scanout(caller: &Proc, msg: &mut Message) -> i32 {
+    if caller.nr != VGPU_PROC_NR {
+        return EPERM;
+    }
+    let Some(framebuffer::Accepted {
+        fb,
+        source: FbSource::Gpu,
+    }) = framebuffer::accepted()
+    else {
+        return ENOENT;
+    };
+    msg.payload[GETINFO_SCANOUT_PA_OFF..GETINFO_SCANOUT_PA_OFF + 8]
+        .copy_from_slice(&fb.pa.to_ne_bytes());
+    msg.payload[GETINFO_SCANOUT_WIDTH_OFF..GETINFO_SCANOUT_WIDTH_OFF + 4]
+        .copy_from_slice(&fb.width.to_ne_bytes());
+    msg.payload[GETINFO_SCANOUT_HEIGHT_OFF..GETINFO_SCANOUT_HEIGHT_OFF + 4]
+        .copy_from_slice(&fb.height.to_ne_bytes());
+    msg.payload[GETINFO_SCANOUT_PITCH_OFF..GETINFO_SCANOUT_PITCH_OFF + 4]
+        .copy_from_slice(&fb.pitch.to_ne_bytes());
+    msg.payload[GETINFO_SCANOUT_RED_SHIFT_OFF] = fb.red_shift;
+    msg.payload[GETINFO_SCANOUT_GREEN_SHIFT_OFF] = fb.green_shift;
+    msg.payload[GETINFO_SCANOUT_BLUE_SHIFT_OFF] = fb.blue_shift;
+    msg.payload[GETINFO_SCANOUT_BPP_OFF] = FB_BPP;
     OK
 }

@@ -122,16 +122,24 @@ The platform facts — base `0x0A00_0000`, stride `0x200`, 32 slots, INTID `48 +
 aarch64 arch module beside `gic.rs`. The decision logic is **pure and host-tested** in
 `kernel-shared` under the standing carve-out for predicates the kernel crate cannot test: given the
 32 `(magic, version, device_id)` triples and the table of T1, produce at most one assignment `(slot,
-page_pa, in_page_offset, intid)` per driver, plus the refusals.
+page_pa, in_page_offset, intid)` per driver — since 6.10 with its access, MMIO or devio — plus the
+skipped devices.
 
 Rules, in order:
 
-1. **A page with more than one present device assigns nothing**, and each device in it gets a
-   `[virtio] refuse` line naming the page and its own slot (so the lines together name every slot in
-   the page). This is **stricter than H2's wording** ("the slot of more than one *driver's*
-   device"): a device no driver claims — a stray `virtio-rng-device`, say — would otherwise have its
-   registers mapped into its page-mate's driver. The boundary H2 wants is "a driver reaches one
-   device's registers", and only the stricter rule gives it. **(finding)**
+1. **A page with more than one present device is mapped to nobody.** Each claimed device in it is
+   still assigned — INTID, DMA run — but as `Access::Devio`: its driver reaches its own 0x200-byte
+   slot only through the `SYS_DEVIO` kernel call, and its probe line ends `access=devio`; a device
+   alone in its page is `Access::Mmio` and is mapped its page. The test is **any second present
+   device, stricter than H2's original wording** ("the slot of more than one *driver's* device"): a
+   device no driver claims — a stray `virtio-rng-device`, say — would otherwise have its registers
+   mapped into its page-mate's driver. The boundary H2 wants is "a driver reaches one device's
+   registers", and only the stricter test gives it. **(finding)** *As 6.2 built it,* such a page
+   assigned **nothing** and each device in it printed a `[virtio] refuse` line; slice 6.10 replaced
+   the refusal with devio
+   ([its G2](2026-12-06-virtio-gpu-design.md#g2--h2-amended-a-shared-page-is-mapped-to-nobody)), and
+   the refusal line is now forbidden. The verification and mutation records below are 6.2's, of the
+   refusal as it then stood.
 2. **The lowest slot wins a `DeviceID`.** A second device of the same type in another page is
    reported and left unassigned; multiple disks are out of scope.
 3. **A device whose driver has no module in the boot archive is reported and left alone** — no
@@ -641,12 +649,13 @@ Decisions made here that the phase file did not make, with what each costs if it
 | 8 | **T11:** queue size 8                                                                      | a driver constant; 6.9 may want deeper receive queues and can pass its own                |
 | 9 | **T12:** virtio-blk enables its queue and sets `DRIVER_OK` in 6.2, beyond the stated proof | a device left `DRIVER_OK` with no server behind it; nothing submits, so nothing completes |
 
-**One finding 6.2 does not resolve, for the phase file.** The 32 transport slots span exactly four
-pages, and H2 gives every device its own page. Blk, console, input and net fill all four; 6.10's
-`virtio-gpu` has no page left. The phase file's "four virtio devices (five with 6.10)" does not add
-up under its own H2. It is a stretch slice and not this one's problem, but the tracker should say so
-rather than let 6.10 find out: its options are a page shared under a narrower mapping granule (there
-is none below 4 KiB), dropping a device from that boot, or the PCI transport.
+**One finding 6.2 did not resolve, for the phase file.** The 32 transport slots span exactly four
+pages, and H2 as then written gave every device its own page. Blk, console, input and net fill all
+four, so 6.10's `virtio-gpu` had no page left. The options named here were a page shared under a
+narrower mapping granule (there is none below 4 KiB), dropping a device from that boot, or the PCI
+transport. **6.10 took a fourth:** it shares the network card's page and amends rule 1 above so a
+shared page is mapped to nobody and both its drivers use `SYS_DEVIO`
+([6.10's G2 and G3](2026-12-06-virtio-gpu-design.md)).
 
 ---
 

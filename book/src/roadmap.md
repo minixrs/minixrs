@@ -1,20 +1,21 @@
 # Roadmap
 
-> **Mostly planned — parts of Phase 5 now boot.** This chapter is design intent for phases beyond
-> Phase 4, but Phase 5 has begun landing and the sections below are no longer uniformly future
-> tense: grants and the fault-safe copy engine are live (slices 5.1–5.2), and so is the first
-> user-space driver — TTY, which owns the PL011 and serves `CDEV_WRITE` (slice 5.3) and, since slice
-> 6.5, `CDEV_READ` from the UART's receive interrupt (see [Drivers](drivers/overview.md)). The musl
-> fork and the MFS file-system server have landed too (see
+> **Phases 5 and 6 are complete; Phase 7 (userland) is next.** This chapter began as design intent
+> for the phases beyond Phase 4, and much of it has since landed, so the sections below are no
+> longer uniformly future tense: grants and the fault-safe copy engine are live (slices 5.1–5.2),
+> and so is the first user-space driver — TTY, which owns the PL011 and serves `CDEV_WRITE` (slice
+> 5.3) and, since slice 6.5, `CDEV_READ` from the UART's receive interrupt (see
+> [Drivers](drivers/overview.md)). The musl fork and the MFS file-system server have landed too (see
 > [The C toolchain and the musl port](libc/overview.md) and [Servers](servers/overview.md)), and so
 > has virtio-blk, which serves the root filesystem's blocks from a disk since slice 6.3 — since
 > slice 6.4 the one GPT disk the machine also boots from — and virtio-console, a second character
 > device behind `/dev/hvc0` since slice 6.6, virtio-input, the keyboard TTY reads its keys from,
 > since slice 6.8, and virtio-net, a network card that sends one frame of its own at boot and
-> reports what it receives, with no network stack above it, since slice 6.9. Still absent: PFS, any
-> network stack, and any x86_64 port. The rest of this book describes what *does* run; this chapter
-> describes where the project is headed. For live phase status and slice tracking, see the
-> repository's `docs/plan.md`.
+> reports what it receives, with no network stack above it, since slice 6.9, and virtio-gpu, the
+> display TTY's console is drawn on, since slice 6.10, which closed Phase 6. Still absent: PFS, a
+> shell and the rest of userland (Phase 7), any network stack, and any x86_64 port (Phase 8). The
+> rest of this book describes what *does* run; this chapter describes where the project is headed.
+> For live phase status and slice tracking, see the repository's `docs/plan.md`.
 
 ## Grants and safe copy (Phase 5, first)
 
@@ -90,18 +91,20 @@ restarts it. They talk to the kernel (interrupts, I/O) and to VFS (device protoc
   (driver → device) and a used ring (device → driver).
 - The hardware-free `memory` driver already shipped in Phase 5 — the ramdisk in slice 5.7,
   `/dev/null` and `/dev/zero` in slice 5.11 — so Phase 6's new driver processes are all VirtIO:
-  `virtio-blk`, `virtio-console`, `virtio-input` (the keyboard, landed in slice 6.8) and
-  `virtio-net` (packet I/O only, landed in slice 6.9 — see
-  [`virtio-net`](drivers/overview.md#virtio-net)). The existing TTY driver also grows in Phase 6:
+  `virtio-blk`, `virtio-console`, `virtio-input` (the keyboard, landed in slice 6.8), `virtio-net`
+  (packet I/O only, landed in slice 6.9 — see [`virtio-net`](drivers/overview.md#virtio-net)) and
+  `virtio-gpu` (the display, landed in slice 6.10 — see
+  [`virtio-gpu`](drivers/overview.md#virtio-gpu)). The existing TTY driver also grew in Phase 6:
   PL011 receive (landed in slice 6.5), a text console on the bootloader-provided framebuffer (landed
-  in slice 6.7 — see [The screen](drivers/overview.md#the-screen)), and a keymap and echo for the
-  keyboard, whose key records it pulls from `virtio-input` (landed in slice 6.8 — see
-  [The keyboard](drivers/overview.md#the-keyboard)).
+  in slice 6.7 — see [The screen](drivers/overview.md#the-screen)) and, since slice 6.10, on the
+  GPU's surface instead, and a keymap and echo for the keyboard, whose key records it pulls from
+  `virtio-input` (landed in slice 6.8 — see [The keyboard](drivers/overview.md#the-keyboard)).
 - The `driver-rt` crate already provides the interrupt-line helper, the VirtIO transport (a trait
-  with the MMIO implementation) and the split virtqueue (slice 6.2), typed DMA handles (slice 6.3) a
-  GPT parser for block drivers (slice 6.4) and the pure half of the character-driver read contract
-  (slice 6.6); the reusable `BlockDriver` / `CharDriver` request traits are still to come. Only a
-  console story is needed for the Phase-5 `printf` milestone; the rest is Phase 6.
+  with the MMIO implementation; since slice 6.10 also a kernel-mediated one, over `SYS_DEVIO`, for a
+  device that shares its register page) and the split virtqueue (slice 6.2), typed DMA handles
+  (slice 6.3) a GPT parser for block drivers (slice 6.4) and the pure half of the character-driver
+  read contract (slice 6.6); the reusable `BlockDriver` / `CharDriver` request traits are still to
+  come. Only a console story is needed for the Phase-5 `printf` milestone; the rest is Phase 6.
 
 ## Copy-on-write fork
 

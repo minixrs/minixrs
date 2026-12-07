@@ -308,6 +308,10 @@ jobs:
       # check passes. Its 54 tests took 7.5 s of wall clock under Miri on a
       # dev machine (2026-12-05) -- inside the limit's margin, so the limit
       # above was not re-derived for them.
+      # `minixrs-virtio-gpu` (slice 6.10) is here for the same reason: its
+      # tests lay its control queue and command slots out over `driver-rt`'s
+      # DMA region on host pages its helper frees. Its 33 tests took 3.5 s
+      # under Miri on a dev machine (2026-12-06).
       # `minixrs-mkimage` is pure and still NOT here: it has no `unsafe` for
       # Miri to check, and its integration tests build whole 37 MiB disk images,
       # which under an interpreter would take a very long time. Its tests run
@@ -316,7 +320,7 @@ jobs:
           cargo miri test
           -p minixrs-kernel-shared -p minixrs-vm -p minixrs-pm -p minixrs-tty
           -p minixrs-mfs -p minixrs-mkfs-mfs -p minixrs-memory
-          -p minixrs-driver-rt -p minixrs-virtio-net
+          -p minixrs-driver-rt -p minixrs-virtio-net -p minixrs-virtio-gpu
 
   # Decides whether qemu-smoke has anything to prove. A docs-only PR cannot
   # change the boot, and the boot is the slowest gate by far (every one of its
@@ -439,6 +443,15 @@ jobs:
           if ! qemu-system-aarch64 -M none -netdev help | grep -qx user; then
             echo "::error::this runner's qemu-system-aarch64 has no 'user' netdev backend (slirp), which every boot's NIC needs; its netdev backends:"
             qemu-system-aarch64 -M none -netdev help || true
+            exit 1
+          fi
+          # Every boot's display is a virtio-gpu-device (slice 6.10). A QEMU
+          # that lacks it (a distribution may ship display devices as
+          # loadable modules in another package) refuses the device only once
+          # the boot runs, so it too is asked for here, by name.
+          if ! qemu-system-aarch64 -M none -device help | grep -q '"virtio-gpu-device"'; then
+            echo "::error::this runner's qemu-system-aarch64 has no virtio-gpu-device, which every boot's display needs; its display devices:"
+            qemu-system-aarch64 -M none -device help | grep -i -A200 '^Display devices' || true
             exit 1
           fi
       - name: Fetch Limine bootloader (pinned commit)
@@ -672,7 +685,8 @@ jobs:
           # minute. It then types `Minix.rs kbd!` and return at the virtio
           # keyboard with QMP `send-key` -- the only source of the three
           # keyboard lines the marker files require -- waits for init's
-          # `kbd ok`, and at once pauses the guest, dumps the ramfb screen
+          # `kbd ok`, and at once pauses the guest, dumps the screen
+          # (the virtio-gpu's since slice 6.10; ramfb's before)
           # and has fbcheck decode it against the same log and find the
           # typed row on it, exactly: `typed=yes`, the proof that TTY echoed
           # what was typed. From there it looks again every few seconds

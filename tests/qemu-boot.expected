@@ -13,12 +13,13 @@
 # Kernel banner (kernel/src/main.rs)
 minix.rs booting on aarch64
 
-# Address-space bring-up: 13 servers + init (arch/aarch64/userland.rs). The tty
+# Address-space bring-up: 14 servers + init (arch/aarch64/userland.rs). The tty
 # line is new in slice 5.3, the memory line in 5.7, the mfs line in 5.8, the
 # vblk line (the virtio-blk driver, proc slot 11) in 6.2, the vcon line (the
 # virtio-console driver, proc slot 12) in 6.6, the vinput line (the
-# virtio-input driver, proc slot 13) in 6.8, and the vnet line (the
-# virtio-net driver, proc slot 14) in 6.9.
+# virtio-input driver, proc slot 13) in 6.8, the vnet line (the virtio-net
+# driver, proc slot 14) in 6.9, and the vgpu line (the virtio-gpu driver, proc
+# slot 15, a slot slice 6.10 added) in 6.10.
 #
 # The order below is `kernel/build.rs`'s `servers` array, and it is load-bearing
 # rather than cosmetic: DS first so every later DS_PUBLISH lands, then each
@@ -39,7 +40,10 @@ minix.rs booting on aarch64
 # by boot endpoint (the `kbd.deny` probe, in the slice 6.8 block near the end
 # of this file), a blocking call with no lookup and so no fallback line behind it.
 # vnet sits directly after vinput. Nothing sends it anything and nothing looks
-# it up; its one link is ds < vnet, for its unconditional publish.
+# it up; its one link is ds < vnet, for its unconditional publish. vgpu sits
+# directly after vnet and has no link at all: it does not publish to DS
+# (slice 6.10 -- nothing would look it up, and TTY notifies it by boot
+# endpoint), and nothing it sends needs a server up before it.
 [as] vm nr=7 ttbr0_pa=
 [as] ds nr=5 ttbr0_pa=
 [as] tty nr=4 ttbr0_pa=
@@ -48,6 +52,7 @@ minix.rs booting on aarch64
 [as] vcon nr=12 ttbr0_pa=
 [as] vinput nr=13 ttbr0_pa=
 [as] vnet nr=14 ttbr0_pa=
+[as] vgpu nr=15 ttbr0_pa=
 [as] mfs nr=6 ttbr0_pa=
 [as] vfs nr=1 ttbr0_pa=
 [as] sched nr=9 ttbr0_pa=
@@ -55,40 +60,41 @@ minix.rs booting on aarch64
 [as] pm nr=0 ttbr0_pa=
 [as] init nr=10 ttbr0_pa=
 
-# ...plus the 4 boot stubs (18 [as] lines total)
-[as] stub A nr=15 ttbr0_pa=
-[as] stub B nr=16 ttbr0_pa=
-[as] stub C nr=17 ttbr0_pa=
-[as] stub D nr=18 ttbr0_pa=
+# ...plus the 4 boot stubs (19 [as] lines total). Slice 6.10's vgpu slot (15)
+# moved them from 15..=18 to 16..=19, and the fork pool from 19 to 20.
+[as] stub A nr=16 ttbr0_pa=
+[as] stub B nr=17 ttbr0_pa=
+[as] stub C nr=18 ttbr0_pa=
+[as] stub D nr=19 ttbr0_pa=
 
-# init's fork/exec/wait cycle (head-carved kernel traces; slot 19 is the
+# init's fork/exec/wait cycle (head-carved kernel traces; slot 20 is the
 # fork-pool base; exec renames the child to "worker").
 #
 # init's first TWO forks are its proof children, not rotation children: the
 # console-read child (slice 6.5) and then the /dev/hvc0 child (slice 6.6). So
-# slot 19 is the first's, slot 20 the second's, and the rotation's first
-# `worker` runs in slot 21 -- with the boot stubs (the default, which is what
+# slot 20 is the first's, slot 21 the second's, and the rotation's first
+# `worker` runs in slot 22 -- with the boot stubs (the default, which is what
 # this file describes) and without them (--no-default-features) alike, since
-# the stubs' slots, 15-18, lie below the pool either way. It also holds on a
+# the stubs' slots, 16-19, lie below the pool either way. It also holds on a
 # fed boot and an unfed one alike: an unfed child stays parked in its slot for
 # good, and a fed one that has already exited is still a zombie holding its
 # slot when the rotation forks for the first time, because init's first wait()
-# comes after that fork. Later turns recycle whichever slots are free, 19 and
-# 20 among them once their children have been fed and reaped, so only the
+# comes after that fork. Later turns recycle whichever slots are free, 20 and
+# 21 among them once their children have been fed and reaped, so only the
 # first worker's slot is fixed -- which is all a first-occurrence check needs.
 # (Under the hand-run `idle-probe` feature there is neither proof child and
-# worker is back in slot 19; no marker file is checked against that boot.)
-[ksys SYS_FORK] parent=i nr=10 child_nr=19
+# worker is back in slot 20; no marker file is checked against that boot.)
 [ksys SYS_FORK] parent=i nr=10 child_nr=20
 [ksys SYS_FORK] parent=i nr=10 child_nr=21
-[ksys SYS_EXEC] target=21 name=worker src=name entry=
-[ksys SYS_EXIT] target=w nr=21 freed=
+[ksys SYS_FORK] parent=i nr=10 child_nr=22
+[ksys SYS_EXEC] target=22 name=worker src=name entry=
+[ksys SYS_EXIT] target=w nr=22 freed=
 
 # Stub D's designed SIGSEGV chain: page fault -> VM -> SYS_KILL sig=11 -> PM
 # tears the stub down with SYS_EXIT
 [pf] proc=D far=
-[ksys SYS_KILL] target=D nr=18 sig=11 -> pm
-[ksys SYS_EXIT] target=D nr=18 freed=
+[ksys SYS_KILL] target=D nr=19 sig=11 -> pm
+[ksys SYS_EXIT] target=D nr=19 freed=
 
 # RS's periodic kernel alarm: assert only the FIRST fire (always inside the
 # head carve-out) -- timing-robust under slow CI TCG, unlike a fire count
@@ -102,12 +108,12 @@ minix.rs booting on aarch64
 # parked x0, and probe 4 names A's *mapped but read-only* code page -- the only
 # check on that path is the copy engine's own Prot::writable test, since the
 # kernel writes through the HHDM alias where EL0 permission bits do not apply.
-# call=1 is SEND; nr=15 is stub A. These lines are unsampled, so unlike
+# call=1 is SEND; nr=16 is stub A. These lines are unsampled, so unlike
 # `[ipc N]` they cannot drift with IPC ordering.
-[efault] proc=A nr=15 call=1 va=0x900000
-[efault] proc=A nr=15 call=1 va=0x800ff8
-[efault deliver] proc=A nr=15 va=0x900000
-[efault deliver] proc=A nr=15 va=0x400000
+[efault] proc=A nr=16 call=1 va=0x900000
+[efault] proc=A nr=16 call=1 va=0x800ff8
+[efault deliver] proc=A nr=16 va=0x900000
+[efault deliver] proc=A nr=16 va=0x400000
 
 # Slice 5.1: SYS_DIAGCTL is real -- every SEF server announces itself from EL0
 # through the kernel debug channel. The name prefix comes from the kernel's own
@@ -1295,30 +1301,30 @@ minix.rs init: persist gen=0
 [diag vfs] vcon.ds ok ep=
 
 # ---------------------------------------------------------------------------
-# Slice 6.7: the framebuffer console -- Limine's framebuffer, mapped into TTY.
+# Slice 6.7: the framebuffer console -- the accepted framebuffer (since 6.10
+# the GPU surface), mapped into TTY.
 # ---------------------------------------------------------------------------
 
-# tools/qemu-run.sh attaches `-device ramfb` to EVERY boot (spec F1), so these
-# three lines are common. The geometry in them is NOT a constant of this
-# repository: it is the mode the firmware set and Limine reported -- no
-# `resolution:` is requested (spec F13) -- which under QEMU's ramfb is 800x600,
-# 32 bpp, pitch 3200, as measured in 6.7 Task 0 (QEMU 11.0.3, edk2). A firmware
-# that picks another default mode moves all three lines TOGETHER: w/h/pitch
-# here, pages= in the second (ceil(pitch * h / 4096)), w/h/cols/rows in the
-# third. Three lines moving at once is that; one moving alone is a bug.
-#
-# The kernel validated the response (32 bpp RGB, 8-bit channels at byte-aligned
-# shifts, pitch >= w * 4, an HHDM address, the whole of it inside the 16 MiB
-# window) before seeding the frame allocator. r=16 g=8 b=0 is XRGB8888.
-# usable=0 says no MEMMAP_USABLE entry overlapped the range, so nothing had to
-# be carved out of the allocator: QEMU's memory map reports the framebuffer as
-# its own kind. The line ends `pa=0x...`, which follows the firmware's memory
-# map and is last so that everything before it can be asserted. `[fb] none`
-# (no response) and `[fb] FAIL <condition>` are forbidden.
-[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0 usable=0
+# Every checked boot has a screen, so these three lines are common. Since
+# slice 6.10 (G12) tools/qemu-run.sh attaches a virtio GPU and no `ramfb`: the
+# firmware does not drive the GPU, Limine reports no framebuffer, and the
+# kernel -- having assigned slot 25 to vgpu -- allocates the GPU SURFACE itself
+# (G5): ceil(pitch * h / 4096) contiguous frames from the DMA-run allocator,
+# never freed, zeroed, at a FIXED mode, 800x600, pitch 3200, 32 bpp, r=16 g=8
+# b=0 (XRGB8888). That mode is a constant of this repository
+# (GPU_SURFACE_WIDTH/HEIGHT), chosen to be 6.7's measured ramfb mode so that
+# every geometry figure below and in tools/fbcheck stayed. Changing it moves
+# all three lines TOGETHER: w/h/pitch here, pages= in the second, w/h/cols/rows
+# in the third. pages=469 is ceil(3200 * 600 / 4096). The line ends
+# `pa=0x...`, the allocator's choice, last and unasserted. `[fb] none` (no
+# framebuffer and no GPU) and `[fb] FAIL <condition>` (a firmware framebuffer
+# refused) are forbidden. (A MINIXRS_FB=ramfb boot prints 6.7's `[fb] ok w=800
+# h=600 pitch=3200 r=16 g=8 b=0 usable=0` instead; it has no marker files.)
+[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469
 
-# The framebuffer's pages mapped into TTY's address space, Device attributes,
-# at uspace::FB_VA -- 4 GiB, the fourth kernel-owned window. pages=469 is
+# The framebuffer's pages mapped into TTY's address space at uspace::FB_VA --
+# 4 GiB, the fourth kernel-owned window -- with Normal attributes, because the
+# GPU surface is RAM (G5; a firmware framebuffer is mapped Device). pages=469 is
 # ceil(3200 * 600 / 4096): 1 920 000 bytes is 468.75 pages, so the last page
 # runs 0x400 bytes past the framebuffer and TTY must never store there (it
 # bounds every store by w x h, not by pages). Map one page fewer and TTY
@@ -1502,7 +1508,22 @@ minix.rs init: kbd ok n=14
 # (measured, 6.9 Task 0) -- and assigns it to vnet: DeviceID 1, `ver=2` the
 # modern transport. Until this slice packed an ELF for proc slot 14 the same
 # device printed `skip=no-module for=vnet`.
-[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet
+#
+# Since slice 6.10 (G2, G4) the card shares its page: tools/qemu-run.sh puts a
+# virtio-gpu-device on bus 25, the next slot of the same page. A page holding
+# two present devices is mapped to nobody, so vnet is assigned `access=devio`
+# -- no `[devmap] vnet` line (forbidden), every register access one SYS_DEVIO
+# kernel call through driver-rt's DevioTransport -- and every vnet line below
+# is the same driver's, above the Transport trait, re-proved over the kernel.
+[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
+
+# Slot 25: the GPU (slice 6.10, G12), DeviceID 16, in vnet's page at PA
+# 0xa003200 (measured, 6.10 Task 0), assigned to vgpu (proc slot 15, G1) --
+# and, its page being vnet's, as devio too: no `[devmap] vgpu` line, only its
+# interrupt line and its DMA run, the 16 pages every virtio driver gets. Until
+# slice 6.10 Task 3 packed an ELF for the slot it printed `skip=no-driver`.
+[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio
+[dma] vgpu va=0xc0000000 pages=16
 
 # The driver's verdict on its bring-up (spec N3, N4): the mapping, the DMA
 # cookie, magic/version/DeviceID 1, the negotiation, the MAC read, both queues
@@ -1530,9 +1551,12 @@ minix.rs init: kbd ok n=14
 # GET_FRAMEBUFFER is TTY's alone (6.7, spec F4): the kernel maps the screen
 # into one address space, so a virtio driver holding the two virtio selectors
 # must hear EPERM for it (spec N8 -- 6.7's debt 3, the too-wide direction of
-# the gate). n=1 is the one case asked. A gate opened to every virtio driver
-# prints `getinfo.deny FAIL case=0 rc=<rc>` instead (forbidden).
-[diag vnet] getinfo.deny ok n=1
+# the gate). And GET_SCANOUT is vgpu's alone (slice 6.10, G5, G10): the GPU
+# surface's physical address is no other driver's business, so vnet must hear
+# EPERM for that too. n=2 is the two cases asked. A gate opened to every
+# virtio driver prints `getinfo.deny FAIL case=<i> rc=<rc>` instead
+# (forbidden): case=0 is GET_FRAMEBUFFER, case=1 GET_SCANOUT.
+[diag vnet] getinfo.deny ok n=2
 
 # The boot frame went out (spec N5): one 42-byte ARP request, "who has
 # 10.0.2.2, tell 10.0.2.15", broadcast from the card's MAC, posted once after
@@ -1564,3 +1588,44 @@ minix.rs init: kbd ok n=14
 # or `restrict=` moved), or the driver's receive path is broken -- the capture
 # tells the two apart.
 [diag vnet] rx ok len=64 type=0x0806 n=1
+
+# ---------------------------------------------------------------------------
+# Slice 6.10: virtio-gpu -- the vgpu driver in slot 15.
+# ---------------------------------------------------------------------------
+
+# vgpu's deny battery (G10), run after bring-up whatever its verdict, in 6.9's
+# N8 shape: GET_FRAMEBUFFER -- TTY's alone -- must answer EPERM, and a
+# SYS_DEVIO read at offset 0x200, one past the end of vgpu's own 0x200-byte
+# slot, must answer EINVAL (devio_check's upper bound: the slot is the
+# boundary). n=2 is the two cases. A boot with no GPU assigned expects EPERM
+# for the second case instead (no devio assignment) and prints the same line.
+# `deny FAIL case=<i> rc=<rc>` is forbidden.
+[diag vgpu] deny ok n=2
+
+# Bring-up (G7): adopt (devio, DeviceID 16), GET_SCANOUT and the surface
+# checked as B8G8R8X8, VERSION_1 negotiated and nothing else, controlq sized
+# and enabled (cursorq left disabled), DRIVER_OK, the interrupt claimed, then
+# GET_DISPLAY_INFO answered by interrupt. features= is VERSION_1 alone,
+# whatever the device offers (it OFFERS 0x10130000002 -- EDID, INDIRECT_DESC,
+# EVENT_IDX, VERSION_1 and RING_RESET; measured, 6.10 Task 3b). q0= is
+# controlq's size: driver-rt's QUEUE_SIZE (8) under the device's QueueNumMax
+# (1024 for both queues, measured). display= is scanout 0's size as the
+# device reports it -- the `xres`/`yres` tools/qemu-run.sh asks for. Reported,
+# not required (G7).
+[diag vgpu] virtio ok features=0x100000000 q0=8 display=800x600
+
+# Steps 2-4 (G7), each answered OK_NODATA by interrupt: RESOURCE_CREATE_2D
+# (resource 1, B8G8R8X8_UNORM, the surface's 800x600), ATTACH_BACKING (one
+# entry: the surface's PA, pitch * height bytes) and SET_SCANOUT (scanout 0,
+# rect 0,0,800,600). fmt= is in the line on purpose: the console is grey on
+# black, so a red/blue swap would pass the screen check (spec section 3,
+# mutation 5). A failed step prints `FAIL <step> type=<resp>` (forbidden).
+[diag vgpu] scanout ok res=1 w=800 h=600 fmt=B8G8R8X8
+
+# The first flush pair (G8) -- TRANSFER_TO_HOST_2D and RESOURCE_FLUSH over the
+# whole surface -- came back OK_NODATA. Bring-up posts it, so whatever TTY drew
+# before the scanout existed is shown; every later pair, started by TTY's
+# NOTIFY after a console write, is silent. That the pixels reach the display
+# and keep reaching it is the screen check's to say (tools/screendump.sh, which
+# since this slice dumps the GPU), not this line's.
+[diag vgpu] flush ok n=1

@@ -15,18 +15,22 @@ privilege model — while dropping 32-bit legacy and targeting modern 64-bit pla
 - **Message passing** — MINIX 3's six IPC primitives; five are live (SEND, RECEIVE, SENDREC, NOTIFY,
   SENDNB), SENDA is still a stub.
 - **User-space servers** — PM, VFS, VM, RS, DS, SCHED run as separate processes.
-- **User-space drivers** — TTY, the ramdisk, virtio-blk, virtio-console, virtio-input and virtio-net
-  (packet I/O only, with no network stack above it yet) run as separate processes.
+- **User-space drivers** — TTY, the ramdisk, virtio-blk, virtio-console, virtio-input, virtio-net
+  (packet I/O only, with no network stack above it yet) and virtio-gpu run as separate processes.
 - **aarch64 first** (Apple Silicon / QEMU virt); x86_64 planned.
 - **ABI-preserving** — message layout, endpoints, and call numbers track MINIX 3.
 
 ## Status
 
-Phases 0–4 are complete (as of 2026-07-18): the aarch64 kernel boots through UEFI/Limine, the system
-servers (PM, VFS, VM, RS, DS, SCHED) start from a multi-module boot image and discover each other
-via DS, and init (PID 1) drives a fork/exec/wait loop over a boot-embedded worker binary — all
-verified in QEMU. Phase 5 — a musl libc fork and the first file systems, ending in a C "Hello World"
-— is next; the working plan lives in the repository's `docs/plan.md`.
+Phases 0–6 are complete. Phases 0–4 (to 2026-07-18) built the aarch64 kernel that boots through
+UEFI/Limine, the system servers (PM, VFS, VM, RS, DS, SCHED) that start from a multi-module boot
+image and discover each other via DS, and init (PID 1). Phase 5 added grants, the musl libc fork and
+MFS, ending in a C "Hello World" exec'd from a MinixFS root. Phase 6 — closed by slice 6.10 — added
+the user-space VirtIO drivers: the machine boots from one virtio GPT disk whose MinixFS partition is
+the root, draws its console on a virtio GPU's display, reads a virtio keyboard, and passes a
+round-trip proof on a virtio console and a virtio network card — all verified in QEMU. **Phase 7,
+userland** — a shell, coreutils, `/etc/rc` — is next; the working plan lives in the repository's
+`docs/plan.md`.
 
 ## About this book
 

@@ -241,8 +241,9 @@ generation 0 so they can never collide with a real `(gen, proc)` endpoint:
 |      12 | `VCON` (virtio-console) | yes — serves `/dev/hvc0`                   |
 |      13 | `VINPUT` (virtio-input) | yes — the keyboard; answers TTY alone      |
 |      14 | `VNET` (virtio-net)     | yes — the network card; serves no requests |
+|      15 | `VGPU` (virtio-gpu)     | yes — the display; serves no requests      |
 
-Slots 15–18 hold the demo stubs and PM's fork pool starts at 19.
+Slots 16–19 hold the demo stubs and PM's fork pool starts at 20.
 
 Endpoints at generation 0 are *boot* endpoints; construct one from a task/server `ProcNr` with
 `boot_endpoint(p)`.
@@ -302,7 +303,9 @@ The entry also carries a `grant_table` pointer and `irqs`, both in use, and rese
   TTY, the assigned device's line for each virtio driver (see
   [Drivers](../drivers/overview.md#interrupts-reach-a-driver-as-a-hardware-notification)).
 - **I/O ports and memory ranges** — `io_ranges` / `mem_ranges` are reserved for gating a driver's
-  access to ports and physical ranges; no call consults them today.
+  access to ports and physical ranges; no call consults them today. `SYS_DEVIO` (slice 6.10), the
+  call MINIX 3 gates with its I/O table, is gated here by the caller's one virtio assignment instead
+  (see [Drivers](../drivers/overview.md#sys_devio-a-shared-page-is-mapped-to-nobody)).
 
 ## Telling a notification from a request
 

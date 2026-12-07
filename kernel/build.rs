@@ -206,7 +206,7 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
     // the right proc slot. `worker` is packed with proc_nr -1
     // (`com::EXEC_ONLY_PROC_NR`): it is not a boot server — the loader skips any
     // negative proc_nr — but it is resolvable by name for `SYS_EXEC` (slice 4.7).
-    let servers: [(&str, std::path::PathBuf, i32); 16] = [
+    let servers: [(&str, std::path::PathBuf, i32); 17] = [
         ("minixrs-vm", workspace.join("servers/vm"), 7), // VM_PROC_NR
         ("minixrs-ds", workspace.join("servers/ds"), 5), // DS_PROC_NR
         // **This ordering is load-bearing, and it is a chain, not a preference.**
@@ -270,6 +270,11 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
         // server. The chain gains only
         //
         //     ds  <  vnet
+        //
+        // virtio-gpu sits **directly after virtio-net** (slice 6.10) and has
+        // no link at all: it does not publish to DS, nothing sends it a
+        // request and nothing looks it up; TTY notifies it by boot endpoint
+        // (G8), which needs no DS and no order. The chain gains nothing.
         ("minixrs-tty", workspace.join("drivers/tty"), 4), // TTY_PROC_NR
         ("minixrs-memory", workspace.join("drivers/memory"), 3), // MEM_PROC_NR
         (
@@ -292,6 +297,11 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
             workspace.join("drivers/virtio-net"),
             14,
         ), // VNET_PROC_NR
+        (
+            "minixrs-virtio-gpu",
+            workspace.join("drivers/virtio-gpu"),
+            15,
+        ), // VGPU_PROC_NR
         ("minixrs-mfs", workspace.join("fs/mfs"), 6),      // MFS_PROC_NR
         ("minixrs-vfs", workspace.join("servers/vfs"), 1), // VFS_PROC_NR
         ("minixrs-sched", workspace.join("servers/sched"), 9), // SCHED_PROC_NR

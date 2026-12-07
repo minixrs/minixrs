@@ -2,8 +2,8 @@
 
 This is a reference chapter. It documents two things and keeps them distinct:
 
-1. **What dispatches today** — the kernel calls the microkernel actually handles at the end of Phase
-   4, and the server request ranges minix.rs uses on the wire.
+1. **What dispatches today** — the kernel calls the microkernel actually handles, and the server
+   request ranges minix.rs uses on the wire.
 2. **The MINIX ABI minix.rs targets** — the POSIX call catalog (PM and VFS) that the musl wrappers
    and file-system servers will wire up in Phase 5 and beyond. These numbers are the MINIX 3
    reference ABI; they are *not* the request numbers minix.rs currently sends.
@@ -31,9 +31,9 @@ caller's `k_call_mask`; a process without the bit gets an error.
 ## Kernel calls (`SYS_*`) — live today
 
 Kernel-call numbers are contiguous from `KERNEL_CALL = 0x600` (`kernel-shared/src/callnr.rs`). Phase
-4 defines 18. Twelve have real handlers; six are placeholder stubs whose consumers arrive later
-(grants in Phase 5, IRQ control in the driver era). The dispatch table is
-`kernel/src/system/mod.rs`.
+4 defined 18, and Phases 5 and 6 gave real handlers to every one of them but `SYS_TIMES`, which is
+still a placeholder stub; slice 6.10 added the nineteenth, `SYS_DEVIO` (`NR_KERN_CALLS` = 19). The
+dispatch table is `kernel/src/system/mod.rs`.
 
 |  Number | Call           | Status | Purpose                                                                 |
 | ------: | -------------- | ------ | ----------------------------------------------------------------------- |
@@ -42,42 +42,49 @@ Kernel-call numbers are contiguous from `KERNEL_CALL = 0x600` (`kernel-shared/sr
 | `0x602` | `SYS_FORK`     | live   | Clone a process slot as a frozen child.                                 |
 | `0x603` | `SYS_EXEC`     | live   | Replace a target's image, from the boot archive or a grant (see below). |
 | `0x604` | `SYS_EXIT`     | live   | Full process teardown (address space, endpoint, slot).                  |
-| `0x605` | `SYS_COPY`     | stub   | Inter-space copy — placeholder.                                         |
-| `0x606` | `SYS_SAFECOPY` | stub   | Grant-validated copy — real grants are Phase 5.                         |
+| `0x605` | `SYS_COPY`     | live   | Inter-space copy between two named address spaces.                      |
+| `0x606` | `SYS_SAFECOPY` | live   | Grant-validated copy to or from another process's granted memory.       |
 | `0x607` | `SYS_IRQCTL`   | live   | Claim/release/mask/unmask a driver's interrupt line (see subcodes).     |
 | `0x608` | `SYS_VMCTL`    | live   | VM's paging-mechanism call (see subcalls below).                        |
 | `0x609` | `SYS_SCHEDULE` | live   | Set a process's priority and quantum.                                   |
 | `0x60A` | `SYS_SETALARM` | live   | Arm/cancel a per-process one-shot alarm.                                |
 | `0x60B` | `SYS_TIMES`    | stub   | Process accounting times — placeholder.                                 |
 | `0x60C` | `SYS_DIAGCTL`  | live   | Print inline text to the console (see subcodes below).                  |
-| `0x60D` | `SYS_SETGRANT` | stub   | Register the caller's grant table — Phase 5.                            |
+| `0x60D` | `SYS_SETGRANT` | live   | Register the caller's grant table.                                      |
 | `0x60E` | `SYS_SCHEDCTL` | live   | Claim/release a process for a user-space scheduler.                     |
 | `0x60F` | `SYS_KILL`     | live   | Raise a signal on a target (queues toward PM).                          |
 | `0x610` | `SYS_GETKSIG`  | live   | PM: fetch the next process with pending signals.                        |
 | `0x611` | `SYS_ENDKSIG`  | live   | PM: acknowledge signal processing for a target.                         |
+| `0x612` | `SYS_DEVIO`    | live   | A virtio driver's register access inside its own slot (see below).      |
 
 ### `SYS_GETINFO` selectors
 
 The selector is the first four bytes of the payload. Any other value is `EINVAL`.
 
-| Selector          | Value | Caller         | Reply payload                                                                     |
-| ----------------- | ----: | -------------- | --------------------------------------------------------------------------------- |
-| `GET_WHOAMI`      |    12 | any            | `0..4` endpoint, `4..8` priv flags, `8..12` init flags, `12..28` name             |
-| `GET_RAMDISK`     |    64 | `memory`       | `0..8` ramdisk VA (u64), `8..16` length in bytes (u64)                            |
-| `GET_VIRTIO_MMIO` |    65 | virtio drivers | `0..8` register base VA (u64), `8..12` INTID (u32), `12..16` transport slot (u32) |
-| `GET_DMA`         |    66 | virtio drivers | `0..8` run VA (u64), `8..16` run PA (u64), `16..24` run length in bytes (u64)     |
-| `GET_FRAMEBUFFER` |    67 | TTY            | the framebuffer's mapping, geometry and pixel format — table below                |
+| Selector          | Value | Caller         | Reply payload                                                                                            |
+| ----------------- | ----: | -------------- | -------------------------------------------------------------------------------------------------------- |
+| `GET_WHOAMI`      |    12 | any            | `0..4` endpoint, `4..8` priv flags, `8..12` init flags, `12..28` name                                    |
+| `GET_RAMDISK`     |    64 | `memory`       | `0..8` ramdisk VA (u64), `8..16` length in bytes (u64)                                                   |
+| `GET_VIRTIO_MMIO` |    65 | virtio drivers | `0..8` register base VA (u64), `8..12` INTID (u32), `12..16` transport slot (u32), `16..20` access (u32) |
+| `GET_DMA`         |    66 | virtio drivers | `0..8` run VA (u64), `8..16` run PA (u64), `16..24` run length in bytes (u64)                            |
+| `GET_FRAMEBUFFER` |    67 | TTY            | the framebuffer's mapping, geometry, pixel format and source — table below                               |
+| `GET_SCANOUT`     |    68 | `vgpu`         | the GPU surface's physical address, geometry and pixel format — table below                              |
 
 A selector gated to a caller answers `EPERM` to anyone else, because the addresses mean nothing in
-another address space. `GET_RAMDISK`, `GET_VIRTIO_MMIO`, `GET_DMA` and `GET_FRAMEBUFFER` answer
-`ENOENT` to a permitted caller that has nothing to report (no ramdisk module; no assigned device; no
-framebuffer the kernel accepted). "Virtio drivers" means the four proc numbers 11–14. None of those
-four selectors is emitted into the generated C headers: a selector that only a Rust driver can call
-would freeze a value under the ABI freeze for no reader.
+another address space. `GET_RAMDISK`, `GET_VIRTIO_MMIO`, `GET_DMA`, `GET_FRAMEBUFFER` and
+`GET_SCANOUT` answer `ENOENT` to a permitted caller that has nothing to report (no ramdisk module;
+no assigned device; no framebuffer; no GPU surface). "Virtio drivers" means the five proc numbers
+11–15. None of those five selectors is emitted into the generated C headers: a selector that only a
+Rust driver can call would freeze a value under the ABI freeze for no reader.
+
+`GET_VIRTIO_MMIO`'s `access` (slice 6.10) says how the driver reaches its registers: 0 for a page
+mapped at the reported VA, 1 for
+[`SYS_DEVIO`](../drivers/overview.md#sys_devio-a-shared-page-is-mapped-to-nobody), in which case
+nothing is mapped and the VA is 0.
 
 `GET_FRAMEBUFFER` (slice 6.7) is how the TTY driver learns about
 [the screen the kernel mapped into it](../drivers/overview.md#the-screen). Its reply, with
-`m_type == OK`, is 24 bytes with no padding:
+`m_type == OK`, is 25 bytes with no padding:
 
 | Offset   | Type | Meaning                                                       |
 | -------- | ---- | ------------------------------------------------------------- |
@@ -89,15 +96,38 @@ would freeze a value under the ABI freeze for no reader.
 | `21..22` | u8   | the green channel's bit offset                                |
 | `22..23` | u8   | the blue channel's bit offset                                 |
 | `23..24` | u8   | bits per pixel — always 32, the one format the kernel accepts |
+| `24..25` | u8   | source — 0 the firmware's framebuffer, 1 the GPU surface      |
 
 It has two gates. A caller that is not `TTY_PROC_NR` gets `EPERM`: the framebuffer is mapped into
 exactly one address space, by the boot loader's TTY arm, and the gate and that arm must name the
 same process. And TTY itself gets `ENOENT` when the kernel
-[accepted no framebuffer](../boot/overview.md#the-boot-framebuffer), which is how it learns it is
-serial-only and is not an error. No mask sizes are on the wire, because only 8-bit channels are
-accepted; and the values come from the record the mapping was made from, so the geometry reported
-never describes more than was mapped. The offsets are the `GETINFO_FB_*_OFF` constants in
-`callnr.rs`.
+[accepted no framebuffer and allocated no GPU surface](../boot/overview.md#the-boot-framebuffer),
+which is how it learns it is serial-only and is not an error. The `source` byte (slice 6.10) is what
+tells TTY to notify the GPU driver after it draws; TTY refuses a value it does not know (`fb FAIL
+source`). No mask sizes are on the wire, because only 8-bit channels are accepted; and the values
+come from the record the mapping was made from, so the geometry reported never describes more than
+was mapped. The offsets are the `GETINFO_FB_*_OFF` constants in `callnr.rs`.
+
+`GET_SCANOUT` (slice 6.10) tells the GPU driver where the GPU surface is, so it can name it to its
+device. The reply is `GET_FRAMEBUFFER`'s geometry with the physical address in place of TTY's VA, 24
+bytes: `0..8` the surface's physical address (page-aligned, contiguous), `8..12` width, `12..16`
+height, `16..20` pitch, `20..23` the red, green and blue shifts, `23..24` bits per pixel. A caller
+that is not `vgpu` gets `EPERM` — a physical address is the GPU driver's business alone — and `vgpu`
+gets `ENOENT` when there is no surface: a firmware framebuffer was accepted and won, or no GPU was
+assigned. The offsets are the `GETINFO_SCANOUT_*_OFF` constants.
+
+### `SYS_DEVIO`
+
+`SYS_DEVIO` (`0x612`, slice 6.10) is MINIX 3's port-I/O call aimed at a virtio-mmio slot: one
+register read or write inside the caller's own 0x200-byte transport slot, for a driver whose device
+shares its register page and so has no mapping. The request is `0..4` op (`DEVIO_READ` 0,
+`DEVIO_WRITE` 1), `4..8` width in bytes (1 or 4), `8..12` offset in the slot, `12..16` value to
+write; the reply carries the value read at `0..4`. A caller without a devio assignment hears
+`EPERM`; a width-4 access must be aligned and below `0x200`, a width-1 access lies in `0x100..0x200`
+(configuration space), and anything else is `EINVAL`. Only the virtio driver slots have the call in
+their mask. The kernel issues `dsb st` before every write. The full rules and why are in
+[the drivers chapter](../drivers/overview.md#sys_devio-a-shared-page-is-mapped-to-nobody). The call
+number is emitted into the generated C headers like every `SYS_*`; the payload constants are not.
 
 ### The `SYS_EXEC` initial stack
 
@@ -332,15 +362,15 @@ sockets.
 The socket calls (49–63) route through VFS to a socket driver or network stack. (Full detail:
 `minix/include/minix/callnr.h`.)
 
-## Safe copy and grants (planned)
+## Safe copy and grants
 
 Because a message payload is only 96 bytes, larger transfers use MINIX's grant mechanism rather than
 passing raw pointers the kernel would have to trust: a process publishes a grant describing a region
 and the permitted operation (read / write), passes the grant ID in a message, and the peer copies
-through `SYS_SAFECOPY`, which the kernel authorizes against the grant table. The call numbers
-(`SYS_SETGRANT`, `SYS_SAFECOPY`) exist as stubs today; a real grant table and validated copy are an
-opening Phase-5 slice — every interesting Phase-5 data path (VFS read/write, FS ↔ VFS) moves bytes
-across address spaces and needs them.
+through `SYS_SAFECOPY`, which the kernel authorizes against the grant table. Both calls have been
+live since slice 5.2 (`SYS_SETGRANT` registers the table; `SYS_SAFECOPY` validates and copies), and
+every bulk data path since — VFS read and write, FS ↔ VFS, the block and character drivers — moves
+its bytes this way.
 
 ## Generated C headers
 

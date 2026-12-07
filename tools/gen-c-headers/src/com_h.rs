@@ -43,6 +43,7 @@ fn processes() -> [(&'static str, ProcNr); com::NR_TASKS + com::NR_BOOT_PROCS] {
         ("VCON", com::VCON_PROC_NR),
         ("VINPUT", com::VINPUT_PROC_NR),
         ("VNET", com::VNET_PROC_NR),
+        ("VGPU", com::VGPU_PROC_NR),
     ]
 }
 

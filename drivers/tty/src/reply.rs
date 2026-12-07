@@ -15,18 +15,23 @@
 //! 1. the reported VA is the address the kernel maps the framebuffer at
 //!    ([`Refusal::Va`]) — the binary stores at that constant, so a reply naming
 //!    another address describes a mapping TTY does not have;
-//! 2. [`Format::new`]'s conditions ([`Refusal::Format`]): 32 bpp, sane and
+//! 2. the `source` byte (slice 6.10, G5) names a source TTY knows
+//!    ([`Refusal::Source`]): the firmware's framebuffer, or the GPU surface the
+//!    kernel allocated. [`source`] decodes it; the binary records it, and the
+//!    renderer does not care which it is;
+//! 3. [`Format::new`]'s conditions ([`Refusal::Format`]): 32 bpp, sane and
 //!    distinct shifts, a non-zero size, `width * 4 <= pitch`, `pitch % 4 == 0`;
-//! 3. `pitch * height` fits the window ([`Refusal::Window`]) — the bound that
+//! 4. `pitch * height` fits the window ([`Refusal::Window`]) — the bound that
 //!    keeps `y * pitch + x * 4` inside what could be mapped at all;
-//! 4. the screen holds at least one 8×16 cell ([`Refusal::Grid`]) — a smaller
+//! 5. the screen holds at least one 8×16 cell ([`Refusal::Grid`]) — a smaller
 //!    one is a legal [`Format`] with nothing to draw on.
 
 use minixrs_kernel_shared::callnr::{
     GETINFO_FB_BLUE_SHIFT_OFF, GETINFO_FB_BPP_OFF, GETINFO_FB_GREEN_SHIFT_OFF,
-    GETINFO_FB_HEIGHT_OFF, GETINFO_FB_PITCH_OFF, GETINFO_FB_RED_SHIFT_OFF, GETINFO_FB_VA_OFF,
-    GETINFO_FB_WIDTH_OFF,
+    GETINFO_FB_HEIGHT_OFF, GETINFO_FB_PITCH_OFF, GETINFO_FB_RED_SHIFT_OFF, GETINFO_FB_SOURCE_OFF,
+    GETINFO_FB_VA_OFF, GETINFO_FB_WIDTH_OFF,
 };
+use minixrs_kernel_shared::framebuffer::FbSource;
 
 use crate::paint::{Format, FormatError};
 
@@ -50,6 +55,9 @@ pub struct Reply {
     pub blue_shift: u8,
     /// Bits per pixel.
     pub bpp: u8,
+    /// Which framebuffer this is, as the kernel's `FbSource` wire byte (slice
+    /// 6.10): 0 firmware, 1 the GPU surface. Decoded by [`source`].
+    pub source: u8,
 }
 
 impl Reply {
@@ -65,6 +73,7 @@ impl Reply {
             green_shift: payload[GETINFO_FB_GREEN_SHIFT_OFF],
             blue_shift: payload[GETINFO_FB_BLUE_SHIFT_OFF],
             bpp: payload[GETINFO_FB_BPP_OFF],
+            source: payload[GETINFO_FB_SOURCE_OFF],
         }
     }
 }
@@ -84,6 +93,8 @@ fn field<const N: usize>(payload: &[u8; 96], off: usize) -> [u8; N] {
 pub enum Refusal {
     /// The reply's VA is not the address the framebuffer is mapped at.
     Va,
+    /// The reply's `source` byte names no source TTY knows.
+    Source,
     /// One of F2's conditions, re-checked.
     Format(FormatError),
     /// `pitch * height` is larger than the framebuffer window.
@@ -97,6 +108,7 @@ impl Refusal {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Va => "va",
+            Self::Source => "source",
             Self::Format(e) => e.as_str(),
             Self::Window => "window",
             Self::Grid => "grid",
@@ -115,6 +127,9 @@ impl Refusal {
 pub const fn accept(reply: &Reply, mapped_va: u64, window: u64) -> Result<Format, Refusal> {
     if reply.va != mapped_va {
         return Err(Refusal::Va);
+    }
+    if let Err(e) = source(reply) {
+        return Err(e);
     }
     let fmt = match Format::new(
         reply.width,
@@ -137,8 +152,20 @@ pub const fn accept(reply: &Reply, mapped_va: u64, window: u64) -> Result<Format
     Ok(fmt)
 }
 
+/// Which framebuffer `reply` describes (slice 6.10, G5): the firmware's, or the
+/// GPU surface the kernel allocated, which TTY's notify tells the GPU driver
+/// to flush. [`Refusal::Source`] for a byte the kernel never
+/// writes; [`accept`] refuses the same reply.
+pub const fn source(reply: &Reply) -> Result<FbSource, Refusal> {
+    match FbSource::from_wire(reply.source) {
+        Some(s) => Ok(s),
+        None => Err(Refusal::Source),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use minixrs_kernel_shared::framebuffer::FbSource;
     use minixrs_kernel_shared::uspace::{FB_VA, FB_WINDOW_SIZE};
 
     use super::*;
@@ -154,6 +181,7 @@ mod tests {
             green_shift: 8,
             blue_shift: 0,
             bpp: 32,
+            source: 0,
         }
     }
 
@@ -174,7 +202,17 @@ mod tests {
         payload[21] = 8;
         payload[22] = 0;
         payload[23] = 32;
+        payload[24] = 0;
         assert_eq!(Reply::decode(&payload), measured());
+        // Slice 6.10 (G5): the source byte, at 24.
+        payload[24] = 1;
+        assert_eq!(
+            Reply::decode(&payload),
+            Reply {
+                source: 1,
+                ..measured()
+            }
+        );
     }
 
     #[test]
@@ -190,8 +228,9 @@ mod tests {
         payload[21] = 0x42;
         payload[22] = 0x43;
         payload[23] = 0x44;
+        payload[24] = 0x45;
         // Past the reply: must not be read.
-        payload[24..].fill(0xEE);
+        payload[25..].fill(0xEE);
         assert_eq!(
             Reply::decode(&payload),
             Reply {
@@ -203,6 +242,7 @@ mod tests {
                 green_shift: 0x42,
                 blue_shift: 0x43,
                 bpp: 0x44,
+                source: 0x45,
             }
         );
     }
@@ -246,6 +286,47 @@ mod tests {
         };
         let fmt = verdict(reply).unwrap();
         assert_eq!((fmt.cols(), fmt.rows()), (1, 1));
+    }
+
+    // --- the source (slice 6.10, G5) ---------------------------------------
+
+    #[test]
+    fn both_sources_are_accepted_and_named() {
+        let firmware = measured();
+        assert!(verdict(firmware).is_ok());
+        assert_eq!(source(&firmware), Ok(FbSource::Firmware));
+        let gpu = Reply {
+            source: 1,
+            ..measured()
+        };
+        let fmt = verdict(gpu).unwrap();
+        // The GPU surface's mode is ramfb's: the same grid.
+        assert_eq!((fmt.cols(), fmt.rows()), (100, 37));
+        assert_eq!(source(&gpu), Ok(FbSource::Gpu));
+    }
+
+    #[test]
+    fn an_unknown_source_is_refused() {
+        for v in [2, 0x7F, 0xFF] {
+            let reply = Reply {
+                source: v,
+                ..measured()
+            };
+            assert_eq!(verdict(reply), Err(Refusal::Source), "source={v}");
+            assert_eq!(source(&reply), Err(Refusal::Source), "source={v}");
+        }
+    }
+
+    #[test]
+    fn the_source_is_checked_after_the_address_and_before_the_format() {
+        let reply = Reply {
+            source: 9,
+            bpp: 24,
+            ..measured()
+        };
+        assert_eq!(verdict(reply), Err(Refusal::Source));
+        let reply = Reply { va: 0, ..reply };
+        assert_eq!(verdict(reply), Err(Refusal::Va));
     }
 
     // --- refusing: one test per token --------------------------------------
@@ -432,6 +513,7 @@ mod tests {
     fn every_refusal_is_one_distinct_token() {
         let all = [
             Refusal::Va,
+            Refusal::Source,
             Refusal::Format(FormatError::Bpp),
             Refusal::Format(FormatError::Shift),
             Refusal::Format(FormatError::ShiftsOverlap),
@@ -452,6 +534,7 @@ mod tests {
             }
         }
         assert_eq!(Refusal::Va.as_str(), "va");
+        assert_eq!(Refusal::Source.as_str(), "source");
         assert_eq!(Refusal::Window.as_str(), "window");
         assert_eq!(Refusal::Grid.as_str(), "grid");
         assert_eq!(Refusal::Format(FormatError::Pitch).as_str(), "pitch");

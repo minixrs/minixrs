@@ -70,11 +70,15 @@ extern "C" fn kmain() -> ! {
     // and the allocator is seeded around it, so no frame that was ever handed
     // out can be part of the screen. Nothing between the two calls allocates —
     // `framebuffer::init` only reads Limine's response. The `[fb]` line waits
-    // for the seed because it reports how many pages had to be carved.
+    // for the seed because it reports how many pages had to be carved. When
+    // no firmware framebuffer was accepted there is no line here: since slice 6.10
+    // (G5) the kernel may allocate a GPU surface instead, which needs the
+    // virtio probe's verdict, so `userland_bootstrap` prints `[fb] gpu …` or
+    // `[fb] none` after the probe.
     // SAFETY: single-threaded boot; the only call of `framebuffer::init`, and
     // nothing has read `framebuffer::accepted` yet.
     let fb_verdict = unsafe { arch::aarch64::framebuffer::init() };
-    let fb_hole = arch::aarch64::framebuffer::accepted().map(|fb| fb.range());
+    let fb_hole = arch::aarch64::framebuffer::accepted().map(|a| a.fb.range());
     // SAFETY: single-threaded boot; this is the only writer of HHDM_OFFSET
     // and the only initializer of the allocator.
     let fb_carved = unsafe {

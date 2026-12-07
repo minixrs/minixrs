@@ -9,14 +9,21 @@
 //! 8-bit fields are reached by volatile **byte-wide** accesses (slice 6.8, spec
 //! K4): virtio requires the access width to match the field's. The legacy
 //! (version 1) layout is not supported.
+//!
+//! The register layout and the sequences built from single accesses (the
+//! feature words, a queue's programming, the configuration-space reads) are
+//! also `devio.rs`'s (slice 6.10, G4): both transports implement the crate's
+//! private [`Regs`] — one 32-bit access, or one byte-wide configuration access
+//! — and their [`Transport`] impls call the same sequence helpers here, so the
+//! order of the writes cannot drift between them.
 
 use crate::queue::VirtQueue;
 use crate::transport::Transport;
 use core::sync::atomic::{Ordering, fence};
 
-const MAGIC_VALUE: usize = 0x000;
-const VERSION: usize = 0x004;
-const DEVICE_ID: usize = 0x008;
+pub(crate) const MAGIC_VALUE: usize = 0x000;
+pub(crate) const VERSION: usize = 0x004;
+pub(crate) const DEVICE_ID: usize = 0x008;
 const DEVICE_FEATURES: usize = 0x010;
 const DEVICE_FEATURES_SEL: usize = 0x014;
 const DRIVER_FEATURES: usize = 0x020;
@@ -25,31 +32,134 @@ const QUEUE_SEL: usize = 0x030;
 const QUEUE_NUM_MAX: usize = 0x034;
 const QUEUE_NUM: usize = 0x038;
 const QUEUE_READY: usize = 0x044;
-const QUEUE_NOTIFY: usize = 0x050;
-const INTERRUPT_STATUS: usize = 0x060;
-const INTERRUPT_ACK: usize = 0x064;
-const STATUS: usize = 0x070;
+pub(crate) const QUEUE_NOTIFY: usize = 0x050;
+pub(crate) const INTERRUPT_STATUS: usize = 0x060;
+pub(crate) const INTERRUPT_ACK: usize = 0x064;
+pub(crate) const STATUS: usize = 0x070;
 const QUEUE_DESC_LOW: usize = 0x080;
 const QUEUE_DESC_HIGH: usize = 0x084;
 const QUEUE_DRIVER_LOW: usize = 0x090;
 const QUEUE_DRIVER_HIGH: usize = 0x094;
 const QUEUE_DEVICE_LOW: usize = 0x0A0;
 const QUEUE_DEVICE_HIGH: usize = 0x0A4;
-const CONFIG_GENERATION: usize = 0x0FC;
-const CONFIG: usize = 0x100;
+pub(crate) const CONFIG_GENERATION: usize = 0x0FC;
+pub(crate) const CONFIG: usize = 0x100;
 /// Size of one slot's register window.
-const SLOT_SIZE: usize = 0x200;
+pub(crate) const SLOT_SIZE: usize = 0x200;
 
 /// The magic a virtio-mmio device answers at offset 0 ("virt", little-endian).
 const MAGIC: u32 = 0x7472_6976;
 
-/// Why [`MmioTransport::new`] refused a slot.
+/// Why [`MmioTransport::new`] (or `DevioTransport`'s constructor) refused a slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MmioError {
     /// `MagicValue` was not the virtio magic.
     BadMagic(u32),
     /// `Version` was not 2 (1 is the legacy layout).
     LegacyVersion(u32),
+}
+
+/// One register access of a virtio-mmio slot, however it is reached: a mapped
+/// page ([`MmioTransport`]) or the kernel (`DevioTransport`).
+///
+/// `off` is a slot offset. `read`/`write` are given only 4-aligned offsets below
+/// [`SLOT_SIZE`], `read8`/`write8` only offsets in `CONFIG..SLOT_SIZE` — the
+/// helpers below guarantee it, and a host test holds every access they make to
+/// `SYS_DEVIO`'s rules.
+pub(crate) trait Regs {
+    fn read(&self, off: usize) -> u32;
+    fn write(&mut self, off: usize, val: u32);
+    fn read8(&self, off: usize) -> u8;
+    fn write8(&mut self, off: usize, val: u8);
+}
+
+/// The magic and version check both transports make before anything else.
+pub(crate) fn check_slot<R: Regs>(r: &R) -> Result<(), MmioError> {
+    let magic = r.read(MAGIC_VALUE);
+    if magic != MAGIC {
+        return Err(MmioError::BadMagic(magic));
+    }
+    let version = r.read(VERSION);
+    if version != 2 {
+        return Err(MmioError::LegacyVersion(version));
+    }
+    Ok(())
+}
+
+fn write64<R: Regs>(r: &mut R, low: usize, high: usize, val: u64) {
+    r.write(low, val as u32);
+    r.write(high, (val >> 32) as u32);
+}
+
+/// [`Transport::device_features`] over single accesses.
+pub(crate) fn device_features<R: Regs>(r: &mut R) -> u64 {
+    r.write(DEVICE_FEATURES_SEL, 0);
+    let low = u64::from(r.read(DEVICE_FEATURES));
+    r.write(DEVICE_FEATURES_SEL, 1);
+    let high = u64::from(r.read(DEVICE_FEATURES));
+    (high << 32) | low
+}
+
+/// [`Transport::set_driver_features`] over single accesses.
+pub(crate) fn set_driver_features<R: Regs>(r: &mut R, features: u64) {
+    r.write(DRIVER_FEATURES_SEL, 0);
+    r.write(DRIVER_FEATURES, features as u32);
+    r.write(DRIVER_FEATURES_SEL, 1);
+    r.write(DRIVER_FEATURES, (features >> 32) as u32);
+}
+
+/// [`Transport::queue_max`] over single accesses.
+pub(crate) fn queue_max<R: Regs>(r: &mut R, queue: u16) -> u16 {
+    r.write(QUEUE_SEL, u32::from(queue));
+    // QueueNumMax is at most 32768, so it fits; saturate on a bad device.
+    u16::try_from(r.read(QUEUE_NUM_MAX)).unwrap_or(u16::MAX)
+}
+
+/// [`Transport::queue_enable`] over single accesses.
+pub(crate) fn queue_enable<R: Regs>(r: &mut R, queue: u16, q: &VirtQueue) {
+    let addrs = q.addrs();
+    r.write(QUEUE_SEL, u32::from(queue));
+    r.write(QUEUE_NUM, u32::from(q.size()));
+    write64(r, QUEUE_DESC_LOW, QUEUE_DESC_HIGH, addrs.desc_pa);
+    write64(r, QUEUE_DRIVER_LOW, QUEUE_DRIVER_HIGH, addrs.avail_pa);
+    write64(r, QUEUE_DEVICE_LOW, QUEUE_DEVICE_HIGH, addrs.used_pa);
+    r.write(QUEUE_READY, 1);
+}
+
+/// [`Transport::config_read_raw`]: aligned 32-bit accesses only, bytes taken
+/// little-endian from each word. Virtio permits that only for 32- and 64-bit
+/// config fields; an 8-bit field goes through [`config_read_u8_raw`], and there
+/// is no 16-bit access yet. Bytes outside the slot (or past an offset overflow)
+/// read as 0 without an access.
+pub(crate) fn config_read_raw<R: Regs>(r: &R, offset: usize, buf: &mut [u8]) {
+    for (i, byte) in buf.iter_mut().enumerate() {
+        let reg = offset
+            .checked_add(i)
+            .and_then(|pos| CONFIG.checked_add(pos & !3).map(|reg| (pos, reg)));
+        *byte = match reg {
+            Some((pos, reg)) if reg < SLOT_SIZE => r.read(reg).to_le_bytes()[pos & 3],
+            _ => 0,
+        };
+    }
+}
+
+/// [`Transport::config_read_u8_raw`]: one byte-wide load at `CONFIG + offset`.
+/// A byte outside the slot (or past an offset overflow) reads as 0 without an
+/// access.
+pub(crate) fn config_read_u8_raw<R: Regs>(r: &R, offset: usize) -> u8 {
+    match CONFIG.checked_add(offset) {
+        Some(reg) if reg < SLOT_SIZE => r.read8(reg),
+        _ => 0,
+    }
+}
+
+/// [`Transport::config_write_u8_raw`]: one byte-wide store at `CONFIG +
+/// offset`. A byte outside the slot (or past an offset overflow) is not
+/// written.
+pub(crate) fn config_write_u8_raw<R: Regs>(r: &mut R, offset: usize, val: u8) {
+    if let Some(reg) = CONFIG.checked_add(offset).filter(|&reg| reg < SLOT_SIZE) {
+        r.write8(reg, val);
+    }
 }
 
 /// One virtio-mmio v2 slot mapped in this process.
@@ -67,17 +177,12 @@ impl MmioTransport {
         let t = Self {
             base: base_va as usize as *mut u32,
         };
-        let magic = t.read(MAGIC_VALUE);
-        if magic != MAGIC {
-            return Err(MmioError::BadMagic(magic));
-        }
-        let version = t.read(VERSION);
-        if version != 2 {
-            return Err(MmioError::LegacyVersion(version));
-        }
+        check_slot(&t)?;
         Ok(t)
     }
+}
 
+impl Regs for MmioTransport {
     fn read(&self, off: usize) -> u32 {
         debug_assert!(off.is_multiple_of(4) && off < SLOT_SIZE);
         // SAFETY: `new`'s contract makes `base` valid for SLOT_SIZE bytes;
@@ -110,11 +215,6 @@ impl MmioTransport {
         // field is written, and it is a register write, never elided or widened.
         unsafe { self.base.cast::<u8>().byte_add(off).write_volatile(val) }
     }
-
-    fn write64(&mut self, low: usize, high: usize, val: u64) {
-        self.write(low, val as u32);
-        self.write(high, (val >> 32) as u32);
-    }
 }
 
 impl Transport for MmioTransport {
@@ -128,31 +228,16 @@ impl Transport for MmioTransport {
         self.write(STATUS, status);
     }
     fn device_features(&mut self) -> u64 {
-        self.write(DEVICE_FEATURES_SEL, 0);
-        let low = u64::from(self.read(DEVICE_FEATURES));
-        self.write(DEVICE_FEATURES_SEL, 1);
-        let high = u64::from(self.read(DEVICE_FEATURES));
-        (high << 32) | low
+        device_features(self)
     }
     fn set_driver_features(&mut self, features: u64) {
-        self.write(DRIVER_FEATURES_SEL, 0);
-        self.write(DRIVER_FEATURES, features as u32);
-        self.write(DRIVER_FEATURES_SEL, 1);
-        self.write(DRIVER_FEATURES, (features >> 32) as u32);
+        set_driver_features(self, features);
     }
     fn queue_max(&mut self, queue: u16) -> u16 {
-        self.write(QUEUE_SEL, u32::from(queue));
-        // QueueNumMax is at most 32768, so it fits; saturate on a bad device.
-        u16::try_from(self.read(QUEUE_NUM_MAX)).unwrap_or(u16::MAX)
+        queue_max(self, queue)
     }
     fn queue_enable(&mut self, queue: u16, q: &VirtQueue) {
-        let addrs = q.addrs();
-        self.write(QUEUE_SEL, u32::from(queue));
-        self.write(QUEUE_NUM, u32::from(q.size()));
-        self.write64(QUEUE_DESC_LOW, QUEUE_DESC_HIGH, addrs.desc_pa);
-        self.write64(QUEUE_DRIVER_LOW, QUEUE_DRIVER_HIGH, addrs.avail_pa);
-        self.write64(QUEUE_DEVICE_LOW, QUEUE_DEVICE_HIGH, addrs.used_pa);
-        self.write(QUEUE_READY, 1);
+        queue_enable(self, queue, q);
     }
     fn notify(&mut self, queue: u16) {
         // The store that publishes `avail.idx` goes to normal memory; this one goes
@@ -173,36 +258,14 @@ impl Transport for MmioTransport {
     fn config_generation(&self) -> u32 {
         self.read(CONFIG_GENERATION)
     }
-    /// Aligned 32-bit accesses only, bytes taken little-endian from each word. Virtio
-    /// permits that only for 32- and 64-bit config fields; an 8-bit field goes
-    /// through `config_read_u8_raw` below, and there is no 16-bit access yet. Bytes
-    /// outside the slot (or past an offset overflow) read as 0.
     fn config_read_raw(&self, offset: usize, buf: &mut [u8]) {
-        for (i, byte) in buf.iter_mut().enumerate() {
-            let reg = offset
-                .checked_add(i)
-                .and_then(|pos| CONFIG.checked_add(pos & !3).map(|reg| (pos, reg)));
-            *byte = match reg {
-                Some((pos, reg)) if reg < SLOT_SIZE => self.read(reg).to_le_bytes()[pos & 3],
-                _ => 0,
-            };
-        }
+        config_read_raw(self, offset, buf);
     }
-    /// One byte-wide load at `CONFIG + offset`. A byte outside the slot (or past
-    /// an offset overflow) reads as 0.
     fn config_read_u8_raw(&self, offset: usize) -> u8 {
-        match CONFIG.checked_add(offset) {
-            Some(reg) if reg < SLOT_SIZE => self.read8(reg),
-            _ => 0,
-        }
+        config_read_u8_raw(self, offset)
     }
-    /// One byte-wide store at `CONFIG + offset`. A byte outside the slot (or past
-    /// an offset overflow) is not written.
     fn config_write_u8_raw(&mut self, offset: usize, val: u8) {
-        match CONFIG.checked_add(offset) {
-            Some(reg) if reg < SLOT_SIZE => self.write8(reg, val),
-            _ => {}
-        }
+        config_write_u8_raw(self, offset, val);
     }
 }
 
@@ -322,5 +385,80 @@ mod tests {
             assert_eq!(*b, t.config_read_u8_raw(4 + i));
         }
         free(raw);
+    }
+
+    /// Every access a [`Regs`] receives: `(write, width, offset)`.
+    #[derive(Default)]
+    struct Recorder {
+        log: core::cell::RefCell<Vec<(bool, u32, usize)>>,
+    }
+
+    impl Regs for Recorder {
+        fn read(&self, off: usize) -> u32 {
+            self.log.borrow_mut().push((false, 4, off));
+            0
+        }
+        fn write(&mut self, off: usize, _: u32) {
+            self.log.borrow_mut().push((true, 4, off));
+        }
+        fn read8(&self, off: usize) -> u8 {
+            self.log.borrow_mut().push((false, 1, off));
+            0
+        }
+        fn write8(&mut self, off: usize, _: u8) {
+            self.log.borrow_mut().push((true, 1, off));
+        }
+    }
+
+    /// `DevioTransport` turns each `Regs` access into one `SYS_DEVIO` of the
+    /// same width and offset, so the kernel answers `EINVAL` to none of them
+    /// only if every access the shared helpers make is one `devio_check`
+    /// admits: width 4 aligned inside the slot, width 1 in configuration space
+    /// only. Driven over every helper, every config offset and length that
+    /// reaches the slot's end, and offsets past it.
+    #[test]
+    fn every_helper_access_is_one_sys_devio_admits() {
+        use crate::dma::testmem::HostDma;
+        use crate::queue::queue_layout;
+        use minixrs_kernel_shared::callnr::{DEVIO_READ, DEVIO_WRITE};
+        use minixrs_kernel_shared::virtio::{Access, devio_check};
+
+        let host = HostDma::new(0x4800_0000);
+        let q = VirtQueue::new(host.queue_mem(4096, 4096), queue_layout(4).unwrap()).unwrap();
+        let mut r = Recorder::default();
+        check_slot(&r).unwrap_err();
+        device_features(&mut r);
+        set_driver_features(&mut r, u64::MAX);
+        queue_max(&mut r, 1);
+        queue_enable(&mut r, 1, &q);
+        for off in 0..CONFIG_LEN + 8 {
+            config_read_u8_raw(&r, off);
+            config_write_u8_raw(&mut r, off, 0x5A);
+            let mut buf = [0u8; 8];
+            config_read_raw(&r, off, &mut buf);
+        }
+        config_read_u8_raw(&r, usize::MAX);
+        config_write_u8_raw(&mut r, usize::MAX, 0);
+        config_read_raw(&r, usize::MAX - 2, &mut [0u8; 8]);
+
+        let log = r.log.into_inner();
+        // The helpers did reach both ends of the configuration space, and both
+        // widths and directions were exercised.
+        for want in [
+            (false, 1, CONFIG),
+            (true, 1, SLOT_SIZE - 1),
+            (false, 4, SLOT_SIZE - 4),
+            (true, 4, QUEUE_READY),
+        ] {
+            assert!(log.contains(&want), "{want:?} never made");
+        }
+        for (write, width, off) in log {
+            let op = if write { DEVIO_WRITE } else { DEVIO_READ };
+            let off32 = u32::try_from(off).expect("a slot offset");
+            assert!(
+                devio_check(op, width, off32, Some(Access::Devio)).is_ok(),
+                "write={write} width={width} off={off:#x} would be refused"
+            );
+        }
     }
 }
