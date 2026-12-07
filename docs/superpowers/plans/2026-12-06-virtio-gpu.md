@@ -358,3 +358,12 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   value — it now says the value moves and why that is safe. **Ruling:** *the MMIO-alone vgpu case is
   proved by the host test only*; the runner cannot drop `vnet`, so no boot reaches it. *If wrong:*
   only a hand machine sees it.
+
+- **Task 7 (2026-12-07, at `ced625e`; run by the coordinator, judged by the user).** A
+  `MINIXRS_DISPLAY=window` fed disk boot. The user's capture shows the console on the GPU, zoomed to
+  the window, scrolled, and current with the serial log — both end at `stdin ok n=15`, where init
+  waits for `Minix.rs kbd!`. The only key the guest saw was a lone Shift (`code=42`, TTY's `kbd ok
+  n=4`, one record), so no echo was expected; checked that the echo path goes through
+  `console_write`, which notifies `vgpu`. **Ruling (the user's):** *recorded as passed* without the
+  typed line, `vcon`'s round trip or the capture by hand — those rest on Task 5's fed, typed boots.
+  *If wrong:* a window-only fault in echo-to-screen would surface at the next hand boot.

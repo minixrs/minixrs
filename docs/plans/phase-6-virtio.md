@@ -2357,7 +2357,7 @@ slice before Phase 7 by the user's ruling (2026-12-05, 6.9's N12). **Phase 6 clo
 `G1…G16`; what the built slice does differently from the approved text is its §7. **Plan:**
 [`2026-12-06-virtio-gpu.md`](../superpowers/plans/2026-12-06-virtio-gpu.md), whose ledger records
 every measurement and ruling made during the run. **Status: done** (checked in the Status list
-above); the window boot by hand (the plan's Task 7) is owed to the user, as 6.8's and 6.9's were.
+above); the window boot by hand (the plan's Task 7) passed, below.
 
 **What it built.** 6.2's finding that all four transport pages were taken was answered by sharing
 one: the GPU is on bus 25, in the network card's page, and **H2 is amended** (rewritten above) — a
@@ -2394,6 +2394,14 @@ on each full boot, `netdump: ok tx=1 rx=1` on each, and the screen check with `t
 `[devmap] vnet` and `deny FAIL`. TTY never notifying fails the screen check at its typed look. Three
 moved nothing a boot can see — listed below as blind spots. All other gates of `ci.md` pass at the
 branch head; the headers differ from the merge base by exactly the five additive names.
+
+**The window boot, by hand (Task 7) — 2026-12-07, at `ced625e`, by the user.** A
+`MINIXRS_DISPLAY=window` disk boot, fed: the console on the GPU in the window, zoomed to fit and
+sharp, already scrolled, and current with the serial log (both end at `stdin ok n=15`, where init
+waits for the typed probe); `flush ok n=1`, `deny ok n=2`. The one key that reached the guest was a
+lone Shift (`key ok code=42`, `[diag tty] kbd ok n=4`; most likely the host's screenshot shortcut),
+so nothing was echoed, and the typed line, `vcon`'s round trip and the capture were not exercised by
+hand — the recorded fed, typed boots above prove those. Passed by the user on what it showed.
 
 **Amendments to phase text.** H1 gains the fifth slot; H2's operative paragraph is rewritten (devio,
 not refusal); H9 gains the second source and its normal mapping; H11 its second transport; H12 the
