@@ -259,9 +259,41 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   *TTY refuses an unknown `source` byte* (`fb FAIL source`). *`user_stub.S`'s hard-coded endpoints
   (found and moved; nothing ties them to `com.rs`)* — **debt**, a future slot that forgets them
   fails only at boot. *The surface's normal mapping would be freed if TTY were ever torn down* —
-  **debt**, the DMA runs' (6.2's debt 1). **Coordinator's ruling for 3b:** DS holds 16 keys and 15
-  processes publish; **`vgpu` will not publish** — nothing retrieves it and TTY notifies it by
-  `boot_endpoint` — so the slice adds no DS key. *If wrong:* one call to restore; the margin is then
-  zero. Stale for Task 8: fbcheck's fixture `child_nr=19`; `book/src/drivers/overview.md` (~390),
-  `abi.md` ("now 15"), `kernel.md` (demo stubs, `GET_FRAMEBUFFER`), the phase file's H1; CI lists
-  gain `minixrs-virtio-gpu` (Task 4).
+  **debt**, the DMA runs' (6.2's debt 1). **Coordinator's ruling for 3b:** DS holds 16 keys and (as
+  first counted here, wrongly) 15 processes publish — corrected at 3b: 12 publish, 13 keys with DS's
+  own; **`vgpu` will not publish** — nothing retrieves it and TTY notifies it by `boot_endpoint` —
+  so the slice adds no DS key. *If wrong:* one call to restore; the margin is then two. Stale for
+  Task 8: fbcheck's fixture `child_nr=19`; `book/src/drivers/overview.md` (~390), `abi.md` ("now
+  15"), `kernel.md` (demo stubs, `GET_FRAMEBUFFER`), the phase file's H1; CI lists gain
+  `minixrs-virtio-gpu` (Task 4).
+
+- **Task 3b (`a90d5fd`).** The real `vgpu` (`cmds.rs`, `flush.rs`, `bringup.rs`; constants checked
+  against QEMU's `include/standard-headers/linux/virtio_gpu.h` at `1774f22`), TTY's notify, the GPU
+  by default and `MINIXRS_FB=ramfb` by hand, G13's markers. Host tests: 28 of 33 failed against
+  `todo!()` first, then 33 passed, miri 33; workspace 1670 (1640). Markers observed MISSING against
+  the 3a placeholder first. Stubs-on fed, typed boots, **`ramfb` absent**: disk and ramdisk **241**
+  markers each, `netdump: ok tx=1 rx=1` each, screendump `typed=yes` and `scrolled=yes` on both —
+  **the slice's proof, on the GPU**; the reboot 7 of 7; `diff-backends.sh` PASS; the dump looked at
+  by eye as a PNG. **Spec §1, Q1/Q3:** `GET_DISPLAY_INFO` gives scanout 0 enabled at 800×600 and the
+  dump after the scanout is 800×600; the device offers `0x10130000002` (EDID, INDIRECT_DESC,
+  EVENT_IDX, VERSION_1, RING_RESET) and `QueueNumMax` is 1024 for both queues. Pinned: `virtio ok
+  features=0x100000000 q0=8 display=800x600`, `scanout ok res=1 w=800 h=600 fmt=B8G8R8X8`, `flush ok
+  n=1`, `deny ok n=2`. The hand `MINIXRS_FB=ramfb` boot: `[fb] ok … usable=0`, `vnet` back on MMIO
+  (`[devmap] vnet` printed, its page holding one device), `[diag vgpu] no device`, TTY on `ramfb` —
+  G12 as written (the coordinator's brief wrongly expected `no surface`). DS: 12 processes publish,
+  13 keys of `CAP` 16. Reviewed by the coordinator: the flush machine (a notify in flight marks
+  dirty; the pair's second completion re-posts; a completion while idle is a fault) and TTY's notify
+  (GPU source only, after a write that changed the grid). **Rulings:** *TTY's failure line is `[diag
+  tty] fb notify FAIL rc=…`, once, forbidden; it notifies only when the grid changed.* *No `ipc_to`
+  edge was added* — `SRV_T` rows already reach every active slot. *Transport failures print `virtio
+  FAIL step=…`, command failures G9's `FAIL <step> …`, a serving fault `FAIL io …`, all forbidden.*
+  *The deny battery runs after bring-up and expects `EPERM` from devio when adopt failed*, so a
+  `ramfb` boot still prints `deny ok n=2`. *`GET_SCANOUT`'s reply is checked by a pure
+  `surface_verdict` (pitch must equal width × 4) before the device is touched.* *Bring-up waits by a
+  receive filtered to `HARDWARE`, as `virtio-blk`'s `submit`; TTY's early notifies stay pending.*
+  *The first flush is completed by the main loop.* *A flush response of the wrong type marks the
+  driver broken without `FAILED`.* *`qemu-run.sh` has no display-less mode any more*; a no-display
+  boot is run by hand from the printed command line. Stale for Task 8: `build-and-boot.md` (~160,
+  ~567), `testing-and-markers.md` (157–168, the totals history), `ci.md` (~214), `ci.yml` (~675,
+  "the ramfb screen"), `servers-and-drivers.md` (every virtio driver publishes), the book's driver
+  chapter, the 6.7 block heading in `qemu-boot.expected`; CI lists (Task 4).
