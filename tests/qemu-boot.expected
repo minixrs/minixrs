@@ -41,7 +41,9 @@ minix.rs booting on aarch64
 # of this file), a blocking call with no lookup and so no fallback line behind it.
 # vnet sits directly after vinput. Nothing sends it anything and nothing looks
 # it up; its one link is ds < vnet, for its unconditional publish. vgpu sits
-# directly after vnet, for the same one link, ds < vgpu.
+# directly after vnet and has no link at all: it does not publish to DS
+# (slice 6.10 -- nothing would look it up, and TTY notifies it by boot
+# endpoint), and nothing it sends needs a server up before it.
 [as] vm nr=7 ttbr0_pa=
 [as] ds nr=5 ttbr0_pa=
 [as] tty nr=4 ttbr0_pa=
@@ -1302,27 +1304,26 @@ minix.rs init: persist gen=0
 # Slice 6.7: the framebuffer console -- Limine's framebuffer, mapped into TTY.
 # ---------------------------------------------------------------------------
 
-# tools/qemu-run.sh attaches `-device ramfb` to EVERY boot (spec F1), so these
-# three lines are common. The geometry in them is NOT a constant of this
-# repository: it is the mode the firmware set and Limine reported -- no
-# `resolution:` is requested (spec F13) -- which under QEMU's ramfb is 800x600,
-# 32 bpp, pitch 3200, as measured in 6.7 Task 0 (QEMU 11.0.3, edk2). A firmware
-# that picks another default mode moves all three lines TOGETHER: w/h/pitch
-# here, pages= in the second (ceil(pitch * h / 4096)), w/h/cols/rows in the
-# third. Three lines moving at once is that; one moving alone is a bug.
-#
-# The kernel validated the response (32 bpp RGB, 8-bit channels at byte-aligned
-# shifts, pitch >= w * 4, an HHDM address, the whole of it inside the 16 MiB
-# window) before seeding the frame allocator. r=16 g=8 b=0 is XRGB8888.
-# usable=0 says no MEMMAP_USABLE entry overlapped the range, so nothing had to
-# be carved out of the allocator: QEMU's memory map reports the framebuffer as
-# its own kind. The line ends `pa=0x...`, which follows the firmware's memory
-# map and is last so that everything before it can be asserted. `[fb] none`
-# (no response) and `[fb] FAIL <condition>` are forbidden.
-[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0 usable=0
+# Every checked boot has a screen, so these three lines are common. Since
+# slice 6.10 (G12) tools/qemu-run.sh attaches a virtio GPU and no `ramfb`: the
+# firmware does not drive the GPU, Limine reports no framebuffer, and the
+# kernel -- having assigned slot 25 to vgpu -- allocates the GPU SURFACE itself
+# (G5): ceil(pitch * h / 4096) contiguous frames from the DMA-run allocator,
+# never freed, zeroed, at a FIXED mode, 800x600, pitch 3200, 32 bpp, r=16 g=8
+# b=0 (XRGB8888). That mode is a constant of this repository
+# (GPU_SURFACE_WIDTH/HEIGHT), chosen to be 6.7's measured ramfb mode so that
+# every geometry figure below and in tools/fbcheck stayed. Changing it moves
+# all three lines TOGETHER: w/h/pitch here, pages= in the second, w/h/cols/rows
+# in the third. pages=469 is ceil(3200 * 600 / 4096). The line ends
+# `pa=0x...`, the allocator's choice, last and unasserted. `[fb] none` (no
+# framebuffer and no GPU) and `[fb] FAIL <condition>` (a firmware framebuffer
+# refused) are forbidden. (A MINIXRS_FB=ramfb boot prints 6.7's `[fb] ok w=800
+# h=600 pitch=3200 r=16 g=8 b=0 usable=0` instead; it has no marker files.)
+[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469
 
-# The framebuffer's pages mapped into TTY's address space, Device attributes,
-# at uspace::FB_VA -- 4 GiB, the fourth kernel-owned window. pages=469 is
+# The framebuffer's pages mapped into TTY's address space at uspace::FB_VA --
+# 4 GiB, the fourth kernel-owned window -- with Normal attributes, because the
+# GPU surface is RAM (G5; a firmware framebuffer is mapped Device). pages=469 is
 # ceil(3200 * 600 / 4096): 1 920 000 bytes is 468.75 pages, so the last page
 # runs 0x400 bytes past the framebuffer and TTY must never store there (it
 # bounds every store by w x h, not by pages). Map one page fewer and TTY
@@ -1588,14 +1589,42 @@ minix.rs init: kbd ok n=14
 [diag vnet] rx ok len=64 type=0x0806 n=1
 
 # ---------------------------------------------------------------------------
-# Slice 6.10: virtio-gpu -- Task 3a's placeholder driver in slot 15.
+# Slice 6.10: virtio-gpu -- the vgpu driver in slot 15.
 # ---------------------------------------------------------------------------
 
-# Task 3a packs a placeholder `vgpu` (drivers/virtio-gpu) so the slot and the
-# kernel's GPU surface can be proved before the driver exists: it asks the
-# kernel GET_SCANOUT once and idles. On this boot `ramfb` is still attached,
-# so the firmware's framebuffer is accepted (`[fb] ok`, above), it wins, and
-# the kernel allocates no GPU surface (G5): GET_SCANOUT answers ENOENT (-2).
-# TEMPORARY: Task 3b removes `ramfb` from the default machine, and this line
-# becomes `surface ok`'s successors (`virtio ok`, `scanout ok`, `flush ok`).
-[diag vgpu] no surface rc=-2
+# vgpu's deny battery (G10), run after bring-up whatever its verdict, in 6.9's
+# N8 shape: GET_FRAMEBUFFER -- TTY's alone -- must answer EPERM, and a
+# SYS_DEVIO read at offset 0x200, one past the end of vgpu's own 0x200-byte
+# slot, must answer EINVAL (devio_check's upper bound: the slot is the
+# boundary). n=2 is the two cases. A boot with no GPU assigned expects EPERM
+# for the second case instead (no devio assignment) and prints the same line.
+# `deny FAIL case=<i> rc=<rc>` is forbidden.
+[diag vgpu] deny ok n=2
+
+# Bring-up (G7): adopt (devio, DeviceID 16), GET_SCANOUT and the surface
+# checked as B8G8R8X8, VERSION_1 negotiated and nothing else, controlq sized
+# and enabled (cursorq left disabled), DRIVER_OK, the interrupt claimed, then
+# GET_DISPLAY_INFO answered by interrupt. features= is VERSION_1 alone,
+# whatever the device offers (it OFFERS 0x10130000002 -- EDID, INDIRECT_DESC,
+# EVENT_IDX, VERSION_1 and RING_RESET; measured, 6.10 Task 3b). q0= is
+# controlq's size: driver-rt's QUEUE_SIZE (8) under the device's QueueNumMax
+# (1024 for both queues, measured). display= is scanout 0's size as the
+# device reports it -- the `xres`/`yres` tools/qemu-run.sh asks for. Reported,
+# not required (G7).
+[diag vgpu] virtio ok features=0x100000000 q0=8 display=800x600
+
+# Steps 2-4 (G7), each answered OK_NODATA by interrupt: RESOURCE_CREATE_2D
+# (resource 1, B8G8R8X8_UNORM, the surface's 800x600), ATTACH_BACKING (one
+# entry: the surface's PA, pitch * height bytes) and SET_SCANOUT (scanout 0,
+# rect 0,0,800,600). fmt= is in the line on purpose: the console is grey on
+# black, so a red/blue swap would pass the screen check (spec section 3,
+# mutation 5). A failed step prints `FAIL <step> type=<resp>` (forbidden).
+[diag vgpu] scanout ok res=1 w=800 h=600 fmt=B8G8R8X8
+
+# The first flush pair (G8) -- TRANSFER_TO_HOST_2D and RESOURCE_FLUSH over the
+# whole surface -- came back OK_NODATA. Bring-up posts it, so whatever TTY drew
+# before the scanout existed is shown; every later pair, started by TTY's
+# NOTIFY after a console write, is silent. That the pixels reach the display
+# and keep reaching it is the screen check's to say (tools/screendump.sh, which
+# since this slice dumps the GPU), not this line's.
+[diag vgpu] flush ok n=1

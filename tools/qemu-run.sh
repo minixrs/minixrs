@@ -11,32 +11,34 @@
 # holds a kernel, so a kernel banner in the log is itself the proof that edk2
 # and Limine read the image (slice 6.4, spec P3/P4).
 #
-# The script attaches FIVE other devices, on every boot whatever the root
+# The script attaches FOUR other devices, on every boot whatever the root
 # backend. One is a virtio console (slice 6.6, spec C1/C2) -- a
 # `virtio-serial-device` on virtio-mmio-bus.8 with a single `virtconsole` port
 # -- which minix.rs's `vcon` driver serves as /dev/hvc0. Its host side is a pair
-# of FIFOs, described at the console block below. The second is a display
-# (slice 6.7, spec F1): `ramfb`, the framebuffer the firmware sets a mode on,
-# Limine reports to the kernel and minix.rs's TTY driver draws the console on.
-# It is not on a virtio-mmio bus. Nothing shows it unless MINIXRS_DISPLAY=window
-# is set; a QMP socket, also there on every boot, is how a script takes a
-# `screendump` of it. Both are described at the display block below. The third
-# is a keyboard (slice 6.8, spec K1): a `virtio-keyboard-device` on
-# virtio-mmio-bus.16, which minix.rs's `vinput` driver reads key events from
-# and hands to TTY. Its host side is QEMU's own input layer: keys typed into
-# the window of a MINIXRS_DISPLAY=window boot, or sent over the QMP socket with
-# `send-key`. It is described at the keyboard block below. The fourth is a
-# network card (slice 6.9, spec N1): a `virtio-net-device` on
-# virtio-mmio-bus.24 with a fixed MAC, on a `user` (slirp) backend that
-# reaches nothing past slirp's own gateway, and a `filter-dump` writing every
-# frame either way to a pcap capture. minix.rs's `vnet` driver sends one ARP
-# request at boot and reports slirp's reply. It is described at the network
-# block below. The fifth is a GPU (slice 6.10, spec G12): a
-# `virtio-gpu-device` on virtio-mmio-bus.25 asked for an 800x600 display, in
-# the network card's register page. Until slice 6.10's driver arrives nothing
-# serves it, and `ramfb` is still the display; but it is a present device, so
-# the kernel's probe maps that page to nobody and `vnet` reaches its registers
-# through the kernel (`access=devio`). It is described at the bus block below.
+# of FIFOs, described at the console block below. The second is a keyboard
+# (slice 6.8, spec K1): a `virtio-keyboard-device` on virtio-mmio-bus.16, which
+# minix.rs's `vinput` driver reads key events from and hands to TTY. Its host
+# side is QEMU's own input layer: keys typed into the window of a
+# MINIXRS_DISPLAY=window boot, or sent over the QMP socket with `send-key`. It
+# is described at the keyboard block below. The third is a network card (slice
+# 6.9, spec N1): a `virtio-net-device` on virtio-mmio-bus.24 with a fixed MAC,
+# on a `user` (slirp) backend that reaches nothing past slirp's own gateway,
+# and a `filter-dump` writing every frame either way to a pcap capture.
+# minix.rs's `vnet` driver sends one ARP request at boot and reports slirp's
+# reply. It is described at the network block below. The fourth is a display.
+#
+# The display is ONE device (slice 6.10, spec G12), chosen by MINIXRS_FB. By
+# default it is a GPU: a `virtio-gpu-device` on virtio-mmio-bus.25 asked for
+# an 800x600 display, in the network card's register page, which minix.rs's
+# `vgpu` driver scans the console out of (the kernel's GPU surface, which TTY
+# draws on). Being a second device in that page, it makes the kernel's probe
+# map the page to nobody, so `vnet` and `vgpu` both reach their registers
+# through the kernel (`access=devio`). MINIXRS_FB=ramfb attaches 6.7's
+# `ramfb` INSTEAD -- the framebuffer the firmware sets a mode on and Limine
+# reports -- as a hand-run fallback with no marker files of its own. Nothing
+# shows either display unless MINIXRS_DISPLAY=window is set; a QMP socket,
+# there on every boot, is how a script takes a `screendump` of it. All of this
+# is described at the display block below.
 # (`-M virt`'s own default devices are still there: no
 # -nodefaults -- all but its default NIC, a `virtio-net-pci` on an
 # unrestricted slirp, which QEMU adds only when the command line names no
@@ -51,7 +53,7 @@
 #
 # Environment (all optional; see the root-backend block below for the three
 # after the firmware, the console block for the fifth, the display block for
-# the next two, and the network block for the last):
+# the next three, and the network block for the last):
 #   QEMU_EFI_AARCH64=<fw.fd>        the UEFI firmware, instead of the search below
 #   MINIXRS_ROOT=disk|ramdisk|nodisk
 #   MINIXRS_VBLK_IMAGE=<file>
@@ -63,6 +65,9 @@
 #   MINIXRS_DISPLAY=none|window     `none` (the default) shows nothing; `window`
 #                                   opens QEMU's own display window, scaled
 #                                   to the window's size
+#   MINIXRS_FB=gpu|ramfb            the display device: `gpu` (the default),
+#                                   the virtio GPU on bus 25; `ramfb`, the
+#                                   firmware framebuffer instead, by hand only
 #   MINIXRS_NETDUMP=<file>          the network card's pcap capture, instead of
 #                                   target/net.pcap
 
@@ -111,12 +116,27 @@ BUS_VINPUT=16
 BUS_VNET=24
 BUS_VGPU=25
 
-# The display (slice 6.7, spec F1): `-device ramfb` on EVERY boot, so that CI
-# and a boot somebody watches run one code path -- a TTY with a framebuffer.
-# No resolution is asked for anywhere; the kernel takes the mode the firmware
-# set (800x600, 32 bpp with Homebrew's edk2 under QEMU 11.0.3: measured, 6.7
-# Task 0). Dropping the device is how to boot the no-framebuffer path by hand:
-# the kernel prints `[fb] none` and TTY is serial-only.
+# The display (slice 6.7, spec F1; slice 6.10, spec G12): one display device
+# on EVERY boot, so that CI and a boot somebody watches run one code path -- a
+# TTY with a framebuffer. MINIXRS_FB says which:
+#
+#   gpu     (default) the virtio GPU on bus 25 (SCREEN_ARGS, below). The firmware
+#           does not drive it -- edk2 has no GOP for it, so Limine reports no
+#           framebuffer -- and the kernel allocates the screen itself, at a
+#           fixed 800x600, 32 bpp, pitch 3200 (spec G5): the GPU surface, which
+#           TTY draws on and `vgpu` hands the device. Every checked boot is
+#           this one.
+#   ramfb   `-device ramfb` INSTEAD of the GPU: the firmware sets a mode on it
+#           (800x600, 32 bpp with Homebrew's edk2 under QEMU 11.0.3: measured,
+#           6.7 Task 0), Limine reports it, and TTY draws on it as in slice
+#           6.7. A hand-run fallback with no marker files, like
+#           MINIXRS_ROOT=nodisk: with no GPU on bus 25 `vgpu` prints `no
+#           device`, `vnet`'s page holds one device again and is mapped, and
+#           TTY notifies nobody.
+#
+# Anything else is refused, as MINIXRS_DISPLAY is. Booting with no display at
+# all (the kernel's `[fb] none`, TTY serial-only) is no longer a runner option;
+# run QEMU by hand from the command line this script prints.
 #
 # MINIXRS_DISPLAY says whether anything SHOWS the display:
 #
@@ -154,10 +174,19 @@ BUS_VGPU=25
 # `timeout` boot ends, and it will not bind over one. Anything else in the
 # socket's place is refused rather than replaced, as for the FIFOs below.
 #
-# All three checks run here, ahead of the root backend's and before the image
+# All four checks run here, ahead of the root backend's and before the image
 # is built, so a refused boot costs nothing and starts nothing. So does the
 # network capture's one check, just below them (the network block further
 # down has the why).
+FB_MODE="${MINIXRS_FB:-gpu}"
+case "$FB_MODE" in
+    gpu | ramfb) ;;
+    *)
+        echo "error: MINIXRS_FB must be 'gpu' or 'ramfb', got '$FB_MODE'" >&2
+        exit 64
+        ;;
+esac
+
 DISPLAY_MODE="${MINIXRS_DISPLAY:-none}"
 case "$DISPLAY_MODE" in
     none) DISPLAY_ARGS=(-display none) ;;
@@ -452,21 +481,23 @@ VNET_ARGS=(
     -object "filter-dump,id=netdump,netdev=net0,file=${NETDUMP//,/,,}"
 )
 
-# The GPU (slice 6.10, spec G12): one `virtio-gpu-device`, on EVERY boot, on
-# bus 25 beside the network card (the bus block above has why that page).
-# `xres`/`yres` ask the device for the 800x600 display the kernel's fixed
-# surface mode will have (spec G5); before any scanout a QMP `screendump` of it
-# is QEMU's 800x600 "display output is not active" placeholder (measured, 6.10
-# Task 0). The firmware does not drive it -- edk2 has no GOP for it -- so while
-# `ramfb` is still attached (below) the firmware's framebuffer is ramfb's and
-# the console is drawn there, as in 6.7. ORDER MATTERS while both are attached:
-# QMP's `screendump` with no device named dumps the FIRST graphic console, and
-# consoles are numbered in command-line order, so `ramfb` (FB_ARGS) goes before
-# the GPU in the QEMU array below. With the GPU first the screen check dumped
-# its "not active" placeholder and failed (measured, 6.10 Task 2).
-VGPU_ARGS=(
-    -device "virtio-gpu-device,bus=virtio-mmio-bus.$BUS_VGPU,xres=800,yres=600"
-)
+# The GPU (slice 6.10, spec G12): one `virtio-gpu-device`, on every boot but a
+# MINIXRS_FB=ramfb one, on bus 25 beside the network card (the bus block above
+# has why that page). `xres`/`yres` ask the device for the 800x600 display the
+# kernel's fixed surface mode has (spec G5); until `vgpu`'s SET_SCANOUT a QMP
+# `screendump` of it is QEMU's 800x600 "display output is not active"
+# placeholder (measured, 6.10 Task 0), which the screen check refuses as it
+# would any screen that is not the console. The two displays are never
+# attached together: QMP's `screendump` with no device named dumps the FIRST
+# graphic console in command-line order, and with the GPU ahead of `ramfb` the
+# screen check dumped the placeholder (measured, 6.10 Task 2).
+if [[ "$FB_MODE" == ramfb ]]; then
+    SCREEN_ARGS=(-device ramfb)
+else
+    SCREEN_ARGS=(
+        -device "virtio-gpu-device,bus=virtio-mmio-bus.$BUS_VGPU,xres=800,yres=600"
+    )
+fi
 
 # The display and the QMP socket (the display block above has the why). The
 # stale socket goes now, as late as possible, so that a run refused further up
@@ -480,8 +511,7 @@ if [[ -f "$NETDUMP" && ! -L "$NETDUMP" ]]; then
 fi
 mkdir -p "$(dirname "$NETDUMP")"
 mkdir -p "$(dirname "$QMP_SOCK")"
-FB_ARGS=(
-    -device ramfb
+QMP_ARGS=(
     -qmp "unix:${QMP_SOCK//,/,,},server=on,wait=off"
 )
 
@@ -499,8 +529,8 @@ QEMU=(
     "${VCON_ARGS[@]}"
     "${VINPUT_ARGS[@]}"
     "${VNET_ARGS[@]}"
-    "${FB_ARGS[@]}"
-    "${VGPU_ARGS[@]}"
+    "${SCREEN_ARGS[@]}"
+    "${QMP_ARGS[@]}"
     ${DISPLAY_ARGS[@]+"${DISPLAY_ARGS[@]}"}
     -serial stdio
     -no-reboot

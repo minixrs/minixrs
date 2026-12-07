@@ -2,11 +2,11 @@
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
 //! The `GET_SCANOUT` reply, decoded (slice 6.10, G5).
 //!
-//! The kernel allocates the GPU surface when the bootloader reported no
-//! framebuffer, maps it into TTY, and tells this driver where it is in
-//! physical memory and what shape it has. This driver never maps the surface;
-//! it only names it to the device. Nothing here is checked against the
-//! device yet — Task 3b's bring-up decides what a usable surface is.
+//! The kernel allocates the GPU surface when it accepted no firmware
+//! framebuffer and assigned a GPU, maps it into TTY, and tells this driver
+//! where it is in physical memory and what shape it has. This driver never
+//! maps the surface; it only names it to the device. Nothing here is checked:
+//! `bringup::surface_verdict` decides what a usable surface is.
 
 use minixrs_kernel_shared::callnr::{
     GETINFO_SCANOUT_BLUE_SHIFT_OFF, GETINFO_SCANOUT_BPP_OFF, GETINFO_SCANOUT_GREEN_SHIFT_OFF,

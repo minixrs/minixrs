@@ -184,7 +184,7 @@ use minixrs_kernel_shared::callnr::{
     CDEV_OFFSET_OFF, CDEV_READ, CDEV_WRITE, GET_DMA, GET_FRAMEBUFFER, GET_VIRTIO_MMIO,
     NOTIFY_IRQ_PENDING_OFF, SAFECOPY_FROM, SAFECOPY_TO, SYS_GETINFO_NAME_LEN,
 };
-use minixrs_kernel_shared::com::{HARDWARE, VINPUT_PROC_NR, boot_endpoint};
+use minixrs_kernel_shared::com::{HARDWARE, VGPU_PROC_NR, VINPUT_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
 use minixrs_kernel_shared::error::{EAGAIN, EIO, ENOSYS, EPERM, OK};
 use minixrs_kernel_shared::grant::CPF_WRITE;
@@ -237,9 +237,10 @@ const BANNER: &str = "minix.rs console: tty online (EL0)\n";
 struct Screen {
     fmt: Format,
     /// Which framebuffer this is (slice 6.10, G5): the firmware's, or the GPU
-    /// surface the kernel allocated. Recorded now; read by Task 3b, whose
-    /// `console_write` notifies `vgpu` after drawing on a GPU surface (G8).
-    #[allow(dead_code)]
+    /// surface the kernel allocated. On the GPU surface nothing reaches the
+    /// display until `vgpu` copies it there, so [`console_write`] notifies
+    /// `vgpu` after drawing on it (G8); a firmware framebuffer is scanned out
+    /// by the device itself and nobody is told.
     source: FbSource,
 }
 
@@ -313,6 +314,9 @@ struct Console {
     /// paint after [`fb_bring_up`]'s `clear` goes through it ([`console_write`]
     /// is the only painter), which is what keeps it true.
     shown: Shown,
+    /// Whether a failed `NOTIFY` to `vgpu` has been reported (slice 6.10, G8):
+    /// `fb notify FAIL` is printed once per boot.
+    gpu_notify_failed: bool,
 }
 
 /// Ask the kernel for the framebuffer once, decide whether to draw on it, and
@@ -374,6 +378,14 @@ fn fb_bring_up() -> Option<Screen> {
 /// cell that already shows its byte costs no store at all. Repainting every
 /// cell on every scroll, which this replaced, cut console throughput about
 /// sixfold (spec F13.2). Serial-only, the second half does nothing.
+///
+/// On the GPU surface (slice 6.10, G8) a write that changed the grid ends with
+/// one `NOTIFY` to `vgpu`, which copies the surface to the display. A
+/// notification never blocks — the kernel latches it if `vgpu` is busy, and
+/// coalesces any number into one — so the console never waits on the
+/// display. One that fails is reported once, `fb notify FAIL rc=…`, and the
+/// write carries on: the text is on the serial line and in the surface
+/// either way, and the next write tries again.
 #[cfg_attr(test, allow(dead_code))]
 fn console_write(console: &mut Console, bytes: &[u8]) {
     pl011::write(bytes);
@@ -381,14 +393,26 @@ fn console_write(console: &mut Console, bytes: &[u8]) {
         return;
     };
     let fmt = screen.fmt;
+    let mut drew = false;
     for &byte in bytes {
         match console.grid.put(byte) {
             Damage::None => {}
             Damage::Cell { col, row } => {
                 let byte = console.grid.cell(col, row);
                 paint::paint_cell_diff(screen, &fmt, &mut console.shown, col, row, byte);
+                drew = true;
             }
-            Damage::All => paint::paint_diff(screen, &fmt, &console.grid, &mut console.shown),
+            Damage::All => {
+                paint::paint_diff(screen, &fmt, &console.grid, &mut console.shown);
+                drew = true;
+            }
+        }
+    }
+    if drew && screen.source == FbSource::Gpu {
+        let rc = ipc_notify(boot_endpoint(VGPU_PROC_NR));
+        if rc != OK && !console.gpu_notify_failed {
+            console.gpu_notify_failed = true;
+            diag_fmt(format_args!("fb notify FAIL rc={rc}"));
         }
     }
 }
@@ -436,6 +460,7 @@ fn main() -> ! {
         screen,
         grid: Grid::new(cols, rows),
         shown: Shown::new(),
+        gpu_notify_failed: false,
     };
 
     // The banner: TTY's first console output, and so the screen's first line.
