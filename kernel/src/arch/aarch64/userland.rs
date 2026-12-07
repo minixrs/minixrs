@@ -1196,7 +1196,7 @@ unsafe fn install_stub_c_priv() {
 /// check).
 ///
 /// VM's own `ipc_to` was filled by `init_boot_image` only for the active boot
-/// priv slots `[0, n_active)` (0..20); stub D's slot is `STUB_D_PRIV_ID` (24), so VM cannot
+/// priv slots `[0, n_active)` (0..21); stub D's slot is `STUB_D_PRIV_ID` (25), so VM cannot
 /// reply to D's SENDREC out of the box. This helper also opens that reverse
 /// direction (VM → D) as a separate, sequential priv-slot borrow.
 ///

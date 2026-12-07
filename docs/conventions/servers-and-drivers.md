@@ -813,9 +813,9 @@ kernel's half — the window, the mapping, the carve — is in
   `copy_nonoverlapping`, `copy_within`, `fill` or `memset`. A firmware framebuffer's mapping has
   Device attributes (phase decision H9), and a bulk operation is exactly where a compiler emits the
   unaligned, merged or widened accesses device memory does not tolerate. The GPU surface (slice
-  6.10) is mapped Normal, and TTY cannot tell which it has, so the rule holds for both. The rule is
-  structural — `paint::Surface` has a `store` and no load — so the way to break it is to add a
-  method to that trait. Do not.
+  6.10) is mapped Normal; TTY knows the source (it notifies the GPU driver only for that one) but
+  `Screen::store` does not, so the rule holds for both. The rule is structural — `paint::Surface`
+  has a `store` and no load — so the way to break it is to add a method to that trait. Do not.
 - **The store checks its own bound, in pixels.** `x < width && y < height` on every call, although
   `paint` never asks for more: it is the last line before a device. In pixels and not in mapped
   pages, because the kernel maps `ceil(pitch * height / 4096)` pages and the last of them can run

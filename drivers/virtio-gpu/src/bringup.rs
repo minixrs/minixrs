@@ -16,7 +16,9 @@
 
 use minixrs_driver_rt::transport::{VIRTIO_F_VERSION_1, accept_features};
 use minixrs_driver_rt::{DmaBuf, DmaRegion, QUEUE_SIZE, QueueLayout, QueueMem};
+use minixrs_kernel_shared::error::{EINVAL, EPERM, OK};
 use minixrs_kernel_shared::message::USER_PAGE_SIZE;
+use minixrs_kernel_shared::virtio::Access;
 
 use crate::cmds::{FORMAT_B8G8R8X8_UNORM, REQ_MAX, RESP_MAX, Rect};
 use crate::scanout::Scanout;
@@ -247,6 +249,20 @@ pub fn surface_verdict(s: &Scanout) -> Result<Surface, SurfaceRefusal> {
     })
 }
 
+/// What the deny battery's out-of-slot devio read must answer (G10, case 1),
+/// judged as the kernel judges it: from this driver's own `GET_VIRTIO_MMIO`
+/// reply (`rc`, and the `access` word when `rc` is `OK`), not from whether
+/// `adopt` succeeded. A devio assignment has its offset checked, so `EINVAL`;
+/// anything else — no device, or a GPU alone in its page and so on MMIO — is
+/// refused before the offset is looked at, so `EPERM`.
+pub const fn devio_deny_want(rc: i32, access: u32) -> i32 {
+    if rc == OK && matches!(Access::from_wire(access), Some(Access::Devio)) {
+        EINVAL
+    } else {
+        EPERM
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +481,18 @@ mod tests {
         ] {
             assert!(!r.as_str().is_empty() && !r.as_str().contains(' '));
         }
+    }
+
+    #[test]
+    fn the_deny_read_is_judged_by_the_kernels_access_not_by_adopt() {
+        // A devio assignment: the offset is judged.
+        assert_eq!(devio_deny_want(OK, Access::Devio.to_wire()), EINVAL);
+        // A GPU alone in its page is on MMIO: no devio assignment at all.
+        assert_eq!(devio_deny_want(OK, Access::Mmio.to_wire()), EPERM);
+        // No device (`ENOENT`), or any refused reply, whatever the word says.
+        assert_eq!(devio_deny_want(-2, Access::Devio.to_wire()), EPERM);
+        assert_eq!(devio_deny_want(EPERM, Access::Devio.to_wire()), EPERM);
+        // An access this runtime does not know is no devio assignment.
+        assert_eq!(devio_deny_want(OK, 2), EPERM);
     }
 }

@@ -153,8 +153,8 @@ pub const fn accept(reply: &Reply, mapped_va: u64, window: u64) -> Result<Format
 }
 
 /// Which framebuffer `reply` describes (slice 6.10, G5): the firmware's, or the
-/// GPU surface the kernel allocated, which TTY's 3b notify path will tell the
-/// GPU driver to flush. [`Refusal::Source`] for a byte the kernel never
+/// GPU surface the kernel allocated, which TTY's notify tells the GPU driver
+/// to flush. [`Refusal::Source`] for a byte the kernel never
 /// writes; [`accept`] refuses the same reply.
 pub const fn source(reply: &Reply) -> Result<FbSource, Refusal> {
     match FbSource::from_wire(reply.source) {

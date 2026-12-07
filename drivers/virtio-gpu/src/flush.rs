@@ -111,9 +111,9 @@ impl Flush {
         }
     }
 
-    /// Whether the last [`Self::on_complete`] that returned `Ok` finished a
-    /// pair — i.e. whether this completion is the end of one. Asked by the
-    /// caller **before** `on_complete`, to count finished pairs.
+    /// Whether the **next** [`Self::on_complete`] will finish a pair — one
+    /// chain of the pair is left. Asked by the caller before `on_complete`,
+    /// to count finished pairs.
     pub const fn completes_pair(&self) -> bool {
         matches!(*self, Flush::InFlight { left: 1, .. })
     }

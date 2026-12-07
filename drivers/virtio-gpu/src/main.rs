@@ -82,8 +82,9 @@
 //! After bring-up, whatever its verdict, [`deny_probe`] asks two things the
 //! kernel must refuse: `GET_FRAMEBUFFER` (TTY's alone) → `EPERM`, and a
 //! `SYS_DEVIO` read at offset `0x200`, one past this driver's own slot →
-//! `EINVAL` — or `EPERM` when no device was adopted, since without a devio
-//! assignment the kernel refuses the caller before the offset. `deny ok n=2`
+//! `EINVAL` — or `EPERM` when the kernel's own `GET_VIRTIO_MMIO` reply names
+//! no devio assignment (no device, or a GPU alone in its page on MMIO), since
+//! then the kernel refuses the caller before the offset. `deny ok n=2`
 //! or `deny FAIL case=<i> rc=<rc>`.
 //!
 //! The driver never polls — it blocks in `receive` — and never exits: the
@@ -105,8 +106,8 @@ mod flush;
 mod scanout;
 
 use bringup::{
-    CONTROL_QUEUE, CmdSlot, Surface, VGPU_IRQ_NOTIFY_ID, VGPU_WANTED_FEATURES, format_name,
-    surface_verdict, vgpu_layout,
+    CONTROL_QUEUE, CmdSlot, Surface, VGPU_IRQ_NOTIFY_ID, VGPU_WANTED_FEATURES, devio_deny_want,
+    format_name, surface_verdict, vgpu_layout,
 };
 use cmds::{
     RESP_DISPLAY_INFO_LEN, RESP_NODATA_LEN, RESP_OK_DISPLAY_INFO, RESP_OK_NODATA, display_one,
@@ -121,10 +122,11 @@ use minixrs_driver_rt::{
 use minixrs_ipc::ipc_receive;
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
-    DEVIO_READ, GET_FRAMEBUFFER, GET_SCANOUT, NOTIFY_IRQ_PENDING_OFF,
+    DEVIO_READ, GET_FRAMEBUFFER, GET_SCANOUT, GET_VIRTIO_MMIO, GETINFO_VIRTIO_ACCESS_OFF,
+    NOTIFY_IRQ_PENDING_OFF,
 };
 use minixrs_kernel_shared::com::{HARDWARE, TTY_PROC_NR, boot_endpoint};
-use minixrs_kernel_shared::error::{EINVAL, ENOSYS, EPERM, OK};
+use minixrs_kernel_shared::error::{ENOSYS, EPERM, OK};
 use minixrs_kernel_shared::ipc_const::NOTIFY_MESSAGE;
 use minixrs_kernel_shared::virtio::{DEVIO_SLOT_BYTES, VIRTIO_ID_GPU};
 use minixrs_server_rt::{SefConfig, diag_fmt, rd_i32, sef_startup, sys_devio, sys_getinfo};
@@ -194,12 +196,10 @@ fn main() -> ! {
     });
 
     // `adopt` prints its own failure line (`no device` on a ramfb machine).
-    let adopted = adopt(VIRTIO_ID_GPU);
-    let assigned = adopted.is_some();
-    let mut gpu = adopted.and_then(bring_up);
+    let mut gpu = adopt(VIRTIO_ID_GPU).and_then(bring_up);
 
     // Whatever bring-up did: the gates are the kernel's, not the device's.
-    deny_probe(assigned);
+    deny_probe();
 
     // The one process whose notification asks for a flush.
     let tty = boot_endpoint(TTY_PROC_NR);
@@ -240,11 +240,13 @@ fn main() -> ! {
     }
 }
 
-/// The G10 battery: two calls the kernel must refuse, and with what.
-/// `assigned` is whether `adopt` succeeded — whether this process holds a
-/// devio assignment for the second case's offset to be judged against.
+/// The G10 battery: two calls the kernel must refuse, and with what. The
+/// second case's answer depends on whether this process holds a devio
+/// assignment, which is asked of the kernel again ([`devio_deny_want`]) —
+/// not inferred from `adopt`, which can fail after a devio assignment and
+/// succeed on an MMIO one.
 #[cfg_attr(test, allow(dead_code))]
-fn deny_probe(assigned: bool) {
+fn deny_probe() {
     let mut m = Message {
         m_source: 0,
         m_type: 0,
@@ -258,8 +260,9 @@ fn deny_probe(assigned: bool) {
     }
     // Case 1: the first byte past this driver's slot (`devio_check`'s upper
     // bound). A width-4 read, aligned, so the offset alone is wrong.
+    let info = sys_getinfo(GET_VIRTIO_MMIO, &mut m);
+    let want = devio_deny_want(info, rd_i32(&m, GETINFO_VIRTIO_ACCESS_OFF) as u32);
     let (rc, _) = sys_devio(DEVIO_READ, 4, DEVIO_SLOT_BYTES, 0);
-    let want = if assigned { EINVAL } else { EPERM };
     if rc != want {
         diag_fmt(format_args!("deny FAIL case=1 rc={rc}"));
         return;

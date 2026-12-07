@@ -343,3 +343,18 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   nothing outside the dated planning trees. **Ruling:** *`tools/fbcheck/src/check.rs`'s fixture
   keeps `child_nr=19`* — it is a verbatim line of an earlier measured log and tests parsing, not
   today's process table. *If wrong:* a cosmetic fixture, nothing reads it as current.
+
+- **Whole-branch review (a fresh reviewer; diff, spec and Review Focus only).** Nothing important;
+  every focus item held (`devio_check`'s bounds by hand, the call-mask clearing, H2, the surface,
+  the gates, `cmds.rs` against §5.7, the flush machine, the renumbering, D8). Seven nits, all fixed
+  in one commit: (1) a latent bug — `vgpu`'s deny battery inferred "holds a devio assignment" from
+  `adopt` succeeding, so a GPU alone in its page (MMIO, a hand machine with no `vnet`) would print
+  the forbidden `deny FAIL case=1`; it now asks the kernel's `GET_VIRTIO_MMIO` again through a pure
+  `devio_deny_want`, with a host test that fails under the old rule (mutated and observed), and a
+  default and a `ramfb` short boot both still print `deny ok n=2`; (2) `kernel/build.rs`'s chain
+  comment claimed `ds < vgpu`; (3) `userland.rs`'s priv-slot numbers (0..21, 25); (4)
+  `servers-and-drivers.md`: TTY does know the source, `Screen::store` does not; (5) `reply.rs`'s
+  future tense; (6) `Flush::completes_pair`'s doc; (7) `abi.md` claimed `NR_BOOT_PROCS` moves no
+  value — it now says the value moves and why that is safe. **Ruling:** *the MMIO-alone vgpu case is
+  proved by the host test only*; the runner cannot drop `vnet`, so no boot reaches it. *If wrong:*
+  only a hand machine sees it.

@@ -252,9 +252,11 @@ side of the selector — its two gates — is in [`kernel.md`](./kernel.md#the-f
 
 The five virtio process names and `NR_BOOT_PROCS` (now 16, since slice 6.10's `vgpu`) **are**
 emitted into `com.h`, which lists every boot process; the array length there is computed from
-`NR_TASKS + NR_BOOT_PROCS`, so the next boot slot fails the build until its name is added. That is
-additive under D8 (no existing value moves) — and the musl fork needs only regenerated headers,
-since generated headers are never committed.
+`NR_TASKS + NR_BOOT_PROCS`, so the next boot slot fails the build until its name is added. A new
+name is additive under D8; `NR_BOOT_PROCS`'s *value* does move (11 → 15 in 6.2, 15 → 16 in 6.10),
+which is safe only because the musl fork reads none of `NR_BOOT_PROCS`, `NR_KERN_CALLS` or any
+`SYS_*` value (checked in 6.10) — so it needs only regenerated headers, since generated headers are
+never committed. A slice that makes the fork read one of them owes an ABI bump.
 
 (slice 6.2 — see [the design](../superpowers/specs/2026-11-09-driver-rt-design.md); slice 6.7 — see
 [the design](../superpowers/specs/2026-11-26-framebuffer-console-design.md); slice 6.10 — see

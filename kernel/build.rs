@@ -271,13 +271,10 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
         //
         //     ds  <  vnet
         //
-        // virtio-gpu sits **directly after virtio-net** (slice 6.10), and its
-        // one link today is `ds < vgpu`, for the same unconditional publish.
-        // Nothing sends it a request and nothing looks it up; TTY will notify
-        // it by boot endpoint (Task 3b, G8), which needs no DS and no order.
-        // The chain gains only
-        //
-        //     ds  <  vgpu
+        // virtio-gpu sits **directly after virtio-net** (slice 6.10) and has
+        // no link at all: it does not publish to DS, nothing sends it a
+        // request and nothing looks it up; TTY notifies it by boot endpoint
+        // (G8), which needs no DS and no order. The chain gains nothing.
         ("minixrs-tty", workspace.join("drivers/tty"), 4), // TTY_PROC_NR
         ("minixrs-memory", workspace.join("drivers/memory"), 3), // MEM_PROC_NR
         (
