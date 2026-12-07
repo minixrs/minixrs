@@ -333,3 +333,13 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   4.5-point slowdown is read as spread, not cost*; if wrong, the whole-surface flush is the suspect
   and CI's ramdisk timing shows it. *A skipped `SET_SCANOUT` has only the screen check as its
   guard*; no marker is added for it.
+
+- **Task 8 (`180a559` docs by a subagent; `1ee87de`, `ad0f383` by the coordinator).** Twenty
+  Markdown files: the book's drivers, boot, memory, IPC, build, syscalls, mapping, architecture,
+  servers, introduction and roadmap chapters; six convention files; the trackers (6.10 checked,
+  Phase 6 complete, H2 rewritten, the open-debt list at Phase 6's close). Tasks 5–6's results filled
+  in. Eleven stale comments in code, tools and marker files corrected (comments only; no boot
+  needed). A `git grep` sweep for four-driver, fifteen-process and ramfb-default claims finds
+  nothing outside the dated planning trees. **Ruling:** *`tools/fbcheck/src/check.rs`'s fixture
+  keeps `child_nr=19`* — it is a verbatim line of an earlier measured log and tests parsing, not
+  today's process table. *If wrong:* a cosmetic fixture, nothing reads it as current.
