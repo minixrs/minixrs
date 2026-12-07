@@ -219,3 +219,25 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   a hardware port must give the kernel Device mappings for all three; **debt** for Task 8's list,
   owner Phase 8 or the first non-QEMU target. Task 3 must update
   `the_default_machines_shared_page_makes_vnet_and_its_mate_devio` (slot 25 becomes `Assigned`).
+
+- **Task 2 (`0ee46cb`).** `DevioTransport` (no `unsafe`; `sys_devio` in `server-rt::kcall`),
+  `AnyTransport` from `adopt` by a pure `window_verdict`, the GPU attached on bus 25 with `ramfb`
+  kept. Host tests: `driver-rt` 175 (171), miri 175; workspace 1627 passed; two mutations of the new
+  pure code each caught. Markers written first and observed MISSING against the old code (`vnet`
+  faulting at VA 0). Stubs-on fed, typed boots: disk **227** markers, ramdisk **227**, each
+  `netdump: ok tx=1 rx=1` and screendump `typed=yes`, `scrolled=yes`. `vnet` over devio prints 6.9's
+  lines unchanged (`virtio ok features=0x100000020 rxq=8 txq=8 slot=24 mac=…`, `rx ok len=64`, `tx
+  ok len=42`). Reviewed by the coordinator. **Finding:** with two displays attached, QMP
+  `screendump` takes the **first graphic console in command-line order** — GPU before `ramfb` dumped
+  the placeholder and failed three looks; `ramfb` now precedes it until Task 3 removes `ramfb`.
+  **Rulings:** *a refused devio access prints `devio FAIL …` once and then reads 0 / drops the
+  write*, not a panic (the drivers' panic handler spins silently); `devio FAIL` is forbidden. *The
+  register sequences are shared by a private `Regs` trait across both transports*, so their order
+  cannot drift — a larger `mmio.rs` diff, `unsafe` blocks moved unchanged. *Devio's `notify` uses a
+  compiler fence*; the hardware barrier is the kernel's. *An MMIO VA that is 0 or not 0x200-aligned
+  is refused at adopt.* *All four drivers changed their one `MmioTransport` type name to
+  `AnyTransport`* — Review Focus 9's "only the `adopt` call" was not achievable once `Adopted`'s
+  field changed type; the plan was wrong. `[devmap] vnet` and `devio FAIL` added to the forbidden
+  file. Stale text for Task 8: `virtio-net/src/main.rs` (lines ~41, ~120), `servers-and-drivers.md`
+  (driver-rt's `unsafe` list, "builds the `MmioTransport`", "four virtio driver procs"),
+  `build-and-boot.md` (the device list), `testing-and-markers.md` (~171, the `vnet` line).
