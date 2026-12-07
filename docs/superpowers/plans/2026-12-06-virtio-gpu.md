@@ -241,3 +241,27 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   file. Stale text for Task 8: `virtio-net/src/main.rs` (lines ~41, ~120), `servers-and-drivers.md`
   (driver-rt's `unsafe` list, "builds the `MmioTransport`", "four virtio driver procs"),
   `build-and-boot.md` (the device list), `testing-and-markers.md` (~171, the `vnet` line).
+
+- **Task 3a (`ff2f8bb`).** The `vgpu` slot (proc 15; stubs 16–19, fork pool 20, `USER_PRIV_ID` 21),
+  the fifth driver row, the GPU surface (`[fb] gpu …`, 469 pages, mapped normal `RW`),
+  `GET_FRAMEBUFFER`'s `source` at 24, `GET_SCANOUT` (68) with its three tripwires grown, TTY
+  decoding `source`, `vnet`'s battery `n=2`, and a **placeholder** `vgpu` that asks `GET_SCANOUT`
+  and idles. Host tests: workspace 1640 passed (1627); new tests observed failing first. Generated
+  headers differ from `1c3980f` by `NR_BOOT_PROCS 16`, `VGPU_PROC_NR`, `VGPU_EP` only. Stubs-on fed,
+  typed boots: disk and ramdisk **233** markers each, `netdump: ok`, screendump passing. A scratch
+  boot without `ramfb` printed `[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469
+  pa=0x40050000`, `[devmap] tty fb va=0x100000000 pages=469`, `[diag tty] fb ok w=800 h=600 cols=100
+  rows=37` and `[diag vgpu] surface ok …` with no fault. Reviewed by the coordinator. **Rulings:**
+  *a placeholder ELF is packed in 3a*, since with no module the probe assigns no GPU and no surface
+  can exist. *`MINIXRS_FB` waits for 3b's flip; 3a's scratch boot used a scratch runner.* *A refused
+  firmware framebuffer plus a GPU allocates the surface* — the spec said "Limine reports none"; G5
+  amended (spec §7). *`[dma] vgpu` is a required marker* (vnet's is not — 6.9's debt 10 stands).
+  *TTY refuses an unknown `source` byte* (`fb FAIL source`). *`user_stub.S`'s hard-coded endpoints
+  (found and moved; nothing ties them to `com.rs`)* — **debt**, a future slot that forgets them
+  fails only at boot. *The surface's normal mapping would be freed if TTY were ever torn down* —
+  **debt**, the DMA runs' (6.2's debt 1). **Coordinator's ruling for 3b:** DS holds 16 keys and 15
+  processes publish; **`vgpu` will not publish** — nothing retrieves it and TTY notifies it by
+  `boot_endpoint` — so the slice adds no DS key. *If wrong:* one call to restore; the margin is then
+  zero. Stale for Task 8: fbcheck's fixture `child_nr=19`; `book/src/drivers/overview.md` (~390),
+  `abi.md` ("now 15"), `kernel.md` (demo stubs, `GET_FRAMEBUFFER`), the phase file's H1; CI lists
+  gain `minixrs-virtio-gpu` (Task 4).

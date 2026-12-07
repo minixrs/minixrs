@@ -155,12 +155,13 @@ mapped); `[dma] vnet` is unchanged.
 
 ### G5 — the surface: kernel-allocated RAM, mapped into TTY, scanned out by `vgpu`
 
-When Limine reports no framebuffer and the probe assigned a GPU, the kernel allocates the **GPU
-surface**: `ceil(pitch * height / 4096)` contiguous frames by `reserve_contiguous` (the DMA-run
-allocator: never freed, never on the free list), at a fixed mode — `GPU_SURFACE_WIDTH` 800,
-`GPU_SURFACE_HEIGHT` 600, pitch 3200, `r=16 g=8 b=0`, 32 bpp, which is `ramfb`'s measured mode, so
-every geometry figure in the marker files and in `fbcheck` stays. It is recorded in `framebuffer.rs`
-as the accepted framebuffer with `source = Gpu`, and its range is zeroed.
+When no firmware framebuffer was accepted (Limine reported none, or F2 refused the one it reported)
+and the probe assigned a GPU, the kernel allocates the **GPU surface**: `ceil(pitch * height
+/ 4096)` contiguous frames by `reserve_contiguous` (the DMA-run allocator: never freed, never on the
+free list), at a fixed mode — `GPU_SURFACE_WIDTH` 800, `GPU_SURFACE_HEIGHT` 600, pitch 3200, `r=16
+g=8 b=0`, 32 bpp, which is `ramfb`'s measured mode, so every geometry figure in the marker files and
+in `fbcheck` stays. It is recorded in `framebuffer.rs` as the accepted framebuffer with `source =
+Gpu`, and its range is zeroed.
 
 `load_boot_server` maps it into TTY at `FB_VA` **normal `RW`**, not `DEVICE_RW`: it is RAM, and
 `map_page_in`'s invariant (H9) forbids a device mapping of usable RAM. The renderer only ever does
@@ -372,4 +373,6 @@ Mutations, each observed to move its marker or recorded as "nothing moves":
 
 ## 7. Corrections found in implementation
 
-None yet.
+- **G5's condition (Task 3a):** the surface is allocated when no firmware framebuffer was
+  **accepted**, not only when Limine reported none — so a refused firmware framebuffer falls back to
+  the GPU, and that boot prints both `[fb] FAIL <token>` and `[fb] gpu …`. No CI boot reaches it.
