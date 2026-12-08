@@ -651,9 +651,24 @@ tool; and a framebuffer console plus a keyboard driver inside the milestone bar.
   completion interrupts, console on the framebuffer, keyboard input reaching `read(0)`, and
   virtio-console and virtio-net each passing a round-trip proof
 
+### Pre-Phase-7 cleanup
+
+Phase 6's close-out review identified PR-sized cleanup/prep chunks to land before Phase 7 starts,
+tracked in [`docs/plans/phase-7-prep.md`](plans/phase-7-prep.md). Chunks 4 and 5 must land before
+any Phase 7 program; chunk 8 gates starting Phase 7 proper.
+
+- [ ] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
+- [ ] **Chunk 2** — marker-file pass, and the per-tick byte off the console
+- [ ] **Chunk 3** — read the CI runner: the measurements every slice left owed
+- [ ] **Chunk 4** — the proof battery out of `init`; the default boot idles
+- [ ] **Chunk 5** — userland build pipeline: many programs, many files, a bigger exec
+- [ ] **Chunk 6** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
+- [ ] **Chunk 7** — the ramdisk ruling (H7) and the firmware-framebuffer boot
+- [ ] **Chunk 8** — Phase 7 tracker + slicing session
+
 ### Phase 7: Userland
 
-Next up. Starts from Phase 6's
+After the pre-Phase-7 chunks above. Starts from Phase 6's
 [open-debt list](plans/phase-6-virtio.md#open-debts-at-phase-6s-close).
 
 - `userland/init/`: Run /etc/rc, respawn gettys
