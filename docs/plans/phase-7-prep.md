@@ -210,6 +210,10 @@ transport in it.
   console, memory" and omits input, GPU and the two transports; `minixrs-ipc`'s lists three of the
   IPC primitives; check all five, and their `keywords` / `categories` / `readme` (only the facade
   names one).
+- **The homepage.** `[workspace.package]` sets `homepage` to the GitHub URL, the same as
+  `repository`. Change it to `https://minix.rs` (the user's ruling, 2026-12-08), which answers `301`
+  to `https://minixrs.org/`; `repository` stays the GitHub URL. No manifest carries an email —
+  `authors` is a name only — and that stays so.
 - **What the registry build will do.** These are `no_std` crates on a pinned nightly, and
   `minixrs-ipc` is an aarch64 `svc` stub. No crate declares `rust-version` or a
   `[package.metadata.docs.rs]` target, so docs.rs builds for x86_64 by default. Decide what each
