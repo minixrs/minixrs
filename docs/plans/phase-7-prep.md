@@ -6,11 +6,12 @@ review of Phase 6 identified the PR-sized chunks below, so the first shell does 
 that owns every boot marker, a build that can compile one C file, and an `exec` that cannot pass an
 argument.
 
-**How to use this file:** each chunk is one session / one PR. Chunks 1–4 are close-out hygiene;
+**How to use this file:** each chunk is one session / one PR. Chunks 1–5 are close-out hygiene;
+chunk 3 (the crates.io release) follows chunk 2, so the release is built by the refreshed pins;
 chunk 2 (the dependency refresh) goes early, because a new compiler moves the sizes and timings the
-later chunks measure, and the rest are independent. Chunk 5 (the proof battery out of `init`) and
-chunk 6 (the userland build pipeline) should land **before** any Phase 7 program; chunk 7 (processes
-from C) needs chunk 6. Chunk 8 is a ruling, not code, and chunk 9 (the Phase 7 design + slicing
+later chunks measure, and the rest are independent. Chunk 6 (the proof battery out of `init`) and
+chunk 7 (the userland build pipeline) should land **before** any Phase 7 program; chunk 8 (processes
+from C) needs chunk 7. Chunk 9 is a ruling, not code, and chunk 10 (the Phase 7 design + slicing
 session) gates starting Phase 7 proper. The per-chunk design and plan documents go in
 `docs/superpowers/{specs,plans}/` as usual; this file tracks status and links to them rather than
 restating them.
@@ -29,13 +30,14 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 
 - [ ] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
 - [ ] **Chunk 2** — dependency and toolchain refresh
-- [ ] **Chunk 3** — marker-file pass, and the per-tick byte off the console
-- [ ] **Chunk 4** — read the CI runner: the measurements every slice left owed
-- [ ] **Chunk 5** — the proof battery out of `init`; the default boot idles
-- [ ] **Chunk 6** — userland build pipeline: many programs, many files, a bigger exec
-- [ ] **Chunk 7** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
-- [ ] **Chunk 8** — the ramdisk ruling (H7) and the firmware-framebuffer boot
-- [ ] **Chunk 9** — Phase 7 tracker + slicing session
+- [ ] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
+- [ ] **Chunk 4** — marker-file pass, and the per-tick byte off the console
+- [ ] **Chunk 5** — read the CI runner: the measurements every slice left owed
+- [ ] **Chunk 6** — the proof battery out of `init`; the default boot idles
+- [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
+- [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
+- [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
+- [ ] **Chunk 10** — Phase 7 tracker + slicing session
 
 ---
 
@@ -67,10 +69,10 @@ everything else is `ENOSYS`. Against a shell's needs:
 | `login`, permissions             | PM has no uid/gid; MFS stores mode bits and checks none                                                                                              |
 | More than a handful of processes | 12 fork slots (`NR_SERVED_PROCS` 32 − `FORK_POOL_BASE` 20); the four demo stubs hold four slots below the pool                                       |
 
-Most of that table is Phase 7's own work and is chunk 9's to slice. Three rows are not, because
+Most of that table is Phase 7's own work and is chunk 10's to slice. Three rows are not, because
 every Phase 7 slice stands on them and each would otherwise be discovered inside the first shell PR:
-the build (chunk 6), process creation with arguments (chunk 7), and — not in the table — `init`
-(chunk 5).
+the build (chunk 7), process creation with arguments (chunk 8), and — not in the table — `init`
+(chunk 6).
 
 **`init` is the test suite.** `userland/init` is 2,922 lines of Rust that runs the stdin and `hvc0`
 proof children, the FS, device and persistence demos, the write battery and the exec denials, then
@@ -142,7 +144,7 @@ ran ten weeks.
 
 **Do this second**, after the truth pass and before anything that measures. A new nightly changes
 code generation, so it moves binary sizes (the musl-flavour `hello` sits 28 KB under
-`VFS_EXEC_MAX`), the kernel image, clippy's verdicts and the boot's timing. Chunks 5, 6 and 7 each
+`VFS_EXEC_MAX`), the kernel image, clippy's verdicts and the boot's timing. Chunks 6, 7 and 8 each
 record a measurement; they should record it against the compiler Phase 7 will use.
 
 **Scope** — what is pinned, as of `36eadf6`:
@@ -181,14 +183,66 @@ record a measurement; they should record it against the compiler Phase 7 will us
 **Proof:** every gate of [`ci.md`](../conventions/ci.md) green at the new pins; the mandatory
 three-boot matrix, since a toolchain change is exactly what the SDK flavour's missing CI job cannot
 see; the boot budget read the prescribed way against the merge base; and the sizes of the kernel
-image, `hello` and `fileio` recorded before and after, so chunk 6 starts from a known number.
+image, `hello` and `fileio` recorded before and after, so chunk 7 starts from a known number.
 
 **Out of scope:** a Rust edition change; replacing a dependency; a musl rebase; anything in the
 tooling repo.
 
-## Chunk 3: Marker-file pass, and the per-tick byte off the console
+## Chunk 3: Publish the library crates
 
-**Goal:** pay the marker debts in one pass, **before** chunk 5 moves a hundred markers, so that move
+**Goal:** crates.io carries what `main` is. The five published crates — `minixrs-kernel-shared`,
+`minixrs-ipc`, `minixrs-server-rt`, `minixrs-driver-rt` and the `minixrs` facade — are all at
+`0.1.0`: the `v0.1.0` tag (created 2026-07-28) points at a commit of 2026-06-09, inside Phase 3.
+`main` is 485 commits and about 17,800 added lines past that tag in those five crates alone: the
+registry's `kernel-shared` predates the errno renumber (5.0), grants, the file-system and driver
+request bands, and the D8 freeze; its `driver-rt` is the four-line placeholder, with no virtio
+transport in it.
+
+**Do this after chunk 2**, so the release is built and verified by the pins Phase 7 will use, and
+`release.yml`'s own action SHAs are the refreshed ones.
+
+**Scope:**
+
+- **The version.** `0.2.0` in `[workspace.package]` — every one of the five has breaking changes
+  since `0.1.0`, and under `0.x` semver that is a minor bump. One version for all five, as
+  [`RELEASING.md`](../../RELEASING.md) has it.
+- **Manifests that describe Phase 3.** `minixrs-driver-rt`'s description lists "VirtIO block, net,
+  console, memory" and omits input, GPU and the two transports; `minixrs-ipc`'s lists three of the
+  IPC primitives; check all five, and their `keywords` / `categories` / `readme` (only the facade
+  names one).
+- **What the registry build will do.** These are `no_std` crates on a pinned nightly, and
+  `minixrs-ipc` is an aarch64 `svc` stub. No crate declares `rust-version` or a
+  `[package.metadata.docs.rs]` target, so docs.rs builds for x86_64 by default. Decide what each
+  crate's docs.rs page should be built for, and state the toolchain requirement in the crate docs.
+  `cargo doc -D warnings` already fails in `kernel-shared` (chunk 1 fixes the link); a release is
+  the reason to make it pass.
+- **The whole-chain dry run** `RELEASING.md` prescribes — `cargo package` of the five together —
+  before the tag. Read the packaged file lists: `kernel-shared` has grown an 877-line `rootfs.rs`
+  describing this repository's root image, and a published crate should not carry what only this
+  repository's build uses.
+- **What the published ABI means.** `kernel-shared` *is* the D8 ABI. Say in its crate docs and in
+  [`abi.md`](../conventions/abi.md) how a crate version relates to an ABI bump — recommended: every
+  deliberate ABI change is at least a minor version, so `0.2.0` is the frozen-at-5.6 ABI plus Phase
+  6's additive names, and chunk 8's deliberate change is `0.3.0`.
+- **A cadence, so this does not recur.** Add to `RELEASING.md` and the slice workflow: a release at
+  each phase close, cut by the close-out prep. Optionally a `CHANGELOG.md` (there is none), one
+  entry per release, pointing at the phase tracker rather than restating it.
+
+**The tag is the user's to push.** `git push origin v0.2.0` is what publishes, and a crates.io
+publish **cannot be undone** — a version can be yanked, never replaced or deleted. The chunk's PR
+carries the version bump, the manifest and doc edits and the dry-run record; the tag follows the
+merge, by hand, and needs the `CARGO_REGISTRY_TOKEN` secret to still be valid.
+
+**Proof:** the dry run green; after the tag, the `Release` workflow green, `cargo search` showing
+`0.2.0` for all five, and a scratch crate outside the workspace that depends on `minixrs = "0.2"`
+building for `aarch64-unknown-none`.
+
+**Out of scope:** publishing any `publish = false` crate (the kernel, servers, drivers, tools); a
+`1.0`; a second release for chunk 8's ABI change, which Phase 7's own close-out cuts.
+
+## Chunk 4: Marker-file pass, and the per-tick byte off the console
+
+**Goal:** pay the marker debts in one pass, **before** chunk 6 moves a hundred markers, so that move
 is checked by files that are already honest.
 
 **Scope:**
@@ -210,7 +264,7 @@ is checked by files that are already honest.
   a feature the default boot does not set — and then tightens the screen check's tolerance to match.
 - **Tie `user_stub.S`'s endpoints to `com.rs`** (6.10's own debt): generate the five constants or
   assert them at build time, so the next boot slot cannot forget them. The first Phase 7 server
-  (PFS, if chunk 9 keeps it) is exactly that slot.
+  (PFS, if chunk 10 keeps it) is exactly that slot.
 
 **Proof:** each newly forbidden line is observed failing a boot under a mutation that prints it (a
 sample per server, not all thirty); the three CI boots stay green; a boot log contains no stray
@@ -218,7 +272,7 @@ letter inside a console line. Re-run the mutations of
 [`testing-and-markers.md`](../conventions/testing-and-markers.md) that the tick byte's removal
 touches.
 
-## Chunk 4: Read the CI runner
+## Chunk 5: Read the CI runner
 
 **Goal:** thirteen debts say "owed to this branch's first CI run" and the tracker records no reading
 of any. Every one of those runs has since happened and passed. Read them.
@@ -232,13 +286,13 @@ the Miri time (6.7 debts 10 and 11, 6.8 debts 16 and 17); slirp and the capture 
 whether the runner's firmware leaves the GPU alone (6.10). One run made **without** `ipxe-qemu`
 answers 6.9 debt 6. Close each debt it reads; leave open, by name, any the logs cannot answer.
 
-No code. If the runner's factor shows a boot near its timeout, that is a finding for chunk 5, which
+No code. If the runner's factor shows a boot near its timeout, that is a finding for chunk 6, which
 changes what a boot does.
 
 **Proof:** the "CI's runner, unmeasured" group of the debt list is empty or names only what a log
 cannot show.
 
-## Chunk 5: The proof battery out of `init`; the default boot idles
+## Chunk 6: The proof battery out of `init`; the default boot idles
 
 **Goal:** Phase 7 can replace `init` without blacking out the boot markers, and the kernel's idle
 path is proved by the default boot.
@@ -262,7 +316,7 @@ path is proved by the default boot.
   number is for.
 - **Decide the stubs' default.** Stubs A–D are built and booted by default and hold proc slots
   16–19. They are regression coverage for Phase 2–3 mechanisms, and 6.8 debt 7's typed look needs
-  them on. Chunk 9 needs to know whether Phase 7 counts 12 fork slots or 16; this chunk either
+  them on. Chunk 10 needs to know whether Phase 7 counts 12 fork slots or 16; this chunk either
   leaves the default and records why, or flips it and moves the markers in the same PR.
 - **Make the battery idempotent on a used image if it is cheap** (6.4 debt 4): the reboot boot
   checks 7 lines because the battery cannot run twice on one disk.
@@ -274,7 +328,7 @@ prescribed way against the merge base — a boot that ends its rotation is a dif
 
 **Out of scope:** `/etc/rc`, a shell, any new syscall. `init` stays raw-IPC Rust here.
 
-## Chunk 6: Userland build pipeline
+## Chunk 7: Userland build pipeline
 
 **Goal:** adding a C program is a directory and a manifest line, and it can be bigger than `hello`.
 
@@ -291,7 +345,7 @@ prescribed way against the merge base — a boot that ends its rotation is a dif
 - **The image.** `ROOTFS_IMAGE_BLOCKS` 256 (1 MiB) and `ROOTFS_NINODES` 128 hold two programs at
   ~230–260 KB each plus the `/full` fixture's 62 files. A shell plus coreutils does not fit. Size
   the image from the manifest with headroom, and check what a larger blob costs the ramdisk backend
-  — it is packed into the kernel ELF Limine reads from the ESP (chunk 8 may remove that cost).
+  — it is packed into the kernel ELF Limine reads from the ESP (chunk 9 may remove that cost).
 - **`VFS_EXEC_MAX` (256 KiB).** Three ways out, cheapest first: strip the on-disk ELFs (~110 KB of
   `fileio` is `.symtab`/`.strtab`; keep the unstripped file in `target/` for `llvm-nm`); raise the
   stage buffer toward the kernel's own `MAX_IMAGE_BYTES` (4 MiB) at a `.bss` cost in VFS; or a
@@ -308,7 +362,7 @@ not the boot. Three-boot matrix, since both flavours' build paths change.
 
 **Out of scope:** a Rust `std` port; dynamic linking.
 
-## Chunk 7: Processes from C
+## Chunk 8: Processes from C
 
 **Goal:** a C program can start another program with arguments and collect its status. This is the
 "C can reach what the servers already do" chunk, one layer up from the last prep's chunk 5.
@@ -330,7 +384,7 @@ not the boot. Three-boot matrix, since both flavours' build paths change.
 - **`fork` duplicates descriptors — or does not, yet.** The last prep's M16 owes it. It needs the
   file-description layer (shared offsets) that pipes and redirects also need, which is Phase 7
   design. This chunk records the ruling: recommended **not here** — a child of this chunk's proof
-  inherits the default row, as today, and chunk 9 slices the descriptor model whole.
+  inherits the default row, as today, and chunk 10 slices the descriptor model whole.
 - **D8.** New PM request numbers and a changed `PM_EXEC` payload are C-reachable, so this is a
   deliberate ABI change with the fork commit and the submodule bump in the same PR, on the rules of
   [`abi.md`](../conventions/abi.md); then the tooling hand-off (SDK sysroot rebuild, the exported
@@ -341,9 +395,9 @@ arguments and one environment variable, waits for it by pid and prints its exit 
 child it kills, whose status names the signal. Through musl, not an `init` probe.
 
 **Out of scope:** signal handlers, `SIGCHLD`, process groups, sessions, job control, orphan
-reparenting to `init` (decide in chunk 9 whether the last is this cheap; it may belong here).
+reparenting to `init` (decide in chunk 10 whether the last is this cheap; it may belong here).
 
-## Chunk 8: The ramdisk ruling (H7), and the firmware-framebuffer boot
+## Chunk 9: The ramdisk ruling (H7), and the firmware-framebuffer boot
 
 **Goal:** H7 kept the ramdisk root "for the whole phase" and left stopping to Phase 7. Decide it
 before Phase 7 grows the root filesystem. A ruling for the user; the PR is whatever the ruling
@@ -371,7 +425,7 @@ The alternative — keep everything, add a fourth boot — is a 90-minute job be
 **Also decided here: 6.4 debt 2**, the no-device state with no standing boot, which the tracker ties
 to this question.
 
-## Chunk 9: Phase 7 tracker + slicing session
+## Chunk 10: Phase 7 tracker + slicing session
 
 **Goal:** [`../plan.md`](../plan.md)'s Phase 7 is three bullets and a milestone, and there is no
 `docs/plans/phase-7-userland.md`. **This chunk gates starting Phase 7 proper.**
@@ -404,7 +458,7 @@ found" above and the debt list's Phase 7 group.
 - **The shell's language.** C on musl (it exercises the libc port, and is what the plan assumed) or
   Rust `no_std` on raw IPC (no `std` port exists). Recommended: C.
 - **Capacity.** 12 fork slots, `MAX_REGIONS` 16 (14 live `mmap`s), eager-copy `fork` of a 64 KiB
-  stack plus image on every command, `VFS_EXEC_MAX` after chunk 6, `TTY_INPUT_MAX` 256.
+  stack plus image on every command, `VFS_EXEC_MAX` after chunk 7, `TTY_INPUT_MAX` 256.
 - **The debt list's Phase 7 group**, each assigned to a slice or explicitly deferred.
 
 **Recommended decomposition** (adjust freely):
@@ -422,7 +476,7 @@ found" above and the debt list's Phase 7 group.
 | **7.9**  | `init` runs `/etc/rc`, respawns a getty; `login`                  | The boot ends at a login prompt; a killed shell comes back               |
 | **7.10** | coreutils fill-out + scripts — **milestone**                      | A script on the root runs the plan's command list end to end             |
 
-The battery chunk 5 produces runs from `/etc/rc` throughout, so each slice adds markers rather than
+The battery chunk 6 produces runs from `/etc/rc` throughout, so each slice adds markers rather than
 replacing them.
 
 ---
@@ -442,16 +496,16 @@ required marker.
 | `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stubs leave **12** fork slots          |
 | VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                              |
 | VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                       |
-| `VFS_EXEC_MAX`                           | 256 KiB           | musl-flavour `hello` is 234,280 B, `fileio` ~260 KB — chunk 6                            |
+| `VFS_EXEC_MAX`                           | 256 KiB           | musl-flavour `hello` is 234,280 B, `fileio` ~260 KB — chunk 7                            |
 | `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                      |
-| `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 7                                    |
+| `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 8                                    |
 | `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                  |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 256 (1 MiB) / 128 | Chunk 6; 62 inodes are the `/full` fixture                                               |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 256 (1 MiB) / 128 | Chunk 7; 62 inodes are the `/full` fixture                                               |
 | MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                                |
 | `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread                                                     |
 | DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                          |
 | virtqueue depth                          | 8                 | One request in flight per driver; first felt by a `cp` of a large file                   |
-| qemu-smoke                               | 3 boots, 90 min   | 1200 + 180 + 1200 s; the disk boot's last marker is ~331 s in locally. Chunks 4, 5 and 8 |
+| qemu-smoke                               | 3 boots, 90 min   | 1200 + 180 + 1200 s; the disk boot's last marker is ~331 s in locally. Chunks 5, 6 and 9 |
 
 ## Carried, still unpaid
 
@@ -462,19 +516,19 @@ required marker.
   multi-step FS operations with the same property. Owner: slice 7.6, which should build the injector
   rather than add a third and fourth unproven ordering.
 - **The SDK-flavour CI job** (last prep, chunk 6) — still waiting on a Linux-hosted SDK build.
-  Chunks 2, 5, 6 and 7 are each a mandatory local three-boot matrix because of it.
+  Chunks 2, 6, 7 and 8 are each a mandatory local three-boot matrix because of it.
 - **Chunk 5's cheap fixes** in [`phase-6-prep.md`](phase-6-prep.md)'s Deferred tables. Phase 7 makes
   three of them due: M16 (`fork` duplicates descriptors — slice 7.1), `SEEK_END` (an FS-band stat —
-  slice 7.3), and the 256 KiB exec ceiling (chunk 6 here). `set_brk` crossing live `mmap` regions
+  slice 7.3), and the 256 KiB exec ceiling (chunk 7 here). `set_brk` crossing live `mmap` regions
   and `munmap`'s per-page sweep become reachable by any user at a shell prompt; M17's per-process
-  memory cap likewise. Chunk 9 assigns or defers each by name.
+  memory cap likewise. Chunk 10 assigns or defers each by name.
 
 ## Explicit non-goals for the pre-7 window
 
 - Do **not** replace `init`'s battery and introduce a shell in one PR.
-- Do **not** start the descriptor model, pipes, or the line discipline before chunk 9 has decided
+- Do **not** start the descriptor model, pipes, or the line discipline before chunk 10 has decided
   their shape — each is a design with a rejected alternative worth writing down.
-- Do **not** reopen D8 for convenience. Chunk 7 is the one deliberate change in this window; batch
+- Do **not** reopen D8 for convenience. Chunk 8 is the one deliberate change in this window; batch
   the C-reachable numbers it needs into that PR.
 - Do **not** harden drivers against hostile devices, add an IOMMU story, or touch the trust model —
   those debts are Phase 8's and stay there.
@@ -482,19 +536,19 @@ required marker.
 
 ## Deferred: do not block Phase 7 on these
 
-| Item                                                     | Why it can wait                                                               |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Driver restart / exit (6.2 debt 1 and its group)         | No driver exits; RS still cannot start one                                    |
-| Network stack, sockets (6.9's group)                     | No consumer; H10                                                              |
-| Hostile-device hardening (6.5 d9, 6.6 d11, 6.8 d13, d21) | QEMU is the only device                                                       |
-| Framebuffer as primary console (6.8 debt 1, K17)         | After Phase 8                                                                 |
-| CoW `fork`                                               | Performance; revisit if chunk 9's capacity numbers say a pipeline is too slow |
-| Lazy FP switching (M19), `mprotect`/guard pages (M4)     | Correct today, only slower or less guarded                                    |
-| `SENDA`, indirect grants                                 | No consumer                                                                   |
-| Colour, cursor addressing, an escape-sequence terminal   | A line-oriented shell needs none                                              |
-| Dynamic linking; a Rust `std` port                       | Far future                                                                    |
-| x86_64, PCI transport                                    | Phase 8                                                                       |
-| The "proofs held by reading" group of the debt list      | Each names its own owner; none is on Phase 7's path except where noted above  |
+| Item                                                     | Why it can wait                                                                |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Driver restart / exit (6.2 debt 1 and its group)         | No driver exits; RS still cannot start one                                     |
+| Network stack, sockets (6.9's group)                     | No consumer; H10                                                               |
+| Hostile-device hardening (6.5 d9, 6.6 d11, 6.8 d13, d21) | QEMU is the only device                                                        |
+| Framebuffer as primary console (6.8 debt 1, K17)         | After Phase 8                                                                  |
+| CoW `fork`                                               | Performance; revisit if chunk 10's capacity numbers say a pipeline is too slow |
+| Lazy FP switching (M19), `mprotect`/guard pages (M4)     | Correct today, only slower or less guarded                                     |
+| `SENDA`, indirect grants                                 | No consumer                                                                    |
+| Colour, cursor addressing, an escape-sequence terminal   | A line-oriented shell needs none                                               |
+| Dynamic linking; a Rust `std` port                       | Far future                                                                     |
+| x86_64, PCI transport                                    | Phase 8                                                                        |
+| The "proofs held by reading" group of the debt list      | Each names its own owner; none is on Phase 7's path except where noted above   |
 
 ---
 
