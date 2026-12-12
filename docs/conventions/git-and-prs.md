@@ -72,7 +72,8 @@ matching `docs/plans/phase-N-*.md`, in the same PR, as part of the same change. 
 a slice tracker. `docs/plans/phase-6-prep.md` is the pre-Phase-6 chunk tracker (like
 `phase-5-prep.md`) and `docs/plans/phase-6-virtio.md` is the Phase 6 slice tracker: a Phase 6 slice
 checks its box in **both** `docs/plan.md` and `phase-6-virtio.md`. Do not treat `phase-6-prep.md` as
-the Phase 6 slice file.
+the Phase 6 slice file. `docs/plans/phase-7-prep.md` is the pre-Phase-7 chunk tracker in the same
+shape: a chunk checks its box there and in `docs/plan.md`.
 
 Marking completion is never a follow-up commit, never a separate PR, and never a cleanup task
 inherited by the next slice. Those are the shapes that go stale — the tracker carried a wrong status
