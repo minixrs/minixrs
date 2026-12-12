@@ -109,11 +109,14 @@ rustdoc link.
   same file's Capacity table says the qemu-smoke budget is 600 s; it is 1200 s (6.4 debt 12).
 - **`plan.md`'s "Repository Structure" and "Boot Sequence" are Phase 0 sketches.** The tree omits
   `drivers/tty`, `virtio-input`, `virtio-gpu`, `userland/{worker,bigprog,hello,fileio}`, the four
-  `tools/` crates and `book/`, and lists files that never existed (`tools/mkimage.sh`,
-  `tools/targets/*.json`, `docs/architecture.md` …). The boot order shown starts `DS -> RS -> PM`
-  and includes PFS; the real order is `vm, ds, tty, memory, vblk, vcon, vinput, vnet, vgpu, mfs,
-  vfs, sched, rs, pm, init`. Replace both with a pointer to the book — `plan.md` is the lean tracker
-  and should not hold a second copy of the architecture.
+  `tools/` crates and `book/`, and lists paths that are not there. `tools/mkimage.sh` and the four
+  target specs it names (`aarch64-minix-kernel.json`, `aarch64-minix-user.json` and their `x86_64`
+  twins) have no history — `tools/targets/` itself is live, and holds
+  `aarch64-unknown-minixrs.json`. `docs/architecture.md` and the other loose `docs/*.md` did exist,
+  and were retired into the book by `986e976`. The boot order shown starts `DS -> RS -> PM` and
+  includes PFS; the real order is `vm, ds, tty, memory, vblk, vcon, vinput, vnet, vgpu, mfs, vfs,
+  sched, rs, pm, init`. Replace both with a pointer to the book — `plan.md` is the lean tracker and
+  should not hold a second copy of the architecture.
 - **Crate counts.** `servers-and-drivers.md` and a `ci.yml` comment say 16 nested builds;
   `kernel/build.rs` nests 17. Another `ci.yml` comment says "nine user crates". DS's `CAP` doc
   comment says "≈11" boot servers; 12 publish. Per the markers rule, say how to count rather than
