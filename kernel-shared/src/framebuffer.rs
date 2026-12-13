@@ -169,7 +169,7 @@ pub const PA_LIMIT: u64 = 1 << 48;
 /// 3. `address >= hhdm_offset`, and the physical address `address -
 ///    hhdm_offset` is page-aligned;
 /// 4. `pitch * height`, rounded up to pages, fits
-///    [`FB_WINDOW_SIZE`](crate::uspace::FB_WINDOW_SIZE).
+///    [`FB_WINDOW_SIZE`].
 ///
 /// Every product and sum is checked. Two consequences are checked rather than
 /// assumed: the page-rounded end `pa + pages * 4096` must not overflow or pass
