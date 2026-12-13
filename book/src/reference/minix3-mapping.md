@@ -53,9 +53,10 @@ grouped under [Planned](#planned) so the table never points at a file that isn't
 | signal numbers                        | `kernel-shared/src/signal.rs`    |
 | `include/minix/safecopies.h` — grants | `kernel-shared/src/grant.rs`     |
 
-The arrow runs both ways for the first four rows: `tools/gen-c-headers` generates
-`minixrs/{ipc,com,callnr,errno}.h` back out of those Rust modules for the musl fork to include, so C
-never gets a hand-maintained copy of the ABI.
+The arrow runs both ways for the ABI: `tools/gen-c-headers` generates
+`include/minixrs/{ipc,com,callnr,errno}.h` back out of `message.rs` (with `ipc_const.rs` and
+`endpoint.rs`, which fold into `ipc.h`), `com.rs`, `callnr.rs` and `error.rs` for the musl fork to
+include, so C never gets a hand-maintained copy of the ABI.
 
 Errno numbering is minix.rs's own policy rather than a port of either reference tree (phase-5
 decision D7): the POSIX block `1..=40` uses classic book-era MINIX values — identical to Linux/musl,

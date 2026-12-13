@@ -103,14 +103,14 @@ policy (VM), device I/O, or networking.
 Each server is a separate user-space process with its own address space, communicating only through
 IPC. The full treatment is in [Servers](../servers/overview.md); in brief:
 
-| Server    | Role                                           | State today               |
-| --------- | ---------------------------------------------- | ------------------------- |
-| **PM**    | fork, exec, exit, wait, minimal signals        | real                      |
-| **VM**    | page-fault resolution, `brk`, `mmap`, `munmap` | real                      |
-| **RS**    | monitor / heartbeat system processes           | real (detect-only)        |
-| **DS**    | name → endpoint registry                       | real                      |
-| **SCHED** | user-space scheduling policy                   | real                      |
-| **VFS**   | file-operation switch, exec staging            | real (no namespace calls) |
+| Server    | Role                                           | State today                                  |
+| --------- | ---------------------------------------------- | -------------------------------------------- |
+| **PM**    | fork, exec, exit, wait, minimal signals        | real                                         |
+| **VM**    | page-fault resolution, `brk`, `mmap`, `munmap` | real                                         |
+| **RS**    | monitor / heartbeat system processes           | real (detect-only)                           |
+| **DS**    | name → endpoint registry                       | real                                         |
+| **SCHED** | user-space scheduling policy                   | real                                         |
+| **VFS**   | file-operation switch, exec staging            | real (no `stat`, `unlink`, `chdir`, `mount`) |
 
 Device drivers and file-system servers are user-space processes in the same model. TTY, the ramdisk
 (`memory`), virtio-blk, virtio-console, virtio-input, virtio-net, virtio-gpu and MFS run today (see

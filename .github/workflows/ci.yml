@@ -384,9 +384,9 @@ jobs:
     # This ceiling has to clear the boot step *plus* the build, and the boot step
     # now always burns its full timeout (600 s as of slice 5.10b, up from 240 s —
     # a healthy run is the one that reaches it). On a cold rust-cache the runner
-    # still builds the kernel and every user crate in kernel/build.rs's
-    # `servers` array with -Zbuild-std before the
-    # first byte. 40 → 50 leaves that headroom: whoever raises the boot timeout
+    # still builds the kernel (stock aarch64-unknown-none, no build-std) and
+    # every user crate in kernel/build.rs's `servers` array (each a nested
+    # build with -Zbuild-std) before the first byte. 40 → 50 leaves that headroom: whoever raises the boot timeout
     # again should raise this in the same edit.
     #
     # Slice 6.3 (50 → 65): the job boots TWICE, once per root backend, and each

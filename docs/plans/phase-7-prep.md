@@ -147,7 +147,9 @@ above did not say:
 - `cargo doc -D warnings` had three errors in the library crates, not one — the third in
   `driver-rt`'s `mmio.rs`. All three are fixed. **No doc gate was added**; chunk 3 or Phase 9 owns
   it.
-- The stale "16 nested builds" was in `ci.md`, not `servers-and-drivers.md`.
+- The stale "16 nested builds" was in `ci.md`; `servers-and-drivers.md` carried the same count as
+  "the 16 crates" and "not 16×", which the first pass missed and PR review caught. Both now point at
+  `kernel/build.rs`'s `servers` array.
 - `plan.md`'s "Build System" section named the same absent target files and a `tools/mkbootimage.rs`
   that never existed; fixed with the two sections named above.
 - The roadmap's grants and musl sections were as stale as its file-system one, and the mapping

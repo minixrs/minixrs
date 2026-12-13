@@ -880,7 +880,8 @@ listed.
     the nested build is described as shared across "the 9 crates", and the boot archive has held
     thirteen ELFs for some time.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): the book's
     `PM_EXEC` paragraph describes the path and the module name, the budget row reads 1200 s, and the
-    crate counts say how to count.
+    crate counts say how to count — `servers-and-drivers.md`'s own sentence included, which the
+    first pass missed (it read "the 16 crates" against an array of 17) and PR review caught.
 13. **The budget was derived from the wrong flavour — paid within the slice, except for the runner's
     own factor** (owner of what remains: whoever reads the timing of this branch's first CI run —
     before merge, not after). The first 900 s and local 450 s were set from boots whose `hello` was
