@@ -386,8 +386,9 @@ jobs:
     # a healthy run is the one that reaches it). On a cold rust-cache the runner
     # still builds the kernel (stock aarch64-unknown-none, no build-std) and
     # every user crate in kernel/build.rs's `servers` array (each a nested
-    # build with -Zbuild-std) before the first byte. 40 → 50 leaves that headroom: whoever raises the boot timeout
-    # again should raise this in the same edit.
+    # build with -Zbuild-std) before the first byte. 40 → 50 leaves that
+    # headroom: whoever raises the boot timeout again should raise this in the
+    # same edit.
     #
     # Slice 6.3 (50 → 65): the job boots TWICE, once per root backend, and each
     # boot burns its full timeout. A second 600 s boot is 10 more minutes; 65
