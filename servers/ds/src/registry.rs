@@ -26,7 +26,9 @@ use minixrs_kernel_shared::error::{EINVAL, ENOMEM, OK};
 /// startup and clients can look it up by the same bytes.
 const KEY_LEN: usize = SYS_GETINFO_NAME_LEN;
 
-/// Registry capacity. Comfortably covers every boot server (≈11) plus slack;
+/// Registry capacity. Covers every boot server that publishes — one key per
+/// caller of `sef_publish_to_ds`, plus DS's own, which `ds_init` writes here
+/// directly; count those rather than trust a number written here — plus slack;
 /// no allocator means this is a hard cap, returned as `ENOMEM` when full.
 const CAP: usize = 16;
 

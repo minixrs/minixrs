@@ -13,7 +13,7 @@
 //! The register layout and the sequences built from single accesses (the
 //! feature words, a queue's programming, the configuration-space reads) are
 //! also `devio.rs`'s (slice 6.10, G4): both transports implement the crate's
-//! private [`Regs`] — one 32-bit access, or one byte-wide configuration access
+//! private `Regs` trait — one 32-bit access, or one byte-wide configuration access
 //! — and their [`Transport`] impls call the same sequence helpers here, so the
 //! order of the writes cannot drift between them.
 

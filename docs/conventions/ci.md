@@ -363,16 +363,17 @@ whole-project picture.
   `--no-default-features`. Run `cargo fmt --all` to fix formatting
 - CI's `clippy` and `coverage` still pass `--exclude minixrs-kernel`, but for **runner cost, not
   correctness**: `forced-target` means they *could* build the kernel, at the price of clang
-  cross-assembling the `.S` files plus 16 nested server builds on an x86 blocking gate. So a local
-  `cargo clippy --workspace --all-targets` does lint kernel code, while CI delegates that to the
-  **blocking** `clippy-kernel` job (`ubuntu-24.04-arm`), which runs twice — default features and
-  `--no-default-features` (the stub-free config, whose two `#[allow]`s live inside `cfg(feature =
-  "boot-stubs")` code). No `--all-targets` there: the kernel is `no_std`/`no_main`, so there is no
-  test harness to build. It is **clean as of the chunk-5 bump** (former lints fixed or carrying a
-  per-item `#[allow(clippy::…)]` + rationale: the `nomem`-asm pointer in `sched::set_tpidr_to` is a
-  value-not-deref false positive, `Proc::EMPTY` must stay `const` for its array-repeat init, the two
-  `mem::forget(aspace)` are defensively future-`Drop`-safe, and the many-arg boot helpers mirror the
-  `elf.rs` precedent). Keep it clean when touching kernel code — it now blocks
+  cross-assembling the `.S` files plus one nested build per entry of `kernel/build.rs`'s `servers`
+  array on an x86 blocking gate. So a local `cargo clippy --workspace --all-targets` does lint
+  kernel code, while CI delegates that to the **blocking** `clippy-kernel` job (`ubuntu-24.04-arm`),
+  which runs twice — default features and `--no-default-features` (the stub-free config, whose two
+  `#[allow]`s live inside `cfg(feature = "boot-stubs")` code). No `--all-targets` there: the kernel
+  is `no_std`/`no_main`, so there is no test harness to build. It is **clean as of the chunk-5
+  bump** (former lints fixed or carrying a per-item `#[allow(clippy::…)]` + rationale: the
+  `nomem`-asm pointer in `sched::set_tpidr_to` is a value-not-deref false positive, `Proc::EMPTY`
+  must stay `const` for its array-repeat init, the two `mem::forget(aspace)` are defensively
+  future-`Drop`-safe, and the many-arg boot helpers mirror the `elf.rs` precedent). Keep it clean
+  when touching kernel code — it now blocks
 - `cargo fmt --all` still covers the kernel: cargo-fmt enumerates all workspace *members* (not just
   default ones), and rustfmt follows `mod` declarations without evaluating `cfg`. Likewise
   `audit`/`deny` still see the kernel's deps, because it remains a member sharing one `Cargo.lock`

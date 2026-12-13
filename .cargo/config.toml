@@ -1,7 +1,8 @@
 # Cargo configuration for minix.rs
 #
-# The kernel builds with a custom target spec (no_std, no_main, kernel code model).
-# Servers and userland build with a freestanding user-space target.
+# The kernel builds for the stock aarch64-unknown-none target (no_std, no_main).
+# Servers and userland build for tools/targets/aarch64-unknown-minixrs.json,
+# from kernel/build.rs's nested builds.
 
 [build]
 # Default target for `cargo build` -- set per-crate via .cargo/config.toml

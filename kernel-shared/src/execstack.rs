@@ -132,7 +132,7 @@ pub struct InitialStack {
     /// Virtual address the frame begins at — the value `sp` must hold at entry,
     /// pointing at `argc`. 16-byte aligned.
     pub sp: u64,
-    /// Bytes written, starting at `buf[0]`. `buf[0]` corresponds to VA [`sp`].
+    /// Bytes written, starting at `buf[0]`. `buf[0]` corresponds to VA [`Self::sp`].
     pub len: usize,
     /// VA of the NUL-terminated `argv[0]` string within the frame — the value
     /// stored in the `argv[0]` slot.

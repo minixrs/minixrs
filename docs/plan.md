@@ -66,149 +66,12 @@ immediately.
 
 ## Repository Structure
 
-```
-minixrs/
-  Cargo.toml                    # Workspace root
-  rust-toolchain.toml           # Pinned nightly
-  .cargo/config.toml            # Per-target flags, linker scripts
-  LICENSE                       # BSD-3-Clause
-
-  kernel/                       # Rust microkernel (no_std, no_main)
-    Cargo.toml
-    build.rs                    # Assembles .S files via cc crate
-    src/
-      main.rs                   # kmain() entry
-      panic.rs                  # Kernel panic handler
-      ipc/
-        mod.rs                  # IPC subsystem
-        message.rs              # Message copy/validate
-        send.rs                 # mini_send (blocking send)
-        receive.rs              # mini_receive (blocking receive)
-        notify.rs               # mini_notify (async notification)
-        senda.rs                # Async send table
-        deadlock.rs             # Cyclic dependency detection
-      proc/
-        mod.rs                  # Process table
-        table.rs                # Static NR_TASKS+NR_PROCS array
-        endpoint.rs             # Generation-aware endpoint math
-        privilege.rs            # Priv structure (IPC masks, k_call masks, I/O grants)
-        schedule.rs             # Run queues, enqueue/dequeue/pick_proc
-      system/
-        mod.rs                  # Kernel call dispatch table
-        do_fork.rs              # SYS_FORK .. SYS_SAFECOPY etc (~40 handlers)
-        ...
-      arch/
-        mod.rs                  # Arch trait + cfg selection
-        aarch64/                # PRIMARY -- native dev target
-          mod.rs
-          boot.rs               # Limine UEFI handshake, early init
-          exception.rs          # EL1 exception vectors, SVC dispatch
-          context.rs            # Register frame (x0-x30, SP_EL0, ELR_EL1, SPSR_EL1)
-          syscall.rs            # SVC entry/exit
-          mmu.rs                # Translation tables (4KB granule, 4-level)
-          gic.rs                # GICv3 interrupt controller
-          timer.rs              # ARM generic timer (CNTV)
-          uart.rs               # PL011 UART (QEMU virt)
-          entry.S               # Vector table, _start, context save/restore
-          linker.ld
-        x86_64/                 # SECONDARY -- added after aarch64 works
-          mod.rs
-          boot.rs               # Limine handshake
-          gdt.rs                # GDT/TSS
-          idt.rs                # IDT, exception handlers
-          context.rs            # Register frame, context switch
-          syscall.rs            # SYSCALL/SYSRET MSR setup
-          interrupt.rs          # APIC, IRQ dispatch
-          paging.rs             # 4-level page tables
-          serial.rs             # Early debug output
-          entry.S               # _start, SYSCALL entry, IRQ stubs
-          linker.ld
-      clock.rs                  # Timer interrupt, quantum management
-      interrupt.rs              # Generic IRQ hook framework
-      memory.rs                 # Kernel heap, phys frame allocator
-      boot_image.rs             # Unpack embedded boot modules
-
-  kernel-shared/                # Types shared between kernel + userspace (no_std)
-    Cargo.toml
-    src/
-      lib.rs
-      message.rs                # Message struct (96-byte payload union)
-      endpoint.rs               # Endpoint constants + math
-      ipc_const.rs              # SEND/RECEIVE/SENDREC/NOTIFY/SENDNB/SENDA
-      com.rs                    # Server endpoints (PM_PROC_NR, VFS_PROC_NR, ...)
-      callnr.rs                 # PM_*, VFS_*, VM_* call numbers
-      error.rs                  # MINIX error codes
-
-  minixrs-ipc/                    # Rust IPC library for userspace
-    Cargo.toml
-    src/
-      lib.rs                    # ipc_send, ipc_receive, ipc_sendrec, ipc_notify
-      x86_64.rs                 # SYSCALL asm stub
-      aarch64.rs                # SVC asm stub
-
-  server-rt/                    # Server runtime (SEF equivalent)
-    Cargo.toml
-    src/
-      lib.rs
-      sef.rs                    # sef_startup(), sef_receive()
-      init.rs                   # Fresh/restart init callbacks
-      signal.rs                 # Signal handling
-      ping.rs                   # RS heartbeat
-
-  servers/                      # User-space system servers (Rust)
-    pm/                         # Process Manager
-    vfs/                        # Virtual File System
-    vm/                         # Virtual Memory
-    rs/                         # Reincarnation Server
-    ds/                         # Data Store
-    sched/                      # Scheduler
-
-  drivers/                      # User-space drivers (Rust)
-    driver-rt/                  # Driver runtime (BDEV/CDEV protocol + VirtIO)
-    virtio-blk/
-    virtio-net/
-    virtio-console/
-    memory/                     # /dev/null, /dev/zero, ramdisk
-
-  fs/                           # File system servers
-    mfs/                        # MINIX File System (Rust)
-    pfs/                        # Pipe File System
-
-  musl/                         # musl-libc fork (v1.2.5)
-                                # Add src/minix/ with MINIX IPC syscall wrappers
-
-  userland/                     # Custom basic userland
-    init/                       # /sbin/init (PID 1)
-    sh/                         # Simple shell
-    coreutils/                  # Multi-call binary: ls, cat, cp, mv, rm, mkdir, ...
-
-  tools/
-    mkimage.sh                  # Create bootable QEMU disk image
-    mkbootimage.rs              # Pack server ELFs into boot archive
-    qemu-run.sh                 # Launch QEMU with correct flags
-    targets/
-      x86_64-minix-kernel.json  # Rust custom target (kernel)
-      x86_64-minix-user.json    # Rust custom target (userspace)
-      aarch64-minix-kernel.json
-      aarch64-minix-user.json
-
-  external/
-    limine/                     # Limine bootloader (BSD-licensed)
-      limine.h                  # Vendored protocol header
-      Makefile                  # Download + extract binaries
-
-  docs/
-    architecture.md
-    ipc.md
-    syscalls.md
-    servers.md
-    boot.md
-    drivers.md
-    musl.md
-    memory-layout.md
-    build.md
-    minix3-mapping.md
-```
+The tree is described where it is kept true, in the book:
+[Cargo workspace](../book/src/build.md#cargo-workspace) lists the workspace's members,
+[Crate structure](../book/src/architecture/overview.md#crate-structure) says what each directory is
+for, and [Build & Toolchain](../book/src/build.md) covers `tools/`, the target specification under
+`tools/targets/` and what `kernel/build.rs` builds. This file is the tracker and holds no second
+copy.
 
 ---
 
@@ -361,40 +224,24 @@ call numbers as the Rust kernel and servers.
 
 ## Boot Sequence
 
-**Bootloader:** Limine (BSD-licensed, supports x86_64 BIOS+UEFI and aarch64 UEFI).
-
-```
-Limine loads kernel ELF64 from FAT32 boot partition
-  -> _start (entry.S): set kernel stack, call kmain()
-  -> kmain():
-     1. Parse Limine responses (memmap, HHDM offset)
-     2. Init kernel heap, serial console
-     3. Unpack embedded boot image -> module_list[]
-     4. arch_init() -- exception vectors, GIC, timer (aarch64) or GDT/IDT/APIC (x86_64)
-     5. proc_init() -- clear process table
-     6. Load each boot module ELF, create page tables, set privileges
-     7. system_init() -- register kernel call handlers
-     8. Enable timer interrupt
-     9. Unblock boot processes
-    10. switch_to_user() -- schedule first process (never returns)
-
-Boot processes start in order:
-  DS -> RS -> PM -> SCHED -> VFS -> memory -> tty -> VM -> PFS -> MFS -> init
-```
-
-Boot modules are packed into the kernel ELF as a `.boot_image` section (MXBI header + ELF entries).
+Limine loads the kernel ELF from the ESP; the kernel unpacks the boot image embedded in it and
+starts the boot processes in the order the image packs them. The flow, the boot image format and the
+order of the boot modules, with the reason for each position, are in the book's
+[Boot](../book/src/boot/overview.md) chapter — see
+[Boot modules](../book/src/boot/overview.md#boot-modules) for the order.
 
 ---
 
 ## Build System
 
 - **Cargo workspace** at root for all Rust crates (kernel, servers, drivers, userland)
-- **Custom Rust targets** (`aarch64-minix-kernel.json`, `aarch64-minix-user.json`, plus x86_64
-  variants) for `no_std` kernel and freestanding userspace
+- **Rust targets:** the kernel builds for the stock `aarch64-unknown-none`; the user crates build
+  for `tools/targets/aarch64-unknown-minixrs.json`, the one custom target specification in the tree,
+  with `-Zbuild-std` (see the book's [Build & Toolchain](../book/src/build.md))
 - **musl** built separately via its own Makefile with cross-compilation flags; produces `libc.a` +
   `crt*.o` installed to a sysroot
-- **`tools/mkbootimage.rs`** packs server/driver ELF binaries into the boot archive linked into the
-  kernel
+- **`kernel/build.rs`** builds the server and driver ELFs and packs them into the MXBI boot archive
+  linked into the kernel — there is no separate packing tool
 - **`tools/mkimage`** (a host Rust crate since slice 6.4, with no third-party dependency — not the
   shell script first sketched here) writes the GPT boot disk: a FAT32 ESP (Limine, its config, the
   kernel) and the MinixFS root partition, the latter copied from the `rootfs.img` that
@@ -421,9 +268,9 @@ placeholders. CLAUDE.md, LICENSE (BSD-3-Clause).
 ### Phase 1: Kernel Scaffolding + Boot (aarch64, QEMU virt) (complete)
 
 - Cargo workspace with `kernel`, `kernel-shared` crates
-- Builds via `aarch64-unknown-none` + linker script (`kernel/src/arch/aarch64/linker.ld`); the
-  bespoke `aarch64-minix-kernel.json` target spec is deferred to Phase 2 (the stock target is
-  sufficient for boot)
+- Builds via `aarch64-unknown-none` + linker script (`kernel/src/arch/aarch64/linker.ld`); a bespoke
+  kernel target specification was deferred here and never needed (the stock target is what the
+  kernel still builds for)
 - Vendor Limine v9.x binary + header (`external/limine/Makefile`); Rust-side request block in
   `kernel/src/arch/aarch64/limine.rs` (base revision, HHDM, memmap, paging mode, stack size)
 - PL011 UART driver at `kernel/src/arch/aarch64/uart.rs` with `core::fmt::Write` adapter; MMIO base
@@ -657,7 +504,7 @@ Phase 6's close-out review identified PR-sized cleanup/prep chunks to land befor
 tracked in [`docs/plans/phase-7-prep.md`](plans/phase-7-prep.md). Chunks 6 and 7 must land before
 any Phase 7 program; chunk 10 gates starting Phase 7 proper.
 
-- [ ] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
+- [x] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
 - [ ] **Chunk 2** — dependency and toolchain refresh
 - [ ] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
 - [ ] **Chunk 4** — marker-file pass, and the per-tick byte off the console

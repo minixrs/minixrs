@@ -846,9 +846,10 @@ listed.
    `mkimage`'s FAT32 and GPT, the 1200 s / 180 s budgets against the runner's TCG, whether the
    pre-built `mkimage` is seen as fresh by the nested cargo on Linux, and whether the runner's QEMU
    still needs `ipxe-qemu` are all untested until then.
-8. **An unresolved rustdoc link** (owner: any slice touching `kernel-shared`).
+8. ~~**An unresolved rustdoc link** (owner: any slice touching `kernel-shared`).
    `kernel-shared/src/execstack.rs:135` links to `sp`, which rustdoc cannot resolve. It predates
-   this slice and was only noticed by it.
+   this slice and was only noticed by it.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): the link
+   names `Self::sp`.
 9. **The read-only gate is held by a hand-run boot** (owner: the first slice that gives `find_root`
    a host-test seam, or CI a boot with drive options). Deleting it (mutation 5) fails no host test —
    `bringup::read_only`, the decision, is tested; the three lines of `main.rs` that act on it are
@@ -871,13 +872,16 @@ listed.
     kernel and Limine on the ESP (minor 2), and the partition table and its backup (minor 1) — and
     unlike a write to the ramdisk, that survives a reboot. Nothing does; nothing but the IPC mask
     stops one.
-12. **Two contradictions outside this slice, noticed and not fixed** (owner: the next documentation
-    pass). `book/src/servers/overview.md` says at one point that the exec target is hardcoded as
-    `worker`, and further down the same chapter that init names the binary and alternates between
-    two; and [`phase-6-prep.md`](phase-6-prep.md) still lists the `qemu-smoke` budget as 600 s. A
-    third, in [`servers-and-drivers.md`](../conventions/servers-and-drivers.md): the nested build is
-    described as shared across "the 9 crates", and the boot archive has held thirteen ELFs for some
-    time.
+12. ~~**Two contradictions outside this slice, noticed and not fixed** (owner: the next
+    documentation pass). `book/src/servers/overview.md` says at one point that the exec target is
+    hardcoded as `worker`, and further down the same chapter that init names the binary and
+    alternates between two; and [`phase-6-prep.md`](phase-6-prep.md) still lists the `qemu-smoke`
+    budget as 600 s. A third, in [`servers-and-drivers.md`](../conventions/servers-and-drivers.md):
+    the nested build is described as shared across "the 9 crates", and the boot archive has held
+    thirteen ELFs for some time.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): the book's
+    `PM_EXEC` paragraph describes the path and the module name, the budget row reads 1200 s, and the
+    crate counts say how to count — `servers-and-drivers.md`'s own sentence included, which the
+    first pass missed (it read "the 16 crates" against an array of 17) and PR review caught.
 13. **The budget was derived from the wrong flavour — paid within the slice, except for the runner's
     own factor** (owner of what remains: whoever reads the timing of this branch's first CI run —
     before merge, not after). The first 900 s and local 450 s were set from boots whose `hello` was
@@ -1125,8 +1129,10 @@ and canonical mode with Phase 7, both in `drivers/tty`'s `input.rs`.
     only [`ci.md`](../conventions/ci.md)'s boot-timing reading would catch.
 14. **`MF_REPLY_PEND`'s clears off the delivery path are verified by reading only** (owner: the
     slice that first starts a server or driver by fork and exec, or whoever gives the kernel a test
-    that can fail a receive half). `do_sendrec`'s clear-on-error moves nothing when removed; the
-    `exec` and plain-`RECEIVE` clears have no boot that would miss them.
+    that can fail a receive half). Re-read by a fresh reviewer in pre-Phase-7 chunk 1 — every set
+    and clear site enumerated, no defect — which is the re-review the slice's ledger owed; it is
+    still reading, not a boot. `do_sendrec`'s clear-on-error moves nothing when removed; the `exec`
+    and plain-`RECEIVE` clears have no boot that would miss them.
 15. **R4's acknowledge-before-drain order rests on reasoning under QEMU** (owner: the first run on
     hardware, or on a UART model that holds its level). Reversing the order moves nothing.
 16. **`rx FAIL storm` is host-tested only** (owner: none unless a storm is seen). QEMU drops the
@@ -1585,9 +1591,11 @@ beside the boot, and reverted.
 13. **The `MAX_REGIONS` panic message is wrong when the carve caused the split** (owner: with debt
     2). It says Limine reported too many usable regions; a framebuffer in the middle of the
     sixteenth would be the real cause.
-14. **`cargo doc -D warnings` fails in `kernel-shared`** (owner: whoever adds a doc gate). One
+14. ~~**`cargo doc -D warnings` fails in `kernel-shared`** (owner: whoever adds a doc gate). One
     redundant explicit link is new in `framebuffer.rs` and one is old in `execstack.rs`. No CI job
-    builds the docs.
+    builds the docs.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): it passes for the five library
+    crates (a third error, in `driver-rt`'s `mmio.rs`, was fixed with it). Still no CI job builds
+    the docs, so nothing keeps it passing — that is in the debt list.
 
 ### Slice 6.8: `virtio-input` keyboard — sub-milestone: non-headless boot
 
@@ -2075,7 +2083,7 @@ each with what it costs if it was wrong.
     dropped, and the forbidden line that would say so never prints. No recorded boot fills the ring;
     a window boot typed at for 256 bytes with nobody reading does (debt 2). Found at the
     whole-branch review and not fixed there, because the fix is on the PL011 path (K17).
-24. **The book still holds statements that were stale before this slice** (owner: a book sweep, to
+24. ~~**The book still holds statements that were stale before this slice** (owner: a book sweep, to
     be scheduled by the user). The whole-branch review corrected what 6.8 falsified and, in the
     introduction, the architecture chapter and the source mapping, the lines about drivers, file
     systems, interrupt routing and grants. It left, as the review listed them:
@@ -2089,7 +2097,7 @@ each with what it costs if it was wrong.
     next. To these the fix round adds the rest of `book/src/architecture/overview.md`: its "end of
     Phase 4" framing, the "State at Phase 4" table with VFS as skeletal, the diagram's skeletal VFS,
     musl as "planned, Phase 5" in three places, and a "Userland" row that names only `init` and
-    `worker`.
+    `worker`.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12), what 6.10 had left of it.
 
 ### Slice 6.9: `virtio-net`, packet I/O only — milestone
 
@@ -2427,7 +2435,7 @@ are; this list restates only the gist and the owner. A debt marked paid where it
 here. Items that name "this branch's first CI run" were owed to the merged run of each slice's own
 branch; the tracker records no reading of any of them, so they are listed as still owed.
 
-6.10's mutation-observed blind spots (its Task 6) join this list when they are in:
+6.10's mutation-observed blind spots (its Task 6) are in, and lead the list:
 
 - **6.10 — the coalescing debt is invisible to a boot.** A notify dropped during a flush moves no
   marker and not the screen check (a stale screen is a valid earlier stretch of the log); only
@@ -2537,8 +2545,9 @@ branch; the tracker records no reading of any of them, so they are listed as sti
   debt 7.
 - **6.8 debt 10** — the screen check drives the boot it observes. Owner: whoever next splits
   `fbcheck` or the dumper.
-- **6.8 debt 9** — the window boot is proved by hand, once (owner: none); 6.10's own window boot is
-  owed to the user (the plan's Task 7).
+- **6.8 debt 9** — the window boot is proved by hand, once per slice that changes it (owner: none):
+  6.8's on 2026-11-29 and 6.10's own on 2026-12-07 (the plan's Task 7, recorded in the slice above).
+  No standing boot repeats either.
 
 **The firmware framebuffer path, now hand-run only.**
 
@@ -2606,16 +2615,30 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 
 **Documentation.**
 
-- **6.8 debt 24** — the book's remaining pre-6.8 stale statements (paid in part by 6.10, above):
-  `reference/minix3-mapping.md`'s "Planned" rows and "not yet realized" sentence; `roadmap.md` on
-  grants and file systems; `servers/overview.md`'s and `architecture/overview.md`'s "end of Phase 4"
-  framing; `syscalls.md`'s Phase 4 and Phase 5 framing of the POSIX path. Owner: a book sweep, the
-  user's to schedule.
-- **6.4 debt 12** — three contradictions outside that slice (the exec target in
-  `servers/overview.md`, the `qemu-smoke` budget in `phase-6-prep.md`, "the 9 crates" in
-  `servers-and-drivers.md`). Owner: the next documentation pass.
-- **6.4 debt 8 / 6.7 debt 14** — an unresolved rustdoc link in `execstack.rs`, and `cargo doc -D
-  warnings` failing in `kernel-shared`. Owner: whoever adds a doc gate.
+- **No doc gate.** `cargo doc -D warnings` passes for the five library crates since pre-Phase-7
+  chunk 1 and no CI job runs it. Owner: pre-Phase-7 chunk 3 (the release), or Phase 9.
+
+**Found by pre-Phase-7 chunk 1's two fresh reviews** (2026-12-12, of `efc8d22` and of `5a55b7d`, the
+reviews 6.5's and 6.6's ledgers left owed). Neither found a blocker or a major defect. Each line
+below is a reviewer's reading of the code, not a boot, and none is fixed.
+
+- **A refused receive half leaves the caller queued** (`kernel/src/ipc/mod.rs`, the `ELOCKED` arm of
+  `do_sendrec`). When the send half queues and the receive half is then refused as a deadlock, the
+  caller returns `ELOCKED` while still `RTS_SENDING` on the destination's queue; the comment there
+  says only that it is owed no reply. MINIX 3 behaves the same. Owner: with 6.5 debt 14.
+- **The feeder's `SPLIT` and `GAP` are pinned by nothing.** The host test holds the probe's two
+  spellings; a `SPLIT` of 0 or a `GAP` of 0 would restore a one-chunk probe with every marker
+  passing, and a TTY whose first drain came more than `GAP` late would take both chunks at once.
+  Owner: with 6.5 debts 4 and 18.
+- **The feeder's pid-file claim has four gaps:** it is skipped when `target/` does not exist yet
+  (the first boot of a clean tree); a feeder killed with `SIGKILL` leaves its `cat` reading the
+  FIFO; a retired feeder's cleanup can remove the new feeder's claim; and the recycled-pid guard
+  matches any command line that contains the script's name. Owner: with 6.6 debt 7.
+- **Three comments say more than the code does:** `do_ipc`'s plain-`RECEIVE` clear cites `exec` as
+  the case it exists for, and `exec` now clears the flag itself; "VFS's fourth blocking call" in
+  `kernel/build.rs` and `tests/qemu-boot.expected` is its fourth DS lookup and its sixth blocking
+  call; and `virtio-console`'s "nothing here will retry it" overlooks that a later input interrupt
+  retries a waiter left recorded. Owner: whoever next edits each file.
 
 ---
 

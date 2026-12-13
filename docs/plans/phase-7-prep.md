@@ -28,7 +28,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 
 ## Status
 
-- [ ] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
+- [x] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
 - [ ] **Chunk 2** — dependency and toolchain refresh
 - [ ] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
 - [ ] **Chunk 4** — marker-file pass, and the per-tick byte off the console
@@ -138,6 +138,27 @@ rustdoc link.
 
 **Proof:** `dprint check` and `tools/check-md-links.py` green; `mdbook build` clean; a grep for each
 stale string quoted above returns nothing.
+
+**Done (2026-12-12).** Design approved in chat; no separate spec. What the pass found that the scope
+above did not say:
+
+- The tooling hand-off was complete: all of the hand-off plan's edits are in the tooling repository,
+  so no tooling plan was written.
+- `cargo doc -D warnings` had three errors in the library crates, not one — the third in
+  `driver-rt`'s `mmio.rs`. All three are fixed. **No doc gate was added**; chunk 3 or Phase 9 owns
+  it.
+- The stale "16 nested builds" was in `ci.md`; `servers-and-drivers.md` carried the same count as
+  "the 16 crates" and "not 16×", which the first pass missed and PR review caught. Both now point at
+  `kernel/build.rs`'s `servers` array.
+- `plan.md`'s "Build System" section named the same absent target files and a `tools/mkbootimage.rs`
+  that never existed; fixed with the two sections named above.
+- The roadmap's grants and musl sections were as stale as its file-system one, and the mapping
+  chapter gained a Drivers table; the book's `PM_EXEC`, signals and RS paragraphs lost their Phase 4
+  framing.
+- **The ledgers' two reviews were done**, by fresh reviewers on `efc8d22` and `5a55b7d`: no blocker
+  and no major defect in either. Their findings are entered in
+  [the debt list](phase-6-virtio.md#open-debts-at-phase-6s-close), unfixed. 6.5's owed mutation rows
+  were **not** run: its debt 14 already records that no boot can miss either clear.
 
 ## Chunk 2: Dependency and toolchain refresh
 

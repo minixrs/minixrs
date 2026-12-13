@@ -242,13 +242,14 @@ waits on `coverage`:
 
 Notes: CI's `clippy` and `coverage` exclude the kernel for **runner cost, not correctness** —
 `forced-target` means they could build it, but only by having the x86 runner cross-assemble the `.S`
-files and run 16 nested server builds on a blocking gate. So **`clippy-kernel` is the only CI job
-that compiles kernel code** (a local `cargo clippy --workspace` does lint it) — which is why it
-blocks and runs on a native `ubuntu-24.04-arm` runner. It passes no `--all-targets`: the kernel is
-`no_std`/`no_main`, so there is no test harness to build. `qemu-smoke` (also `ubuntu-24.04-arm`)
-boots three times: `MINIXRS_ROOT=disk` for 1200 s, then a 180 s reboot of the image that boot wrote
-(`MINIXRS_VBLK_IMAGE=target/disk.img`), then `MINIXRS_ROOT=ramdisk` for 1200 s. The two full boots
-are [fed their console input](#feeding-the-console) and [typed at](#typing-and-the-typed-look); the
+files and run one nested build per entry of `kernel/build.rs`'s `servers` array on a blocking gate.
+So **`clippy-kernel` is the only CI job that compiles kernel code** (a local `cargo clippy
+--workspace` does lint it) — which is why it blocks and runs on a native `ubuntu-24.04-arm` runner.
+It passes no `--all-targets`: the kernel is `no_std`/`no_main`, so there is no test harness to
+build. `qemu-smoke` (also `ubuntu-24.04-arm`) boots three times: `MINIXRS_ROOT=disk` for 1200 s,
+then a 180 s reboot of the image that boot wrote (`MINIXRS_VBLK_IMAGE=target/disk.img`), then
+`MINIXRS_ROOT=ramdisk` for 1200 s. The two full boots are
+[fed their console input](#feeding-the-console) and [typed at](#typing-and-the-typed-look); the
 reboot is neither. It requires exit status 124 of all three — the `timeout(1)` status a healthy,
 never-exiting kernel must produce. It then runs `tools/check-boot-log.sh <disk|reboot|ramdisk>
 <log>` on each log. The two full boots are checked against the common marker files

@@ -64,15 +64,18 @@ is the gap being closed once per exec. And the clang `--image-base` pin is dropp
 **Plan:** [`2026-09-19-user-va-map.md`](../superpowers/plans/2026-09-19-user-va-map.md) — thirteen
 tasks, all landed on `feature/user-va-map`.
 
-**Tooling hand-off — outstanding.** The minixrs half is done and checked above; the tooling half is
-not. [`2026-09-19-user-va-map-tooling.md`](../superpowers/plans/2026-09-19-user-va-map-tooling.md)
-carries the exact edits for a separate session in `~/src/tooling`: `verify/check-image.sh`'s VA
-constants and overlap rule, `verify/check-driver.sh`'s `--image-base` assertion, LLVM patch 0006's
-dropped pin, and `verify/selftest.sh`'s inverted `image-base-1m` fixture. Per `V12` the ordering is
-load-bearing — **this repo's PR lands first**, because dropping the pin before the stack moves would
-link SDK images straight onto the stack page — and the three-boot matrix is re-run against the
-rebuilt SDK afterwards. Chunk 2's box above is checked for the OS-side work it names; the tooling
-edits are tracked by that plan, not by this box.
+**Tooling hand-off — done.** The tooling half
+([`2026-09-19-user-va-map-tooling.md`](../superpowers/plans/2026-09-19-user-va-map-tooling.md)) has
+landed in the tooling repository — read there on 2026-12-12 at its `966a42e`, not edited from here.
+`verify/check-image.sh` carries the high-stack constants and the one-sided guard-page rule;
+`verify/check-driver.sh` no longer asserts `--image-base`; LLVM patch 0006 is gone from
+`patches/llvm/` (the series is 0001–0005); and `verify/selftest.sh`'s `image-default` fixture is a
+pass row, with `image-on-stack` and `image-on-guard` as the negative fixtures. Per `V12` the
+ordering was load-bearing — **this repo's PR landed first**, because dropping the pin before the
+stack moved would have linked SDK images straight onto the stack page. The SDK row of the three-boot
+matrix has run in the slices since (6.4 onward); this tracker holds no record of which SDK build
+those boots used, so "re-run against the rebuilt SDK" is confirmed by the tooling repository's
+state, not by a boot recorded here.
 
 **Do this before any virtio code.** Phase 5 kept a greenfield *low* map that is not borrowed from
 32-bit MINIX 3 (which puts `USR_STACKTOP` near `0xF0000000`). Verified on `main`:
@@ -307,7 +310,7 @@ longer** marker-equivalent to MEM.
 | VFS `NR_FDS`                             | 8                 | Raised 4 → 8 in 5.8; VFS-local, not ABI                                                                           |
 | `USER_STACK_BYTES`                       | 64 KiB            | Raised 4 KiB → 64 KiB in chunk 2; MFS's two block buffers became `main` locals, VFS's 256 KiB stage stayed `.bss` |
 | `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 256 (1 MiB) / 128 | Fine for the ramdisk; a disk root must not inherit either as a format limit                                       |
-| qemu-smoke budget                        | 600 s             | Raised 120 → 240 → 600 across 5.10a/5.10b; disk I/O under TCG will push again                                     |
+| qemu-smoke budget                        | 1200 s            | Raised 120 → 240 → 600 across 5.10a/5.10b, then to 1200 s per full boot in 6.4 (600 s locally)                    |
 
 Before raising the boot budget again, measure the way [`ci.md`](../conventions/ci.md) prescribes —
 the last required marker's byte position as a fraction of a fixed-timeout log, compared against the
