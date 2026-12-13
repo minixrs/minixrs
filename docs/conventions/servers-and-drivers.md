@@ -531,10 +531,10 @@ that prints nothing `tests/qemu-boot.forbidden` catches, so the failure is still
   block buffers plus ordinary frame overhead comfortably inside a frame. That margin, not the buffer
   count, is what `uspace::USER_STACK_BYTES` is published for — a server author has to be able to
   answer "may this be a local at all?" from a constant rather than from a comment.
-- **Bigger buffers still belong in `.bss`.** VFS's 256 KiB exec stage would overflow a 64 KiB stack
-  four times over, so it stays a static, and so does `virtio-blk`'s 20 480-byte partition-table
+- **Bigger buffers still belong in `.bss`.** VFS's 512 KiB exec stage would overflow a 64 KiB stack
+  eight times over, so it stays a static, and so does `virtio-blk`'s 20 480-byte partition-table
   buffer (five blocks, read once per boot) — the same `UnsafeCell` newtype with a hand-written
-  `Sync`. The stack grew enough to make a *block* a local, not enough to make a quarter-megabyte
+  `Sync`. The stack grew enough to make a *block* a local, not enough to make a half-megabyte
   staging buffer one.
 - MFS's move out of `.bss` does **not** weaken TTY's "stage in `main`'s frame, not a static" rule —
   it satisfies it. That rule's load-bearing half is *the buffer outlives every call that names it*,
@@ -1447,16 +1447,19 @@ load it by grant. Four rules:
   applies with the confused-deputy question deleted outright.
 - **A short stream is `EIO`, not a short stage** — the exception recorded under "Short transfers"
   above, and the one place in VFS where a partial transfer is not a legitimate answer.
-- **The 256 KiB staging buffer is a `.bss` static.** It is the buffer a 64 KiB stack still cannot
-  hold — four times over — which is why it stayed static when MFS's block buffer became a `main`
+- **The 512 KiB staging buffer is a `.bss` static.** It is the buffer a 64 KiB stack still cannot
+  hold — eight times over — which is why it stayed static when MFS's block buffer became a `main`
   local. Unlike that buffer it needs **no capability token and no borrow discipline**: VFS never
   dereferences the staged bytes, it only wants the buffer's address, which is why the crate keeps
   zero `unsafe` blocks.
 - **Nothing releases the stage grant.** Re-granting per request bumps the sequence and kills the
   previous id, and PM serialises exec (slice 5.9 — see
   [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
-- **256 KiB is nearly full for a C program**: `/bin/fileio` (stdio + malloc) is 259,752 B, about 2.3
-  KB under the cap. Check `ls -l target/fileio/fileio` before a C program grows (chunk 5).
+- **The cap was 256 KiB until phase-7-prep chunk 2, and a toolchain bump filled it**: `/bin/fileio`
+  (stdio + malloc) was 259,752 B, about 2.3 KB under, and the `compiler_builtins` of
+  nightly-2026-12-13 made it 266,048 B with no source change. It is 512 KiB as a stopgap; what
+  replaces it is [chunk 7](../plans/phase-7-prep.md#chunk-7-userland-build-pipeline)'s decision.
+  Check `ls -l target/fileio/fileio` before a C program grows, and after a nightly bump.
 
 ### Prologue ordering
 
