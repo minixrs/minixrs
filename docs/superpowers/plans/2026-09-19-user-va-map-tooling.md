@@ -9,7 +9,8 @@ tasks 1–12).\
 **Spec:** [`../specs/2026-09-19-user-va-map-design.md`](../specs/2026-09-19-user-va-map-design.md) —
 §5 carries the change table, `V11` the reasoning for dropping the pin, `V12` the ordering.\
 **Tracker:** [`../../plans/phase-6-prep.md`](../../plans/phase-6-prep.md), chunk 2 — its box is
-checked for the OS-side work; this plan is what the "tooling hand-off — outstanding" line points at.
+checked for the OS-side work; this plan is what the "tooling hand-off" paragraph there points at,
+and that paragraph records the outcome (the edits below have landed).
 
 ## Ordering — minixrs lands FIRST
 
