@@ -43,7 +43,7 @@ cargo kernel-aarch64
 # the budget measurement nor a marker-file verification.
 # Re-measure rather than trusting this paragraph: `grep -abo <marker> log | head -1`
 # divided by `wc -c log`, and raise the budget when the fraction climbs. The three
-# things that move it most are the `hello` flavour (~47 KB with the SDK vs ~200 KB
+# things that move it most are the `hello` flavour (~47 KB with the SDK vs ~236 KB
 # with in-tree musl, all of it read through MFS and VFS), the root backend (below:
 # a disk boot completes every block request by a real interrupt instead of a
 # memcpy, and since 6.4 follows every write with a flush, a second interrupt

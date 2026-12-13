@@ -12,9 +12,11 @@ chunk 2 (the dependency refresh) goes early, because a new compiler moves the si
 later chunks measure, and the rest are independent. Chunk 6 (the proof battery out of `init`) and
 chunk 7 (the userland build pipeline) should land **before** any Phase 7 program; chunk 8 (processes
 from C) needs chunk 7. Chunk 9 is a ruling, not code, and chunk 10 (the Phase 7 design + slicing
-session) gates starting Phase 7 proper. The per-chunk design and plan documents go in
-`docs/superpowers/{specs,plans}/` as usual; this file tracks status and links to them rather than
-restating them.
+session) gates starting Phase 7 proper. Chunk 11 (the Limine major) is the last chunk of the prep
+and lands before Phase 7's first slice; it waits on nothing but chunk 10's place in the order, and
+stands alone: chunk 2 left the bootloader where it was so that no boot measurement of this prep had
+two variables. The per-chunk design and plan documents go in `docs/superpowers/{specs,plans}/` as
+usual; this file tracks status and links to them rather than restating them.
 
 > **Status convention.** A chunk's status is a GFM checkbox — `- [ ]` not started, `- [x]` done —
 > checked by the PR that does the work, in that same PR. The first unchecked box in plan order is
@@ -29,7 +31,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 ## Status
 
 - [x] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
-- [ ] **Chunk 2** — dependency and toolchain refresh
+- [x] **Chunk 2** — dependency and toolchain refresh
 - [ ] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
 - [ ] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [ ] **Chunk 5** — read the CI runner: the measurements every slice left owed
@@ -38,6 +40,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
 - [ ] **Chunk 10** — Phase 7 tracker + slicing session
+- [ ] **Chunk 11** — Limine: `v9.x` to the current major
 
 ---
 
@@ -83,9 +86,10 @@ Done in one PR, that is the flag day the last prep's sequencing rule existed to 
 
 **The build compiles one file.** `kernel/build.rs` builds exactly `userland/<name>/<name>.c`, for
 the two hard-coded names `hello` and `fileio`; the rootfs manifest is a function body, with paths
-one level deep, on a 1 MiB / 128-inode image. And `VFS_EXEC_MAX` is 256 KiB against a musl-flavour
-`hello` of 234,280 bytes — the smallest stdio program there is already uses 89 % of the largest
-executable the system can run.
+one level deep, on a 1 MiB / 128-inode image. And `VFS_EXEC_MAX` was 256 KiB against a musl-flavour
+`hello` of 234,280 bytes — the smallest stdio program there is already used 89 % of the largest
+executable the system could run. (Chunk 2 has since doubled the cap as a stopgap; its record has
+why.)
 
 ---
 
@@ -211,6 +215,80 @@ image, `hello` and `fileio` recorded before and after, so chunk 7 starts from a 
 
 **Out of scope:** a Rust edition change; replacing a dependency; a musl rebase; anything in the
 tooling repo.
+
+**Done (2026-12-13).** Design approved in chat; the plan and its ledger are
+[`2026-12-13-dependency-refresh.md`](../superpowers/plans/2026-12-13-dependency-refresh.md).
+
+| Pin                               | Before               | After                                     |
+| --------------------------------- | -------------------- | ----------------------------------------- |
+| Rust                              | `nightly-2026-10-01` | `nightly-2026-12-13` (1.102, LLVM 23.1.7) |
+| `arrayvec`                        | 0.7.6                | 0.7.9                                     |
+| `cc`, `find-msvc-tools`, `shlex`  | 1.2.63, 0.1.9, 2.0.1 | removed                                   |
+| `actions/checkout`                | v6.0.3               | v7.0.1                                    |
+| `Swatinem/rust-cache`             | v2                   | v2.9.3                                    |
+| `taiki-e/install-action`          | v2                   | v2.91.1                                   |
+| `actions/upload-artifact`         | v4                   | v7.0.2                                    |
+| `actions/download-artifact`       | v4                   | v8.0.2                                    |
+| `actions/cache`                   | v4                   | v6.1.0                                    |
+| `actions/upload-pages-artifact`   | v3                   | v5.0.0                                    |
+| `actions/deploy-pages`            | v4                   | v5.0.1                                    |
+| `sonarqube-scan-action`           | v8.2.0               | v8.5.1                                    |
+| `cargo-audit` / `cargo-deny`      | floating             | 0.23.0 / 0.22.3                           |
+| `cargo-geiger` / `cargo-llvm-cov` | floating             | 0.14.0 / 0.9.4                            |
+| mdBook                            | 0.5.3                | 0.5.4                                     |
+| dprint CLI / markdown plugin      | 0.57.4 / 0.24.0      | 0.67.1 / 0.31.1                           |
+| Limine                            | `ee5d29c` (v9.6.7)   | unchanged — chunk 11                      |
+| musl fork                         | upstream v1.2.6      | unchanged — v1.2.6 is upstream's latest   |
+
+What the refresh found that the scope above did not say:
+
+- **`cc` assembled nothing.** `kernel/build.rs` runs `clang` on the `.S` files itself and nothing
+  called the crate; cargo's new `unused_dependencies` lint said so, and the dependency is gone, with
+  the two crates it pulled in. `arrayvec` is the lockfile's only third-party package.
+- **The nightly alone broke the build.** Linked against the new `compiler_builtins`, the
+  musl-flavour `fileio` is 266,048 bytes, past the 256 KiB `VFS_EXEC_MAX`. The same objects relinked
+  against the old rlib give the old 259,752, with either `rust-lld`, so the linker is not the cause:
+  `.text` grew 1,172 bytes and the symbol tables took the rest. **`VFS_EXEC_MAX` is 512 KiB** (the
+  user's ruling) as a stopgap; chunk 7 still owns the real answer.
+- **New lints, fixed and not allowed:** one clippy lint in `fbcheck` whose own suggestion would not
+  compile; `[lints] workspace = true` in nine manifests; the placeholder `fs/pfs` lost three unused
+  dependencies. One cargo warning is left standing — `redundant_homepage` on the five published
+  crates — because chunk 3's homepage change is its fix.
+- **Dependabot is on** (the user's ruling): monthly, one grouped PR for `cargo` and one for
+  `github-actions`. Its commits could never have passed `dco`, nor its runs `sonar`; both are
+  handled, and [`ci.md`](../conventions/ci.md) has the rule. It does not move the nightly, the
+  `install-action` tool versions, dprint, mdBook, Limine or the musl fork. **Unproved, and the first
+  thing to read on its first run:** whether its `cargo` updater, which runs a stable toolchain, can
+  resolve a workspace whose kernel manifest declares `cargo-features = ["per-package-target"]`. If
+  it cannot, the cargo half opens no PR and says so in the Dependabot tab; the `github-actions` half
+  is unaffected.
+- **The dprint reflow** was six files and thirteen lines, in a commit of its own.
+- **Unfixed, for chunk 7:** `find_compiler_builtins` in `kernel/build.rs` takes the rlib whose hash
+  sorts last, not the newest. After a nightly bump the old toolchain's rlib sits beside the new one
+  in `target/`; this time the new one happened to sort last. A wrong pick links and boots, and
+  reports the old sizes.
+
+**Measured** (2026-12-13, one dev machine, QEMU 11.0.3, musl flavour confirmed from `len=`, fed and
+typed 600 s boots, the baseline at the merge base `6206690` the same day):
+
+| Reading                            | Before          | After           |
+| ---------------------------------- | --------------- | --------------- |
+| Kernel ELF                         | 4,157,736 B     | 4,165,664 B     |
+| `hello` (musl)                     | 234,280 B       | 236,472 B       |
+| `fileio` (musl)                    | 259,752 B       | 266,048 B       |
+| `hello` / `fileio` (SDK)           | not read        | 46,696 / 52,224 |
+| Last required marker, disk boot    | 54.70% (~328 s) | 55.34% (~332 s) |
+| Last required marker, ramdisk boot | not read        | 41.00% (~246 s) |
+
+The boot budget does not move: 1200 s is 3.6 times the disk boot. The three-boot matrix: the SDK row
+and the musl row pass all 241 checks; the `worker` row fails exactly its sixteen, by design. Disk,
+reboot (7 of 7) and ramdisk pass with both screen verdicts; `diff-backends.sh` and both captures are
+clean. **Not proved locally:** every workflow change — the action majors, the pinned tools, the
+dprint download, Dependabot itself. The branch's first CI run is that proof.
+
+**Tooling hand-off.** minixrs now builds with `nightly-2026-12-13`. The SDK row above ran against
+the SDK as installed (clang 22.1.8, its own stage-1 Rust untouched) and passed, so nothing forces
+the SDK's Rust to move; whether it should follow is the tooling repository's question.
 
 ## Chunk 3: Publish the library crates
 
@@ -374,15 +452,17 @@ prescribed way against the merge base — a boot that ends its rotation is a dif
   ~230–260 KB each plus the `/full` fixture's 62 files. A shell plus coreutils does not fit. Size
   the image from the manifest with headroom, and check what a larger blob costs the ramdisk backend
   — it is packed into the kernel ELF Limine reads from the ESP (chunk 9 may remove that cost).
-- **`VFS_EXEC_MAX` (256 KiB).** Three ways out, cheapest first: strip the on-disk ELFs (~110 KB of
-  `fileio` is `.symtab`/`.strtab`; keep the unstripped file in `target/` for `llvm-nm`); raise the
-  stage buffer toward the kernel's own `MAX_IMAGE_BYTES` (4 MiB) at a `.bss` cost in VFS; or a
-  streaming loader that reads the ELF from the file through grants in chunks, which is the real fix
-  the last prep's Deferred table already names. The chunk measures a multi-call coreutils build
+- **`VFS_EXEC_MAX` (512 KiB since chunk 2, as a stopgap; 256 KiB before).** The nightly bump alone
+  took `fileio` past the old cap — see chunk 2's record — so the constant was doubled to keep the
+  build green and the decision left here. Three ways out, cheapest first: strip the on-disk ELFs
+  (~110 KB of `fileio` is `.symtab`/`.strtab`; keep the unstripped file in `target/` for `llvm-nm`);
+  raise the stage buffer toward the kernel's own `MAX_IMAGE_BYTES` (4 MiB) at a `.bss` cost in VFS;
+  or a streaming loader that reads the ELF from the file through grants in chunks, which is the real
+  fix the last prep's Deferred table already names. The chunk measures a multi-call coreutils build
   before choosing — the right answer depends on that number.
 - **One libc per process image, or one per program?** Every static binary carries its own stdio.
   Twenty-odd coreutils as one multi-call binary (the plan's stated choice) makes this moot; confirm
-  it survives contact with the 256 KiB figure.
+  it survives contact with the ceiling this chunk settles on.
 
 **Proof:** a third C program, of two source files, built by both flavours, on the root filesystem
 and run by the battery; a deliberately oversized program fails the **build** with the ceiling named,
@@ -507,6 +587,40 @@ found" above and the debt list's Phase 7 group.
 The battery chunk 6 produces runs from `/etc/rc` throughout, so each slice adds markers rather than
 replacing them.
 
+## Chunk 11: Limine, `v9.x` to the current major
+
+**Goal:** the bootloader is a supported release. Chunk 2 recorded the pin and left it — the user's
+ruling (2026-12-13) was to upgrade at the end of this prep, as a task of its own, so that a
+bootloader change is never the second variable in another chunk's boot measurement.
+
+**Where it stands.** `external/limine/Makefile` pins `ee5d29c`, "Binary release v9.6.7"
+(2025-09-13). That is still the head of the `v9.x-binary` branch: the 9 line has had no release
+since. Upstream's current release is v12.11.3 (2026-11-28), three majors on.
+
+**Scope:**
+
+- **Read three majors of `ChangeLog`** for what this boot depends on: the `limine.conf` syntax
+  `tools/limine.conf` uses, the base revision the kernel's request block asks for (revision 2, whose
+  `[0, 4 GiB)` blanket map is what covers the PL011 before the kernel's own tables), the six
+  requests the kernel makes — HHDM, memory map, framebuffer, paging mode, stack size, kernel address
+  (the magic IDs in `kernel/src/arch/aarch64/limine.rs` are copied from `limine.h`), and where the
+  aarch64 UEFI binary and `limine.h` sit in a binary-branch archive (the Makefile extracts both by
+  path).
+- **Move the pin** to a commit of the new major's binary branch, recorded as release and SHA, the
+  way the Makefile does today.
+- **Decide the base revision.** Staying on revision 2 under a newer Limine is the small change;
+  moving to a later revision changes what the kernel may assume at entry and is a kernel change with
+  its own proof.
+- **`tools/mkimage`** writes the ESP Limine is read from; check nothing about the layout it expects
+  has moved.
+
+**Proof:** the full Definition of done's boots — disk, reboot, ramdisk — with both screen verdicts,
+and a `MINIXRS_FB=ramfb` boot, since that is the path on which Limine hands the kernel a framebuffer
+— by hand, unless chunk 9's ruling has given it a CI boot by then. The boot budget is re-read
+against the merge base: Limine's own time is in front of the kernel's first byte.
+
+**Out of scope:** a second bootloader; x86_64 (Phase 8 picks up whatever this chunk pins).
+
 ---
 
 ## Sequencing: keep the battery until the shell is green
@@ -524,7 +638,7 @@ required marker.
 | `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stubs leave **12** fork slots          |
 | VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                              |
 | VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                       |
-| `VFS_EXEC_MAX`                           | 256 KiB           | musl-flavour `hello` is 234,280 B, `fileio` ~260 KB — chunk 7                            |
+| `VFS_EXEC_MAX`                           | 512 KiB           | A stopgap since chunk 2: musl-flavour `hello` is 236,472 B, `fileio` 266,048 — chunk 7   |
 | `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                      |
 | `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 8                                    |
 | `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                  |
@@ -547,9 +661,9 @@ required marker.
   Chunks 2, 6, 7 and 8 are each a mandatory local three-boot matrix because of it.
 - **Chunk 5's cheap fixes** in [`phase-6-prep.md`](phase-6-prep.md)'s Deferred tables. Phase 7 makes
   three of them due: M16 (`fork` duplicates descriptors — slice 7.1), `SEEK_END` (an FS-band stat —
-  slice 7.3), and the 256 KiB exec ceiling (chunk 7 here). `set_brk` crossing live `mmap` regions
-  and `munmap`'s per-page sweep become reachable by any user at a shell prompt; M17's per-process
-  memory cap likewise. Chunk 10 assigns or defers each by name.
+  slice 7.3), and the exec ceiling (chunk 7 here; 512 KiB since chunk 2). `set_brk` crossing live
+  `mmap` regions and `munmap`'s per-page sweep become reachable by any user at a shell prompt; M17's
+  per-process memory cap likewise. Chunk 10 assigns or defers each by name.
 
 ## Explicit non-goals for the pre-7 window
 
