@@ -9,7 +9,7 @@ yanked = "deny"
 [licenses]
 version = 2
 # minix.rs is BSD-3-Clause and avoids GPL code. Allow the project license plus
-# the permissive licenses used by current dependencies (arrayvec, cc, shlex).
+# the permissive licenses used by current dependencies (arrayvec).
 allow = [
     "BSD-3-Clause",
     "MIT",

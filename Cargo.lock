@@ -4,25 +4,9 @@ version = 4
 
 [[package]]
 name = "arrayvec"
-version = "0.7.6"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c02d123df017efcdfbd739ef81735b36c5ba83ec3c59c80a9d7ecc718f92e50"
-
-[[package]]
-name = "cc"
-version = "1.2.63"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "556e016178bb5662a08681bbe0f00f8e17631781a4dfc8c45e466e4b185ec27f"
-dependencies = [
- "find-msvc-tools",
- "shlex",
-]
-
-[[package]]
-name = "find-msvc-tools"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "minixrs"
@@ -105,7 +89,6 @@ name = "minixrs-kernel"
 version = "0.1.0"
 dependencies = [
  "arrayvec",
- "cc",
  "minixrs-kernel-shared",
  "minixrs-mkfs-mfs",
 ]
@@ -153,11 +136,6 @@ dependencies = [
 [[package]]
 name = "minixrs-pfs"
 version = "0.1.0"
-dependencies = [
- "minixrs-ipc",
- "minixrs-kernel-shared",
- "minixrs-server-rt",
-]
 
 [[package]]
 name = "minixrs-pm"
@@ -295,9 +273,3 @@ dependencies = [
  "minixrs-ipc",
  "minixrs-kernel-shared",
 ]
-
-[[package]]
-name = "shlex"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
