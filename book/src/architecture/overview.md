@@ -126,7 +126,8 @@ responsible server (`fork` → PM, file ops → VFS, `mmap` → VM). The program
 kernel for these; it uses `SENDREC` to send a request and block for the reply. Rust programs drive
 this path directly through the `minixrs-ipc` crate (`init` and `worker` do); C programs reach it
 through the musl fork, which turns the file and memory calls into these messages (see
-[The C toolchain and the musl port](../libc/overview.md)) — the process calls are not routed yet.
+[The C toolchain and the musl port](../libc/overview.md)) — of the process calls, only `exit` is
+routed so far.
 
 **Kernel calls (`SYS_*`)** — servers ask the kernel for privileged operations (edit a page table,
 fork a process slot, raise a signal) by sending a `SENDREC` to the `SYSTEM` task. Each call is gated

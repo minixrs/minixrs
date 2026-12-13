@@ -978,7 +978,7 @@ fn build_server(
     extra_args: &[&str],
 ) -> PathBuf {
     // One shared nested target dir (not per-crate): -Zbuild-std would otherwise
-    // rebuild core+alloc 9x per kernel build. Nested invocations run
+    // rebuild core+alloc once per crate per kernel build. Nested invocations run
     // sequentially from this script; cargo's own locking covers any overlap
     // with developer commands. Still separate from the outer `target/` root,
     // so nesting cargo here cannot deadlock on the kernel build's lock.

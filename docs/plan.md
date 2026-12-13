@@ -66,9 +66,10 @@ immediately.
 
 ## Repository Structure
 
-The tree is described where it is kept true: the book's
-[Crate structure](../book/src/architecture/overview.md#crate-structure) lists the workspace, and
-[Build & Toolchain](../book/src/build.md) covers `tools/`, the target specification under
+The tree is described where it is kept true, in the book:
+[Cargo workspace](../book/src/build.md#cargo-workspace) lists the workspace's members,
+[Crate structure](../book/src/architecture/overview.md#crate-structure) says what each directory is
+for, and [Build & Toolchain](../book/src/build.md) covers `tools/`, the target specification under
 `tools/targets/` and what `kernel/build.rs` builds. This file is the tracker and holds no second
 copy.
 
@@ -224,8 +225,8 @@ call numbers as the Rust kernel and servers.
 ## Boot Sequence
 
 Limine loads the kernel ELF from the ESP; the kernel unpacks the boot image embedded in it and
-starts the boot processes in boot-slot order. The flow, the boot image format and the order of the
-boot modules, with the reason for each position, are in the book's
+starts the boot processes in the order the image packs them. The flow, the boot image format and the
+order of the boot modules, with the reason for each position, are in the book's
 [Boot](../book/src/boot/overview.md) chapter — see
 [Boot modules](../book/src/boot/overview.md#boot-modules) for the order.
 

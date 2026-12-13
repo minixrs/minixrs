@@ -52,9 +52,10 @@ and the errnos are generated from `kernel-shared` by `tools/gen-c-headers`, so t
 one source of truth. [The C toolchain and the musl port](libc/overview.md) describes it as built,
 including the table of calls it routes.
 
-What a C program still cannot do is start another one: `fork`, `execve` with arguments, `wait` and
-`kill` have no case in the dispatch yet, though PM serves the first three to raw-IPC Rust. That is
-the last piece of preparation before Phase 7's shell.
+What a C program still cannot do is start another one: `fork`, `execve`, `wait` and `kill` have no
+case in the dispatch yet. PM serves `fork`, `wait` and an `exec` that names its target and carries
+no arguments, and only raw-IPC Rust reaches them. Closing that gap is part of the preparation for
+Phase 7's shell.
 
 ## File systems
 
@@ -71,12 +72,13 @@ reserved boot slot; whether pipes live there or inside VFS is a Phase 7 design d
 
 ## Device drivers
 
-Drivers are user-space processes, like servers — a buggy driver can crash only itself, and RS
-restarts it. They talk to the kernel (interrupts, I/O) and to VFS (device protocols) over IPC.
+Drivers are user-space processes, like servers — a buggy driver can crash only itself, and RS is
+meant to restart it (RS detects a dead peer today and cannot yet restart one). They talk to the
+kernel (interrupts, I/O) and to VFS (device protocols) over IPC.
 
-- **Block drivers** answer the `BDEV_*` protocol (`OPEN`/`CLOSE`/`READ`/`WRITE`/ `IOCTL`, plus
-  scatter-gather); **character drivers** answer `CDEV_*`
-  (`OPEN`/`CLOSE`/`READ`/`WRITE`/`IOCTL`/`SELECT`). Bulk data rides grants + `SYS_SAFECOPY`.
+- **Block drivers** answer the `BDEV_*` protocol and **character drivers** `CDEV_*`. Each band has
+  `READ` and `WRITE` today; MINIX 3's `OPEN`, `CLOSE`, `IOCTL`, `SELECT` and scatter-gather requests
+  are not defined yet. Bulk data rides grants + `SYS_SAFECOPY`.
 - **Interrupts** arrive as `NOTIFY` messages from the `HARDWARE` endpoint after a driver registers a
   handler with `SYS_IRQCTL`. The kernel masks the line, notifies the driver, and the driver
   re-enables it — no interrupt storms.

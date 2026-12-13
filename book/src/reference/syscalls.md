@@ -22,7 +22,7 @@ user program → SENDREC(server_endpoint, &msg) → kernel IPC → server → re
 The kernel routes the message but does not interpret the call. Rust programs drive this path
 directly through the `minixrs-ipc` crate (`init` and `worker`, using the live PM request numbers
 below). C programs reach it through the musl fork, which constructs the message for a `read(fd, buf,
-n)` — for the file and memory calls so far, not the process calls (see
+n)` — for the file and memory calls and `exit` so far, not the other process calls (see
 [The C toolchain and the musl port](../libc/overview.md)).
 
 **Kernel calls (server → kernel).** A privileged server asks the kernel for a low-level operation by
@@ -282,17 +282,17 @@ cannot reach this call.
 Server requests are ordinary IPC `m_type` values, not kernel calls. Each server occupies a distinct
 band below `NOTIFY_MESSAGE` (`0x1000`), const-asserted disjoint in `kernel-shared/src/callnr.rs`:
 
-| Base            | Value   | Server / requests                                                   |
-| --------------- | ------- | ------------------------------------------------------------------- |
-| `PM_RQ_BASE`    | `0x700` | PM: `GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC`                    |
-| `VFS_RQ_BASE`   | `0x800` | VFS: `WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE`             |
-| `FS_RQ_BASE`    | `0x900` | MFS: `READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC` |
-| `BDEV_RQ_BASE`  | `0xA00` | block drivers: `READ` / `WRITE` (slice 5.7)                         |
-| `CDEV_RQ_BASE`  | `0xB00` | character drivers: `WRITE` (slice 5.3) / `READ` (5.11)              |
-| `VM_RQ_BASE`    | `0xC00` | VM: `PAGEFAULT` / `BRK` / `MMAP` / `MUNMAP` / `FORK`                |
-| `SEF_RQ_BASE`   | `0xD00` | SEF control: `INIT` / `SIGNAL`                                      |
-| `DS_RQ_BASE`    | `0xE00` | DS: `PUBLISH` / `RETRIEVE` / `CHECK`                                |
-| `SCHED_RQ_BASE` | `0xF00` | SCHED: `NO_QUANTUM` / `START` / `STOP` / `SET_NICE`                 |
+| Base            | Value   | Server / requests                                                             |
+| --------------- | ------- | ----------------------------------------------------------------------------- |
+| `PM_RQ_BASE`    | `0x700` | PM: `GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC`                              |
+| `VFS_RQ_BASE`   | `0x800` | VFS: `WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE` / `LSEEK` / `PM_EXIT` |
+| `FS_RQ_BASE`    | `0x900` | MFS: `READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC`           |
+| `BDEV_RQ_BASE`  | `0xA00` | block drivers: `READ` / `WRITE` (slice 5.7)                                   |
+| `CDEV_RQ_BASE`  | `0xB00` | character drivers: `WRITE` (slice 5.3) / `READ` (5.11)                        |
+| `VM_RQ_BASE`    | `0xC00` | VM: `PAGEFAULT` / `BRK` / `MMAP` / `MUNMAP` / `FORK`                          |
+| `SEF_RQ_BASE`   | `0xD00` | SEF control: `INIT` / `SIGNAL`                                                |
+| `DS_RQ_BASE`    | `0xE00` | DS: `PUBLISH` / `RETRIEVE` / `CHECK`                                          |
+| `SCHED_RQ_BASE` | `0xF00` | SCHED: `NO_QUANTUM` / `START` / `STOP` / `SET_NICE`                           |
 
 The [Servers](../servers/overview.md) chapter documents each request. These minix.rs-specific
 numbers are what actually travels on the wire today — distinct from the MINIX 3 POSIX ABI numbers

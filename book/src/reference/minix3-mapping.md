@@ -54,7 +54,7 @@ grouped under [Planned](#planned) so the table never points at a file that isn't
 | `include/minix/safecopies.h` — grants | `kernel-shared/src/grant.rs`     |
 
 The arrow runs both ways for the first four rows: `tools/gen-c-headers` generates
-`minix/{ipc,com,callnr,errno}.h` back out of those Rust modules for the musl fork to include, so C
+`minixrs/{ipc,com,callnr,errno}.h` back out of those Rust modules for the musl fork to include, so C
 never gets a hand-maintained copy of the ABI.
 
 Errno numbering is minix.rs's own policy rather than a port of either reference tree (phase-5
@@ -137,11 +137,11 @@ These MINIX 3 concepts carry over directly and are live today:
 - Endpoint-based process identification with generation numbers.
 - Privilege bitmaps (`trap_mask`, `ipc_to`, `k_call_mask`).
 - SEF server lifecycle (init, ping, signal).
-- An embedded boot image (MXBI). Startup is *not* hand-ordered, though — servers rendezvous at run
-  time through DS.
+- An embedded boot image (MXBI). Servers find each other at run time through DS rather than by fixed
+  endpoint, though the image's packing order still decides who has published before whom (see
+  [Boot modules](../boot/overview.md#boot-modules)).
 - RS heartbeat monitoring (restart-on-crash is detect-only so far).
 - DS as the name → endpoint registry.
-
 - Grant-based safe copy (`SYS_SETGRANT`, `SYS_SAFECOPY`).
 - The BDEV and CDEV driver protocols.
 - A VFS ↔ file-system request protocol — minix.rs's `FS_*` band, in the role of MINIX 3's `REQ_*`.

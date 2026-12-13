@@ -846,10 +846,10 @@ listed.
    `mkimage`'s FAT32 and GPT, the 1200 s / 180 s budgets against the runner's TCG, whether the
    pre-built `mkimage` is seen as fresh by the nested cargo on Linux, and whether the runner's QEMU
    still needs `ipxe-qemu` are all untested until then.
-8. ~~**An unresolved rustdoc link** (owner: any slice touching `kernel-shared`).~~ **Paid by
-   pre-Phase-7 chunk 1** (2026-12-12): the link names `Self::sp`.
+8. ~~**An unresolved rustdoc link** (owner: any slice touching `kernel-shared`).
    `kernel-shared/src/execstack.rs:135` links to `sp`, which rustdoc cannot resolve. It predates
-   this slice and was only noticed by it.
+   this slice and was only noticed by it.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): the link
+   names `Self::sp`.
 9. **The read-only gate is held by a hand-run boot** (owner: the first slice that gives `find_root`
    a host-test seam, or CI a boot with drive options). Deleting it (mutation 5) fails no host test —
    `bringup::read_only`, the decision, is tested; the three lines of `main.rs` that act on it are
@@ -873,14 +873,14 @@ listed.
     unlike a write to the ramdisk, that survives a reboot. Nothing does; nothing but the IPC mask
     stops one.
 12. ~~**Two contradictions outside this slice, noticed and not fixed** (owner: the next
-    documentation pass).~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): the book's `PM_EXEC`
-    paragraph describes the path and the module name, the budget row reads 1200 s, and the crate
-    counts say how to count. `book/src/servers/overview.md` says at one point that the exec target
-    is hardcoded as `worker`, and further down the same chapter that init names the binary and
+    documentation pass). `book/src/servers/overview.md` says at one point that the exec target is
+    hardcoded as `worker`, and further down the same chapter that init names the binary and
     alternates between two; and [`phase-6-prep.md`](phase-6-prep.md) still lists the `qemu-smoke`
     budget as 600 s. A third, in [`servers-and-drivers.md`](../conventions/servers-and-drivers.md):
     the nested build is described as shared across "the 9 crates", and the boot archive has held
-    thirteen ELFs for some time.
+    thirteen ELFs for some time.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): the book's
+    `PM_EXEC` paragraph describes the path and the module name, the budget row reads 1200 s, and the
+    crate counts say how to count.
 13. **The budget was derived from the wrong flavour — paid within the slice, except for the runner's
     own factor** (owner of what remains: whoever reads the timing of this branch's first CI run —
     before merge, not after). The first 900 s and local 450 s were set from boots whose `hello` was
@@ -1590,11 +1590,11 @@ beside the boot, and reverted.
 13. **The `MAX_REGIONS` panic message is wrong when the carve caused the split** (owner: with debt
     2). It says Limine reported too many usable regions; a framebuffer in the middle of the
     sixteenth would be the real cause.
-14. ~~**`cargo doc -D warnings` fails in `kernel-shared`** (owner: whoever adds a doc gate).~~
-    **Paid by pre-Phase-7 chunk 1** (2026-12-12): it passes for the five library crates (a third
-    error, in `driver-rt`'s `mmio.rs`, was fixed with it). No gate was added, so nothing keeps it
-    passing. One redundant explicit link is new in `framebuffer.rs` and one is old in
-    `execstack.rs`. No CI job builds the docs.
+14. ~~**`cargo doc -D warnings` fails in `kernel-shared`** (owner: whoever adds a doc gate). One
+    redundant explicit link is new in `framebuffer.rs` and one is old in `execstack.rs`. No CI job
+    builds the docs.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): it passes for the five library
+    crates (a third error, in `driver-rt`'s `mmio.rs`, was fixed with it). Still no CI job builds
+    the docs, so nothing keeps it passing — that is in the debt list.
 
 ### Slice 6.8: `virtio-input` keyboard — sub-milestone: non-headless boot
 
@@ -2083,20 +2083,20 @@ each with what it costs if it was wrong.
     a window boot typed at for 256 bytes with nobody reading does (debt 2). Found at the
     whole-branch review and not fixed there, because the fix is on the PL011 path (K17).
 24. ~~**The book still holds statements that were stale before this slice** (owner: a book sweep, to
-    be scheduled by the user).~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12), what 6.10 had left of
-    it. The whole-branch review corrected what 6.8 falsified and, in the introduction, the
-    architecture chapter and the source mapping, the lines about drivers, file systems, interrupt
-    routing and grants. It left, as the review listed them: `book/src/drivers/overview.md`'s
-    sentence on who holds `SYS_SAFECOPY` (in "There is no granter field");
-    `book/src/reference/syscalls.md`, which marks `SYS_COPY`, `SYS_SAFECOPY` and `SYS_SETGRANT` as
-    stubs; `book/src/reference/minix3-mapping.md`'s rows for VFS I/O, for `fs/mfs` and `fs/pfs` as
-    stubs and for disk-image tooling, and its "not yet realized" sentence on grants, BDEV/CDEV and
-    `REQ_*`; `book/src/roadmap.md` on grants ("exist as stubs today") and on file systems
-    ("planned", VFS "skeletal"); `book/src/servers/overview.md`'s opening, "as they stand at the end
-    of Phase 4"; and `book/src/introduction.md`'s Status paragraph, which has Phase 5 as next. To
-    these the fix round adds the rest of `book/src/architecture/overview.md`: its "end of Phase 4"
-    framing, the "State at Phase 4" table with VFS as skeletal, the diagram's skeletal VFS, musl as
-    "planned, Phase 5" in three places, and a "Userland" row that names only `init` and `worker`.
+    be scheduled by the user). The whole-branch review corrected what 6.8 falsified and, in the
+    introduction, the architecture chapter and the source mapping, the lines about drivers, file
+    systems, interrupt routing and grants. It left, as the review listed them:
+    `book/src/drivers/overview.md`'s sentence on who holds `SYS_SAFECOPY` (in "There is no granter
+    field"); `book/src/reference/syscalls.md`, which marks `SYS_COPY`, `SYS_SAFECOPY` and
+    `SYS_SETGRANT` as stubs; `book/src/reference/minix3-mapping.md`'s rows for VFS I/O, for `fs/mfs`
+    and `fs/pfs` as stubs and for disk-image tooling, and its "not yet realized" sentence on grants,
+    BDEV/CDEV and `REQ_*`; `book/src/roadmap.md` on grants ("exist as stubs today") and on file
+    systems ("planned", VFS "skeletal"); `book/src/servers/overview.md`'s opening, "as they stand at
+    the end of Phase 4"; and `book/src/introduction.md`'s Status paragraph, which has Phase 5 as
+    next. To these the fix round adds the rest of `book/src/architecture/overview.md`: its "end of
+    Phase 4" framing, the "State at Phase 4" table with VFS as skeletal, the diagram's skeletal VFS,
+    musl as "planned, Phase 5" in three places, and a "Userland" row that names only `init` and
+    `worker`.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12), what 6.10 had left of it.
 
 ### Slice 6.9: `virtio-net`, packet I/O only — milestone
 
