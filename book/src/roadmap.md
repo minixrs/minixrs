@@ -17,63 +17,57 @@
 > rest of this book describes what *does* run; this chapter describes where the project is headed.
 > For live phase status and slice tracking, see the repository's `docs/plan.md`.
 
-## Grants and safe copy (Phase 5, first)
+## Grants and safe copy (landed in Phase 5)
 
-Every interesting data path beyond Phase 4 — VFS read/write, FS ↔ VFS, and later block I/O — moves
-bytes across address spaces, and a 96-byte message payload can't carry them. MINIX solves this with
-**grants**: a process publishes a grant table (via `SYS_SETGRANT`) describing memory regions and
-permitted operations (read / write); it passes a grant ID in a message; the peer copies through
-`SYS_SAFECOPY`, which the kernel authorizes against the grant table before moving any bytes. This
-keeps the kernel from having to trust a raw pointer from one process on behalf of another.
+Every data path beyond Phase 4 — VFS read/write, FS ↔ VFS, block I/O — moves bytes across address
+spaces, and a 96-byte message payload can't carry them. MINIX solves this with **grants**: a process
+publishes a grant table (via `SYS_SETGRANT`) describing memory regions and permitted operations
+(read / write); it passes a grant ID in a message; the peer copies through `SYS_SAFECOPY`, which the
+kernel authorizes against the grant table before moving any bytes. This keeps the kernel from having
+to trust a raw pointer from one process on behalf of another.
 
-The call numbers exist as stubs today (see [System Calls & ABI](reference/syscalls.md)). A real
-grant table plus a fault-safe user copy (returning `EFAULT` on a bad pointer rather than panicking
-the kernel) is the expected opening work of Phase 5, because the musl and file-system slices depend
-on it.
+Both calls are live, as is the fault-safe user copy beneath them, which answers `EFAULT` on a bad
+pointer rather than panicking the kernel (slices 5.1–5.2; see
+[Safe copy and grants](reference/syscalls.md#safe-copy-and-grants)). Still ahead: indirect grants,
+which have no consumer, and a grant table for an ordinary user process — today only servers and
+drivers have one.
 
-## musl C library
+## musl C library (landed in Phase 5; process calls ahead)
 
-User C programs will link against a fork of [musl](https://musl.libc.org/) (MIT-licensed) whose
-Linux syscall layer is replaced with MINIX IPC. A POSIX call becomes a message to a server rather
-than a Linux `syscall`:
+User C programs link against a fork of [musl](https://musl.libc.org/) (MIT-licensed) whose Linux
+syscall layer is replaced with MINIX IPC. A POSIX call becomes a message to a server rather than a
+Linux `syscall`:
 
 ```text
 read(fd, buf, n)
-  → construct Message { m_type: VFS_READ, fd, buf_ptr, count }
-  → _syscall(VFS_PROC_NR, VFS_READ, &msg)   // SENDREC via the IPC trap
-  → VFS handles it, replies
-  → _syscall() extracts the result / errno
+  → musl's __syscall(SYS_read, fd, buf, n)
+  → __minixrs_syscall switches on the Linux number
+  → SENDREC of VFS_READ to VFS, via the IPC trap
+  → the reply's result, or a negative errno, goes back up musl's own path
 ```
 
-The fork's shape:
+The fork is deliberately small — one dispatch file rather than a wrapper per call, so the rest of
+musl stays identical to upstream — and the C headers for `Message`, the endpoints, the call numbers
+and the errnos are generated from `kernel-shared` by `tools/gen-c-headers`, so the wire protocol has
+one source of truth. [The C toolchain and the musl port](libc/overview.md) describes it as built,
+including the table of calls it routes.
 
-- **`_syscall()`** — the central routing function: set `m_type`, `ipc_sendrec`, and translate a
-  negative reply into `errno` + `-1`. Mirrors MINIX 3's `lib/libc/sys/syscall.c`.
-- **IPC trap stubs** — a tiny `.S` per architecture issuing the trap. On aarch64 that is `svc #0`
-  with the register convention from [IPC](ipc/overview.md) (`x0` = endpoint, `x1` = primitive,
-  `x2` = message).
-- **~100 POSIX wrappers** — one per call (`open`, `read`, `write`, `fork`, `execve`, `mmap`, `brk`,
-  …), each constructing a message and calling `_syscall`.
-- **A cbindgen bridge** — the C headers (`Message`, endpoint constants, call numbers) generated from
-  the `kernel-shared` Rust crate, so the wire protocol has a single source of truth. This also means
-  the `kernel-shared` ABI needs to be frozen deliberately before the header bridge is stood up.
-- **A cross-compiled sysroot** — `libc.a` + the `crt*.o` startup files, linked into user programs.
-
-The `printf` "Hello World" milestone that closes the early Phase-5 work needs a console/stdio sink;
-whether that is a kernel diagnostic call, a minimal TTY, or deferred is a design decision to be
-locked in the Phase-5 plan.
+What a C program still cannot do is start another one: `fork`, `execve` with arguments, `wait` and
+`kill` have no case in the dispatch yet, though PM serves the first three to raw-IPC Rust. That is
+the last piece of preparation before Phase 7's shell.
 
 ## File systems
 
-Two file-system servers are planned, each speaking the `REQ_*` protocol to VFS (which is skeletal
-today — see [Servers](servers/overview.md)):
+**MFS** — the MINIX File System, MinixFS v3 on disk — is live: it serves lookup, read, write, create
+and truncate to VFS over the `FS_*` request band, and VFS stages executables through it for PM (see
+[Servers](servers/overview.md)). The root filesystem is a partition of the GPT disk the machine
+boots from, served by `virtio-blk`, with a ramdisk copy of the same image as the fallback (see
+[Boot](boot/overview.md)).
 
-- **MFS** — the MINIX File System (MinixFS v3 on-disk format).
-- **PFS** — the Pipe File System (in-memory, for pipes and FIFOs).
-
-A root image is also needed before block drivers exist — likely an initramfs or an MXBI-embedded FS
-image, another Phase-5 design decision. FS-backed `exec` will reuse the kernel's ELF loader
-(`kernel/src/boot_image/elf.rs`).
+Ahead, in Phase 7: the requests a shell and its commands need (`stat`, directory reads, `unlink`,
+`mkdir`, `rename`), a working directory, descriptors shared across `fork`, and pipes. **PFS** — the
+Pipe File System, MINIX 3's in-memory server for pipes and FIFOs — is a placeholder crate with a
+reserved boot slot; whether pipes live there or inside VFS is a Phase 7 design decision.
 
 ## Device drivers
 
@@ -104,14 +98,14 @@ restarts it. They talk to the kernel (interrupts, I/O) and to VFS (device protoc
   device that shares its register page) and the split virtqueue (slice 6.2), typed DMA handles
   (slice 6.3) a GPT parser for block drivers (slice 6.4) and the pure half of the character-driver
   read contract (slice 6.6); the reusable `BlockDriver` / `CharDriver` request traits are still to
-  come. Only a console story is needed for the Phase-5 `printf` milestone; the rest is Phase 6.
+  come.
 
 ## Copy-on-write fork
 
 `fork` today eagerly gives the child its own frames (the kernel copies page tables via `SYS_FORK`;
 VM clones the region set via `VM_FORK` — see [Memory Management](memory/overview.md)). Copy-on-write
 fork — sharing pages read-only and duplicating only on the first write fault — is a later
-optimization, not a Phase-4/5 requirement.
+optimization that no phase requires.
 
 ## x86_64 port
 

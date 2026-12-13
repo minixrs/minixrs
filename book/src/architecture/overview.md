@@ -6,9 +6,9 @@ model — while dropping 32-bit legacy and targeting modern 64-bit platforms und
 (Apple-Silicon / QEMU `virt`) is the primary target; an x86_64 port is planned (see
 [Roadmap](../roadmap.md)).
 
-This chapter is the map of the system as it stands at the end of Phase 4. It describes the pieces
-that boot today and cross-references the chapters that cover each in depth. Where a MINIX-3 concept
-exists only as a plan, it is called out as such rather than described in the present tense.
+This chapter is the map of the system as it stands today. It describes the pieces that boot today
+and cross-references the chapters that cover each in depth. Where a MINIX-3 concept exists only as a
+plan, it is called out as such rather than described in the present tense.
 
 ## What makes it a microkernel
 
@@ -29,16 +29,16 @@ Everything else runs as an ordinary user-space process that communicates only th
 
 ```text
 +------------------------------------------------------------------+
-| User programs   (init, worker; musl-linked C programs — planned) |
+| User programs   (init, worker; musl-linked C: hello, fileio)     |
 +------------------------------------------------------------------+
         |  SENDREC(server, &msg)  via the SVC IPC trap
         v
 +--------+--------+--------+--------+--------+---------------------+
 |  PM    |  VFS   |  VM    |  RS    |  DS    |  SCHED              |
-| fork   | (skel- | page-  | moni-  | name → | quantum             |
-| exec   |  etal) | fault  | tor    | endpt  | delegation          |
-| exit   |        | brk    |        | regis- |                     |
-| wait   |        | mmap   |        | try    |                     |
+| fork   | open   | page-  | moni-  | name → | quantum             |
+| exec   | read   | fault  | tor    | endpt  | delegation          |
+| exit   | write  | brk    |        | regis- |                     |
+| wait   | lseek  | mmap   |        | try    |                     |
 | signal |        |        |        |        |                     |
 +--------+--------+--------+--------+--------+---------------------+
 |  Drivers (TTY, ramdisk, VirtIO) and MFS — live; PFS — planned    |
@@ -68,8 +68,8 @@ differs:
 | Kernel language      | C                         | Rust (`no_std`, `no_main`)       |
 | Target architectures | i386, 32-bit ARM          | aarch64 (x86_64 planned)         |
 | Bootloader           | custom / multiboot        | Limine (UEFI)                    |
-| C library            | NetBSD libc               | musl fork (planned, Phase 5)     |
-| Userland             | NetBSD commands           | minimal Rust (`init`, `worker`)  |
+| C library            | NetBSD libc               | musl fork                        |
+| Userland             | NetBSD commands           | `init` and test programs so far  |
 | License              | mixed (BSD + GPL)         | BSD-3-Clause only                |
 | IPC linked lists     | raw C pointers            | table indices (`Option<ProcNr>`) |
 | Message payload      | opaque unions (`m1i1`, …) | typed structs per call           |
@@ -103,14 +103,14 @@ policy (VM), device I/O, or networking.
 Each server is a separate user-space process with its own address space, communicating only through
 IPC. The full treatment is in [Servers](../servers/overview.md); in brief:
 
-| Server    | Role                                           | State at Phase 4           |
-| --------- | ---------------------------------------------- | -------------------------- |
-| **PM**    | fork, exec, exit, wait, minimal signals        | real                       |
-| **VM**    | page-fault resolution, `brk`, `mmap`, `munmap` | real                       |
-| **RS**    | monitor / heartbeat system processes           | real (detect-only)         |
-| **DS**    | name → endpoint registry                       | real                       |
-| **SCHED** | user-space scheduling policy                   | real                       |
-| **VFS**   | file-operation switch                          | skeletal (no file ops yet) |
+| Server    | Role                                           | State today               |
+| --------- | ---------------------------------------------- | ------------------------- |
+| **PM**    | fork, exec, exit, wait, minimal signals        | real                      |
+| **VM**    | page-fault resolution, `brk`, `mmap`, `munmap` | real                      |
+| **RS**    | monitor / heartbeat system processes           | real (detect-only)        |
+| **DS**    | name → endpoint registry                       | real                      |
+| **SCHED** | user-space scheduling policy                   | real                      |
+| **VFS**   | file-operation switch, exec staging            | real (no namespace calls) |
 
 Device drivers and file-system servers are user-space processes in the same model. TTY, the ramdisk
 (`memory`), virtio-blk, virtio-console, virtio-input, virtio-net, virtio-gpu and MFS run today (see
@@ -123,9 +123,10 @@ MINIX has two kinds of calls, and minix.rs keeps both.
 
 **POSIX system calls** — a user program's `open`/`read`/`fork` becomes an IPC message to the
 responsible server (`fork` → PM, file ops → VFS, `mmap` → VM). The program never traps into the
-kernel for these; it uses `SENDREC` to send a request and block for the reply. Today the user side
-of this path is exercised directly through the `minixrs-ipc` crate (by `init` and `worker`); the
-musl wrappers that will make it transparent to C programs arrive in Phase 5.
+kernel for these; it uses `SENDREC` to send a request and block for the reply. Rust programs drive
+this path directly through the `minixrs-ipc` crate (`init` and `worker` do); C programs reach it
+through the musl fork, which turns the file and memory calls into these messages (see
+[The C toolchain and the musl port](../libc/overview.md)) — the process calls are not routed yet.
 
 **Kernel calls (`SYS_*`)** — servers ask the kernel for privileged operations (edit a page table,
 fork a process slot, raise a signal) by sending a `SENDREC` to the `SYSTEM` task. Each call is gated

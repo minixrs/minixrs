@@ -4,9 +4,9 @@ This is a reference chapter. It documents two things and keeps them distinct:
 
 1. **What dispatches today** — the kernel calls the microkernel actually handles, and the server
    request ranges minix.rs uses on the wire.
-2. **The MINIX ABI minix.rs targets** — the POSIX call catalog (PM and VFS) that the musl wrappers
-   and file-system servers will wire up in Phase 5 and beyond. These numbers are the MINIX 3
-   reference ABI; they are *not* the request numbers minix.rs currently sends.
+2. **The MINIX ABI minix.rs targets** — the POSIX call catalog (PM and VFS) of MINIX 3, of which the
+   servers and the musl fork serve a part so far. These numbers are the MINIX 3 reference ABI; they
+   are *not* the request numbers minix.rs sends.
 
 ## The two call paths
 
@@ -19,10 +19,11 @@ the responsible server, sent with `SENDREC`:
 user program → SENDREC(server_endpoint, &msg) → kernel IPC → server → reply
 ```
 
-The kernel routes the message but does not interpret the call. Today this path is driven directly
-through the `minixrs-ipc` crate (by `init` and `worker`, using the live PM request numbers below).
-The musl C wrappers that will make it transparent to C programs — `read(fd, buf, n)` constructing
-the message for you — arrive in Phase 5.
+The kernel routes the message but does not interpret the call. Rust programs drive this path
+directly through the `minixrs-ipc` crate (`init` and `worker`, using the live PM request numbers
+below). C programs reach it through the musl fork, which constructs the message for a `read(fd, buf,
+n)` — for the file and memory calls so far, not the process calls (see
+[The C toolchain and the musl port](../libc/overview.md)).
 
 **Kernel calls (server → kernel).** A privileged server asks the kernel for a low-level operation by
 sending a `SENDREC` to the `SYSTEM` task (`m_type` = the call number). Each call is gated by the
@@ -300,10 +301,9 @@ catalogued below.
 ## The MINIX ABI catalog (target)
 
 > **Reference, not current behavior.** The tables below are the MINIX 3 POSIX call ABI that minix.rs
-> is heading toward — the numbering musl and the file-system servers will adopt. They describe the
-> *interface*, not what is dispatched today: VFS is skeletal (it handles none of these yet), and
-> PM's live request numbers are the `0x700` band above, not these. Treat this as the map of Phase 5+
-> work.
+> is modelled on. They describe that *interface*, not what is dispatched today: VFS's and PM's live
+> request numbers are the `0x800` and `0x700` bands above, not these, and each serves only part of
+> this catalog. Treat this as the map of what a full POSIX surface would cover.
 
 ### PM calls (base `0x000`, target)
 

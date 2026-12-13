@@ -27,6 +27,8 @@ grouped under [Planned](#planned) so the table never points at a file that isn't
 | `kernel/system/do_exec.c`                 | `kernel/src/system/do_exec.rs`                                 |
 | `kernel/system/do_vmctl.c`                | `kernel/src/system/do_vmctl.rs`                                |
 | `kernel/system/do_copy.c`                 | `kernel/src/system/do_copy.rs`                                 |
+| `kernel/system/do_safecopy.c`             | `kernel/src/system/do_safecopy.rs`                             |
+| `kernel/system/do_setgrant.c`             | `kernel/src/system/do_setgrant.rs`                             |
 | `kernel/system/do_irqctl.c`               | `kernel/src/system/do_irqctl.rs`                               |
 | `kernel/system/do_devio.c`                | `kernel/src/system/do_devio.rs` (a virtio slot, not a port)    |
 | `kernel/clock.c`                          | `kernel/src/clock.rs`                                          |
@@ -49,6 +51,7 @@ grouped under [Planned](#planned) so the table never points at a file that isn't
 | `include/minix/type.h` — `endpoint_t` | `kernel-shared/src/endpoint.rs`  |
 | error codes                           | `kernel-shared/src/error.rs`     |
 | signal numbers                        | `kernel-shared/src/signal.rs`    |
+| `include/minix/safecopies.h` — grants | `kernel-shared/src/grant.rs`     |
 
 The arrow runs both ways for the first four rows: `tools/gen-c-headers` generates
 `minix/{ipc,com,callnr,errno}.h` back out of those Rust modules for the musl fork to include, so C
@@ -63,52 +66,67 @@ Rust. `EBADSRCDST` is the one name modern MINIX lacks; it takes the value of tha
 
 ## Runtime and libraries
 
-| MINIX 3                    | minix.rs                    |
-| -------------------------- | --------------------------- |
-| `lib/libsys/sef.c`         | `server-rt/src/sef.rs`      |
-| `lib/libsys/sef_init.c`    | `server-rt/src/init.rs`     |
-| `lib/libsys/sef_signal.c`  | `server-rt/src/signal.rs`   |
-| SEF message classifier     | `server-rt/src/classify.rs` |
-| DS publish glue            | `server-rt/src/ds.rs`       |
-| `lib/libsys/kernel_call.c` | `minixrs-ipc/src/lib.rs`    |
+| MINIX 3                                     | minix.rs                                                                                       |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `lib/libsys/sef.c`                          | `server-rt/src/sef.rs`                                                                         |
+| `lib/libsys/sef_init.c`                     | `server-rt/src/init.rs`                                                                        |
+| `lib/libsys/sef_signal.c`                   | `server-rt/src/signal.rs`                                                                      |
+| SEF message classifier                      | `server-rt/src/classify.rs`                                                                    |
+| DS publish glue                             | `server-rt/src/ds.rs`                                                                          |
+| `lib/libsys/kernel_call.c`                  | `minixrs-ipc/src/lib.rs`                                                                       |
+| `lib/libc/sys/syscall.c`, `_ipc.S`          | the musl fork: `external/musl/src/minixrs/_syscall.c`, `ipc.c`                                 |
+| `lib/libblockdriver/`, `lib/libchardriver/` | `drivers/driver-rt/src/` (IRQ, virtio transport, queue, DMA, GPT, the character-read contract) |
 
 ## Servers
 
-| MINIX 3                                                 | minix.rs                             |
-| ------------------------------------------------------- | ------------------------------------ |
-| `servers/pm/main.c`, `forkexit.c`, `exec.c`, `signal.c` | `servers/pm/src/main.rs`             |
-| `servers/pm/` — process table                           | `servers/pm/src/mproc.rs`            |
-| `servers/vfs/main.c`                                    | `servers/vfs/src/main.rs` (skeletal) |
-| `servers/vm/main.c`                                     | `servers/vm/src/main.rs`             |
-| `servers/vm/region.c`                                   | `servers/vm/src/region.rs`           |
-| `servers/rs/main.c`                                     | `servers/rs/src/main.rs`             |
-| `servers/rs/manager.c` — monitoring                     | `servers/rs/src/monitor.rs`          |
-| `servers/ds/main.c`                                     | `servers/ds/src/main.rs`             |
-| `servers/ds/store.c`                                    | `servers/ds/src/registry.rs`         |
-| `servers/sched/main.c`                                  | `servers/sched/src/main.rs`          |
-| `servers/sched/schedule.c` — policy                     | `servers/sched/src/policy.rs`        |
+| MINIX 3                                                 | minix.rs                              |
+| ------------------------------------------------------- | ------------------------------------- |
+| `servers/pm/main.c`, `forkexit.c`, `exec.c`, `signal.c` | `servers/pm/src/main.rs`              |
+| `servers/pm/` — process table                           | `servers/pm/src/mproc.rs`             |
+| `servers/vfs/main.c`                                    | `servers/vfs/src/main.rs`             |
+| `servers/vfs/{open,read,filedes,device}.c`              | `servers/vfs/src/{open,rw,fd,dev}.rs` |
+| `fs/mfs/`                                               | `fs/mfs/src/`                         |
+| `servers/vm/main.c`                                     | `servers/vm/src/main.rs`              |
+| `servers/vm/region.c`                                   | `servers/vm/src/region.rs`            |
+| `servers/rs/main.c`                                     | `servers/rs/src/main.rs`              |
+| `servers/rs/manager.c` — monitoring                     | `servers/rs/src/monitor.rs`           |
+| `servers/ds/main.c`                                     | `servers/ds/src/main.rs`              |
+| `servers/ds/store.c`                                    | `servers/ds/src/registry.rs`          |
+| `servers/sched/main.c`                                  | `servers/sched/src/main.rs`           |
+| `servers/sched/schedule.c` — policy                     | `servers/sched/src/policy.rs`         |
+
+## Drivers
+
+| MINIX 3                       | minix.rs                                          |
+| ----------------------------- | ------------------------------------------------- |
+| `drivers/tty/`                | `drivers/tty/src/`                                |
+| `drivers/storage/memory/`     | `drivers/memory/src/`                             |
+| `drivers/storage/virtio_blk/` | `drivers/virtio-blk/src/`                         |
+| `drivers/net/virtio_net/`     | `drivers/virtio-net/src/` (frames only, no stack) |
+| `lib/libvirtio/`              | `drivers/driver-rt/src/{transport,mmio,queue}.rs` |
+
+`virtio-console`, `virtio-input` and `virtio-gpu` have no MINIX 3 counterpart; see
+[Drivers](../drivers/overview.md).
 
 ## Build system
 
-| MINIX 3                      | minix.rs                                           |
-| ---------------------------- | -------------------------------------------------- |
-| `build.sh`, NetBSD Makefiles | root `Cargo.toml` workspace + `.cargo/config.toml` |
-| `releasetools/`              | `tools/qemu-run.sh`, `tools/check-boot-log.sh`     |
+| MINIX 3                        | minix.rs                                           |
+| ------------------------------ | -------------------------------------------------- |
+| `build.sh`, NetBSD Makefiles   | root `Cargo.toml` workspace + `.cargo/config.toml` |
+| `releasetools/`                | `tools/qemu-run.sh`, `tools/check-boot-log.sh`     |
+| disk-image tooling, `mkfs.mfs` | `tools/mkimage`, `tools/mkfs-mfs`                  |
 
 ## Planned
 
-These MINIX 3 areas have no minix.rs counterpart in the tree yet; the paths below are the *intended*
+These MINIX 3 areas have no working minix.rs counterpart yet; the paths below are the *intended*
 destinations (see [Roadmap](../roadmap.md)):
 
-| MINIX 3                                              | minix.rs (planned)                                   |
-| ---------------------------------------------------- | ---------------------------------------------------- |
-| `include/minix/safecopies.h` — grants                | grant table + `SYS_SAFECOPY` (Phase 5)               |
-| `lib/libc/sys/syscall.c`, `_ipc.S`, `open.c`, …      | the musl fork (`musl/src/minix/*`)                   |
-| `lib/libblockdriver/`, `lib/libchardriver/`          | `drivers/driver-rt` (IRQ, virtio transport, queue)   |
-| `servers/vfs/{open,read,path,mount}.c`               | VFS I/O (VFS is one `main.rs` today)                 |
-| `servers/mfs/`, `servers/pfs/`                       | `fs/mfs`, `fs/pfs` (stubs)                           |
-| `drivers/storage/*`, `drivers/net/*`, `drivers/tty/` | `drivers/{tty,memory,virtio-*}`                      |
-| disk-image tooling                                   | (no root disk yet — see [Boot](../boot/overview.md)) |
+| MINIX 3                          | minix.rs (planned)                                          |
+| -------------------------------- | ----------------------------------------------------------- |
+| `fs/pfs/`                        | `fs/pfs` (a placeholder crate; pipes are a Phase 7 design)  |
+| `commands/`, `bin/sh`            | `userland/sh`, `userland/coreutils` (placeholders; Phase 7) |
+| `lib/libc/sys/{fork,execve,…}.c` | further cases in the musl fork's `_syscall.c`               |
+| `net/lwip/` — the network stack  | none — no phase owns it                                     |
 
 ## Concepts unchanged
 
@@ -124,18 +142,19 @@ These MINIX 3 concepts carry over directly and are live today:
 - RS heartbeat monitoring (restart-on-crash is detect-only so far).
 - DS as the name → endpoint registry.
 
-Carried over in design but not yet realized: grant-based safe copy, the BDEV/CDEV driver protocols,
-and the `REQ_*` VFS ↔ FS protocol.
+- Grant-based safe copy (`SYS_SETGRANT`, `SYS_SAFECOPY`).
+- The BDEV and CDEV driver protocols.
+- A VFS ↔ file-system request protocol — minix.rs's `FS_*` band, in the role of MINIX 3's `REQ_*`.
 
 ## Concepts changed
 
-| MINIX 3                        | minix.rs                            | Why                          |
-| ------------------------------ | ----------------------------------- | ---------------------------- |
-| raw C pointers in IPC queues   | `Option<ProcNr>` indices            | memory safety                |
-| `m1i1` / `m2l1` message fields | named typed structs                 | readability                  |
-| `EXTERN` macro globals         | module-scoped statics               | Rust idiom                   |
-| `RTS_SET` / `RTS_UNSET` macros | `rts_set` / `rts_unset` fns         | type safety                  |
-| `volatile` flags               | `AtomicU32`                         | Rust atomics                 |
-| integer error returns          | `Result<T, E>`                      | Rust error handling          |
-| `#ifdef` arch selection        | `cfg(target_arch)`                  | Rust conditional compilation |
-| NetBSD libc / userland         | musl fork / Rust userland (planned) | BSD license, minimal         |
+| MINIX 3                        | minix.rs                       | Why                          |
+| ------------------------------ | ------------------------------ | ---------------------------- |
+| raw C pointers in IPC queues   | `Option<ProcNr>` indices       | memory safety                |
+| `m1i1` / `m2l1` message fields | named typed structs            | readability                  |
+| `EXTERN` macro globals         | module-scoped statics          | Rust idiom                   |
+| `RTS_SET` / `RTS_UNSET` macros | `rts_set` / `rts_unset` fns    | type safety                  |
+| `volatile` flags               | `AtomicU32`                    | Rust atomics                 |
+| integer error returns          | `Result<T, E>`                 | Rust error handling          |
+| `#ifdef` arch selection        | `cfg(target_arch)`             | Rust conditional compilation |
+| NetBSD libc / userland         | musl fork; userland is Phase 7 | BSD license, minimal         |

@@ -6,9 +6,9 @@ process, exactly as MINIX 3 does. These **servers** talk to each other and to th
 through message passing. A server never shares memory with a client; it acts on a request, replies,
 and the kernel enforces who may talk to whom via per-process privilege bitmaps.
 
-This chapter describes the servers as they stand at the end of Phase 4: a common runtime (SEF), a
-name registry (DS), a user-space scheduler (SCHED), a monitor (RS), the process manager (PM), a
-still-skeletal file-system switch (VFS), and `init` (PID 1) — the first real user process, which
+This chapter describes the servers as they run today: a common runtime (SEF), a name registry (DS),
+a user-space scheduler (SCHED), a monitor (RS), the process manager (PM), the file-system switch
+(VFS), the file system behind it (MFS), and `init` (PID 1) — the first real user process, which
 drives the whole fork/exec/wait lifecycle through PM.
 
 ## Where servers live
@@ -101,10 +101,10 @@ drives during fork and exit; MINIX-style priority aging is left for later.
 a periodic one-shot alarm (`SYS_SETALARM`, `ALARM_PERIOD = 100` ticks) and on each fire pings a
 fixed peer set (DS/VM/SCHED/VFS/PM) with `ipc_notify`, tallying acknowledgements in a host-tested
 monitor (`servers/rs/src/monitor.rs`). Peers acknowledge through the ordinary SEF ping path, so no
-extra wiring is needed. In Phase 4 restart-on-crash is detect-only — RS counts unresponsive peers
-but cannot yet re-exec them (exec of a fresh service image is future work). The alarm expiry arrives
-as a kernel-originated `NOTIFY` from `CLOCK`, which RS distinguishes from its own SEF ping by keying
-on `m_source == boot_endpoint(CLOCK)`.
+extra wiring is needed. Restart-on-crash is detect-only so far — RS counts unresponsive peers but
+cannot yet re-exec them (exec of a fresh service image is future work). The alarm expiry arrives as
+a kernel-originated `NOTIFY` from `CLOCK`, which RS distinguishes from its own SEF ping by keying on
+`m_source == boot_endpoint(CLOCK)`.
 
 ## PM: the process manager
 
@@ -127,15 +127,18 @@ VM edge is for `brk`/`mmap`, and VM answers `EPERM` to any non-PM caller of its 
   sees the child pid: fork returns twice). Only PM's reply clears `RTS_RECEIVING`, so the child
   cannot run before its identity, memory, and scheduling are fully built. Any mid-fork failure rolls
   back every completed step.
-- **`PM_EXEC`** issues `SYS_EXEC` naming the caller as the target; the kernel replaces the caller's
-  image with a boot-embedded binary and resumes it at the new entry (no reply on success). Phase 4
-  hardcodes the target as `worker`; a user-supplied path arrives with the Phase-5 filesystem.
+- **`PM_EXEC`** replaces the caller's image with what its payload names, and a leading `/` is the
+  discriminator. A path is staged by VFS ([Staging an executable](#staging-an-executable)) and PM
+  hands the resulting grant to `SYS_EXEC`, so the kernel reads the ELF from the file system's bytes;
+  a bare name is forwarded to `SYS_EXEC` as a boot-embedded module (`worker`, `bigprog`). Either way
+  the caller resumes at the new entry, with no reply on success. The payload carries the target only
+  — no arguments and no environment.
 - **`PM_EXIT`** does `SCHEDULING_STOP` then `SYS_EXIT` (full teardown: address space freed, endpoint
   generation bumped, slot freed) and marks the `mproc` slot a zombie holding the encoded status; the
   dead child gets no reply.
 - **`PM_WAIT`** reaps a zombie child (reply pid + status, free the slot) or, if a live child exists,
-  suspends the parent until the child's exit wakes it. There is no async `SIGCHLD` in Phase 4 — the
-  zombie + wait-reap handshake is the only parent notification, because the kernel signal path
+  suspends the parent until the child's exit wakes it. There is no async `SIGCHLD` — the zombie +
+  wait-reap handshake is the only parent notification, because the kernel signal path
   default-*terminates* and would kill a handler-less parent.
 
 ### Minimal signals
@@ -144,8 +147,8 @@ PM is also the signal manager for user processes. The kernel half is a small tri
 `SYS_GETKSIG` / `SYS_ENDKSIG`): `SYS_KILL` records a bit in the target's `Proc::sig_pending`, sets
 `RTS_SIGNALED | RTS_SIG_PENDING`, and wakes PM with a kernel-originated `NOTIFY`. PM drains pending
 signals with `SYS_GETKSIG` and disposes of each — `SYS_ENDKSIG` to acknowledge a survivor, or
-`SYS_EXIT` to terminate. Handlers (catching, `sigaction`) are Phase 5; Phase 4's default action for
-a user process is termination.
+`SYS_EXIT` to terminate. There are no handlers (catching, `sigaction`) yet — how far signals go is a
+Phase 7 design decision — so the default action for a user process is termination.
 
 ## VFS: the write, read, and exec-staging paths
 
