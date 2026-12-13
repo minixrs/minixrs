@@ -48,8 +48,8 @@ jobs:
       # same way.
       - name: Install dprint (pinned + checksum-verified)
         env:
-          DPRINT_VERSION: 0.57.4
-          DPRINT_SHA256: 1d26357d8bc66898d4ecc7dafca3d2971cfe222ba487228bd2ce5c3b3a309c33
+          DPRINT_VERSION: 0.67.1
+          DPRINT_SHA256: 86871d5d944a9bd8d8827226ccf9620aa02c8e8165f98c1e6199a301ebb6e44b
         run: |
           set -euo pipefail
           # --proto/--proto-redir pin both the initial request and every
