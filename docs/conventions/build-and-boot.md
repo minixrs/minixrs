@@ -687,9 +687,9 @@ machine to keep working, and CI runs the driver every other boot does.
   it; there is no feeder or typist for the network.
 
 **The capture.** `-object filter-dump,id=netdump,netdev=net0,file=<capture>` writes every frame
-crossing the netdev, either way, to a classic pcap file (link type 1, Ethernet; measured, 6.9 Task
-0) as it passes. It is the proof from **outside** the guest that the driver's frame left and slirp's
-reply came back; how CI checks it is under [`ci.md`](./ci.md) and what it proves under
+crossing the netdev, either way, to a classic pcap file (link type 1, Ethernet; measured, 6.9
+Task 0) as it passes. It is the proof from **outside** the guest that the driver's frame left and
+slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what it proves under
 [The network capture](./testing-and-markers.md#the-network-capture).
 
 - **`MINIXRS_NETDUMP=<file>`** moves it from its default, `target/net.pcap` — the `MINIXRS_HVC0` /
