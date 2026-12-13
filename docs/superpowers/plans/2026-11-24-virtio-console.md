@@ -361,3 +361,7 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   given a second fresh review; they were verified by tests, Miri and the three recorded boots. *If
   wrong:* (a) a flaky CI boot that names its cause; (b) each is a small change in a later slice; (c)
   a defect in about sixty changed lines of code and the feeder's claim.
+- **Second review, after the merge (2026-12-12, pre-Phase-7 chunk 1).** A fresh reviewer read
+  `5a55b7d`'s code changes as they stand on `main`: no blocker, no major defect, `wake_due` and both
+  call sites sound. It found four gaps in the feeder's claim and two comments that overstate; they
+  are in the phase file's debt list, not fixed.
