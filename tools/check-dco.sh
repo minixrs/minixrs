@@ -13,6 +13,10 @@
 # the display name is deliberate: the email is the identity the DCO attests to,
 # while names get typo'd, transliterated, and reformatted by tooling.
 #
+# One exception: a commit authored by Dependabot passes on Dependabot's own
+# sign-off, `support@github.com`, which is what the bot writes and can never
+# equal its author address.
+#
 # Merge commits are skipped -- GitHub's UI writes them and cannot sign them
 # off, which is expected and documented in docs/conventions/git-and-prs.md's
 # "Commits" section.
@@ -57,6 +61,11 @@ if ! git rev-parse --verify --quiet "${RANGE%%..*}" >/dev/null; then
     exit 66
 fi
 
+# The one identity whose sign-off email differs from its author email by
+# design (see the loop below). Both are compared lower-cased.
+DEPENDABOT_AUTHOR='49699333+dependabot[bot]@users.noreply.github.com'
+DEPENDABOT_SIGNOFF='support@github.com'
+
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # Hex SHAs are safe to word-split on, which keeps this bash 3.2 clean (no
@@ -94,6 +103,21 @@ for sha in $commits; do
             break
         fi
     done <<< "$signoffs"
+
+    # Dependabot. It authors as its noreply address and signs off as
+    # support@github.com, so the email rule above can never match it. Accept
+    # exactly that pair and nothing wider: the bot's author address with any
+    # other sign-off, and anyone else carrying GitHub's sign-off, still fail.
+    if [[ "$matched" -eq 0 && "$(lower "$author")" == "$DEPENDABOT_AUTHOR" ]]; then
+        while IFS= read -r trailer; do
+            email="${trailer##*<}"
+            email="${email%%>*}"
+            if [[ "$(lower "$email")" == "$DEPENDABOT_SIGNOFF" ]]; then
+                matched=1
+                break
+            fi
+        done <<< "$signoffs"
+    fi
 
     if [[ "$matched" -eq 0 ]]; then
         echo "NO SIGN-OFF  ${sha:0:12}  $subject"

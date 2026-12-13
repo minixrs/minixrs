@@ -871,10 +871,13 @@ jobs:
     name: SonarCloud
     runs-on: ubuntu-latest
     needs: coverage
-    # SONAR_TOKEN is not exposed to PRs from forks; skip there instead of failing.
+    # SONAR_TOKEN is not exposed to PRs from forks, nor to Dependabot's (its
+    # runs get no secrets although the branch is in this repository); skip
+    # there instead of failing.
     if: >-
       github.event_name == 'push' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
