@@ -969,7 +969,7 @@ pub const VFS_EXEC_GRANT_OFF: usize = 0;
 /// 512 KiB — a cap on a `.bss` buffer VFS carries for the whole run, so it is
 /// sized against the largest thing that has to fit rather than against what would
 /// be convenient. That is the **musl-flavour** `fileio` at ~266 KB, not the SDK
-/// one at ~46 KB: no CI job installs the SDK, so the musl flavour is what
+/// one at ~52 KB: no CI job installs the SDK, so the musl flavour is what
 /// `qemu-smoke` actually builds and the only one this number may be tuned to.
 /// `kernel/build.rs` asserts the built bytes fit and names this constant when
 /// they do not, the `ROOTFS_IMAGE_BLOCKS` precedent.
@@ -2694,9 +2694,9 @@ mod tests {
     }
 
     #[test]
-    fn the_exec_staging_cap_clears_the_musl_hello() {
-        // Sized against the flavour CI actually builds. The musl `hello` is
-        // ~200 KB and the SDK one ~46 KB, and no CI job installs an SDK — so a
+    fn the_exec_staging_cap_clears_the_musl_fileio() {
+        // Sized against the flavour CI actually builds. The musl `fileio` is
+        // ~266 KB and the SDK one ~52 KB, and no CI job installs an SDK — so a
         // cap tuned to the smaller number would pass locally and fail
         // `qemu-smoke`. `kernel/build.rs` asserts the built bytes fit; this is
         // the standing headroom claim beside it.

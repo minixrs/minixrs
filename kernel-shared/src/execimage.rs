@@ -44,7 +44,7 @@ pub const MAX_PHNUM: usize = 64;
 
 /// Most pages one image may map, across every `PT_LOAD` together.
 ///
-/// 4 MiB. The largest thing this repo execs is the musl `hello` at ~200 KB of
+/// 4 MiB. The largest thing this repo execs is the musl `fileio` at ~266 KB of
 /// file plus its BSS, so the cap is two orders of magnitude clear of real use and
 /// exists only to bound a malformed header. It is deliberately *not* tuned to the
 /// current binaries: a cap that a legitimate build could reach would be

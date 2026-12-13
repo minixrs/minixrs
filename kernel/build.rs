@@ -608,8 +608,8 @@ fn build_rootfs(hello_bytes: &[u8], fileio_bytes: &[u8]) -> Vec<u8> {
     // MFS at *runtime*. Checked here, against the bytes just built, because it
     // cannot be settled anywhere else: the image's largest files are `/bin/hello`
     // and `/bin/fileio`, whose sizes are a property of the toolchain flavour
-    // (`hello` ~230 KB with in-tree musl and ~47 KB with the SDK; `fileio`
-    // ~260 KB with in-tree musl, stdio and mallocng linked in, and ~48 KB with
+    // (`hello` ~236 KB with in-tree musl and ~47 KB with the SDK; `fileio`
+    // ~266 KB with in-tree musl, stdio and mallocng linked in, and ~52 KB with
     // the SDK; both ~15 KB in the sysroot-absent fallback), so a unit test over
     // a fixture manifest would be measuring something that is not this image.
     // Without it, contents growing past the headroom is `ENOSPC` on the first
