@@ -97,3 +97,10 @@ reported again in the final summary.
   and this plan's two constraints that did not survive the work. Recorded, not fixed: Dependabot's
   `cargo` updater against the kernel's `cargo-features` manifest — unproved until its first run. Not
   re-booted after the round: it changed comments, a test's name and one workflow line.
+- **PR review (Grok, #83).** The `sonar` skip for Dependabot was wrong: `main` requires both the
+  `SonarCloud` job and the `SonarCloud Code Analysis` check the app posts (read from the branch
+  protection API), and a skipped job never posts the second, so a Dependabot PR would wait for ever.
+  **Decision:** drop the actor exclusion and store `SONAR_TOKEN` as a Dependabot secret, instead of
+  removing the app check from the required list, which would stop gating human PRs on the quality
+  gate. If wrong: restore one condition. Until the secret is set, a Dependabot PR's `sonar` job
+  fails instead of waiting; it was unmergeable either way.

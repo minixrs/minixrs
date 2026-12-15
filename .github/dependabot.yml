@@ -11,7 +11,8 @@
 #     out on purpose: it moves by a deliberate port rebase, never by a bump).
 #
 # Its commits pass the `dco` gate by the one exception tools/check-dco.sh
-# makes, and its PRs skip the `sonar` job (no secrets reach them).
+# makes. Its PRs run the `sonar` job like any other, which needs SONAR_TOKEN
+# stored a second time as a Dependabot secret (docs/conventions/ci.md).
 version: 2
 updates:
   - package-ecosystem: cargo

@@ -389,10 +389,13 @@ whole-project picture.
   (`.github/dependabot.yml`, phase-7-prep chunk 2). Each is a full CI run. Two gates treat it
   specially: `dco` passes its commits on the one exception `tools/check-dco.sh` makes (the bot
   authors as its noreply address and signs off as `support@github.com`, so the author-email rule can
-  never match it; exactly that pair is accepted and nothing wider), and `sonar` skips, since
-  Dependabot's runs get no secrets. What it does **not** move is listed at the top of its config:
-  the nightly, the `tool:` versions above, dprint and its plugin, mdBook, Limine and the musl fork
-  are still bumped by hand
+  never match it; exactly that pair is accepted and nothing wider), and `sonar` runs on a second
+  copy of `SONAR_TOKEN`, stored as a **Dependabot** secret (`gh secret set SONAR_TOKEN --app
+  dependabot`), because Dependabot's runs read that store and not the Actions one. Skipping the job
+  instead does not work: branch protection requires the `SonarCloud Code Analysis` check that only a
+  scan posts, so a skipped scan leaves the PR waiting for ever. What it does **not** move is listed
+  at the top of its config: the nightly, the `tool:` versions above, dprint and its plugin, mdBook,
+  Limine and the musl fork are still bumped by hand
 - SonarCloud needs the `SONAR_TOKEN` repo secret and Automatic Analysis disabled (CI-based instead)
 - Add every new `userland/**/src/main.rs` to `sonar.coverage.exclusions` — they are freestanding
   entry points with no host-testable logic (slice 4.7)
