@@ -104,3 +104,10 @@ reported again in the final summary.
   removing the app check from the required list, which would stop gating human PRs on the quality
   gate. If wrong: restore one condition. Until the secret is set, a Dependabot PR's `sonar` job
   fails instead of waiting; it was unmergeable either way.
+- **Secretless `sonar` (the user's ruling, 2026-12-17), superseding the Dependabot secret above.**
+  The secret was never stored. Instead the job takes `id-token: write` and
+  `SonarSource/sonarqube-auth-action` v1.2.0 mints a 30-minute token by OIDC; the organisation
+  toggle was already on. `SONAR_TOKEN` leaves the workflow, and the Actions secret can be deleted
+  and its token revoked after one green run. **Unproved:** Sonar's documentation is silent on
+  Dependabot, so whether its runs are granted the OIDC token is read off its first PR. If wrong:
+  that PR's `sonar` job fails at the auth step; revert one commit and store the Dependabot secret.

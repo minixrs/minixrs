@@ -871,13 +871,22 @@ jobs:
     name: SonarCloud
     runs-on: ubuntu-latest
     needs: coverage
-    # SONAR_TOKEN is not exposed to PRs from forks; skip there instead of
-    # failing. Dependabot's PRs are NOT skipped, although its runs read the
-    # Dependabot secret store rather than the Actions one: branch protection
-    # requires the `SonarCloud Code Analysis` check the scan posts, and a
-    # skipped job never posts it. SONAR_TOKEN must therefore exist as a
-    # Dependabot secret too (`gh secret set SONAR_TOKEN --app dependabot`).
+    # Secretless: the scan authenticates with a short-lived token the auth
+    # step mints from the job's GitHub OIDC identity, so no SONAR_TOKEN is
+    # stored anywhere -- not as an Actions secret and not as a Dependabot one.
+    # It needs "Enable secretless analysis for GitHub Actions" on in the
+    # SonarQube Cloud organisation (Administration > Analysis); with it off
+    # the auth step fails with "Access denied".
+    #
+    # GitHub grants no `id-token: write` to PRs from forks; skip there instead
+    # of failing. Dependabot's PRs are NOT skipped: branch protection requires
+    # the `SonarCloud Code Analysis` check the scan posts, and a skipped job
+    # never posts it.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # A job-level block replaces the workflow's, so `contents` is restated.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -888,8 +897,12 @@ jobs:
         with:
           name: lcov
           path: .
+      # Directly before the scan: the token it exports as SONAR_TOKEN lives
+      # for 30 minutes. Organisation and project key come from
+      # sonar-project.properties, so the action's outputs are not needed.
+      - name: SonarQube Cloud auth (OIDC)
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
       - name: SonarQube Cloud scan
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io

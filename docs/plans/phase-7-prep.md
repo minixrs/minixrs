@@ -256,13 +256,14 @@ What the refresh found that the scope above did not say:
   crates — because chunk 3's homepage change is its fix.
 - **Dependabot is on** (the user's ruling): monthly, one grouped PR for `cargo` and one for
   `github-actions`. Its commits could never have passed `dco`, nor its runs `sonar`; `dco` has a
-  narrow exception, `sonar` needs `SONAR_TOKEN` stored a second time as a Dependabot secret (a
-  repository setting, not in this tree), and [`ci.md`](../conventions/ci.md) has the rule. It does
-  not move the nightly, the `install-action` tool versions, dprint, mdBook, Limine or the musl fork.
-  **Unproved, and the first thing to read on its first run:** whether its `cargo` updater, which
-  runs a stable toolchain, can resolve a workspace whose kernel manifest declares `cargo-features =
-  ["per-package-target"]`. If it cannot, the cargo half opens no PR and says so in the Dependabot
-  tab; the `github-actions` half is unaffected.
+  narrow exception, `sonar` went secretless — it authenticates by GitHub OIDC, so there is no
+  `SONAR_TOKEN` for Dependabot's runs to be missing — and [`ci.md`](../conventions/ci.md) has the
+  rule. **Unproved until its first PR:** that a Dependabot-triggered run is granted the OIDC token.
+  It does not move the nightly, the `install-action` tool versions, dprint, mdBook, Limine or the
+  musl fork. **Unproved, and the first thing to read on its first run:** whether its `cargo`
+  updater, which runs a stable toolchain, can resolve a workspace whose kernel manifest declares
+  `cargo-features = ["per-package-target"]`. If it cannot, the cargo half opens no PR and says so in
+  the Dependabot tab; the `github-actions` half is unaffected.
 - **The dprint reflow** was six files and thirteen lines, in a commit of its own.
 - **Unfixed, for chunk 7:** `find_compiler_builtins` in `kernel/build.rs` takes the rlib whose hash
   sorts last, not the newest. After a nightly bump the old toolchain's rlib sits beside the new one

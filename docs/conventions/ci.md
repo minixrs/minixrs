@@ -389,14 +389,20 @@ whole-project picture.
   (`.github/dependabot.yml`, phase-7-prep chunk 2). Each is a full CI run. Two gates treat it
   specially: `dco` passes its commits on the one exception `tools/check-dco.sh` makes (the bot
   authors as its noreply address and signs off as `support@github.com`, so the author-email rule can
-  never match it; exactly that pair is accepted and nothing wider), and `sonar` runs on a second
-  copy of `SONAR_TOKEN`, stored as a **Dependabot** secret (`gh secret set SONAR_TOKEN --app
-  dependabot`), because Dependabot's runs read that store and not the Actions one. Skipping the job
-  instead does not work: branch protection requires the `SonarCloud Code Analysis` check that only a
-  scan posts, so a skipped scan leaves the PR waiting for ever. What it does **not** move is listed
-  at the top of its config: the nightly, the `tool:` versions above, dprint and its plugin, mdBook,
-  Limine and the musl fork are still bumped by hand
-- SonarCloud needs the `SONAR_TOKEN` repo secret and Automatic Analysis disabled (CI-based instead)
+  never match it; exactly that pair is accepted and nothing wider), and `sonar` is not skipped for
+  it: branch protection requires the `SonarCloud Code Analysis` check that only a scan posts, so a
+  skipped scan leaves the PR waiting for ever. Its runs read the Dependabot secret store and not the
+  Actions one, which is one reason the scan holds no secret at all (next rule). What it does **not**
+  move is listed at the top of its config: the nightly, the `tool:` versions above, dprint and its
+  plugin, mdBook, Limine and the musl fork are still bumped by hand
+- **SonarCloud is secretless — there is no `SONAR_TOKEN` secret, and none should be added.** The
+  `sonar` job has `id-token: write`, and `SonarSource/sonarqube-auth-action` exchanges the job's
+  GitHub OIDC identity for a 30-minute token immediately before the scan. That depends on two
+  settings outside this tree: "Enable secretless analysis for GitHub Actions" on in the SonarQube
+  Cloud organisation (off → the auth step fails with "Access denied"), and Automatic Analysis
+  disabled (CI-based instead). Fork PRs get no `id-token: write` from GitHub, so the job skips them.
+  Any workflow on any branch of this repository can mint a token for the project; SonarQube Cloud
+  offers no narrower trust
 - Add every new `userland/**/src/main.rs` to `sonar.coverage.exclusions` — they are freestanding
   entry points with no host-testable logic (slice 4.7)
 - **Publishing:** see `RELEASING.md` — `release.yml` publishes the five library crates to crates.io
