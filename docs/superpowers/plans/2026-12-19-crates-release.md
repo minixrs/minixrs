@@ -102,3 +102,9 @@ final summary.
     dependencies); not chased here.
   - **Not checked by anyone:** `cargo publish`'s verify-build of `minixrs-ipc` on the x86_64 runner.
     The local dry run was on an aarch64 host; CI's `clippy` job does compile the non-aarch64 path.
+- **Grok's review of PR #85** (2026-12-19): the workflow held on every point it checked; one bug and
+  one suggestion, the same slip twice. `server-rt`'s README and the changelog said the crate holds
+  "the validators" for both device bands. `server-rt::bdev` is a codec and a validator;
+  `server-rt::cdev` is the parse alone, and its own module docs say validation stays in each driver.
+  Both reworded; the manifest's `description` ("request parsers") was already right. The first fresh
+  review had passed this claim against the module *list*, not the module docs.

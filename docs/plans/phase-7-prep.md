@@ -374,8 +374,8 @@ found that the scope above did not say:
 - **docs.rs builds all five for `aarch64-unknown-none`**, and `cargo doc -D warnings` for that
   target is now a step of the blocking `clippy` job — the gate chunk 1 left to this chunk.
 - **Every manifest was stale, not two.** `server-rt`'s description predated the kernel-call
-  wrappers, DS and the device validators; `kernel-shared`'s named three of the ABI's parts. Each of
-  the five has a README now (only the facade had one).
+  wrappers, DS and the device request codecs; `kernel-shared`'s named three of the ABI's parts. Each
+  of the five has a README now (only the facade had one).
 - The ABI-and-version rule is in [`abi.md`](../conventions/abi.md#crate-versions-and-the-abi); the
   cadence in `RELEASING.md` and the
   [slice workflow](../conventions/docs-and-workflow.md#phase-close-cut-a-release); there is a

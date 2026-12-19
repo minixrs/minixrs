@@ -24,7 +24,7 @@ The system as Phase 6 shipped it: the first release since Phase 3, and breaking 
 - **`minixrs-driver-rt`** is a driver runtime where `0.1.0` was a placeholder: virtio transports,
   split virtqueues, typed DMA handles, IRQ lines, a GPT parser.
 - **`minixrs-server-rt`** was one file; it is now the SEF loop with the kernel-call wrappers, DS
-  naming, the grant pool and the device request validators.
+  naming, the grant pool, the block-device request validator and the character-device request codec.
 - **`minixrs-ipc`** adds `SENDNB` and `NOTIFY` to `0.1.0`'s three primitives.
 - All five declare `rust-version = "1.88"`, build their docs.rs pages for `aarch64-unknown-none`,
   and name `https://minix.rs` as their homepage.
