@@ -293,3 +293,23 @@ Since the musl fork's port branch is **force-pushed** on rebase, a fork rebase a
 pins an orphaned commit.
 
 (slice 5.6 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
+
+### Crate versions and the ABI
+
+`minixrs-kernel-shared` is published, and the crate *is* the ABI, so its version is the ABI's
+version. The five published crates share one version ([`RELEASING.md`](../../RELEASING.md)), which
+gives the rule for all of them:
+
+- **A deliberate ABI change is at least a minor version** — never a patch. Under `0.x` semver a
+  minor bump is the breaking one, so a registry user pinned to `0.2` cannot be handed a moved call
+  number.
+- **Additive names are a minor version too.** A new call number in a free slot breaks no caller, but
+  it is a new ABI surface, and a patch release is for a fix.
+- **`0.2.0` is the ABI as frozen at slice 5.6 plus Phase 6's additive names.** The next deliberate
+  change — the process calls of `phase-7-prep.md`'s chunk 8 — is `0.3.0`, published by Phase 7's own
+  close-out.
+
+The registry trails `main` between releases by design: a release is cut at each phase close. An
+ABI-bump PR therefore does **not** bump the crate version itself; it adds a line to
+[`CHANGELOG.md`](../../CHANGELOG.md)'s unreleased section, so the release that follows knows it is
+at least a minor one.

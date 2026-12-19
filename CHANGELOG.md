@@ -1,0 +1,34 @@
+# Changelog
+
+One entry per crates.io release of the five library crates — `minixrs-kernel-shared`, `minixrs-ipc`,
+`minixrs-server-rt`, `minixrs-driver-rt` and the `minixrs` facade — which share one version. An
+entry says what the release is and points at the tracker that holds the detail; it does not restate
+it. [`RELEASING.md`](RELEASING.md) has the process and
+[`docs/conventions/abi.md`](docs/conventions/abi.md#crate-versions-and-the-abi) what a version means
+for the ABI.
+
+## Unreleased
+
+Nothing yet. A PR that deliberately changes the ABI adds a line here.
+
+## 0.2.0
+
+The system as Phase 6 shipped it: the first release since Phase 3, and breaking in all five crates.
+
+- **`minixrs-kernel-shared`** is the ABI frozen at slice 5.6 (decision D8) plus Phase 6's additive
+  names: the errno renumber, grants, the file-system, block- and character-device request bands, the
+  IRQ, virtio, input and framebuffer shapes. Phases 4 to 6:
+  [`phase-4-servers.md`](docs/plans/phase-4-servers.md),
+  [`phase-5-musl-fs.md`](docs/plans/phase-5-musl-fs.md),
+  [`phase-6-virtio.md`](docs/plans/phase-6-virtio.md).
+- **`minixrs-driver-rt`** is a driver runtime where `0.1.0` was a placeholder: virtio transports,
+  split virtqueues, typed DMA handles, IRQ lines, a GPT parser.
+- **`minixrs-server-rt`** was one file; it is now the SEF loop with the kernel-call wrappers, DS
+  naming, the grant pool and the device request validators.
+- **`minixrs-ipc`** adds `SENDNB` and `NOTIFY` to `0.1.0`'s three primitives.
+- All five declare `rust-version = "1.88"`, build their docs.rs pages for `aarch64-unknown-none`,
+  and name `https://minix.rs` as their homepage.
+
+## 0.1.0
+
+The first release, cut inside Phase 3 to claim the names.

@@ -62,6 +62,11 @@ whole-project picture.
   job** — clippy `--all-targets`, miri and llvm-cov all skip it without that feature. This step is
   the mitigation: without it the only thing in CI that compiles `fs/mfs/src/main.rs` at all is the
   `qemu-smoke` boot, which reports a lint failure as a mysterious build-script panic
+- The `clippy` job's **third step** is not clippy: `cargo doc --no-deps --target
+  aarch64-unknown-none` over the five published crates with `RUSTDOCFLAGS=-D warnings` (phase-7-prep
+  chunk 3). It blocks. A broken intra-doc link in a published crate is otherwise found by docs.rs,
+  after a publish that cannot be undone; the target is the one each crate's
+  `[package.metadata.docs.rs]` names. Run it locally before pushing a change to any of the five
 - `dco` runs `tools/check-dco.sh <base>..<head>` and is **PR-only** (`if: github.event_name ==
   'pull_request'`): a push to `main` lands a GitHub merge commit, which by design has no sign-off,
   and the authored commits under it were already checked on their own PR. It needs `fetch-depth: 0`
