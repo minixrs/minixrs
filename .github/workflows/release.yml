@@ -3,14 +3,20 @@ name: Release
 # Publishes the library crates to crates.io when a version tag is pushed.
 # Cut a release by bumping [workspace.package] version, then:
 #   git tag vX.Y.Z && git push origin vX.Y.Z
-# Requires the CARGO_REGISTRY_TOKEN repo secret (a crates.io API token).
+# Authenticates by crates.io Trusted Publishing (GitHub OIDC): there is no
+# stored token. Each of the five crates names this repository and this
+# workflow file as a trusted publisher in its crates.io settings, so renaming
+# the file breaks the publish until those five settings follow. RELEASING.md.
 on:
   push:
     tags:
       - 'v*'
 
+# id-token lets the job ask GitHub for the OIDC token crates.io exchanges for
+# a short-lived publish token. It grants nothing in this repository.
 permissions:
   contents: read
+  id-token: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,12 +30,17 @@ jobs:
       - name: Install pinned toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The token this step returns is short-lived and is revoked by the
+      # action's post step. Five small crates publish in a few minutes.
+      - name: Authenticate to crates.io (Trusted Publishing)
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       # Publish bottom-up: a crate's path/version deps must already be on the
       # registry before it can publish. Modern cargo blocks until each new
       # version is visible in the index, so a plain sequential loop is safe.
       - name: Publish crates to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           for crate in \
             minixrs-kernel-shared \
