@@ -6,14 +6,22 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "Driver runtime for minix.rs user-space device drivers (VirtIO block, net, console, memory)."
+rust-version.workspace = true
+description = "Driver runtime for minix.rs user-space device drivers: virtio transports (MMIO and kernel-mediated), split virtqueues, typed DMA handles, IRQ lines, a GPT parser and the character-driver read contract."
 keywords = ["minix", "microkernel", "driver", "virtio", "no-std"]
 categories = ["no-std", "os"]
+readme = "README.md"
 
 [dependencies]
-minixrs-kernel-shared = { path = "../../kernel-shared", version = "0.1.0" }
-minixrs-ipc = { path = "../../minixrs-ipc", version = "0.1.0" }
-minixrs-server-rt = { path = "../../server-rt", version = "0.1.0" }
+minixrs-kernel-shared = { path = "../../kernel-shared", version = "0.2.0" }
+minixrs-ipc = { path = "../../minixrs-ipc", version = "0.2.0" }
+minixrs-server-rt = { path = "../../server-rt", version = "0.2.0" }
+
+# docs.rs builds for x86_64 by default; this system is aarch64, and
+# `minixrs-ipc`'s traps exist on no other architecture.
+[package.metadata.docs.rs]
+default-target = "aarch64-unknown-none"
+targets = ["aarch64-unknown-none"]
 
 [lints]
 workspace = true

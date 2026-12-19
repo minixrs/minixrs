@@ -17,6 +17,12 @@
 //! `trap.S`), so from the caller's view only `x0` is clobbered — the asm
 //! marks just that. It is *not* `nomem`: the kernel reads the outgoing
 //! message from `*msg` and writes the reply back into it.
+//!
+//! # Toolchain
+//!
+//! **aarch64 only.** On any other architecture the crate compiles — so a
+//! workspace holding it can be checked on a host — and every wrapper panics if
+//! called. No unstable features; builds on stable Rust 1.88 or newer.
 
 #![no_std]
 

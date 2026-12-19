@@ -10,7 +10,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "minixrs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "minixrs-driver-rt",
  "minixrs-ipc",
@@ -37,7 +37,7 @@ version = "0.1.0"
 
 [[package]]
 name = "minixrs-driver-rt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "minixrs-ipc",
  "minixrs-kernel-shared",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "minixrs-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "minixrs-kernel-shared",
 ]
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "minixrs-kernel-shared"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "minixrs-memory"
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "minixrs-server-rt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "minixrs-ipc",
  "minixrs-kernel-shared",

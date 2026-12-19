@@ -27,6 +27,12 @@
 //! [`SefConfig`] and carried in the returned [`Sef`] handle — no static mutable
 //! state, so the whole crate is `#![forbid(unsafe_code)]` (all `unsafe` lives in
 //! `minixrs-ipc`). Live-update / state-transfer SEF features are deferred.
+//!
+//! # Toolchain
+//!
+//! No unstable features; builds on stable Rust 1.88 or newer. The crate runs
+//! only on minix.rs: outside its host-tested pure logic, every path ends in an
+//! IPC trap, which `minixrs-ipc` implements for aarch64 alone.
 
 // `no_std` for the real (freestanding) build, but a normal host crate under
 // `cargo test` so the pure [`classify`] logic gets host-runnable unit tests.

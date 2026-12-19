@@ -6,11 +6,19 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "Shared MINIX ABI types for minix.rs: IPC message layout, server endpoints, and call numbers used by the kernel and user space."
+rust-version.workspace = true
+description = "The minix.rs ABI: IPC message layout, endpoints, call numbers, errno values, grants and the request bands shared by the kernel, servers, drivers and C library."
 keywords = ["minix", "microkernel", "ipc", "abi", "no-std"]
 categories = ["no-std", "os"]
+readme = "README.md"
 
 [dependencies]
+
+# docs.rs builds for x86_64 by default; this system is aarch64, and
+# `minixrs-ipc`'s traps exist on no other architecture.
+[package.metadata.docs.rs]
+default-target = "aarch64-unknown-none"
+targets = ["aarch64-unknown-none"]
 
 [lints]
 workspace = true

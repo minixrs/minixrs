@@ -6,13 +6,21 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "Server runtime / SEF framework for minix.rs system servers (PM, VFS, RS, DS, SCHED, file systems)."
+rust-version.workspace = true
+description = "Server runtime for minix.rs system servers and drivers: the SEF event loop, kernel-call wrappers, DS naming, grant pools and the block/character request parsers."
 keywords = ["minix", "microkernel", "server", "sef", "no-std"]
 categories = ["no-std", "os"]
+readme = "README.md"
 
 [dependencies]
-minixrs-kernel-shared = { path = "../kernel-shared", version = "0.1.0" }
-minixrs-ipc = { path = "../minixrs-ipc", version = "0.1.0" }
+minixrs-kernel-shared = { path = "../kernel-shared", version = "0.2.0" }
+minixrs-ipc = { path = "../minixrs-ipc", version = "0.2.0" }
+
+# docs.rs builds for x86_64 by default; this system is aarch64, and
+# `minixrs-ipc`'s traps exist on no other architecture.
+[package.metadata.docs.rs]
+default-target = "aarch64-unknown-none"
+targets = ["aarch64-unknown-none"]
 
 [lints]
 workspace = true

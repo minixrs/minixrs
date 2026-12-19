@@ -11,6 +11,25 @@
 //! it stays host-testable.
 //! Values are pinned to MINIX 3's ABI where possible (see per-module docs for
 //! the specific reference header).
+//!
+//! # Versions and the ABI
+//!
+//! This crate *is* the system's ABI, so its version is the ABI's. `Message`
+//! layout, call numbers, endpoints and errnos are frozen (the project's
+//! decision D8) and there is C in another repository built against them: a
+//! deliberate change to any of the four is at least a minor version of this
+//! crate, never a patch. Additive names — a new call number in a free slot, a
+//! new selector — arrive in a minor version too. `0.2.0` is the ABI as frozen
+//! at the end of Phase 5 plus Phase 6's additive names.
+//!
+//! [`rootfs`] is outside that freeze: it is the build-time to run-time format
+//! of this repository's own root image, and is here because the drivers and
+//! servers that check the image at run time may depend on nothing else.
+//!
+//! # Toolchain
+//!
+//! No dependencies and no unstable features; builds on stable Rust 1.88 or
+//! newer.
 
 #![no_std]
 
