@@ -1068,8 +1068,7 @@ fn walk(
                     }
                 }
                 if exempt == Some(text) {
-                    ends = reach_uncapped(stream.bytes, from, tail);
-                    from = Vec::new();
+                    ends = reach_uncapped(stream.bytes, std::mem::take(&mut from), tail);
                 }
                 for (start, tally) in from {
                     let mut ways = reach(stream.bytes, start, tail, MAX_STRAY);

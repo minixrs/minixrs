@@ -319,10 +319,10 @@ impl Parking {
 /// `UnsafeCell`-wrapped static staging buffer for [`do_exec_stage`].
 ///
 /// **It cannot be a `main`-frame local.** A server's stack is 64 KiB
-/// (`uspace::USER_STACK_BYTES`), so a 256 KiB frame would still overflow the
-/// stack four times over even at 16 pages. `EXEC_STAGE` stays in `.bss`: the
+/// (`uspace::USER_STACK_BYTES`), so a 512 KiB frame would still overflow the
+/// stack eight times over even at 16 pages. `EXEC_STAGE` stays in `.bss`: the
 /// stack grew enough to make a *block* buffer a local again (`fs/mfs`), not
-/// enough to make a quarter-megabyte staging buffer one. The overflow lands in
+/// enough to make a half-megabyte staging buffer one. The overflow lands in
 /// the guard page now rather than walking silently into the mmap arena, but a
 /// fault is still a crash — VM turns it into a SIGSEGV, which prints nothing
 /// `tests/qemu-boot.forbidden` catches.
@@ -331,7 +331,7 @@ impl Parking {
 /// `#[repr(transparent)]` newtype with a hand-written `Sync`.
 ///
 /// `.bss` costs nothing in the image — `elf.rs` allocates `p_memsz` zeroed frames
-/// and copies only `p_filesz` — so this buys 256 KiB of address space, not 256 KiB
+/// and copies only `p_filesz` — so this buys 512 KiB of address space, not 512 KiB
 /// of ELF.
 ///
 /// Unlike MFS's `Blocks`, there is **no capability token and no borrow

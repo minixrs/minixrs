@@ -62,7 +62,9 @@ Branching, signing, sign-off, and what a PR owes the plan trackers.
   defaults to `<merge-base with origin/main>..HEAD`. It matches the sign-off's **email** against the
   commit author's (case-insensitively), not the display name, so a trailer naming someone else
   fails: `--signoff` signs off as the committer, and a relayed patch needs its *author's* sign-off.
-  Fixes are `git commit --amend --signoff` for the tip, `git rebase --signoff <base>` for a branch
+  The one exception is Dependabot, whose sign-off address can never equal its author address
+  ([`ci.md`](./ci.md) has the rule). Fixes are `git commit --amend --signoff` for the tip, `git
+  rebase --signoff <base>` for a branch
 
 ## A PR marks its own work complete
 

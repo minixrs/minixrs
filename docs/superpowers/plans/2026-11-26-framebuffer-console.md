@@ -229,9 +229,9 @@ One entry per task: its commit, what was verified, and every ruling made in it.
   cannot be both tolerant of the kernel's bytes and strict about letters; the alternative is to stop
   the kernel printing tick bytes. (b) **`MAX_STRAY` is 120, four times the longest run measured
   (30)**, for a slower host. *If wrong:* too low refuses an honest screen on CI; too high forgives
-  more lost letters. (c) **A pass requires a scrolled screen**; an unscrolled one is `early`, exit
-  2. *If wrong:* a boot whose console never fills 37 rows can never pass — today's fills them 5% of
-  the way through. (d) A later stretch on a screen that is not full is refused. *If wrong:* a
+  more lost letters. (c) **A pass requires a scrolled screen**; an unscrolled one is `early`,
+  exit 2. *If wrong:* a boot whose console never fills 37 rows can never pass — today's fills them
+  5% of the way through. (d) A later stretch on a screen that is not full is refused. *If wrong:* a
   console that legitimately clears would be refused; nothing clears today. (e) The last non-blank
   row is matched as a prefix. *If wrong:* a last row cut short passes (stated). (f) The script looks
   every 10 s, `early` costs no try, a `FAIL` costs one of ten, and the ceiling covers the whole

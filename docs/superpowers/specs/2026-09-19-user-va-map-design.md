@@ -366,7 +366,7 @@ move; if it does, the raise needs the evidence `ci.md` demands, not a wall-clock
 - **CoW fork** — performance, not correctness; deferred in the prep doc's table.
 - **ASLR** — nothing depends on a fixed base today, and a randomised one would defeat the
   marker-based proofs this project runs on.
-- __Guard-page stack *growth*__ — V3 reserves the page; growing into it needs a lazy stack fault
+- **Guard-page stack *growth*** — V3 reserves the page; growing into it needs a lazy stack fault
   path, which is a slice of its own.
 - **USER→VM for malloc** — the prep doc's chunk 5. It "can follow immediately once the map is sane",
   and widening USER's `ipc_to` costs a *pair* of bits (the 5.4 lesson), which deserves its own PR.

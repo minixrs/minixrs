@@ -43,7 +43,7 @@ cargo kernel-aarch64
 # the budget measurement nor a marker-file verification.
 # Re-measure rather than trusting this paragraph: `grep -abo <marker> log | head -1`
 # divided by `wc -c log`, and raise the budget when the fraction climbs. The three
-# things that move it most are the `hello` flavour (~47 KB with the SDK vs ~200 KB
+# things that move it most are the `hello` flavour (~47 KB with the SDK vs ~236 KB
 # with in-tree musl, all of it read through MFS and VFS), the root backend (below:
 # a disk boot completes every block request by a real interrupt instead of a
 # memcpy, and since 6.4 follows every write with a flush, a second interrupt
@@ -687,9 +687,9 @@ machine to keep working, and CI runs the driver every other boot does.
   it; there is no feeder or typist for the network.
 
 **The capture.** `-object filter-dump,id=netdump,netdev=net0,file=<capture>` writes every frame
-crossing the netdev, either way, to a classic pcap file (link type 1, Ethernet; measured, 6.9 Task
-0) as it passes. It is the proof from **outside** the guest that the driver's frame left and slirp's
-reply came back; how CI checks it is under [`ci.md`](./ci.md) and what it proves under
+crossing the netdev, either way, to a classic pcap file (link type 1, Ethernet; measured, 6.9
+Task 0) as it passes. It is the proof from **outside** the guest that the driver's frame left and
+slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what it proves under
 [The network capture](./testing-and-markers.md#the-network-capture).
 
 - **`MINIXRS_NETDUMP=<file>`** moves it from its default, `target/net.pcap` — the `MINIXRS_HVC0` /
