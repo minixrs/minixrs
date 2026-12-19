@@ -346,10 +346,10 @@ whole-project picture.
   and skews the fraction. A third, which has already cost one silently-wrong measurement:
   **`$MINIXRS_SDK` does not persist across separate shell invocations**, so setting it in one
   command and booting in another measures the **SDK** flavour, not the musl one the number is
-  defined against. Confirm the flavour from the embedded `hello` size — ~200 KB musl, ~47 KB SDK,
+  defined against. Confirm the flavour from the embedded `hello` size — ~236 KB musl, ~47 KB SDK,
   ~15 KB fallback — rather than trusting the build warning. A boot-time selftest that reads a
   **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in every
-  config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with the SDK, ~200 KB
+  config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with the SDK, ~236 KB
   with in-tree musl, and ~15 KB in the sysroot-absent fallback
 - **Check the host before believing a budget fraction.** The fraction is a byte position in a log
   whose length follows host speed. Compare the run's final `[ipc N]` with an earlier run of the same
@@ -380,8 +380,29 @@ whole-project picture.
 - The toolchain is **pinned to a dated nightly** in `rust-toolchain.toml` (bare `nightly` let new
   lints/fmt rules break CI with no code change); bump it deliberately, not incidentally
 - `Cargo.lock` **is committed** (so audit/deny are reproducible) — do not re-add it to `.gitignore`
-- Third-party actions are pinned to full commit SHAs with `# vN` comments; keep that when editing
-- SonarCloud needs the `SONAR_TOKEN` repo secret and Automatic Analysis disabled (CI-based instead)
+- Third-party actions are pinned to full commit SHAs, each with a comment naming the **exact**
+  release the SHA is (`# v7.0.1`, not `# v7`) — the form Dependabot rewrites in place; keep that
+  when editing. The four tools `taiki-e/install-action` fetches (`cargo-audit`, `cargo-deny`,
+  `cargo-geiger`, `cargo-llvm-cov`) are pinned too, as `tool: name@version`: a tool that floats is a
+  gate that can change with no commit
+- **Dependabot opens one grouped PR a month for `cargo` and one for `github-actions`**
+  (`.github/dependabot.yml`, phase-7-prep chunk 2). Each is a full CI run. Two gates treat it
+  specially: `dco` passes its commits on the one exception `tools/check-dco.sh` makes (the bot
+  authors as its noreply address and signs off as `support@github.com`, so the author-email rule can
+  never match it; exactly that pair is accepted and nothing wider), and `sonar` is not skipped for
+  it: branch protection requires the `SonarCloud Code Analysis` check that only a scan posts, so a
+  skipped scan leaves the PR waiting for ever. Its runs read the Dependabot secret store and not the
+  Actions one, which is one reason the scan holds no secret at all (next rule). What it does **not**
+  move is listed at the top of its config: the nightly, the `tool:` versions above, dprint and its
+  plugin, mdBook, Limine and the musl fork are still bumped by hand
+- **SonarCloud is secretless — there is no `SONAR_TOKEN` secret, and none should be added.** The
+  `sonar` job has `id-token: write`, and `SonarSource/sonarqube-auth-action` exchanges the job's
+  GitHub OIDC identity for a 30-minute token immediately before the scan. That depends on two
+  settings outside this tree: "Enable secretless analysis for GitHub Actions" on in the SonarQube
+  Cloud organisation (off → the auth step fails with "Access denied"), and Automatic Analysis
+  disabled (CI-based instead). Fork PRs get no `id-token: write` from GitHub, so the job skips them.
+  Any workflow on any branch of this repository can mint a token for the project; SonarQube Cloud
+  offers no narrower trust
 - Add every new `userland/**/src/main.rs` to `sonar.coverage.exclusions` — they are freestanding
   entry points with no host-testable logic (slice 4.7)
 - **Publishing:** see `RELEASING.md` — `release.yml` publishes the five library crates to crates.io

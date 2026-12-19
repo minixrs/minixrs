@@ -7,7 +7,7 @@ repository is formatted.
 
 Canonical docs are an **mdBook in `book/`** (content under `book/src/`, TOC in
 `book/src/SUMMARY.md`), published to GitHub Pages on push to `main` via `.github/workflows/docs.yml`
-(path-filtered to `book/**`; mdBook pinned to 0.5.3; Pages actions SHA-pinned like `ci.yml`). Write
+(path-filtered to `book/**`; mdBook pinned to 0.5.4; Pages actions SHA-pinned like `ci.yml`). Write
 new documentation there, derived from source — the loose top-level `docs/*.md` files are legacy
 bootstrap notes being retired. Two trees under `docs/` are not leftovers and stay. The first is
 **`docs/conventions/`** — this tree: the durable working rules contributors and agents follow,

@@ -6,3 +6,6 @@ license = "BSD-3-Clause"
 publish = false
 
 [dependencies]
+
+[lints]
+workspace = true

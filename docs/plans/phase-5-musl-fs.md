@@ -1791,8 +1791,8 @@ landing site.
 battery relocated to `[diag mfs]` verbatim and VFS lost its `rootfs::*` / `BDEV_*` / `GET_RAMDISK`
 imports. **DS ordering is a chain now** — `ds < tty < memory < mfs < vfs`, satisfied only by array
 position in `kernel/build.rs`; both new lookups have `boot_endpoint` fallbacks with distinguishable
-diag lines, and `bdev.ds ok` / `fs.ds ok` are what pin them. __`kernel-shared::rootfs` gained the
-image's *contents*__ (`ROOTFS_MOTD`, `ROOTFS_PATTERN_*`, `ROOTFS_HELLO_PATH`, `rootfs_pattern_byte`)
+diag lines, and `bdev.ds ok` / `fs.ds ok` are what pin them. **`kernel-shared::rootfs` gained the
+image's *contents*** (`ROOTFS_MOTD`, `ROOTFS_PATTERN_*`, `ROOTFS_HELLO_PATH`, `rootfs_pattern_byte`)
 so `build_rootfs` lost its literals and MFS's read proof is a *check* rather than a transcription.
 
 **The landmine slice 5.8 had to defuse.** init's `("no-such", VFS_WRITE + 1, …, ENOSYS)` probe

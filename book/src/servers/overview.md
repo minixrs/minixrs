@@ -431,13 +431,13 @@ Four things are worth stating:
 - **A short stream is `EIO`, not a short stage.** Everywhere else in VFS a partial transfer is a
   legitimate answer; here it is not, because an ELF cannot be loaded in pieces by a loader with no
   filesystem.
-- **The staging buffer is a 256 KiB `.bss` static.** A server's stack is 64 KiB, so a
-  quarter-megabyte local would overrun it four times over into the guard page below — a fault VM
-  turns into a SIGSEGV that prints nothing the forbidden-marker list catches. MFS's block buffer
-  became a `main`-frame local when the stack grew; this is the buffer that is still too big to.
-  Unlike MFS's block buffer it needs no capability token and no borrow discipline — **VFS never
-  dereferences the staged bytes**. MFS writes into them by safecopy and the kernel reads them
-  through the grant; VFS only ever needs the address.
+- **The staging buffer is a 512 KiB `.bss` static.** A server's stack is 64 KiB, so a half-megabyte
+  local would overrun it eight times over into the guard page below — a fault VM turns into a
+  SIGSEGV that prints nothing the forbidden-marker list catches. MFS's block buffer became a
+  `main`-frame local when the stack grew; this is the buffer that is still too big to. Unlike MFS's
+  block buffer it needs no capability token and no borrow discipline — **VFS never dereferences the
+  staged bytes**. MFS writes into them by safecopy and the kernel reads them through the grant; VFS
+  only ever needs the address.
 
 Nothing releases the grant afterwards and nothing needs to: each request re-grants the same buffer,
 which bumps the sequence and kills the previous id, and PM serialises exec so two staged images are

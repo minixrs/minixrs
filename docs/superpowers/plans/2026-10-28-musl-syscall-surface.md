@@ -53,8 +53,8 @@ disagree, **the spec wins** and the plan gets corrected.
    VFS's own `EFAULT` still answers for a non-writable destination (pre-fault reads, the copy checks
    write permission). Task 6 adds the comment; Task 7's `read` probe of `.rodata` pins the second
    half.
-2. **Zero-length `read`/`write`/iovec** must not pre-fault anything, so `read(fd, NULL, 0)` returns
-   0. Task 7 asserts it.
+2. **Zero-length `read`/`write`/iovec** must not pre-fault anything, so `read(fd, NULL, 0)`
+   returns 0. Task 7 asserts it.
 3. **`readv` across a short read mid-file** (not at EOF): the count stops at the short read and
    later iovecs are untouched. Task 7's `readv ok` probe pins it against `/etc/pattern`.
 4. **`brk` below the heap origin** returns the unchanged current break, never an errno or a moved

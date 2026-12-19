@@ -207,7 +207,7 @@ its loop-carried vectors overwritten by whatever ran in between: `memset`/`memcp
 silently produced wrong bytes after the first fault. Both are now part of the per-process register
 frame, saved on every EL0 entry — see `docs/conventions/kernel.md`.
 
-**Size.** `/bin/fileio` links all of stdio and mallocng and is about 259 KB against the 256 KiB
+**Size.** `/bin/fileio` links all of stdio and mallocng and is about 266 KB against the 512 KiB
 `VFS_EXEC_MAX` ceiling that VFS stages an exec image through; around 110 KB of it is the symbol
 table. The build asserts the ceiling, so growth fails loudly.
 

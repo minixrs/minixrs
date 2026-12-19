@@ -54,7 +54,7 @@ the errno bands, the grant and `uspace` ABI shapes, and the D8 ABI freeze.
 
 ## Assembly
 
-- Assembly is confined to `.S` files (assembled via `cc` crate in `build.rs`); use
+- Assembly is confined to `.S` files (`build.rs` runs `clang` on each; no `cc` crate); use
   `core::arch::asm!` only for single-instruction operations
 - New `.S` files must be added to `kernel/build.rs`'s `sources` array; offset blocks (`.equ
   REGS_*_OFFSET …`) are duplicated per-file since there is no cross-`.S` include

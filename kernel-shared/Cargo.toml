@@ -11,3 +11,6 @@ keywords = ["minix", "microkernel", "ipc", "abi", "no-std"]
 categories = ["no-std", "os"]
 
 [dependencies]
+
+[lints]
+workspace = true

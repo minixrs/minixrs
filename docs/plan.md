@@ -502,10 +502,11 @@ tool; and a framebuffer console plus a keyboard driver inside the milestone bar.
 
 Phase 6's close-out review identified PR-sized cleanup/prep chunks to land before Phase 7 starts,
 tracked in [`docs/plans/phase-7-prep.md`](plans/phase-7-prep.md). Chunks 6 and 7 must land before
-any Phase 7 program; chunk 10 gates starting Phase 7 proper.
+any Phase 7 program; chunk 10 gates starting Phase 7 proper, and chunk 11 (the Limine major) closes
+the prep.
 
 - [x] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
-- [ ] **Chunk 2** — dependency and toolchain refresh
+- [x] **Chunk 2** — dependency and toolchain refresh
 - [ ] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
 - [ ] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [ ] **Chunk 5** — read the CI runner: the measurements every slice left owed
@@ -514,6 +515,7 @@ any Phase 7 program; chunk 10 gates starting Phase 7 proper.
 - [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
 - [ ] **Chunk 10** — Phase 7 tracker + slicing session
+- [ ] **Chunk 11** — Limine: `v9.x` to the current major
 
 ### Phase 7: Userland
 

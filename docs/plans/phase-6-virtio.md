@@ -2021,8 +2021,8 @@ each with what it costs if it was wrong.
     `a_refused_copy_consumes_nothing_and_the_next_delivery_repeats_it` fails (85 of 86 pass). What
     stays owed is the broken-device half, and that `do_read` calls `deliver` at all.
 15. **The kind check is held by host tests and a hand-run boot** (owner: a slice that gives CI a
-    boot with device options — 6.4's debt 9 is its neighbour). No CI boot attaches a mouse on bus
-    16. And a combined device — keys *and* an axis — is refused outright.
+    boot with device options — 6.4's debt 9 is its neighbour). No CI boot attaches a mouse on
+    bus 16. And a combined device — keys *and* an axis — is refused outright.
 16. **CI's runner is unmeasured for all of it** (owner: this branch's first CI run). Its QEMU's
     device name and `QueueNumMax`, its firmware's treatment of the keyboard, the length of the quiet
     stretch, and above all whether 100 ms down and 400 apart is slow enough on a host whose boots

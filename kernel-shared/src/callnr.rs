@@ -966,19 +966,25 @@ pub const VFS_EXEC_GRANT_OFF: usize = 0;
 
 /// Largest executable VFS will stage for a [`VFS_EXEC_STAGE`].
 ///
-/// 256 KiB — a cap on a `.bss` buffer VFS carries for the whole run, so it is
+/// 512 KiB — a cap on a `.bss` buffer VFS carries for the whole run, so it is
 /// sized against the largest thing that has to fit rather than against what would
-/// be convenient. That is the **musl-flavour** `hello` at ~200 KB, not the SDK
-/// one at ~46 KB: no CI job installs the SDK, so the musl flavour is what
+/// be convenient. That is the **musl-flavour** `fileio` at ~266 KB, not the SDK
+/// one at ~52 KB: no CI job installs the SDK, so the musl flavour is what
 /// `qemu-smoke` actually builds and the only one this number may be tuned to.
 /// `kernel/build.rs` asserts the built bytes fit and names this constant when
 /// they do not, the `ROOTFS_IMAGE_BLOCKS` precedent.
+///
+/// It was 256 KiB until phase-7-prep chunk 2, when a toolchain bump alone —
+/// the new nightly's `compiler_builtins`, 6,296 bytes larger once linked — took
+/// `fileio` from 259,752 bytes to 266,048 and past it. Doubling is a stopgap that
+/// keeps the build green: whether on-disk ELFs are stripped, the buffer grows
+/// again or the loader streams is chunk 7's decision.
 ///
 /// Sits beside [`CDEV_MAX_IO`] / [`BDEV_MAX_IO`] / [`FS_MAX_IO`] as the fourth
 /// transfer cap in this file, and is the only one that is not a staging chunk: a
 /// short stage is useless, because an ELF cannot be loaded in pieces by a loader
 /// that has no filesystem.
-pub const VFS_EXEC_MAX: usize = 256 * 1024;
+pub const VFS_EXEC_MAX: usize = 512 * 1024;
 
 /// Offset of the caller's path-buffer address in a `VFS_OPEN` payload (u64, and
 /// 8-aligned within the message for the reason [`VFS_BUF_OFF`] gives).
@@ -2688,14 +2694,17 @@ mod tests {
     }
 
     #[test]
-    fn the_exec_staging_cap_clears_the_musl_hello() {
-        // Sized against the flavour CI actually builds. The musl `hello` is
-        // ~200 KB and the SDK one ~46 KB, and no CI job installs an SDK — so a
+    fn the_exec_staging_cap_clears_the_musl_fileio() {
+        // Sized against the flavour CI actually builds. The musl `fileio` is
+        // ~266 KB and the SDK one ~52 KB, and no CI job installs an SDK — so a
         // cap tuned to the smaller number would pass locally and fail
         // `qemu-smoke`. `kernel/build.rs` asserts the built bytes fit; this is
         // the standing headroom claim beside it.
-        assert_eq!(VFS_EXEC_MAX, 256 * 1024);
-        assert_eq!(VFS_EXEC_MAX.max(200_152), VFS_EXEC_MAX);
+        //
+        // 512 KiB since phase-7-prep chunk 2: under nightly-2026-12-13 the
+        // musl `fileio` is 266,048 bytes, past the 256 KiB this was.
+        assert_eq!(VFS_EXEC_MAX, 512 * 1024);
+        assert_eq!(VFS_EXEC_MAX.max(266_048), VFS_EXEC_MAX);
 
         // The count comes back as the reply `m_type`, so it must stay positive
         // in an i32; and the kernel must be willing to map what VFS will stage,
