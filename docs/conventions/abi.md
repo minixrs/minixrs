@@ -305,9 +305,10 @@ gives the rule for all of them:
   number.
 - **Additive names are a minor version too.** A new call number in a free slot breaks no caller, but
   it is a new ABI surface, and a patch release is for a fix.
-- **`0.2.0` is the ABI as frozen at slice 5.6 plus Phase 6's additive names.** The next deliberate
-  change — the process calls of `phase-7-prep.md`'s chunk 8 — is `0.3.0`, published by Phase 7's own
-  close-out.
+- **`0.2.0` is the ABI as frozen at slice 5.6 plus the additive names of every slice since, through
+  Phase 6** — the block- and file-system bands of 5.7 and 5.8 as much as Phase 6's. The next
+  deliberate change — the process calls of `phase-7-prep.md`'s chunk 8 — is `0.3.0`, published by
+  Phase 7's own close-out.
 
 The registry trails `main` between releases by design: a release is cut at each phase close. An
 ABI-bump PR therefore does **not** bump the crate version itself; it adds a line to

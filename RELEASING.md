@@ -37,8 +37,10 @@ OIDC token, crates.io exchanges it for a short-lived publish token, and the work
 when the job ends. There is nothing to expire and nothing to rotate.
 
 Each of the five crates carries the trust in its own settings on crates.io, so the setup is done
-five times, by a crate owner. The crates.io page linked above is the authority for the form; what it
-asks for, per [RFC 3691](https://rust-lang.github.io/rfcs/3691-trusted-publishing-cratesio.html):
+five times, by a crate owner — **confirm all five before pushing a tag**. A crate without the
+setting is where the run stops, and the crates ahead of it in the order are by then published. The
+crates.io page linked above is the authority for the form; what it asks for, per
+[RFC 3691](https://rust-lang.github.io/rfcs/3691-trusted-publishing-cratesio.html):
 
 | Field             | Value         |
 | ----------------- | ------------- |
@@ -75,10 +77,16 @@ hand with a token — read the live page before assuming either way.
    builds, and a scratch crate outside the workspace that depends on `minixrs = "X.Y"` builds for
    `aarch64-unknown-none`.
 
-**If the run fails part-way**, the crates before the failure are published and stay published.
-Re-running the workflow fails on the first of them ("already exists"). Fix the cause, then publish
-the remaining crates by a re-run with the loop's finished names removed on a branch, or by hand with
-a short-lived token — never by re-tagging the same version.
+**If the run fails part-way**, the crates before the failure are published and stay published. The
+workflow is written for that: it skips any crate whose version is already on the registry, so once
+the cause is fixed on crates.io's side — a missing trusted publisher is the likely one — **re-run
+the failed run** from the Actions tab. A re-run uses the workflow and the sources of the tagged
+commit, so a cause that needs a commit cannot be fixed this way: publish the remaining crates by
+hand with a short-lived token, or abandon the version and release the next patch. Never move or
+re-push a version's tag.
+
+The workflow also refuses a tag that does not name the manifests' version — cargo publishes what the
+manifest says, whatever the tag is called.
 
 ## Dry run (local)
 

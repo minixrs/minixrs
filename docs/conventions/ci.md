@@ -363,9 +363,10 @@ whole-project picture.
 - Before pushing, the blocking gates must be green: `cargo fmt --all --check`, `cargo clippy
   --workspace --all-targets -- -D warnings` (locally this lints the kernel too), `cargo clippy -p
   minixrs-mfs --features server --all-targets -- -D warnings` (nothing else lints MFS's `[[bin]]`,
-  whose `required-features = ["server"]` hides it from every other job), and `cargo clippy -p
+  whose `required-features = ["server"]` hides it from every other job), `cargo clippy -p
   minixrs-kernel --target aarch64-unknown-none -- -D warnings` plus the same with
-  `--no-default-features`. Run `cargo fmt --all` to fix formatting
+  `--no-default-features`, and — after a change to any of the five published crates — the `clippy`
+  job's rustdoc step above. Run `cargo fmt --all` to fix formatting
 - CI's `clippy` and `coverage` still pass `--exclude minixrs-kernel`, but for **runner cost, not
   correctness**: `forced-target` means they *could* build the kernel, at the price of clang
   cross-assembling the `.S` files plus one nested build per entry of `kernel/build.rs`'s `servers`

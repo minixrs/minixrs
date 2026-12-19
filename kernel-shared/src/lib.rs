@@ -20,7 +20,8 @@
 //! deliberate change to any of the four is at least a minor version of this
 //! crate, never a patch. Additive names — a new call number in a free slot, a
 //! new selector — arrive in a minor version too. `0.2.0` is the ABI as frozen
-//! at the end of Phase 5 plus Phase 6's additive names.
+//! at the project's slice 5.6 plus the additive names of every slice since,
+//! through Phase 6.
 //!
 //! [`rootfs`] is outside that freeze: it is the build-time to run-time format
 //! of this repository's own root image, and is here because the drivers and

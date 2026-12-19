@@ -10,7 +10,7 @@ It re-exports the project's reusable, host-buildable libraries under one name:
 
 | Re-export                | Crate                   | Purpose                                             |
 | ------------------------ | ----------------------- | --------------------------------------------------- |
-| `minixrs::kernel_shared` | `minixrs-kernel-shared` | MINIX ABI: message types, endpoints, call numbers   |
+| `minixrs::kernel_shared` | `minixrs-kernel-shared` | The ABI: messages, endpoints, call numbers, errnos  |
 | `minixrs::ipc`           | `minixrs-ipc`           | User-space IPC wrappers over the SVC trap (aarch64) |
 | `minixrs::server_rt`     | `minixrs-server-rt`     | Server runtime / SEF framework                      |
 | `minixrs::driver_rt`     | `minixrs-driver-rt`     | Driver runtime                                      |

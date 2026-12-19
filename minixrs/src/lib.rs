@@ -10,8 +10,9 @@
 //!
 //! # Modules
 //!
-//! - [`kernel_shared`] — the MINIX ABI: message types, endpoints, call numbers
-//!   shared between the kernel and user space.
+//! - [`kernel_shared`] — the ABI: message layout, endpoints, call numbers,
+//!   errno values, grants and the request bands the kernel, servers, drivers
+//!   and C library share.
 //! - [`ipc`] — user-space IPC wrappers over the kernel's SVC trap (aarch64).
 //! - [`server_rt`] — the server runtime / SEF framework.
 //! - [`driver_rt`] — the driver runtime.

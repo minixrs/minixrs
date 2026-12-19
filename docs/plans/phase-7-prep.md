@@ -354,12 +354,15 @@ the plan and its ledger are
 found that the scope above did not say:
 
 - **No stored token any more.** The scope's last paragraph expected `CARGO_REGISTRY_TOKEN` to still
-  be valid; nothing could say whether it was — the secret dates from 2026-06-10, and the logs of the
-  one run since (the `v0.1.0` re-tag of 2026-07-28, which failed) have expired. `release.yml` now
-  authenticates by crates.io Trusted Publishing (the user's ruling), as `sonar` has by OIDC since
-  chunk 2. **Owed before the tag, by the user, on crates.io:** a trusted publisher on each of the
-  five crates — [`RELEASING.md`](../../RELEASING.md) has the fields. **Unproved until the tag:** the
-  whole exchange; a failure there is at authentication, before anything is published.
+  be valid; nothing could say whether it was — the secret dates from 2026-06-10, the run that
+  published `0.1.0` that day is its only success, and the logs of the two failed runs since (the
+  same day, and the `v0.1.0` re-tag of 2026-07-28) have expired. `release.yml` now authenticates by
+  crates.io Trusted Publishing (the user's ruling), as `sonar` has by OIDC since chunk 2. **Owed
+  before the tag, by the user, on crates.io:** a trusted publisher on each of the five crates —
+  [`RELEASING.md`](../../RELEASING.md) has the fields. **Unproved until the tag:** the whole
+  exchange. A crate missing its setting is where the run stops, with the crates ahead of it
+  published; the workflow skips what is already on the registry, so the run can be re-run once the
+  setting is there. It also refuses a tag that does not name the manifests' version.
 - **The crates build on stable.** None of the five uses an unstable feature. Built and tested
   outside the workspace, for the host and `aarch64-unknown-none`: 1.85 and 1.86 fail on
   `is_multiple_of`, 1.87 on a let-chain in `driver-rt`, 1.88 passes with the same 526 tests. All
@@ -387,12 +390,13 @@ by chunk 2, is gone.
 | ----------------------- | ----- | --------- | ---------- |
 | `minixrs-kernel-shared` | 26    | 436.1 KiB | 119.4 KiB  |
 | `minixrs-ipc`           | 6     | 9.1 KiB   | 3.7 KiB    |
-| `minixrs-server-rt`     | 17    | 93.1 KiB  | 27.9 KiB   |
+| `minixrs-server-rt`     | 17    | 93.1 KiB  | 28.0 KiB   |
 | `minixrs-driver-rt`     | 16    | 224.9 KiB | 59.8 KiB   |
-| `minixrs`               | 6     | 6.9 KiB   | 2.7 KiB    |
+| `minixrs`               | 6     | 7.0 KiB   | 2.7 KiB    |
 
 Each list is the crate's `src/*.rs`, its `README.md`, and cargo's own four files (`Cargo.toml`,
-`Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`); nothing else is packaged.
+`Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json`); nothing else is packaged. The compressed
+sizes move by 0.1 KiB from commit to commit, with the hash in the last of those.
 
 **Not done here, and owed after the merge:** the tag, the `Release` run, `cargo search` showing
 `0.2.0` five times, the five docs.rs builds, and the scratch crate on `minixrs = "0.2"`. They cannot

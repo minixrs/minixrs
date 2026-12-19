@@ -15,10 +15,10 @@ Nothing yet. A PR that deliberately changes the ABI adds a line here.
 
 The system as Phase 6 shipped it: the first release since Phase 3, and breaking in all five crates.
 
-- **`minixrs-kernel-shared`** is the ABI frozen at slice 5.6 (decision D8) plus Phase 6's additive
-  names: the errno renumber, grants, the file-system, block- and character-device request bands, the
-  IRQ, virtio, input and framebuffer shapes. Phases 4 to 6:
-  [`phase-4-servers.md`](docs/plans/phase-4-servers.md),
+- **`minixrs-kernel-shared`** is the ABI frozen at slice 5.6 (decision D8) plus the additive names
+  of every slice since, through Phase 6. New since `0.1.0`: the errno renumber, grants, the
+  file-system, block- and character-device request bands, and the IRQ, virtio, input and framebuffer
+  shapes. Phases 4 to 6: [`phase-4-servers.md`](docs/plans/phase-4-servers.md),
   [`phase-5-musl-fs.md`](docs/plans/phase-5-musl-fs.md),
   [`phase-6-virtio.md`](docs/plans/phase-6-virtio.md).
 - **`minixrs-driver-rt`** is a driver runtime where `0.1.0` was a placeholder: virtio transports,

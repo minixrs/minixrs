@@ -13,19 +13,20 @@ the tracker is the scope and this file is the plan and the ledger.
 
 ## Rulings
 
-| # | Ruling                                                                          | By             | If wrong                                                                                           |
-| - | ------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------- |
-| 1 | Publish by crates.io Trusted Publishing, not a new stored token                 | user           | The tag's run fails at authentication, before any publish; revert one commit and set a token       |
-| 2 | `rootfs.rs` stays in the published `kernel-shared`                              | recommendation | Removing it later is a breaking minor version                                                      |
-| 3 | A `CHANGELOG.md`, pointer-style                                                 | recommendation | One file to delete                                                                                 |
-| 4 | `cargo doc -D warnings` gate, as a step of the `clippy` job                     | recommendation | One step to remove                                                                                 |
-| 5 | docs.rs builds all five for `aarch64-unknown-none` only                         | recommendation | Two manifest lines per crate; fixed by a patch release                                             |
-| 6 | `rust-version = "1.88"`, not the designed 1.85 (ledger, task 1)                 | finding        | If the true floor is higher, an older stable fails in rustc, not at cargo's check; a patch release |
-| 7 | An ABI-bump PR adds a changelog line and does **not** bump the crate version    | this plan      | The registry and `main` disagree on a version between releases, as they already do                 |
-| 8 | The chunk's box is checked by this PR though the tag follows the merge          | the tracker    | The box says done while crates.io says `0.1.0`, until the tag is pushed                            |
-| 9 | Rust 1.85–1.88 minimal toolchains were installed on the dev machine to read (6) | this plan      | `rustup toolchain uninstall 1.85.0 1.86.0 1.87.0 1.88.0`                                           |
+| #  | Ruling                                                                                         | By             | If wrong                                                                                           |
+| -- | ---------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------- |
+| 1  | Publish by crates.io Trusted Publishing, not a new stored token                                | user           | A run stops at the first crate without its setting; fix the setting and re-run, or set a token     |
+| 2  | `rootfs.rs` stays in the published `kernel-shared`                                             | recommendation | Removing it later is a breaking minor version                                                      |
+| 3  | A `CHANGELOG.md`, pointer-style                                                                | recommendation | One file to delete                                                                                 |
+| 4  | `cargo doc -D warnings` gate, as a step of the `clippy` job                                    | recommendation | One step to remove                                                                                 |
+| 5  | docs.rs builds all five for `aarch64-unknown-none` only                                        | recommendation | Two manifest lines per crate; fixed by a patch release                                             |
+| 6  | `rust-version = "1.88"`, not the designed 1.85 (ledger, task 1)                                | finding        | If the true floor is higher, an older stable fails in rustc, not at cargo's check; a patch release |
+| 7  | An ABI-bump PR adds a changelog line and does **not** bump the crate version                   | this plan      | The registry and `main` disagree on a version between releases, as they already do                 |
+| 8  | The chunk's box is checked by this PR though the tag follows the merge                         | the tracker    | The box says done while crates.io says `0.1.0`, until the tag is pushed                            |
+| 9  | Rust 1.85–1.88 minimal toolchains were installed on the dev machine to read (6)                | this plan      | `rustup toolchain uninstall 1.85.0 1.86.0 1.87.0 1.88.0`                                           |
+| 10 | The release run refuses a tag that does not name the manifests' version (ledger, review round) | this plan      | Delete six lines of `release.yml`                                                                  |
 
-Rulings 2–5 were approved with the design. 6–9 were made during the work and are reported in the
+Rulings 2–5 were approved with the design. 6–10 were made during the work and are reported in the
 final summary.
 
 ## Review focus
@@ -76,3 +77,28 @@ final summary.
   minixrs-kernel --target aarch64-unknown-none -- -D warnings`; the rustdoc gate's command; the five
   crates' tests; `dprint check`; `check-md-links.py`; the whole-chain `cargo package` — all green.
   **No boot was run:** no file a boot compiles changed but doc comments and manifest metadata.
+- **Review round** (a fresh reviewer, given the diff as a file): no blocker; one major, seven minor,
+  three nits; all eleven answered.
+  - *Major:* `RELEASING.md`'s recovery from a part-way failure told the reader to re-run with an
+    edited loop "on a branch", which a tag-triggered workflow cannot do. Fixed in the workflow
+    rather than the prose: the loop now skips a crate whose version the registry already has (only
+    an HTTP 200 skips), so the failed run is simply re-run. Its logic was run locally with the
+    publish stubbed — `0.1.0` skips, `0.2.0` would publish. **Ruling 10:** the same step now refuses
+    a tag that does not name the manifests' version. If wrong: a release whose tag is deliberately
+    not `v<version>` is refused; delete six lines.
+  - "A failure is at authentication, before anything is published" was an inference no source
+    supports; reworded in the tracker and ruling 1, and `RELEASING.md` says to confirm all five
+    settings before the tag.
+  - The freeze point read "the end of Phase 5" in `kernel-shared`'s docs and "slice 5.6" elsewhere,
+    and the changelog hung the errno renumber on "Phase 6's additive names". All three now say:
+    frozen at 5.6, plus the additive names of every slice since.
+  - The facade's README and crate docs still described `kernel_shared` by three parts.
+  - `phase-6-virtio.md`'s "No doc gate" debt marked paid; the gate added to `ci.md`'s before-pushing
+    list and the book's CI table; "the one run since" was two.
+  - The dry-run table's compressed sizes move by 0.1 KiB with the commit hash cargo packs into
+    `.cargo_vcs_info.json`; the tracker now says so.
+  - **Left:** on stable 1.88 `kernel-shared` builds with two `dead_code` warnings (`uspace.rs`) that
+    the pinned nightly does not raise. A registry user never sees them (cargo caps lints for
+    dependencies); not chased here.
+  - **Not checked by anyone:** `cargo publish`'s verify-build of `minixrs-ipc` on the x86_64 runner.
+    The local dry run was on an aarch64 host; CI's `clippy` job does compile the non-aarch64 path.

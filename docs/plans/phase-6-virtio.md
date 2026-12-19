@@ -1594,8 +1594,8 @@ beside the boot, and reverted.
 14. ~~**`cargo doc -D warnings` fails in `kernel-shared`** (owner: whoever adds a doc gate). One
     redundant explicit link is new in `framebuffer.rs` and one is old in `execstack.rs`. No CI job
     builds the docs.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): it passes for the five library
-    crates (a third error, in `driver-rt`'s `mmio.rs`, was fixed with it). Still no CI job builds
-    the docs, so nothing keeps it passing — that is in the debt list.
+    crates (a third error, in `driver-rt`'s `mmio.rs`, was fixed with it). No CI job built the docs
+    until pre-Phase-7 chunk 3 added the gate (2026-12-19).
 
 ### Slice 6.8: `virtio-input` keyboard — sub-milestone: non-headless boot
 
@@ -2615,8 +2615,10 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 
 **Documentation.**
 
-- **No doc gate.** `cargo doc -D warnings` passes for the five library crates since pre-Phase-7
-  chunk 1 and no CI job runs it. Owner: pre-Phase-7 chunk 3 (the release), or Phase 9.
+- ~~**No doc gate.** `cargo doc -D warnings` passes for the five library crates since pre-Phase-7
+  chunk 1 and no CI job runs it. Owner: pre-Phase-7 chunk 3 (the release), or Phase 9.~~ **Paid by
+  pre-Phase-7 chunk 3** (2026-12-19): a blocking step of the `clippy` job, for the five published
+  crates. Rustdoc for the unpublished crates is still Phase 9's.
 
 **Found by pre-Phase-7 chunk 1's two fresh reviews** (2026-12-12, of `efc8d22` and of `5a55b7d`, the
 reviews 6.5's and 6.6's ledgers left owed). Neither found a blocker or a major defect. Each line
