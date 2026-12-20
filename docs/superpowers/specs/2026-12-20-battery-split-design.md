@@ -1,6 +1,6 @@
 # Pre-Phase-7 chunk 6 — the proof battery out of `init`; the default boot idles
 
-**Status:** draft 2026-12-20, awaiting approval. **Phase file:**
+**Status:** approved 2026-12-20. **Phase file:**
 [`phase-7-prep.md`](../../plans/phase-7-prep.md#chunk-6-the-proof-battery-out-of-init-the-default-boot-idles).
 **Branch:** `chore/phase-7-prep-chunk-6`.
 
