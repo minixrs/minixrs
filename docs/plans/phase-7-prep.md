@@ -550,10 +550,13 @@ counter between two lines and the marker file's account of when the first prints
 a sampled trace, not a line that says so. If wrong, the `hvc0` park and re-post are unproved on CI
 as they were before. (4) *The Miri limit stays at 120 minutes.*
 
-**The Proof is not met by this commit alone.** The debt list still holds 6.9 debt 6 as pending: the
-run made without `ipxe-qemu` is this PR's own, and its result is written into the debt once it has
-finished — until then that debt is scheduled, not paid. The other item a log could show and these
-four do not is a run with no musl sysroot cached.
+**The Proof was met in two steps.** The four runs read all installed `ipxe-qemu`, so 6.9 debt 6
+waited on this PR's own run, made without it: run 50653810681, on `55e6dd7`: apt lists `ipxe-qemu`
+only among the recommended packages it was told to skip, all three boots end at their timeouts, both
+full boots pass their 271 marker checks and the reboot its 7, both screen verdicts and both captures
+pass, and no log names `efi-virtio.rom`. The disk boot's last marker is at 24.00 % of its log and
+the ramdisk boot's at 14.49 %, inside the four runs read before it. The one item left that a log
+could show and these do not is a run with no musl sysroot cached.
 
 **Left open**, by name, in the debt list: the serial probe's two drains (6.5 debt 18), a line that
 says `SETTLE` and `GAP` held (6.6 debt 2), `mkimage`'s freshness to the nested cargo (6.4 debt 7),

@@ -294,8 +294,9 @@ whole-project picture.
   to the `romfile` of `virtio-net-pci`, the default NIC `-M virt` added while the runner named no
   network. QEMU adds that NIC only when no network option is given (`info network`, same QEMU), and
   since 6.9 every boot gives one — the `-netdev user` behind its `virtio-net-device` — so the
-  default NIC is gone too. The run made without it on purpose is chunk 5's own PR, and 6.9's debt 6
-  holds its result once it has finished, in
+  default NIC is gone too. The run made without it on purpose was chunk 5's own PR (run
+  50653810681): every boot and every check passed, so the package stays out. The record is 6.9's
+  debt 6, in
   [`phase-6-virtio.md`](../plans/phase-6-virtio.md#slice-69-virtio-net-packet-io-only--milestone)
 - **A slice can break the boot-timing budget, and "it passes locally" is not the check.** The budget
   was 45 s until slice 5.9, 120 s until 5.10a, and 240 s until 5.10b; **every raise has had the same

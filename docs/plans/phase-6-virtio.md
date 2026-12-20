@@ -2409,7 +2409,12 @@ costs if it was wrong.
    longer hold. Whether the runner's QEMU wants `efi-virtio.rom` for anything else is unmeasured.
    **Scheduled by pre-Phase-7 chunk 5** (2026-12-20): that chunk's PR takes the package out of the
    install step, so its own CI run is the run made without it. If a boot there dies with QEMU naming
-   `efi-virtio.rom`, the package goes back with the reason written beside it.
+   `efi-virtio.rom`, the package goes back with the reason written beside it. **Paid** (2026-12-20,
+   run 50653810681, on `55e6dd7`: apt lists `ipxe-qemu` only among the recommended packages it was
+   told to skip, all three boots end at their timeouts, both full boots pass their 271 marker checks
+   and the reboot its 7, both screen verdicts and both captures pass, and no log names
+   `efi-virtio.rom`. The disk boot's last marker is at 24.00 % of its log and the ramdisk boot's at
+   14.49 %, inside the four runs read before it). The package is not needed and stays out.
 7. **CI's runner is unmeasured for all of it** (owner: this branch's first CI run). Its QEMU's slirp
    (the guard), `filter-dump`'s capture and link type, `QueueNumMax` and the offered features, the
    reply's length and timing, whether `ipv6=off` silences slirp there, the firmware's treatment of
@@ -2622,11 +2627,11 @@ and `screendump` reads its scanout. What is left is in two parts. **What a log c
 - **6.4 debt 7, one clause** — whether the nested cargo sees the pre-built `mkimage` as fresh: it
   runs with `-q`. Owner: none; the cost is about a second.
 
-**What a log can show, and none of the four read does:**
+**6.9 debt 6 is paid too**, by a fifth run: chunk 5's own PR took `ipxe-qemu` out of the install
+step and its `qemu-smoke` (run 50653810681) passed without it.
 
-- **6.9 debt 6, pending** — `ipxe-qemu` was kept with no known reason, and all four runs installed
-  it. Pre-Phase-7 chunk 5's PR removes it from the install step, so that PR's own `qemu-smoke` is
-  the run made without it. Until its result is written here the debt is scheduled, not paid.
+**What a log can show, and none of the five does:**
+
 - **A run with no musl sysroot cached** — all four runs read restored it; the job took 44 of its 90
   minutes. Owner: whoever next sees the job near its limit, or the first run after a musl bump,
   whose job log answers it.
