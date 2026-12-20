@@ -110,6 +110,18 @@ jobs:
       # lint failure as a mysterious build-script panic. Slice 5.8; see the note
       # in fs/mfs/Cargo.toml for the rest of the mitigation.
       - run: cargo clippy -p minixrs-mfs --features server --all-targets -- -D warnings
+      # The five published crates' rustdoc, warnings denied (phase-7-prep chunk
+      # 3): a broken intra-doc link is otherwise found by docs.rs, after a
+      # publish that cannot be undone. Built for the target their
+      # `[package.metadata.docs.rs]` names. Here rather than in a job of its
+      # own because the dependencies are already compiled.
+      - name: rustdoc (published crates)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >-
+          cargo doc --no-deps --target aarch64-unknown-none
+          -p minixrs-kernel-shared -p minixrs-ipc -p minixrs-server-rt
+          -p minixrs-driver-rt -p minixrs
 
   clippy-kernel:
     name: clippy (kernel aarch64)

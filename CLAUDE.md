@@ -86,9 +86,10 @@ Working rules — read the area file before touching that area:
 
 Everything else:
 
-| Tree                                                    | Holds                                                                                                                                             |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`book/`](book/src/SUMMARY.md)                          | **Canonical** how-the-system-works documentation (mdBook, published to GitHub Pages). Write new documentation here, derived from source.          |
-| [`docs/plan.md`](docs/plan.md)                          | The lean live tracker: phase status plus one summary line per slice.                                                                              |
-| [`docs/plans/`](docs/plans/phase-6-virtio.md)           | Full per-phase slice histories, the phase design documents, and the inter-phase prep trackers. Read the phase file before starting a slice in it. |
-| `docs/superpowers/specs/` and `docs/superpowers/plans/` | The reasoning behind one slice — decisions considered and rejected, per-task steps, verification plan.                                            |
+| Tree                                                              | Holds                                                                                                                                             |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`book/`](book/src/SUMMARY.md)                                    | **Canonical** how-the-system-works documentation (mdBook, published to GitHub Pages). Write new documentation here, derived from source.          |
+| [`docs/plan.md`](docs/plan.md)                                    | The lean live tracker: phase status plus one summary line per slice.                                                                              |
+| [`docs/plans/`](docs/plans/phase-6-virtio.md)                     | Full per-phase slice histories, the phase design documents, and the inter-phase prep trackers. Read the phase file before starting a slice in it. |
+| `docs/superpowers/specs/` and `docs/superpowers/plans/`           | The reasoning behind one slice — decisions considered and rejected, per-task steps, verification plan.                                            |
+| [`RELEASING.md`](RELEASING.md) and [`CHANGELOG.md`](CHANGELOG.md) | The crates.io release: Trusted Publishing, the phase-close cadence, one changelog entry per release.                                              |

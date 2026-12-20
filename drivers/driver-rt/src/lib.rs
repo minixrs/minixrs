@@ -54,6 +54,11 @@
 //! too (slice 6.8), used by every virtio driver ([`cookie_ok`] through [`adopt()`]):
 //! [`cookie_ok`], the check of the kernel's stamp on the DMA run, and [`reply()`],
 //! the one function in the crate that sends a message.
+//!
+//! # Toolchain
+//!
+//! No unstable features; builds on stable Rust 1.88 or newer. The crate runs
+//! only on minix.rs; its queue, DMA, GPT and `cdev` logic is host-tested.
 
 // `no_std` for the real (freestanding) build, but a normal host crate under
 // `cargo test` so the pure logic gets host-runnable unit tests (as `server-rt`).

@@ -147,6 +147,13 @@ are actually carried out.
    the spec's table and from the ledger — with what each costs if it was wrong. A ruling the user
    never hears about is one they cannot undo.
 
+### Phase close: cut a release
+
+A phase's close-out prep includes one chunk that publishes the five library crates, so crates.io
+never falls a whole phase behind `main` again — `0.1.0` stood for three phases before `0.2.0`
+replaced it. [`RELEASING.md`](../../RELEASING.md) has the steps; the chunk goes after the prep's
+dependency refresh and its tag is the user's to push.
+
 ## Review tooling: Hunk
 
 Code review happens in a live Hunk diff session in the user's terminal, driven from here with `hunk

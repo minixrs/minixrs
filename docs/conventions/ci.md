@@ -62,6 +62,11 @@ whole-project picture.
   job** — clippy `--all-targets`, miri and llvm-cov all skip it without that feature. This step is
   the mitigation: without it the only thing in CI that compiles `fs/mfs/src/main.rs` at all is the
   `qemu-smoke` boot, which reports a lint failure as a mysterious build-script panic
+- The `clippy` job's **third step** is not clippy: `cargo doc --no-deps --target
+  aarch64-unknown-none` over the five published crates with `RUSTDOCFLAGS=-D warnings` (phase-7-prep
+  chunk 3). It blocks. A broken intra-doc link in a published crate is otherwise found by docs.rs,
+  after a publish that cannot be undone; the target is the one each crate's
+  `[package.metadata.docs.rs]` names. Run it locally before pushing a change to any of the five
 - `dco` runs `tools/check-dco.sh <base>..<head>` and is **PR-only** (`if: github.event_name ==
   'pull_request'`): a push to `main` lands a GitHub merge commit, which by design has no sign-off,
   and the authored commits under it were already checked on their own PR. It needs `fetch-depth: 0`
@@ -358,9 +363,10 @@ whole-project picture.
 - Before pushing, the blocking gates must be green: `cargo fmt --all --check`, `cargo clippy
   --workspace --all-targets -- -D warnings` (locally this lints the kernel too), `cargo clippy -p
   minixrs-mfs --features server --all-targets -- -D warnings` (nothing else lints MFS's `[[bin]]`,
-  whose `required-features = ["server"]` hides it from every other job), and `cargo clippy -p
+  whose `required-features = ["server"]` hides it from every other job), `cargo clippy -p
   minixrs-kernel --target aarch64-unknown-none -- -D warnings` plus the same with
-  `--no-default-features`. Run `cargo fmt --all` to fix formatting
+  `--no-default-features`, and — after a change to any of the five published crates — the `clippy`
+  job's rustdoc step above. Run `cargo fmt --all` to fix formatting
 - CI's `clippy` and `coverage` still pass `--exclude minixrs-kernel`, but for **runner cost, not
   correctness**: `forced-target` means they *could* build the kernel, at the price of clang
   cross-assembling the `.S` files plus one nested build per entry of `kernel/build.rs`'s `servers`

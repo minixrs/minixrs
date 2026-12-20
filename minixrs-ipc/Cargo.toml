@@ -6,12 +6,20 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "User-space IPC library for minix.rs: thin wrappers over the kernel's aarch64 SVC trap (SEND/RECEIVE/SENDREC)."
+rust-version.workspace = true
+description = "User-space IPC for minix.rs: the five MINIX primitives (SEND, RECEIVE, SENDREC, SENDNB, NOTIFY) as thin wrappers over the kernel's aarch64 SVC trap."
 keywords = ["minix", "microkernel", "ipc", "syscall", "no-std"]
 categories = ["no-std", "os"]
+readme = "README.md"
 
 [dependencies]
-minixrs-kernel-shared = { path = "../kernel-shared", version = "0.1.0" }
+minixrs-kernel-shared = { path = "../kernel-shared", version = "0.2.0" }
+
+# docs.rs builds for x86_64 by default; this system is aarch64, and
+# `minixrs-ipc`'s traps exist on no other architecture.
+[package.metadata.docs.rs]
+default-target = "aarch64-unknown-none"
+targets = ["aarch64-unknown-none"]
 
 [lints]
 workspace = true

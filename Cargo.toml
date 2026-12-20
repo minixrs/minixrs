@@ -45,11 +45,16 @@ members = [
 # again, which is the blind spot phase-5-prep chunk 7 set out to remove.
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "BSD-3-Clause"
 repository = "https://github.com/minixrs/minixrs"
-homepage = "https://github.com/minixrs/minixrs"
+homepage = "https://minix.rs"
+# Inherited by the five published library crates only (`rust-version.workspace =
+# true`): the oldest stable Rust that builds and tests them, read at the 0.2.0
+# release. The kernel and every other member build with the pinned nightly of
+# `rust-toolchain.toml` and declare no `rust-version`.
+rust-version = "1.88"
 authors = ["Kevin Barnard and minix.rs Contributors"]
 
 # M1 shim (delete at M5 when the real rustc target exists): builtin host
