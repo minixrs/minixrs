@@ -10,7 +10,7 @@
 # the PL011's receive side. A fed boot runs this script as its stdin, through a
 # process substitution, and points it at the log the same boot is writing:
 #
-#     timeout 1200 cargo run -p minixrs-kernel --target aarch64-unknown-none \
+#     timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none \
 #         --release < <(tools/feed-console.sh qemu.log) > qemu.log 2>&1
 #
 # The shell does not wait on a process substitution, so the boot's exit status
@@ -178,8 +178,13 @@
 # children simply stay parked.
 #
 # Environment (optional):
-#   FEED_CONSOLE_CEILING=<seconds>  give up after this long (default 1800: a
-#                                   1200 s boot plus the build in front of it)
+#   FEED_CONSOLE_CEILING=<seconds>  give up after this long (default 1800:
+#                                   room for a cold build in front of the
+#                                   boot. The boot itself is short -- a fed,
+#                                   typed one is at rest about 25 s after
+#                                   `cargo run` on the dev machine, so 60 s
+#                                   is ample locally; CI gives it 180 and
+#                                   sets this to 280)
 #   MINIXRS_HVC0=<base>             the second console's FIFO pair, as for
 #                                   tools/qemu-run.sh
 #

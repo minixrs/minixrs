@@ -338,10 +338,11 @@ jobs:
           -p minixrs-driver-rt -p minixrs-virtio-net -p minixrs-virtio-gpu
 
   # Decides whether qemu-smoke has anything to prove. A docs-only PR cannot
-  # change the boot, and the boot is the slowest gate by far (every one of its
-  # three boots always burns its full timeout -- 43 minutes in all as of slice
-  # 6.4), so it skips there -- see tools/boot-relevant.sh for what counts as
-  # docs-only. Pushes to main always boot.
+  # change the boot, and the boot is a slow gate (every one of its four boots
+  # always burns its full timeout -- 9 minutes in all as of pre-Phase-7 chunk
+  # 6, 43 before it -- on top of a full build), so it skips there -- see
+  # tools/boot-relevant.sh for what counts as docs-only. Pushes to main always
+  # boot.
   #
   # This cannot be a workflow-level `paths-ignore`: "QEMU boot smoke" is a
   # required check, and a workflow that never starts never reports it, so a
@@ -395,9 +396,11 @@ jobs:
     # in tests/qemu-boot.expected timing-robust (first occurrences, never
     # counts) — shared-runner TCG timing is the flake risk.
     #
-    # This ceiling has to clear the boot step *plus* the build, and the boot step
-    # now always burns its full timeout (600 s as of slice 5.10b, up from 240 s —
-    # a healthy run is the one that reaches it). On a cold rust-cache the runner
+    # This ceiling has to clear the boot step *plus* the build, and every boot
+    # of the boot step always burns its full timeout (a healthy run is the one
+    # that reaches it). The figure is the last paragraph's; the ones before it
+    # are how it got there. As of slice 5.10b a boot was 600 s, up from 240 s.
+    # On a cold rust-cache the runner
     # still builds the kernel (stock aarch64-unknown-none, no build-std) and
     # every user crate in kernel/build.rs's `servers` array (each a nested
     # build with -Zbuild-std) before the first byte. 40 → 50 leaves that
@@ -412,15 +415,28 @@ jobs:
     # reboot of the image that boot wrote, the rootless-disk fallback boot --
     # and the two full boots went from 600 s to 1200 s each (the budget comment
     # on the boot step has the measurement). The 65 was 20 minutes of boots
-    # plus 45 of build headroom; the boots are now 1200 + 180 + 1200 = 2580 s
+    # plus 45 of build headroom; the boots were then 1200 + 180 + 1200 = 2580 s
     # = 43 minutes, and 45 + 43 = 88, rounded up to 90. (First set to 80 in
     # this slice, for 900 s full boots; both were corrected before the branch
     # ever ran here, when the budget was re-measured in the flavour this job
     # builds.) The new host-tool build (tools/mkimage and its one dependency,
     # no build-std) is seconds and lives inside the headroom. Whoever changes
-    # any of the three timeouts changes this in the same edit, by the sum of
-    # the differences.
-    timeout-minutes: 90
+    # any of the timeouts changes this in the same edit, by the sum of the
+    # differences.
+    #
+    # Pre-Phase-7 chunk 6 (90 → 60): the job boots FOUR times, and the boots
+    # are short. The demo stubs are off by default and the rotation ends, so a
+    # full boot is at rest about 25 s after `cargo run` on the dev machine
+    # where it took about 394 s (the budget comment on the boot step has the
+    # measurement). The timeouts are 180 s for each full boot, 90 s for the
+    # reboot and 90 s for the new stubs boot: 180 + 90 + 180 + 90 = 540 s =
+    # 9 minutes, where the three were 2580 s = 43. By the rule above that is
+    # 540 - 2580 = -2040 s = -34 minutes, 90 - 34 = 56 -- the same 45 minutes
+    # of build headroom plus 2 of rounding the 90 carried, plus the 9 of
+    # boots. The stubs boot needs a second build of the kernel and of PM
+    # (`--features boot-stubs`), made inside the boot step but outside any
+    # boot's `timeout`; 56 is rounded up to 60 for it.
+    timeout-minutes: 60
     steps:
       # submodules: external/musl is the musl fork (slice 5.6). Without it
       # kernel/build.rs falls back to packing `worker` as `hello` and the C
@@ -516,7 +532,9 @@ jobs:
       # MINIXRS_FBCHECK so no cargo runs beside the boot at all.
       - name: Build the screen-check tool (host)
         run: cargo build --locked --release -p minixrs-fbcheck
-      # Three boots (slice 6.4; two since 6.3). The machine always boots from ONE
+      # Four boots (pre-Phase-7 chunk 6; three since slice 6.4, two since 6.3).
+      # The first three are of the DEFAULT build, which has no demo stubs; the
+      # fourth is of a kernel built with them. The machine always boots from ONE
       # disk now: a GPT image written by tools/mkimage, attached as a modern
       # virtio-blk device on virtio-mmio, which the firmware reads the kernel
       # from and the vblk driver then brings up. What is ON the image selects
@@ -527,13 +545,26 @@ jobs:
       #   reboot   the image the disk boot just WROTE TO, attached as-is with no
       #            rebuild (MINIXRS_VBLK_IMAGE=target/disk.img). It must print
       #            `persist gen=1` -- a write that survived into a second boot,
-      #            which the ramdisk could never show. Short: it runs only until
-      #            that line and is checked against its own marker pair.
+      #            which the ramdisk could never show. Short: it is asked for
+      #            nothing after that line and is checked against its own
+      #            marker pair.
       #   ramdisk  the same image WITHOUT the root partition. A disk is still
       #            attached (the firmware needs somewhere to read the kernel
       #            from); vblk brings it up, finds no root partition, and MFS
       #            falls back to the ramdisk. This is the no-root fallback boot,
       #            and it keeps the ramdisk root green for the whole phase (H7).
+      #   stubs    the disk image again, under a kernel built with `--features
+      #            boot-stubs`: the demo stubs A-D, off by default since
+      #            pre-Phase-7 chunk 6 because A, B and C never block and a
+      #            boot that has them can never go idle -- which the default
+      #            boot is now required to (`[idle] wake ok`). They are still
+      #            the only exercise of the raw IPC primitives, the kernel's
+      #            EFAULT answers to a bad message pointer and a refused page
+      #            fault ending in SIGSEGV, so this short boot keeps them. Not
+      #            fed, not typed at, not screen-checked; checked against
+      #            tests/qemu-boot.stubs.expected -- eleven lines, all printed
+      #            while the servers are still starting -- and the common
+      #            forbidden file with the stubs' own.
       #
       # No boot here attaches no disk at all, and none uses virtio-blk-PCI: that
       # is MINIXRS_ROOT=nodisk, hand-run only.
@@ -543,7 +574,14 @@ jobs:
       # needs exists only between that boot and the next one of its kind. The
       # ramdisk boot writes a different file (target/disk-rootless.img) and
       # would not destroy it today, but the order should not depend on that
-      # staying true.
+      # staying true. The stubs boot IS a disk boot and does rebuild
+      # target/disk.img, which is one of two reasons it is LAST. The other is
+      # the build: the stubs' kernel is a second build of the kernel and of PM
+      # in the same target directory, and going back to the default build
+      # afterwards would rebuild part of it again -- inside a default boot's
+      # `timeout`, where it would be charged to that boot's budget. Last, with
+      # its build made on the line before its `timeout`, nothing is charged to
+      # any boot.
       #
       # Sequential in ONE job, not a matrix: a matrix would rename the required
       # "QEMU boot smoke" check and two QEMUs on one runner would starve each
@@ -560,7 +598,7 @@ jobs:
       # every marker missing. The fallback recorded in
       # docs/plans/phase-6-virtio.md is a second, firmware-only attachment of
       # the same image.
-      - name: Boot in QEMU — disk, a reboot of that image, the rootless-disk fallback
+      - name: Boot in QEMU — disk, a reboot of that image, the rootless-disk fallback, the demo stubs
         id: boot
         env:
           QEMU_EFI_AARCH64: /usr/share/qemu-efi-aarch64/QEMU_EFI.fd
@@ -570,6 +608,14 @@ jobs:
           # the build, the runner, or QEMU itself failed — fail here rather
           # than letting the log checker report a confusing missing-marker
           # error. The checker step below is the verdict on log content.
+          #
+          # THE BUDGET TODAY IS THE "PRE-PHASE-7 CHUNK 6" PARAGRAPH BELOW: 180 s
+          # for each full boot, 90 s for the reboot, 90 s for the stubs boot.
+          # Everything between here and that paragraph is the HISTORY of a
+          # boot that no longer exists -- one with stub C spinning beside
+          # every process and a rotation that forked for ever -- kept because
+          # the method and the mistakes are in it. Its numbers, percentages
+          # and marker names are of their slices, not of this file's boots.
           #
           # 45 s until slice 5.9, 120 s until slice 5.10a, 240 s until slice
           # 5.10b. Every raise was the same story: a slice made the boot
@@ -647,28 +693,75 @@ jobs:
           # not slower here than on the dev machine. The disk boot's last
           # required marker arrives about 300 s in (4.0x), the ramdisk boot's
           # about 184 s (6.5x), the reboot's line about 29 s into its 180
-          # (6x). No number moved on that. If the disk boot ever ends here
-          # with its markers missing from some point to the end of the boot,
-          # suspect the budget before a regression, and raise the two full
-          # boots and `timeout-minutes` together. Each full boot burns its
-          # whole timeout, so 1200 costs every booting run 10 minutes over
-          # 900.
+          # (6x). No number moved on that. Each full boot burned its whole
+          # timeout, so 1200 cost every booting run 10 minutes over 900.
           #
-          # The reboot needs one line, `minix.rs init: persist gen=1`, and is
-          # checked for nothing after it. In a 120 s local reboot that line is
-          # at 24.36% of the log (~29 s of guest run), and ~34 s of wall clock
-          # from the start of `cargo run`; 45 s passed locally twice. That timing
-          # does not depend on the `hello` flavour: the line prints before any C
-          # program runs. 180 s is 5.3x the 34 s -- rounded up past the full
-          # boots' factor on purpose,
-          # because a short boot's fixed costs (cargo's start-up, the firmware,
-          # Limine) are a larger share of it and do not scale the way guest
-          # work does.
+          # (6.4 on the reboot: it needed one line, then spelled `minix.rs
+          # init: persist gen=1`, at 24.36% of a 120 s local log -- ~29 s of
+          # guest run, ~34 s of wall clock from the start of `cargo run`. 180 s
+          # was 5.3x the 34 s, rounded up past the full boots' factor on
+          # purpose, because a short boot's fixed costs -- cargo's start-up,
+          # the firmware, Limine -- are a larger share of it and do not scale
+          # the way guest work does.)
           #
-          # If you change any of these, re-measure the fraction rather than
-          # reasoning from the wall-clock numbers above: they are ratios
-          # against a local run, not CI timings. And change the job's
-          # `timeout-minutes` in the same edit.
+          # PRE-PHASE-7 CHUNK 6 (1200 -> 180 for the two full boots, 180 -> 90
+          # for the reboot, and a fourth boot, the stubs', at 90). The boot is
+          # a different boot: the demo stubs are off by default, so nothing
+          # spins beside the servers, and the battery's rotation ends after
+          # three rounds, after which the machine is AT REST and prints
+          # nothing. Two consequences for the method:
+          #
+          #   * A BYTE FRACTION IS NO LONGER A TIME. The log stops growing
+          #     when the boot rests, so the last required marker is at 97-99%
+          #     of the log whatever the timeout was. The readings below are
+          #     WALL-CLOCK SECONDS from the start of `cargo run` (everything
+          #     pre-built), taken by sampling the log's size four times a
+          #     second and finding when it first held the marker.
+          #   * MOST OF A FULL BOOT IS THE HOST'S CLOCK, NOT THE GUEST'S. The
+          #     guest's own work, from the kernel's banner to `rotation ok`,
+          #     is about half a second. The rest is waiting: about 8 s of
+          #     cargo, mkimage, QEMU's start, the firmware and Limine before
+          #     the banner, then the feeder (which settles 3 s before each of
+          #     its writes and splits the probe across a 3 s gap) and the 7 s
+          #     it takes to type fourteen keys half a second apart.
+          #
+          # Measured on the **musl** flavour (dev machine, QEMU 11.0.3,
+          # MINIXRS_SDK=/nonexistent, 2026-12-20, load average 1.3-2.6, each
+          # boot read twice): the full boots' last required marker, `minix.rs
+          # init: battery ok`, 24.5 and 24.7 s into the disk boot and 24.2 and
+          # 24.4 s into the ramdisk boot, with the screen check passed at its
+          # first look, 25 s in. The reboot's `minix.rs battery: persist
+          # gen=1` at 8.0 s, twice. The stubs boot's last required line, stub
+          # D's `SYS_EXIT`, at 8.3 and 8.5 s -- a quarter of a second after
+          # the banner. The MERGE BASE, same machine, same hour, same way,
+          # one fed and typed disk boot at 600 s: last required marker
+          # (`[diag vfs] pm-exit reset closed=1`) at 65.06% of the log, 394 s
+          # -- the figure 6.4 measured (~393-396 s), so the two are
+          # comparable. The disk boot is sixteen times shorter.
+          #
+          # 180 s is 7.3x the full boots' 24.7 s. That is deliberately above
+          # the 4.0x the runner was last read at, for 6.4's reason on the
+          # reboot: what is left of the boot is fixed cost and host-clock
+          # waiting, which do not scale the way guest work does, and NONE OF
+          # THIS HAS RUN ON THE RUNNER YET. What is known of the runner bounds
+          # it loosely: its reboot printed its line about 29 s in when that
+          # boot still had the stubs spinning, so the firmware and everything
+          # before the kernel cost less than that there. 90 s for the reboot
+          # and the stubs boot is 11x their 8 s and three times that 29 s.
+          # Each timeout is burned whole, so the four cost 540 s where three
+          # cost 2580.
+          #
+          # After the first runs here, read the runner the way chunk 5 did --
+          # the artifact's logs, and the feeder's and the dumper's own "after
+          # <n>s" lines in the step's output and fb-*.verdict, since a byte
+          # fraction no longer tells the time -- and bring the numbers down or
+          # up from that reading. If a full boot ever ends here with its
+          # markers missing from some point to the end, suspect the budget
+          # before a regression: `minix.rs battery: kbd wait` present and
+          # `minix.rs init: battery ok` missing, with the dumper "still
+          # running when the boot ended", is a boot stopped in the middle of
+          # its typing. Raise the boot's timeout, its FEED_CONSOLE_CEILING
+          # (the timeout plus 100) and `timeout-minutes` together.
           #
           # $1 names the boot, $2 is its exit status.
           expect_timeout() {
@@ -684,43 +777,53 @@ jobs:
           # (target/hvc0.out, made by tools/qemu-run.sh) and writes the hvc0
           # string to target/hvc0.in; then it watches the boot's own log and,
           # once VFS has printed `cons.beside ok` (a file read served while a
-          # console read is parked) and init `hvc0 ok`, writes the probe
-          # string to QEMU's stdin, which `-serial stdio` makes the PL011's
+          # console read is parked) and the battery's child `hvc0 ok`, writes
+          # the probe string to QEMU's stdin, which `-serial stdio` makes the PL011's
           # receive side. The two full boots share the default FIFO pair,
           # which is safe only because they run one after the other. It is a
           # process substitution so the shell
           # does not wait on it and `$?` is still timeout's. Its ceiling only
           # has to exceed the boot's timeout (the build runs inside `timeout
-          # 1200 cargo run`, so nothing is in front of the boot), and it is
+          # 180 cargo run`, so nothing is in front of the boot), and it is
           # capped so a boot that never parks does not leave a poller behind
-          # for long. The
-          # reboot is NOT fed: its reader stays parked for the whole boot.
+          # for long: 280, the timeout plus the 100 it has always had. The
+          # reboot and the stubs boot are NOT fed: their readers stay parked
+          # for the whole boot, and the battery behind them never exits.
           #
           # The two full boots are also TYPED AT and SCREEN-CHECKED (slices
           # 6.7, 6.8), by one script on the one QMP socket (target/qmp.sock,
           # made by tools/qemu-run.sh): tools/screendump.sh runs beside each
-          # boot and waits, in the boot's log, for `stdin ok` and then for
-          # init's `fs.hole ok`, after which the console is quiet for a
-          # minute. It then types `Minix.rs kbd!` and return at the virtio
+          # boot and waits, in the boot's log, for `stdin ok` and for the
+          # battery's `kbd wait`, in either order: with both printed, no
+          # process can write to the console until a line has been typed. It
+          # then types `Minix.rs kbd!` and return at the virtio
           # keyboard with QMP `send-key` -- the only source of the three
-          # keyboard lines the marker files require -- waits for init's
+          # keyboard lines the marker files require, and so of `minix.rs
+          # init: battery ok`, which needs the battery's last child to have
+          # read them -- waits for the battery's
           # `kbd ok`, and at once pauses the guest, dumps the screen
           # (the virtio-gpu's since slice 6.10; ramfb's before)
           # and has fbcheck decode it against the same log and find the
           # typed row on it, exactly: `typed=yes`, the proof that TTY echoed
-          # what was typed. From there it looks again every few seconds
-          # until a dump passes OF A SCREEN THAT HAS SCROLLED: the typing
-          # happens with the screen three quarters full, and a pass there
-          # would never exercise the scroll's repaint (slice 6.7, mutation
-          # 7). A dump that is fine but not yet scrolled is `early` and
-          # costs nothing; one that fails costs one of ten tries (of three,
-          # for the typed look). It must have finished by the time the
+          # what was typed. It also needs a dump to pass OF A SCREEN THAT
+          # HAS SCROLLED, or the scroll's repaint is never exercised (slice
+          # 6.7, mutation 7). Since pre-Phase-7 chunk 6 the typing comes at
+          # the END of the boot, with the whole battery already printed and
+          # the screen long scrolled, so the typed look is that dump too in
+          # every boot read so far. Should it not be, the script looks again
+          # until one is; and once `minix.rs init: battery ok` is in the log
+          # the boot will print nothing more, so two looks at a still
+          # unscrolled screen after it fail the check at once instead of
+          # waiting out the boot. A dump that is fine but not yet scrolled is
+          # `early` and costs nothing before that line; one that fails costs
+          # one of ten tries (of three, for the typed look). It must have finished by the time the
           # boot's `timeout` kills QEMU: one still running then never saw a
           # line it waits for, or never got a passing dump of a scrolled
           # screen, and is killed and counted as failed
           # (the script cannot see QEMU die). Its verdict goes to
-          # fb-<boot>.rc for the check step, so all three boots still run.
-          # The reboot is neither typed at nor screen-checked.
+          # fb-<boot>.rc for the check step, so all four boots still run.
+          # The reboot and the stubs boot are neither typed at nor
+          # screen-checked.
           #
           # Every boot also leaves a packet CAPTURE (slice 6.9): QEMU's
           # `filter-dump` writes each frame through the NIC to the file
@@ -728,9 +831,9 @@ jobs:
           # because tools/qemu-run.sh removes the capture it is about to
           # write before QEMU starts -- with one shared name, each boot would
           # delete the one before it, and the full boots' captures would be
-          # gone before the check step reads them. The reboot's is kept for
-          # the artifact but not checked: its boot is cut short at 180 s and
-          # nothing requires its driver to have run.
+          # gone before the check step reads them. The reboot's and the stubs
+          # boot's are kept for the artifact but not checked: those boots are
+          # cut short at 90 s and nothing requires their driver to have run.
           #
           # $1 names the boot, $2 is the script's pid.
           finish_screen() {
@@ -751,9 +854,9 @@ jobs:
           screen_pid=$!
           status=0
           MINIXRS_ROOT=disk MINIXRS_NETDUMP=net-disk.pcap \
-            timeout 1200 cargo run -p minixrs-kernel \
+            timeout 180 cargo run -p minixrs-kernel \
             --target aarch64-unknown-none --release \
-            < <(FEED_CONSOLE_CEILING=1300 tools/feed-console.sh qemu-disk.log) \
+            < <(FEED_CONSOLE_CEILING=280 tools/feed-console.sh qemu-disk.log) \
             > qemu-disk.log 2>&1 || status=$?
           finish_screen disk "$screen_pid"
           expect_timeout disk "$status"
@@ -765,7 +868,7 @@ jobs:
           status=0
           MINIXRS_ROOT=disk MINIXRS_VBLK_IMAGE=target/disk.img \
             MINIXRS_NETDUMP=net-reboot.pcap \
-            timeout 180 cargo run -p minixrs-kernel \
+            timeout 90 cargo run -p minixrs-kernel \
             --target aarch64-unknown-none --release \
             > qemu-reboot.log 2>&1 || status=$?
           expect_timeout reboot "$status"
@@ -775,21 +878,39 @@ jobs:
           screen_pid=$!
           status=0
           MINIXRS_ROOT=ramdisk MINIXRS_NETDUMP=net-ramdisk.pcap \
-            timeout 1200 cargo run -p minixrs-kernel \
+            timeout 180 cargo run -p minixrs-kernel \
             --target aarch64-unknown-none --release \
-            < <(FEED_CONSOLE_CEILING=1300 tools/feed-console.sh qemu-ramdisk.log) \
+            < <(FEED_CONSOLE_CEILING=280 tools/feed-console.sh qemu-ramdisk.log) \
             > qemu-ramdisk.log 2>&1 || status=$?
           finish_screen ramdisk "$screen_pid"
           expect_timeout ramdisk "$status"
-      # All three logs are checked even if an earlier one fails, so one run
+
+          # The stubs boot, LAST (the comment above the step says why). Its
+          # kernel is built here, outside the boot's `timeout`, so `cargo
+          # run` below finds it fresh: the feature rebuilds the kernel and PM
+          # (kernel/build.rs forwards it to PM alone), and that must not be
+          # charged to a 90 s boot. A failed build fails the step here, as
+          # the "Build kernel" step would. Unfed and untyped, as the reboot
+          # is: no feeder, no dumper, stdin left alone.
+          cargo kernel-aarch64 --features boot-stubs
+          status=0
+          MINIXRS_ROOT=disk MINIXRS_NETDUMP=net-stubs.pcap \
+            timeout 90 cargo run -p minixrs-kernel \
+            --target aarch64-unknown-none --release --features boot-stubs \
+            > qemu-stubs.log 2>&1 || status=$?
+          expect_timeout stubs "$status"
+      # All four logs are checked even if an earlier one fails, so one run
       # shows the whole story; the step fails if any does. `reboot` is checked
-      # against its own marker pair only (tools/check-boot-log.sh says why).
+      # against its own marker pair only, and `stubs` against its own expected
+      # file with the common forbidden file beside its own
+      # (tools/check-boot-log.sh says why).
       - name: Check boot logs
         run: |
           rc=0
           tools/check-boot-log.sh disk qemu-disk.log || rc=1
           tools/check-boot-log.sh reboot qemu-reboot.log || rc=1
           tools/check-boot-log.sh ramdisk qemu-ramdisk.log || rc=1
+          tools/check-boot-log.sh stubs qemu-stubs.log || rc=1
           # The screen check's verdicts (slices 6.7, 6.8), per full boot.
           # The script must have exited 0, AND its output must hold both
           # verdicts as fbcheck gave them: the typed row seen (`typed=yes`,
@@ -828,8 +949,8 @@ jobs:
       # the request reached the wire and the answer came off it. One `netdump:
       # ok tx=1 rx=<n>` line per capture, or a `netdump: FAIL` naming the
       # missing half; a missing or unreadable capture is a FAIL too. Both are
-      # checked even if the first fails, as the logs are. The reboot's capture
-      # is not (the boot step says why).
+      # checked even if the first fails, as the logs are. The reboot's and the
+      # stubs boot's captures are not (the boot step says why).
       #
       # It runs whenever the boots did, even after a failed log check or
       # backend comparison -- which is why it comes after both, so its own
@@ -856,6 +977,7 @@ jobs:
             qemu-disk.log
             qemu-reboot.log
             qemu-ramdisk.log
+            qemu-stubs.log
             fb-*.ppm
             fb-*.verdict
             net-*.pcap

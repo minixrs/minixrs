@@ -73,7 +73,7 @@
 #
 #     tools/screendump.sh qemu.log screen.ppm &
 #     dumper=$!
-#     timeout 1200 cargo run -p minixrs-kernel --target aarch64-unknown-none \
+#     timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none \
 #         --release < <(tools/feed-console.sh qemu.log) > qemu.log 2>&1 || true
 #     wait "$dumper"
 #
@@ -189,7 +189,7 @@
 #          keys on the host's clock, so a QEMU starved of host CPU fits
 #          more keys into one round -- throttled tenfold, even a key every
 #          200 ms (100/100) lost some. CI's runner is that kind of host
-#          (its boots get 1200 s where this machine's take 600). Half a
+#          (its boots are budgeted several times what this machine's take). Half a
 #          second is ten times the slowest period that lost nothing here.
 #        * NO SLOWER LIMIT FROM THE SCREEN CHECK. There was one while the
 #          kernel wrote a byte per tick into the serial log: a row typed
@@ -347,8 +347,9 @@
 #   SCREENDUMP_KBD_WAIT=<seconds> how long stage 5 waits for `kbd ok` after
 #                                 the typing (default 60)
 #   SCREENDUMP_CEILING=<seconds>  give up this long after starting (default
-#                                 1300: a 1200 s boot plus the build in front
-#                                 of it)
+#                                 1300: room for a cold build in front of the
+#                                 boot, which is itself at rest about 25 s
+#                                 after `cargo run` on the dev machine)
 #   MINIXRS_QMP=<socket>          the QMP socket, as for tools/qemu-run.sh
 #   MINIXRS_FBCHECK=<binary>      a built minixrs-fbcheck; skips stage 1
 #
