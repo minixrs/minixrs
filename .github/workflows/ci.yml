@@ -289,8 +289,9 @@ jobs:
     # was then timed on a dev machine (macOS, load average 8 to 13, slice
     # 6.8): `minixrs-tty` 77 minutes of wall clock, the other seven packages
     # 27, so 104 in all. 120 is that plus a margin, on the reading that an
-    # idle runner is no slower than that loaded machine -- which is NOT
-    # measured: the first run of this job is. Advisory or not, a run that
+    # idle runner is no slower than that loaded machine -- since read
+    # (pre-Phase-7 chunk 5): the step takes 13 to 23 minutes here. Advisory
+    # or not, a run that
     # reaches the limit has checked nothing after the test it stopped in, so
     # if it is cancelled here look at which test was running before raising
     # this. Miri's own `finished in` is no guide: its clock is virtual, and
@@ -433,19 +434,19 @@ jobs:
       - name: Install QEMU + aarch64 UEFI firmware
         run: |
           sudo apt-get update
-          # ipxe-qemu ships efi-virtio.rom, a Recommends that
-          # --no-install-recommends skips. KEPT, and no longer for a known
-          # reason. It was first attributed to the virtio ESP drive
-          # (virtio-blk-PCI), which slice 6.4 removed, and then -- `info
+          # ipxe-qemu (efi-virtio.rom, a Recommends that
+          # --no-install-recommends skips) is NOT installed, as of
+          # pre-Phase-7 chunk 5. It was first attributed to the virtio ESP
+          # drive (virtio-blk-PCI), which slice 6.4 removed, and then -- `info
           # qtree` on a dev machine's QEMU 11.0.3 -- to the romfile of
           # virtio-net-pci, the default NIC `-M virt` added because the runner
           # named no network. Since slice 6.9 every boot names one (a
           # virtio-net-device on `-netdev user`, below), and QEMU adds the
           # default NIC only when no network option is given (`info network`
-          # on that QEMU), so that NIC is gone too. The package stays until a
-          # CI run made without it on purpose shows it unneeded (6.9's debt,
-          # in docs/plans/phase-6-virtio.md).
-          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 ipxe-qemu
+          # on that QEMU), so that NIC is gone too. If a boot ever dies
+          # before the firmware with QEMU naming efi-virtio.rom, this is the
+          # package to put back (6.9's debt 6, docs/plans/phase-6-virtio.md).
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64
           qemu-system-aarch64 --version
           # Every boot attaches a NIC on slirp, QEMU's user-mode network
           # (`-netdev user`, slice 6.9; tools/qemu-run.sh has the arguments).
@@ -549,13 +550,13 @@ jobs:
       # its own backend's (tools/check-boot-log.sh), then tools/diff-backends.sh
       # proves the filesystem's output is the same on both.
       #
-      # NOT YET MEASURED ON THIS RUNNER (slice 6.4): that Debian's QEMU_EFI.fd
-      # boots from a modern (version 2) virtio-mmio disk and reads the FAT32
-      # that tools/mkimage writes. Both were measured only against Homebrew's
-      # edk2 under QEMU 11.0.3. The first CI run of the 6.4 branch IS the
-      # measurement: if this firmware cannot, the disk boot's log holds no
-      # kernel banner at all (only the firmware's boot-failure output) and the
-      # checker reports every marker missing. The fallback recorded in
+      # MEASURED ON THIS RUNNER (pre-Phase-7 chunk 5, from four merged runs):
+      # Debian's QEMU_EFI.fd (2024.02, under QEMU 8.2.2) boots from a modern
+      # (version 2) virtio-mmio disk and reads the GPT and FAT32 that
+      # tools/mkimage writes, as Homebrew's edk2 does under QEMU 11.0.3. If a
+      # later firmware cannot, the disk boot's log holds no kernel banner at
+      # all (only the firmware's boot-failure output) and the checker reports
+      # every marker missing. The fallback recorded in
       # docs/plans/phase-6-virtio.md is a second, firmware-only attachment of
       # the same image.
       - name: Boot in QEMU — disk, a reboot of that image, the rootless-disk fallback
@@ -640,15 +641,17 @@ jobs:
           # 1200 s before the branch ever ran here. The SDK figures are right
           # for the SDK flavour and say nothing about this job.
           #
-          # STILL UNMEASURED: this runner's real TCG factor. Nothing of 6.4 had
-          # run on CI when 1200 was chosen; the first run of this job is that
-          # measurement. If the disk boot ends here with its markers missing
-          # from some point to the end of the boot, suspect the budget before
-          # a regression, and raise the two full boots and `timeout-minutes`
-          # together. If the logs show the last marker arriving with far more
-          # than 3x to spare, lower the two numbers again: each full boot
-          # burns its whole timeout, so 1200 costs every booting run 10
-          # minutes over 900.
+          # MEASURED (pre-Phase-7 chunk 5, four merged runs; the figures are
+          # in docs/plans/phase-6-virtio.md, "The runner, read"): the boot is
+          # not slower here than on the dev machine. The disk boot's last
+          # required marker arrives about 300 s in (4.0x), the ramdisk boot's
+          # about 184 s (6.5x), the reboot's line about 28 s into its 180
+          # (6x). No number moved on that. If the disk boot ever ends here
+          # with its markers missing from some point to the end of the boot,
+          # suspect the budget before a regression, and raise the two full
+          # boots and `timeout-minutes` together. Each full boot burns its
+          # whole timeout, so 1200 costs every booting run 10 minutes over
+          # 900.
           #
           # The reboot needs one line, `minix.rs init: persist gen=1`, and is
           # checked for nothing after it. In a 120 s local reboot that line is
