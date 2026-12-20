@@ -23,7 +23,7 @@ publish = false
 #      `cargo clippy -p minixrs-mfs --features server --all-targets -- -D warnings`.
 #   3. The QEMU boot smoke test builds it for real, because `kernel/build.rs`
 #      threads `--features server` through the nested build — the same mechanism
-#      that threads PM's `--no-default-features`.
+#      that threads PM's `--features boot-stubs`.
 #
 # `name` is mandatory and must equal the package name: `build_server` in
 # `kernel/build.rs` looks the ELF up by that basename.

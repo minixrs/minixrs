@@ -12,8 +12,8 @@
 //! Seeding (mirrors MINIX `pm_init`): PM is pid 0 and its own parent; INIT is
 //! pid 1; every other boot server takes the next free pid in slot order with
 //! RS as parent (RS itself is parented to PM so no server is its own
-//! ancestor); the Phase-4 demo stubs are ordinary user processes parented to
-//! INIT. Boot servers carry [`MF_PRIV_PROC`], which the kill path refuses to
+//! ancestor); the Phase-4 demo stubs, when the opt-in `boot-stubs` feature
+//! installs them, are ordinary user processes parented to INIT. Boot servers carry [`MF_PRIV_PROC`], which the kill path refuses to
 //! terminate — delivering signals *to* system processes (MINIX's sig2mess)
 //! waits for a consumer (RS restarts).
 //!
@@ -33,7 +33,7 @@ use minixrs_kernel_shared::endpoint::{Endpoint, ProcNr};
 /// Table capacity. Slots `0..FORK_POOL_BASE` (= 20), reserved for boot servers
 /// (including the five virtio driver slots 11..=15) plus demo stubs, are seeded
 /// at init — though the stub slots 16..=19 are only *occupied* when the
-/// `boot-stubs` feature is on. The pool above that
+/// `boot-stubs` feature is on, and it is off by default. The pool above that
 /// ([`FORK_POOL_BASE`]`..NR_MPROCS`) is where 4.6's fork allocates children.
 /// Sized from the shared [`NR_SERVED_PROCS`] ceiling so PM's mproc table, VM's
 /// `ClientRegions` table, and SCHED's policy table cannot silently disagree.
@@ -42,8 +42,8 @@ pub const NR_MPROCS: usize = NR_SERVED_PROCS;
 /// First slot fork may allocate. Boot servers + reserved stub slots own
 /// `[0, FORK_POOL_BASE)`; forked children land in `[FORK_POOL_BASE, NR_MPROCS)`.
 /// Constant regardless of `boot-stubs` (`NR_STUB_PROCS` is fixed), so child proc
-/// numbers don't shift when stubs are disabled — slots 16..=19 are just left
-/// empty. A child's slot index is also its kernel proc number, so this range
+/// numbers don't shift with the stubs — in a default boot slots 16..=19 are
+/// just left empty. A child's slot index is also its kernel proc number, so this range
 /// must stay within the kernel proc table and VM's `MAX_CLIENTS` cap (both hold).
 pub const FORK_POOL_BASE: usize = NR_BOOT_PROCS + NR_STUB_PROCS;
 
@@ -100,9 +100,12 @@ pub enum KillAction {
     NotFound,
 }
 
-/// Seed the table with the boot image + demo stubs. Pure; called once from
-/// PM's SEF init via [`seed`].
-fn seed_in(t: &mut [MProc; NR_MPROCS]) {
+/// Seed the table with the boot image and, when `stubs` is set, the demo
+/// stubs. Pure; called once from PM's SEF init via [`seed`], which passes the
+/// `boot-stubs` feature's state. `stubs` is a parameter rather than a `cfg` on
+/// the loop below so the host tests drive both arms whichever way the crate was
+/// built: the feature is off by default, and CI's test jobs build the default.
+fn seed_in(t: &mut [MProc; NR_MPROCS], stubs: bool) {
     let pm = PM_PROC_NR.get() as usize;
     let rs = RS_PROC_NR.get() as usize;
     let init = INIT_PROC_NR.get() as usize;
@@ -151,12 +154,14 @@ fn seed_in(t: &mut [MProc; NR_MPROCS]) {
         next_pid += 1;
     }
 
-    // Demo stubs (`boot-stubs` feature, default-on): ordinary user processes,
+    // Demo stubs (`boot-stubs` feature, opt-in): ordinary user processes,
     // parented to INIT, pids continuing past the boot servers and virtio driver
     // slots (slots 16..=19 → pids 16..=19). Skipped entirely when the feature is
-    // off, leaving 16..=19 empty to match the stub-free kernel; `FORK_POOL_BASE`
-    // (20) is unaffected.
-    #[cfg(feature = "boot-stubs")]
+    // off — the default — leaving 16..=19 empty to match the stub-free kernel;
+    // `FORK_POOL_BASE` (20) is unaffected.
+    if !stubs {
+        return;
+    }
     for (slot, e) in t
         .iter_mut()
         .enumerate()
@@ -323,12 +328,14 @@ unsafe impl Sync for Table {}
 
 static TABLE: Table = Table(UnsafeCell::new([MProc::EMPTY; NR_MPROCS]));
 
-/// Seed the global table from the boot-image constants.
+/// Seed the global table from the boot-image constants — with the demo stubs
+/// only when this PM was built with `boot-stubs`, which `kernel/build.rs` passes
+/// exactly when the kernel that installs them has it.
 pub fn seed() {
     // SAFETY: single-mutator invariant (module note); no other reference into
     // the table is live during PM's straight-line init.
     let t = unsafe { &mut *TABLE.0.get() };
-    seed_in(t);
+    seed_in(t, cfg!(feature = "boot-stubs"));
 }
 
 /// Look up `(pid, ppid)` for `slot` in the global table.
@@ -413,9 +420,19 @@ mod tests {
         SCHED_PROC_NR, STUB_A_PROC_NR, STUB_D_PROC_NR, VFS_PROC_NR, VM_PROC_NR,
     };
 
+    /// A table seeded as a `boot-stubs` PM seeds it, whatever this crate was
+    /// built with: the stubs are the only seeded *user* processes, so the kill,
+    /// fork and wait tests below borrow them as their ordinary parent or victim.
     fn seeded() -> [MProc; NR_MPROCS] {
         let mut t = [MProc::EMPTY; NR_MPROCS];
-        seed_in(&mut t);
+        seed_in(&mut t, true);
+        t
+    }
+
+    /// A table seeded as the default (stub-free) PM seeds it.
+    fn seeded_stub_free() -> [MProc; NR_MPROCS] {
+        let mut t = [MProc::EMPTY; NR_MPROCS];
+        seed_in(&mut t, false);
         t
     }
 
@@ -442,6 +459,33 @@ mod tests {
             assert_eq!(t[slot].flags, MF_IN_USE, "stubs are not PRIV_PROC");
             assert_eq!(t[slot].parent_slot, INIT_PROC_NR.get() as usize);
         }
+    }
+
+    #[test]
+    fn seed_stub_free_leaves_stub_slots_empty() {
+        let t = seeded_stub_free();
+        let with = seeded();
+        // The boot servers are seeded exactly as they are with the stubs on.
+        for slot in 0..NR_BOOT_PROCS {
+            assert_eq!(t[slot].pid, with[slot].pid, "slot {slot}");
+            assert_eq!(t[slot].parent_slot, with[slot].parent_slot, "slot {slot}");
+            assert_eq!(t[slot].endpoint, with[slot].endpoint, "slot {slot}");
+            assert_eq!(t[slot].flags, MF_IN_USE | MF_PRIV_PROC, "slot {slot}");
+        }
+        // 16..=19 are reserved and empty; nothing above the boot image is seeded.
+        for slot in NR_BOOT_PROCS..NR_MPROCS {
+            assert!(!in_use_in(&t, slot), "slot {slot}");
+            assert_eq!(getpid_in(&t, slot), None, "slot {slot}");
+        }
+        // The pool does not move, and the first child's pid follows the last
+        // boot server's (15) instead of stub D's (19).
+        assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
+        let mut t = t;
+        let init = INIT_PROC_NR.get() as usize;
+        assert_eq!(
+            set_child_in(&mut t, FORK_POOL_BASE, init, 0x1234),
+            NR_BOOT_PROCS as i32
+        );
     }
 
     #[test]

@@ -355,8 +355,9 @@ pub unsafe fn schedule_next() {
     };
     if IDLING.swap(false, Ordering::Relaxed) && !IDLE_WAKE_REPORTED.swap(true, Ordering::Relaxed) {
         // The idle path's proof (spec I14): the first exit with a process
-        // picked after at least one `wfi`. Unconditional, so it is already in
-        // place for the day the default boot first reaches an empty queue.
+        // picked after at least one `wfi`. The default boot earns it at its
+        // first interrupt wait; a `boot-stubs` boot never does, because stubs
+        // A–C never block and the run queue is never empty.
         let _ = writeln!(Uart::new(), "[idle] wake ok");
     }
     CURRENT_PROC_NR.store(next_nr.get(), Ordering::Relaxed);

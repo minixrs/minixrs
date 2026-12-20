@@ -42,10 +42,11 @@ fn main() {
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH unset");
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR unset"));
 
-    // The `boot-stubs` feature (default-on) gates the demo stubs A–D. Build
-    // scripts can't see `#[cfg(feature = ...)]`, so read the env var cargo sets
-    // for enabled features. Off ⇒ skip `user_stub.S` assembly and build PM
-    // stub-free so the two crates agree on `NR_STUB_PROCS`.
+    // The `boot-stubs` feature (opt-in, off by default) gates the demo stubs
+    // A–D. Build scripts can't see `#[cfg(feature = ...)]`, so read the env var
+    // cargo sets for enabled features. On ⇒ assemble `user_stub.S` and build PM
+    // with its own `boot-stubs`, so PM seeds the slots this kernel fills; off ⇒
+    // neither, and PM's default build leaves the slots empty.
     let stubs = std::env::var_os("CARGO_FEATURE_BOOT_STUBS").is_some();
 
     match arch.as_str() {
@@ -334,17 +335,17 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         // Per-crate feature flags for the nested build, which has its own feature
         // resolution and inherits nothing from the kernel's.
         //
-        //   * PM seeds mproc slots for the stubs, so it must resolve the same
-        //     `NR_STUB_PROCS` as the kernel: when the kernel is stub-free, force
-        //     PM's `boot-stubs` off too. Only PM (of the servers) depends on the
-        //     count.
+        //   * PM seeds mproc slots for the stubs, so it must agree with the
+        //     kernel on whether they exist: when the kernel has `boot-stubs`,
+        //     turn PM's on too; otherwise pass nothing, and PM's default is
+        //     stub-free like the kernel's. Only PM (of the servers) seeds them.
         //   * MFS keeps its server half behind a `server` feature so the *format
         //     library* — which this very build script reaches through the
         //     `tools/mkfs-mfs` build-dependency — stays a one-dependency crate.
         //     Without this flag the nested build would produce a library and no
         //     ELF, and `build_server`'s existence assertion would fire.
         let extra: &[&str] = match *crate_name {
-            "minixrs-pm" if !stubs => &["--no-default-features"],
+            "minixrs-pm" if stubs => &["--features", "boot-stubs"],
             "minixrs-mfs" => &["--features", "server"],
             _ => &[],
         };

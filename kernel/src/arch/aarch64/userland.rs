@@ -8,7 +8,7 @@
 //!     [`load_boot_server`] — an ELF load plus one stack page. Slice 4.7
 //!     factored the address-space half out as [`load_exec_image`], which
 //!     `system::do_exec` reuses to re-image a live proc.
-//!   - **Demo stubs A–D** (`boot-stubs` feature, default on), built by
+//!   - **Demo stubs A–D** (`boot-stubs` feature, off by default), built by
 //!     [`build_stub`] from raw blobs in `user_stub.S` — one code page, one
 //!     stack page. They are the standing regression battery for the IPC
 //!     primitives, SCHED delegation, VM page faults, and (as of slice 5.1)
@@ -258,7 +258,7 @@ pub unsafe fn userland_bootstrap() {
     }
 
     // 2.25. Prove the device arm of the address-space teardown path works, before
-    //        anything depends on it. Unconditional (so the stub-free boot covers
+    //        anything depends on it. Unconditional (so a `boot-stubs` boot covers
     //        it too) and cheap: one throwaway address space, four table frames,
     //        once.
     // SAFETY: single-threaded boot; the selftest owns every frame and the ASID it
@@ -287,10 +287,11 @@ pub unsafe fn userland_bootstrap() {
         }
     }
 
-    // 3. Install the demo stubs A–D (`boot-stubs` feature, default-on): build
+    // 3. Install the demo stubs A–D (`boot-stubs` feature, opt-in): build
     //    each address space, pre-delegate stub C to SCHED, install their priv
     //    slots, enqueue them, and dump a per-proc AS summary. With the feature
-    //    off the whole battery is gone — a clean boot of servers + init/worker.
+    //    off — the default — none of this is compiled: a boot of the servers,
+    //    `init` and what it forks.
     // SAFETY: single-threaded boot; sole writer of the stub proc/priv slots and
     // the frame allocator; no other PROC_TABLE / RUNQ borrow is live here.
     #[cfg(feature = "boot-stubs")]

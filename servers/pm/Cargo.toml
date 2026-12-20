@@ -10,12 +10,13 @@ name = "minixrs-pm"
 path = "src/main.rs"
 
 [features]
-# `boot-stubs` (default-on) must match the kernel's setting: it gates PM's demo
-# stub mproc seeding so PM doesn't seed slots for stubs the kernel didn't install.
-# `kernel/build.rs` passes `--no-default-features` to this nested build when the
-# kernel is stub-free. Self-contained (no forward to kernel-shared) so PM being
-# the build root, nothing re-enables it via feature unification.
-default = ["boot-stubs"]
+# `boot-stubs` (opt-in, off by default) must match the kernel's setting: it
+# decides whether PM seeds mproc slots for the demo stubs, so PM doesn't seed
+# slots for stubs the kernel didn't install. `kernel/build.rs` passes
+# `--features boot-stubs` to this nested build exactly when the kernel has the
+# feature, and nothing otherwise. Self-contained (no forward to kernel-shared)
+# so PM being the build root, nothing enables it via feature unification.
+default = []
 boot-stubs = []
 
 [dependencies]

@@ -97,8 +97,8 @@ const _: () = assert!(NR_SYS_PROCS >= NR_BOOT_PROCS);
 // which init + worker exercise.
 //
 // Slots 16..=19 are reserved for the stubs regardless of the kernel/PM
-// `boot-stubs` feature: with the feature on (default) they are installed and
-// seeded, off they are simply left empty for a clean boot. `NR_STUB_PROCS` (and
+// `boot-stubs` feature: with the feature on they are installed and seeded, off
+// (the default) they are simply left empty for a clean boot. `NR_STUB_PROCS` (and
 // hence `FORK_POOL_BASE`) is constant either way, so forked-child proc numbers
 // don't shift — only whether 16..=19 are occupied does. (A new boot slot does
 // shift them: 6.2's four driver slots moved the stubs to 15..=18, and 6.10's

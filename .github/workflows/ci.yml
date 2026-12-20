@@ -140,15 +140,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # No --all-targets: the kernel is no_std/no_main, so there is no test
       # harness to build.
-      - name: clippy (default features, stubs A–D on)
+      - name: clippy (default features, stub-free)
         run: cargo clippy -p minixrs-kernel --target aarch64-unknown-none -- -D warnings
-      # The stub-free boot (phase-5-prep chunk 3) is a supported configuration;
-      # nothing else in CI compiles it. Two #[allow]s live only inside
-      # cfg(feature = "boot-stubs") code, so this run covers a distinct surface.
-      - name: clippy (--no-default-features, stub-free)
+      # The demo stubs A–D are opt-in since pre-Phase-7 chunk 6, and stubs-on is
+      # still a supported configuration. Everything behind
+      # cfg(feature = "boot-stubs") — the stub installer and the #[allow]s that
+      # live only inside it — is linted by this run and by no other.
+      - name: clippy (--features boot-stubs, stubs A–D on)
         run: |
           cargo clippy -p minixrs-kernel --target aarch64-unknown-none \
-            --no-default-features -- -D warnings
+            --features boot-stubs -- -D warnings
 
   c-headers:
     name: generated C headers
