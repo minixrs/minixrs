@@ -1,68 +1,55 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
-//! minix.rs `init` — PID 1, the first user process (slice 4.8).
+//! minix.rs `battery` — the boot's proof battery (pre-Phase-7 chunk 6).
 //!
-//! Unlike the demo stubs it replaces, `init` is a real boot module: it is packed
-//! into the boot-image archive with its true proc number (`INIT_PROC_NR = 10`)
-//! and loaded + made runnable by the ordinary boot loop
-//! (`kernel/src/arch/aarch64/userland.rs`), not hand-released by PM. It runs as
-//! an ordinary user process — the shared `USER_PRIV_ID` privilege (SENDREC to PM,
-//! VFS and VM, and no kernel calls at all) — so the whole process lifecycle flows
-//! through PM, and every byte of output through VFS, in the POSIX shape
-//! (user → server, never user → kernel).
+//! Every proof an ordinary user process makes of the system at boot lives
+//! here. Until chunk 6 this file *was* `init`; now `init` (`userland/init`)
+//! says hello, forks, execs this program by its boot-module name, reaps it and
+//! reports the exit status, and that is all PID 1 does. So the battery is a
+//! forked and exec'd process that itself forks, waits and exits — an ordinary
+//! user process in every respect: the shared `USER_PRIV_ID` privilege
+//! (SENDREC to PM, VFS and VM, and no kernel calls at all), so the whole
+//! process lifecycle flows through PM, and every byte of output through VFS,
+//! in the POSIX shape (user → server, never user → kernel).
 //!
-//! `init` is the live exercise for the Phase-4 process machinery that the
-//! slice-4.6/4.7 stub E demonstrated: it forks a child, the child execs a
-//! boot-image binary, and the parent `wait`s to reap the zombie before looping
-//! to fork again. Each cycle recycles the same fork-pool slot with an advancing
-//! endpoint generation — observable in the boot trace as `SYS_FORK` /
-//! `SYS_EXEC` / `SYS_EXIT` triples.
+//! It has no debug channel of its own (`SYS_DIAGCTL` is a kernel call, and a
+//! user proc holds none), so it reports *through the path under test*: if the
+//! path regresses the lines change or vanish, and the boot markers go with
+//! them. Every line it prints begins `minix.rs battery: `.
 //!
-//! Slice 5.6 makes the exec target the *caller's* choice — `PM_EXEC` carries a
-//! name now, instead of PM hardcoding one — and init alternates between
-//! [`EXEC_TARGETS`]: `worker` (5.5's exec-stack probe) and `hello` (the first C
-//! program on minix.rs). Alternating keeps both proofs live; switching outright
-//! would have retired the exec-ABI markers to make room for the C ones.
+//! What it does, in order ([`main`]):
 //!
-//! Slice 5.4 gives it a voice. Before the fork loop it writes to **fd 1 and fd
-//! 2** through VFS, which grants the buffer on to the TTY driver — the POSIX
-//! write path, end to end, from an ordinary user process. init has no debug
-//! channel of its own (`SYS_DIAGCTL` is a kernel call, and a user proc holds
-//! none), so it reports *through the path under test*: if the path regresses the
-//! lines change or vanish, and the boot markers go with them. See [`announce`].
+//! 1. **The write path** (slice 5.4, [`announce`]): a line too long for one
+//!    driver transfer, and the requests VFS and VM must refuse.
+//! 2. **Two proof children** that wait for console input and are not the
+//!    rotation's: one blocks in `read(0)` until `tools/feed-console.sh` types
+//!    a fixed line at the serial console, says `stdin ok`, then reads the line
+//!    `tools/screendump.sh` types on the virtio keyboard and says `kbd ok`
+//!    (slices 6.5 and 6.8, [`fork_stdin_probe`]); the other writes a line out
+//!    through `/dev/hvc0` and reads back what the feeder answers (slice 6.6,
+//!    [`fork_hvc0_probe`]).
+//! 3. **The filesystem, device and persistence proofs** — [`fs_demo`],
+//!    [`dev_demo`], [`persist_demo`], [`write_demo`] and the probes after it —
+//!    and the exec denials ([`exec_denials`]).
+//! 4. **The rotation** ([`rotation`]): [`ROTATION_ROUNDS`] rounds, each forking
+//!    one child per entry of [`ROTATION`] and reaping all of them, with every
+//!    exit status checked. The first `worker`'s status is slice 5.5's
+//!    exec-stack verdict ([`report_exec_stack`]).
+//! 5. **The end** ([`finish`]): wait for the two proof children, then exit
+//!    with [`BATTERY_PASS`], which `init` reports as `battery ok`.
 //!
-//! Slice 5.5 gives it one more thing to say. `SYS_EXEC` now hands a new image a
-//! SysV initial stack, and `worker` checks that frame against its own `sp` and
-//! encodes the verdict as its exit status — so init, which reaps it anyway,
-//! prints the **first** such status and nothing thereafter. See
-//! [`report_exec_stack`].
+//! **The battery ends only on a boot that is fed and typed at.** The proof
+//! children exit when their consoles have been fed and the keyboard typed at;
+//! on any other boot at least one stays parked for good, the battery stays
+//! blocked in step 5's `wait()`, and nothing is runnable — which is a boot at
+//! rest all the same.
 //!
-//! Chunk 5 opens VM to the shared USER privilege, and `init` proves VM's side of
-//! that edge: [`vm_deny_probes`] sends `VM_FORK` / `VM_EXEC` (PM-only) and an
-//! unknown request, and expects `EPERM` / `EPERM` / `ENOSYS`.
-//!
-//! Slice 6.5 gives the console a receive side, and init the proof of it: early
-//! in the prologue it forks one child that blocks in `read(0)` until
-//! `tools/feed-console.sh` types a fixed line at the boot, and says what it
-//! read. See [`fork_stdin_probe`].
-//!
-//! Slice 6.8 gives the machine a keyboard, and that same child a second line
-//! to read: once it has said `stdin ok` it reads fd 0 again, this time for the
-//! line `tools/screendump.sh` types on the virtio keyboard over QMP, and says
-//! `kbd ok`. Same descriptor, same input ring in TTY, another source — and
-//! what was typed is echoed on the console by TTY on its way here. See
-//! [`stdin_probe_child`] and [`KBD_PROBE`].
-//!
-//! Slice 6.6 adds a second console, `/dev/hvc0`, and a second such child
-//! straight after the first: it writes a line out through the node, parks a
-//! read on it, and reads back what the same feeder sends in answer. See
-//! [`fork_hvc0_probe`]. So two of init's children are not the rotation's, and
-//! both can outlive the whole boot: each until its console is fed, and the
-//! first, since slice 6.8, until the keyboard has been typed at as well.
-//!
-//! Built as a freestanding aarch64 ELF (`userland/init/user.ld`). It uses
-//! `minixrs-ipc` directly — no `server-rt`/SEF, because it is a plain user program,
-//! not a server. The `_start` shim and panic handler are gated to `not(test)`.
+//! Built as a freestanding aarch64 ELF (`userland/battery/user.ld`) and packed
+//! into the boot-image archive as an exec-only module named `battery`
+//! (`kernel/build.rs`); it is not on the root filesystem. It uses
+//! `minixrs-ipc` directly — no `server-rt`/SEF, because it is a plain user
+//! program, not a server. The `_start` shim and panic handler are gated to
+//! `not(test)`.
 
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
@@ -83,7 +70,7 @@ use minixrs_kernel_shared::endpoint::{Endpoint, NONE};
 use minixrs_kernel_shared::error::{
     EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOEXEC, ENOSPC, ENOSYS, EPERM, OK,
 };
-use minixrs_kernel_shared::execstack::EXEC_STACK_PROBE_PASS;
+use minixrs_kernel_shared::execstack::{BATTERY_PASS, EXEC_STACK_PROBE_PASS};
 use minixrs_kernel_shared::fcntl::{O_CREAT, O_RDWR, O_TRUNC, O_UNKNOWN_BIT};
 use minixrs_kernel_shared::message::USER_VA_TOP;
 use minixrs_kernel_shared::rootfs::{
@@ -93,10 +80,11 @@ use minixrs_kernel_shared::rootfs::{
     ROOTFS_LEAK_TEXT, ROOTFS_MOTD, ROOTFS_MOTD_PATH, ROOTFS_SCRATCH_LEN, ROOTFS_SCRATCH_PATH,
     ROOTFS_SCRATCH_PERIOD, boots_generation, boots_next, rootfs_holey_byte, rootfs_scratch_byte,
 };
-use minixrs_kernel_shared::uspace::USER_DEVICE_WINDOW_BASE;
+use minixrs_kernel_shared::uspace::{USER_DEVICE_WINDOW_BASE, USER_REGION_LIMIT};
 
-/// The boot loader primes `SP_EL0` before `eret`, so `_start` can dive straight
-/// into Rust without setting up a stack itself.
+/// `SYS_EXEC` builds the initial stack and sets `SP_EL0` before it resumes the
+/// process here, so `_start` can dive straight into Rust. The battery reads
+/// nothing off that stack: it takes no arguments.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 #[cfg_attr(target_os = "minixrs", unsafe(link_section = ".text._start"))]
@@ -104,16 +92,17 @@ pub extern "C" fn _start() -> ! {
     main()
 }
 
-/// Standard output, pre-opened by VFS to the console — POSIX's inheritance
-/// convention, which is what lets init write before any filesystem exists.
+/// Standard output, pre-opened by VFS to the console in every process — which
+/// is what lets the battery write before it has opened anything.
 const STDOUT: i32 = 1;
 /// Standard error, also the console. Used for the denial summary specifically so
 /// that line proves fd 2 resolves as well as fd 1.
 const STDERR: i32 = 2;
 
-/// The milestone line: the first bytes an ordinary user process ever put on the
-/// console under its own POSIX call.
-const HELLO: &str = "minix.rs init: hello via VFS write\n";
+/// Some bytes at a mapped address, for the requests that need a perfectly good
+/// buffer: the [`deny_probes`] that are refused for something else, and the
+/// write [`null_demo`] sends to `/dev/null`. Never printed.
+const SAMPLE: &[u8] = b"minix.rs battery: a valid buffer\n";
 
 /// A line long enough that no single `CDEV_WRITE` can carry it, so VFS must loop.
 ///
@@ -131,7 +120,7 @@ static LOOP_LINE: [u8; LOOP_LINE_LEN] = loop_line_pattern();
 
 const fn loop_line_pattern() -> [u8; LOOP_LINE_LEN] {
     let mut b = [b'-'; LOOP_LINE_LEN];
-    let prefix = b"minix.rs init: vfs long write ";
+    let prefix = b"minix.rs battery: vfs long write ";
     let mut i = 0;
     while i < prefix.len() {
         b[i] = prefix[i];
@@ -150,44 +139,65 @@ const fn loop_line_pattern() -> [u8; LOOP_LINE_LEN] {
 
 const _: () = assert!(LOOP_LINE_LEN > CDEV_MAX_IO);
 
-/// A virtual address that is **not** mapped in init's address space, for the
-/// `EFAULT` probe.
+/// A virtual address that is **not** mapped in the battery's address space,
+/// for the `EFAULT` probes.
 ///
-/// init's image is linked at `0x0010_0000` (`user.ld`) and the kernel maps it a
-/// single stack page at `0x0020_0000`, so `0x0030_0000` is a hole. It costs init
-/// no page fault: the kernel's copy engine *walks* the page tables and answers
-/// `EFAULT` (D5) rather than dereferencing, so this probe cannot SIGSEGV the
-/// process making it.
+/// The image is linked at `0x0010_0000` (`user.ld`) and is a little over a
+/// hundred kilobytes; the exec stack is at the top of the user region, just
+/// under the device window; and the battery never grows its break or maps
+/// anything. So everything between the image's end and the stack's guard page
+/// is a hole, `0x0030_0000` with it. Touching it costs no page fault: the
+/// kernel's copy engine *walks* the page tables and answers `EFAULT` (D5)
+/// rather than dereferencing, so a probe cannot SIGSEGV the process making it.
 ///
 /// The probe only proves what it claims if the address is well-formed enough to
 /// reach the page-table walk — an address VFS's own `user_range_ok` pre-check
 /// rejected would answer `EFAULT` one hop earlier and silently test the wrong
 /// thing. The guards below pin exactly that: non-NULL and below `USER_VA_TOP`, so
-/// every range check on the way down passes, and clear of the kernel's device
-/// window, which *is* mapped in some address spaces. The two layout facts it also
-/// depends on — the link base and the stack VA — stay prose, because neither is a
-/// shared constant a user program can see.
+/// every range check on the way down passes, clear of the kernel's device
+/// window, which *is* mapped in some address spaces, and below the stack and
+/// its guard. The one fact it also depends on — that the image ends below it —
+/// stays prose, because the link layout is not a shared constant a user
+/// program can see; the `SYS_EXEC` trace prints it (`name=battery …
+/// image_end=`), and a battery grown past two megabytes would say so there.
 const UNMAPPED_VA: u64 = 0x0030_0000;
 
 const _: () = assert!(UNMAPPED_VA != 0);
 const _: () = assert!(UNMAPPED_VA < USER_VA_TOP);
 const _: () = assert!(UNMAPPED_VA < USER_DEVICE_WINDOW_BASE);
+const _: () = assert!(UNMAPPED_VA < USER_REGION_LIMIT);
 
-/// What `init` execs, in rotation — one per fork cycle.
+/// One program of the rotation: what a child execs, and what it exits with
+/// when nothing went wrong.
+struct Target {
+    /// The `PM_EXEC` target: a boot-module name, or an absolute path.
+    path: &'static str,
+    /// The exit code the program ends with.
+    exit: i32,
+    /// Whether `kernel/build.rs` may have packed the `worker` ELF under this
+    /// path — what it does for both C programs when the build has no C
+    /// toolchain. Such a stand-in exits with `worker`'s code, and
+    /// [`exit_is_expected`] accepts that too: the battery cannot tell which
+    /// was packed, and a boot built without a C toolchain must not fail here.
+    /// The C programs' own markers are what say which one ran.
+    may_be_worker: bool,
+}
+
+/// What a round of the rotation execs, one child each, in this order.
 ///
 /// **`worker` must stay first.** It is slice 5.5's exec-stack probe, and the
-/// verdict is keyed on the rotation's *first* child's pid ([`main`]'s
-/// `probe_pid`; the two proof children forked before the rotation are not it), so
+/// verdict is keyed on the pid of the first child [`rotation`] forks from
+/// slot 0 (the two proof children forked before the rotation are not it), so
 /// reordering this array silently retires the `exec stack ok` marker while
 /// leaving every other marker in place.
 ///
 /// The entries are *different forms*, not just different programs. `worker` is a
-/// boot-image module name — slice 4.7's form, and the only thing keeping it
-/// live. [`ROOTFS_HELLO_PATH`] is an absolute path, so it goes through
-/// slice 5.9's whole chain: PM → VFS → MFS → the ramdisk, staged, granted, and
-/// read by the kernel through that grant. Since 5.9 dropped `hello` from the boot
-/// archive there is no other way to reach it, which is what makes the C markers
-/// *proof* of exec-from-FS rather than merely compatible with it.
+/// boot-image module name — slice 4.7's form. [`ROOTFS_HELLO_PATH`] is an
+/// absolute path, so it goes through slice 5.9's whole chain: PM → VFS → MFS →
+/// the root device, staged, granted, and read by the kernel through that
+/// grant. Since 5.9 dropped `hello` from the boot archive there is no other
+/// way to reach it, which is what makes the C markers *proof* of exec-from-FS
+/// rather than merely compatible with it.
 ///
 /// `bigprog` is third: the user VA map's regression fixture (pre-Phase-6 chunk
 /// 2). It is a module name, like `worker` — a 2 MiB `.bss` image does not need
@@ -195,39 +205,81 @@ const _: () = assert!(UNMAPPED_VA < USER_DEVICE_WINDOW_BASE);
 /// out of the rootfs leaves the image size and the boot budget untouched.
 ///
 /// [`ROOTFS_FILEIO_PATH`] is fourth (pre-Phase-6 chunk 5): the C file-I/O
-/// proof, an absolute path like `hello` and through the same chain. Appended
-/// rather than inserted, so the three before it keep their positions — `worker`
-/// first above all.
+/// proof, an absolute path like `hello` and through the same chain.
 ///
-/// Rotating rather than switching outright is still the point: retiring
-/// `worker` would take the exec-ABI proof down with it. All four traces land
-/// inside the `[ksys SYS_EXEC]` head carve-out (6 calls), so all are observable.
+/// **The exit codes.** `worker` exits with [`EXEC_STACK_PROBE_PASS`] when the
+/// frame it was handed checked out. `hello`, `bigprog` and `fileio` exit 0 —
+/// which is also what PM's kill path leaves in a signalled child's status, so
+/// for those three the status check catches a wrong exit code and cannot
+/// catch a death. Their console lines are what prove they ran.
 ///
-/// **At most one `fileio` is alive at a time** — [`main`]'s `fileio_pid` guard.
-/// The rotation is not one-child-at-a-time: each cycle forks one child and
-/// reaps *one*, and PM seeds the four boot stubs as init's children, so the
-/// first four reaps take stub zombies and ~5 of init's children run at once.
-/// With four targets that puts two `fileio`s side by side, and both truncate
-/// and rewrite the one `/etc/seekhole`: a `B` `open(O_TRUNC)` inside `A`'s
-/// seek-hole window flakes `seek-hole FAIL` / `FAIL not-truncated`. So while a
-/// `fileio` is alive its slot is *skipped* — the rotation moves on to the next
-/// target rather than stalling — and the slot reopens when `wait()` reaps that
-/// pid. Only `fileio` is serialized: `hello` and `fileio` must still overlap,
-/// because that scheduling overlap is what proves per-process TPIDR_EL0 (spec
-/// M18) — a shared thread pointer faults one of them.
-const EXEC_TARGETS: [&str; 4] = ["worker", ROOTFS_HELLO_PATH, "bigprog", ROOTFS_FILEIO_PATH];
+/// **Exactly one `fileio` is alive at a time**, by construction: a round forks
+/// one and reaps all four of its children before the next round forks
+/// another. That matters because `fileio` truncates and rewrites the one
+/// `/etc/seekhole`, and two of them side by side flake `seek-hole FAIL` / `FAIL
+/// not-truncated`.
+const ROTATION: [Target; 4] = [
+    Target {
+        path: "worker",
+        exit: EXEC_STACK_PROBE_PASS,
+        may_be_worker: false,
+    },
+    Target {
+        path: ROOTFS_HELLO_PATH,
+        exit: 0,
+        may_be_worker: true,
+    },
+    Target {
+        path: "bigprog",
+        exit: 0,
+        may_be_worker: false,
+    },
+    Target {
+        path: ROOTFS_FILEIO_PATH,
+        exit: 0,
+        may_be_worker: true,
+    },
+];
 
 // Each target has to fit the `PM_EXEC` payload field, which is a whole path's
 // worth since slice 5.9 — a module name that fit the old 16-byte field still
 // fits. What PM caps at `EXEC_NAME_LEN` is a path's *basename*, not the path.
 const _: () = {
     let mut i = 0;
-    while i < EXEC_TARGETS.len() {
-        assert!(!EXEC_TARGETS[i].is_empty(), "an empty target is EINVAL");
-        assert!(EXEC_TARGETS[i].len() < PM_EXEC_PATH_MAX);
+    while i < ROTATION.len() {
+        assert!(!ROTATION[i].path.is_empty(), "an empty target is EINVAL");
+        assert!(ROTATION[i].path.len() < PM_EXEC_PATH_MAX);
+        assert!(ROTATION[i].exit >= 0 && ROTATION[i].exit <= 0xff);
         i += 1;
     }
 };
+
+/// Rounds the rotation runs (chunk 6, spec B7). Three, each for a reason: the
+/// first is every program's first exec, which the programs' own markers need;
+/// the second runs each fork slot a second time under an advanced endpoint
+/// generation, the exec-teardown proof one pass cannot give; the third reuses
+/// a slot that has already been reused once, so the second round's own
+/// teardown is exercised too.
+const ROTATION_ROUNDS: usize = 3;
+
+/// Children the whole rotation forks and reaps: the `n=` of `rotation ok`.
+const ROTATION_CHILDREN: usize = ROTATION_ROUNDS * ROTATION.len();
+
+const _: () = assert!(ROTATION_ROUNDS > 0);
+
+/// The exit status of a forked child whose `PM_EXEC` was refused: it could
+/// not become the program it was forked to run. Positive and unlike every
+/// other status here, so the parent's check names it (`status=0x4500`).
+const EXEC_REFUSED: i32 = 0x45;
+
+/// The battery's own exit status when [`finish`] could not wait for its proof
+/// children. Not [`BATTERY_PASS`], which is all that matters: `init` prints
+/// `battery FAIL status=0x100`.
+const ENDED_EARLY: i32 = 1;
+
+const _: () = assert!(EXEC_REFUSED > 0 && EXEC_REFUSED <= 0xff);
+const _: () = assert!(EXEC_REFUSED != EXEC_STACK_PROBE_PASS && EXEC_REFUSED != BATTERY_PASS);
+const _: () = assert!(ENDED_EARLY != BATTERY_PASS);
 
 /// Build a request message to PM: no payload, `m_source` is stamped by the kernel.
 #[cfg_attr(test, allow(dead_code))]
@@ -242,29 +294,31 @@ fn pm_msg(m_type: i32) -> Message {
 #[cfg_attr(test, allow(dead_code))]
 fn main() -> ! {
     let pm = boot_endpoint(PM_PROC_NR);
-    // By boot endpoint, not through DS: init's privilege opens `ipc_to` to PM and
-    // VFS alone, so it could not ask DS even if it wanted to. That is the point of
-    // the user grade — a user process talks to servers, not to the registry.
+    // By boot endpoint, not through DS: the user privilege opens `ipc_to` to
+    // PM, VFS and VM alone, so the battery could not ask DS even if it wanted
+    // to. That is the point of the user grade — a user process talks to
+    // servers, not to the registry.
     let vfs = boot_endpoint(VFS_PROC_NR);
 
     announce(vfs);
     // Slice 6.5: the console-read proof child. Forked **here** — after the
-    // console write path it reports over, and before init's first file
+    // console write path it reports over, and before the battery's first file
     // read — so that everything below runs with a `read(0)` parked in
-    // VFS, or about to be. Nothing below waits for it: the child blocks until
-    // somebody feeds the console, which on an unfed boot is never. See
-    // [`fork_stdin_probe`].
-    #[cfg(not(feature = "idle-probe"))]
-    let mut stdin_pid = fork_stdin_probe(pm, vfs);
+    // VFS, or about to be. Nothing in the prologue waits for it: the child
+    // blocks until somebody feeds the console, which on an unfed boot is
+    // never. See [`fork_stdin_probe`].
+    //
     // Slice 6.6: the second console's proof child, forked **second** and
     // straight after the first. The order is the arrangement `[diag vfs]
-    // cons.other ok` proves held: the `read(0)` child above parks at once,
-    // this one opens and writes `/dev/hvc0` before it parks, so the console
-    // reader is the OLDER entry in VFS's park table when the virtio
-    // console's notification arrives and the walk has to pass over it. Like
-    // the first, nothing below waits for it. See [`fork_hvc0_probe`].
-    #[cfg(not(feature = "idle-probe"))]
-    let mut hvc0_pid = fork_hvc0_probe(pm, vfs);
+    // cons.other ok` proves held: the `read(0)` child parks at once, the other
+    // opens and writes `/dev/hvc0` before it parks, so the console reader is
+    // the OLDER entry in VFS's park table when the virtio console's
+    // notification arrives and the walk has to pass over it. See
+    // [`fork_hvc0_probe`].
+    let mut proofs = ProofChildren {
+        stdin: fork_stdin_probe(pm, vfs),
+        hvc0: fork_hvc0_probe(pm, vfs),
+    };
     // The read path runs after the console write path, and the order is
     // load-bearing in the usual direction: a hang inside it localizes to the
     // `fs.*` markers instead of taking 5.4's, 5.5's and 5.6's with it. Do not
@@ -305,181 +359,357 @@ fn main() -> ! {
     leak_probe(vfs);
     // The exec battery runs last in the prologue, the standing rule: a hang
     // inside it localizes to `exec.deny` instead of taking 5.4's, 5.5's, 5.6's,
-    // 5.8's and 5.10a's markers with it. Every probe execs *init itself* and
-    // must fail — see [`exec_denials`].
+    // 5.8's and 5.10a's markers with it. Every probe execs *the battery itself*
+    // and must fail — see [`exec_denials`].
     exec_denials(pm, vfs);
 
-    // One-shot: the exec-ABI verdict of the first child the rotation forks
-    // (slice 5.5) — init's third fork, after the two proof children above.
-    //
-    // Keyed on that child's **pid**, not on "the first reap", because the two are
-    // not the same reap. PM seeds the demo stubs as init's children, and stub D
-    // is SIGSEGV'd on purpose early in boot — so init's first `wait()` returns
-    // that zombie, whose status has nothing to do with exec and happens to be 0.
-    // Reporting it would print `exec stack ok` no matter what the frame looked
-    // like. `alloc_pid` never hands out 0, so it doubles as the "not yet" value.
-    let mut probe_pid = 0;
-    let mut reported = false;
-    let mut cycle = 0usize;
-    // The live `fileio`'s pid, or 0 when none is alive — the [`EXEC_TARGETS`]
-    // serialization guard (`/etc/seekhole` is shared mutable state). Set from
-    // the fork that launched it, cleared by the `wait()` that reaps it; 0 is
-    // "none" for the same reason as `probe_pid`.
-    let mut fileio_pid = 0;
-    // `idle-probe` only: successful forks so far. One pass over
-    // [`EXEC_TARGETS`] execs each target once, then [`idle_park`] takes over.
-    #[cfg(feature = "idle-probe")]
-    let mut forks = 0usize;
-
-    loop {
-        // Chosen *before* the fork, so both halves of the SENDREC agree on it:
-        // the child is a copy of this address space taken during `SYS_FORK`, so
-        // it inherits this value and needs no way to ask which turn it is. The
-        // parent advances `cycle` only after a successful fork — or here, past
-        // a `fileio` slot while one is still running, so the rotation goes on
-        // to the next target instead of stalling on it.
-        let target = EXEC_TARGETS[cycle % EXEC_TARGETS.len()];
-        if target == ROOTFS_FILEIO_PATH && fileio_pid != 0 {
-            cycle = cycle.wrapping_add(1);
-            continue;
-        }
-
-        // fork(): PM replies to both halves of this SENDREC — the child sees
-        // `m_type == 0`, the parent sees the child pid (`> 0`); a negative value
-        // is an errno (e.g. `EAGAIN` when the fork table is full).
-        let mut m = pm_msg(PM_FORK);
-        let _ = ipc_sendrec(pm, &mut m);
-
-        match m.m_type {
-            0 => {
-                // Child: replace this image with `target`. PM issues `SYS_EXEC`
-                // and the kernel resumes us at the new image's `_start`, so this
-                // SENDREC never returns on success.
-                let _ = exec_request(pm, target.as_bytes());
-                // Unreachable on success; park defensively if exec ever failed.
-                loop {
-                    core::hint::spin_loop()
-                }
-            }
-            n if n > 0 => {
-                cycle = cycle.wrapping_add(1);
-                // Parent: `n` is the new child's pid. Remember the rotation's
-                // first — that is the process whose exec-ABI verdict gets
-                // reported.
-                if probe_pid == 0 {
-                    probe_pid = n;
-                }
-                if target == ROOTFS_FILEIO_PATH {
-                    fileio_pid = n;
-                }
-                // Reap a child (blocks until one exits), then loop to fork the
-                // next. `wait()` replies the reaped child's pid, so the verdict
-                // is reported only when the child that ran `worker` comes back —
-                // and only once, since the loop runs forever and a line per
-                // cycle would bury the console.
-                #[cfg_attr(feature = "idle-probe", allow(unused_mut))]
-                let mut w = pm_msg(PM_WAIT);
-                #[cfg_attr(feature = "idle-probe", allow(unused_mut))]
-                let mut rc = ipc_sendrec(pm, &mut w);
-                // The two proof children — the console-read one (slice 6.5)
-                // and the `/dev/hvc0` one (slice 6.6) — are not the
-                // rotation's, and each comes back whenever it happens to: on a
-                // fed boot some cycle after the feeder wrote to its console,
-                // on an unfed one never. Keyed on their pids like the two
-                // below. If this `wait()` reaped one of them, the turn has not
-                // reaped a child of its own yet, so wait once more: without
-                // that the rotation runs one child deeper for the rest of the
-                // boot and every later exit lands a whole turn later —
-                // measured in slice 6.5, with one such child, as `pm-exit
-                // reset closed=1` moving from 64.7% to 76.6% of a 600 s disk
-                // log. Two children would make it two deeper.
-                //
-                // A loop, not an `if` per child: the second wait can return
-                // the *other* proof child (the feeder writes to the two
-                // consoles seconds apart), and that turn is still owed a reap
-                // of its own. It ends: each pass that goes round again has
-                // zeroed one of the two pids, so there are at most two.
-                #[cfg(not(feature = "idle-probe"))]
-                while rc == OK {
-                    if stdin_pid != 0 && w.m_type == stdin_pid {
-                        stdin_pid = 0;
-                        report_proof_reap(vfs, b"stdin", rd_i32(&w, 0));
-                    } else if hvc0_pid != 0 && w.m_type == hvc0_pid {
-                        hvc0_pid = 0;
-                        report_proof_reap(vfs, b"hvc0", rd_i32(&w, 0));
-                    } else {
-                        break;
-                    }
-                    w = pm_msg(PM_WAIT);
-                    rc = ipc_sendrec(pm, &mut w);
-                }
-                // Reaping the live `fileio` — however it ended, since a killed
-                // child is reaped like an exited one — reopens its slot.
-                if rc == OK && fileio_pid != 0 && w.m_type == fileio_pid {
-                    fileio_pid = 0;
-                }
-                if !reported && rc == OK && w.m_type == probe_pid {
-                    reported = true;
-                    report_exec_stack(vfs, rd_i32(&w, 0));
-                }
-                #[cfg(feature = "idle-probe")]
-                {
-                    forks += 1;
-                    if forks == EXEC_TARGETS.len() {
-                        break;
-                    }
-                }
-            }
-            _ => {
-                // Transient fork failure (table full): back off briefly, retry.
-                for _ in 0..1024 {
-                    core::hint::spin_loop()
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "idle-probe")]
-    idle_park(pm, vfs)
+    rotation(pm, vfs, &mut proofs);
+    finish(pm, vfs, &mut proofs)
 }
 
-/// The `idle-probe` ending (slice 6.1, spec I14): make the run queue empty.
+/// The pids of the two proof children that are still alive, 0 for one that
+/// has been reaped or was never forked. `alloc_pid` never hands out 0.
 ///
-/// The stock rotation never ends, so something user-side is always runnable
-/// and the kernel's idle loop is never entered. Under the feature, [`main`]
-/// stops forking after one pass over [`EXEC_TARGETS`] and lands here, which
-/// reaps every remaining child — `wait()` until PM answers an error, `ECHILD`
-/// once none is left — announces the park, and blocks in a call that never
-/// completes. From then on only a wake-up (RS's periodic alarm) makes anything
-/// runnable, which is what the kernel's `[idle] wake ok` marker proves.
-///
-/// **The blocking call is a `SENDREC` to PM that PM never answers.** It cannot
-/// be a `RECEIVE`: init holds the shared user privilege, whose trap mask admits
-/// `SENDREC` alone, so `RECEIVE(ANY)` fails at once with `ETRAPDENIED` and the
-/// park would spin. Nor is there a user call that legitimately suspends with
-/// nothing to wait on: `wait()` with no children answers `ECHILD`, and a
-/// console `read` — which does suspend since slice 6.5 — completes as soon as
-/// anyone types, so it is not a park. So the message is
-/// `NOTIFY_MESSAGE`-typed, which PM's receive loop drops without a reply when
-/// it does not come from SYSTEM — a notification is never answered — leaving
-/// init blocked in the `SENDREC`'s receive half for good. It stays in a loop
-/// only so the park cannot fall through should that ever change; a spin here
-/// shows up as a missing `[idle] wake ok`.
-#[cfg(feature = "idle-probe")]
-fn idle_park(pm: Endpoint, vfs: Endpoint) -> ! {
-    use minixrs_kernel_shared::ipc_const::NOTIFY_MESSAGE;
+/// Both come back whenever they happen to: on a fed boot some time after the
+/// feeder wrote to their console — in the middle of the rotation or after it,
+/// by the feeder's clock — and on an unfed one never. So every `wait()` in
+/// this program can return one of them, and every one asks here first.
+struct ProofChildren {
+    /// The `read(0)` child ([`stdin_probe_child`]).
+    stdin: i32,
+    /// The `/dev/hvc0` child ([`hvc0_probe_child`]).
+    hvc0: i32,
+}
 
-    loop {
-        let mut w = pm_msg(PM_WAIT);
-        let rc = ipc_sendrec(pm, &mut w);
-        if rc != OK || w.m_type < 0 {
-            break;
+impl ProofChildren {
+    /// If `pid` is a live proof child's, forget it and return the word that
+    /// names it in a `FAIL` line.
+    fn take(&mut self, pid: i32) -> Option<&'static [u8]> {
+        if pid == 0 {
+            None
+        } else if pid == self.stdin {
+            self.stdin = 0;
+            Some(STDIN_MARKER)
+        } else if pid == self.hvc0 {
+            self.hvc0 = 0;
+            Some(HVC0_MARKER)
+        } else {
+            None
         }
     }
-    report_line(vfs, b"minix.rs init: idle.park");
+
+    /// Whether neither is alive.
+    fn none_left(&self) -> bool {
+        self.stdin == 0 && self.hvc0 == 0
+    }
+
+    /// Whether the `read(0)` child is alive and the `/dev/hvc0` child is not.
+    fn only_stdin_left(&self) -> bool {
+        self.stdin != 0 && self.hvc0 == 0
+    }
+}
+
+/// The children of one round that have been forked and not yet reaped, by
+/// their slot in [`ROTATION`]; 0 for a slot whose child was reaped or whose
+/// fork was refused.
+struct Round {
+    pids: [i32; ROTATION.len()],
+}
+
+impl Round {
+    /// How many of the round's children are still to be reaped.
+    fn live(&self) -> usize {
+        self.pids.iter().filter(|&&p| p != 0).count()
+    }
+
+    /// If `pid` is one of the round's, forget it and return its slot.
+    fn take(&mut self, pid: i32) -> Option<usize> {
+        if pid == 0 {
+            return None;
+        }
+        let slot = self.pids.iter().position(|&p| p == pid)?;
+        self.pids[slot] = 0;
+        Some(slot)
+    }
+}
+
+/// The `W_EXITCODE` PM encodes for a normal exit with `code`: the code in
+/// bits 8..16 and nothing else set.
+const fn wexit(code: i32) -> i32 {
+    (code & 0xff) << 8
+}
+
+/// Whether `status` is what a child that ran `target` is reaped with when
+/// nothing went wrong: a normal exit with the program's code — or, where the
+/// build may have packed `worker` in its place, with `worker`'s.
+fn exit_is_expected(target: &Target, status: i32) -> bool {
+    status == wexit(target.exit) || (target.may_be_worker && status == wexit(EXEC_STACK_PROBE_PASS))
+}
+
+/// `fork()` through PM. PM replies to both halves of the SENDREC: 0 in the
+/// child, the child's pid (`> 0`) in the parent, a negative errno when it
+/// refused (`EAGAIN` with the fork pool full). A trap that failed outright
+/// comes back as its own negative errno.
+#[cfg_attr(test, allow(dead_code))]
+fn fork(pm: Endpoint) -> i32 {
+    let mut m = pm_msg(PM_FORK);
+    let trap_rc = ipc_sendrec(pm, &mut m);
+    if trap_rc != OK {
+        return trap_rc;
+    }
+    m.m_type
+}
+
+/// `wait()` through PM: block until a child has exited, and return its pid and
+/// its status (the `W_EXITCODE`) — or `Err` with what PM, or the trap, answered
+/// instead of a pid (`ECHILD` with no child left).
+#[cfg_attr(test, allow(dead_code))]
+fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
+    let mut w = pm_msg(PM_WAIT);
+    let trap_rc = ipc_sendrec(pm, &mut w);
+    if trap_rc != OK {
+        return Err(trap_rc);
+    }
+    if w.m_type <= 0 {
+        return Err(w.m_type);
+    }
+    Ok((w.m_type, rd_i32(&w, 0)))
+}
+
+/// The fork rotation (chunk 6, spec B7): [`ROTATION_ROUNDS`] rounds of
+/// [`ROTATION`], and one line to say how it went.
+///
+/// **A round forks all four, then reaps all four.** So the four run side by
+/// side by construction — `hello` and `fileio` above all, whose overlap is
+/// what proves per-process `TPIDR_EL0` (a shared thread pointer faults one of
+/// them) — and each round's children are gone before the next round's are
+/// forked, which recycles the same fork slots with an advancing endpoint
+/// generation: the `SYS_FORK` / `SYS_EXEC` / `SYS_EXIT` triples of the boot
+/// trace.
+///
+/// **The reaps are counted by pid.** A `wait()` returns whichever child
+/// exited, and that can be a proof child ([`ProofChildren`]): it is absorbed —
+/// [`report_proof_reap`] — and does not count, so the round goes on waiting
+/// for its own. A fork that was refused leaves its slot empty, so the round
+/// waits for the children that exist and never for one that was not made.
+/// A child whose exec was refused exits with [`EXEC_REFUSED`] instead of
+/// lingering, and is reaped like any other.
+///
+/// **Every status is checked** against what the program exits with
+/// ([`exit_is_expected`]). The first `worker`'s also gives slice 5.5's
+/// exec-stack verdict, keyed on that child's pid ([`report_exec_stack`]).
+///
+/// On fd 1, once, after the last round, if every fork worked and every status
+/// was right:
+///
+/// - `minix.rs battery: rotation ok rounds=3 n=12` — the numbers are
+///   [`ROTATION_ROUNDS`] and the children actually reaped, which is
+///   [`ROTATION_CHILDREN`] or the line is not printed.
+///
+/// Otherwise no `ok` line, and on fd 2 one line per thing that went wrong, as
+/// it happens:
+///
+/// - `minix.rs battery: rotation FAIL round=<r> pid=<p> status=0x<hex>` — a
+///   child reaped with the wrong status (`0x0` is a child that was killed, or
+///   that exited 0 where a sentinel was due; `0x4500` one whose exec was
+///   refused, which that child has also said itself: `rotation FAIL round=<r>
+///   exec rc=-<N>`), or a child that was nobody's;
+/// - `minix.rs battery: rotation FAIL round=<r> fork rc=-<N>` — a refused
+///   fork;
+/// - `minix.rs battery: rotation FAIL round=<r> wait rc=-<N>` — a `wait()`
+///   that failed with children of the round outstanding; the round is
+///   abandoned.
+///
+/// A failure does not stop the rotation: the remaining rounds run.
+#[cfg_attr(test, allow(dead_code))]
+fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) {
+    // The exec-stack verdict is the first `worker`'s, and it is given once.
+    // Keyed on the pid: a `wait()` can return any child. 0 is "not forked
+    // yet".
+    let mut probe_pid = 0;
+    let mut reported = false;
+    let mut reaped = 0usize;
+    let mut failed = false;
+
+    let mut round_nr = 1usize;
+    while round_nr <= ROTATION_ROUNDS {
+        let mut round = Round {
+            pids: [0; ROTATION.len()],
+        };
+        for (slot, target) in ROTATION.iter().enumerate() {
+            match fork(pm) {
+                0 => {
+                    // The child: a copy of this address space taken during
+                    // `SYS_FORK`, so `target` and `round_nr` are what the
+                    // parent had. Replace this image; PM issues `SYS_EXEC` and
+                    // the kernel resumes the process at the new image's
+                    // `_start`, so on success this never returns.
+                    let rc = exec_request(pm, target.path.as_bytes());
+                    report_round_rc(vfs, round_nr, b"exec", rc);
+                    exit_request(pm, EXEC_REFUSED)
+                }
+                pid if pid > 0 => {
+                    round.pids[slot] = pid;
+                    if probe_pid == 0 && slot == 0 {
+                        probe_pid = pid;
+                    }
+                }
+                rc => {
+                    failed = true;
+                    report_round_rc(vfs, round_nr, b"fork", rc);
+                }
+            }
+        }
+
+        while round.live() > 0 {
+            let (pid, status) = match wait_child(pm) {
+                Ok(child) => child,
+                Err(rc) => {
+                    failed = true;
+                    report_round_rc(vfs, round_nr, b"wait", rc);
+                    break;
+                }
+            };
+            if let Some(marker) = proofs.take(pid) {
+                // Not the round's: it has not reaped one of its own yet.
+                report_proof_reap(vfs, marker, status);
+                continue;
+            }
+            let Some(slot) = round.take(pid) else {
+                // Nobody's. The battery has no other children.
+                failed = true;
+                report_rotation_fail(vfs, round_nr, pid, status);
+                continue;
+            };
+            reaped = reaped.saturating_add(1);
+            if !reported && pid == probe_pid {
+                reported = true;
+                report_exec_stack(vfs, status);
+            }
+            if !exit_is_expected(&ROTATION[slot], status) {
+                failed = true;
+                report_rotation_fail(vfs, round_nr, pid, status);
+            }
+        }
+        round_nr += 1;
+    }
+
+    if !failed && reaped == ROTATION_CHILDREN {
+        let mut line = [0u8; 64];
+        let n = rotation_ok_line(&mut line, ROTATION_ROUNDS, reaped);
+        let _ = vfs_write(vfs, STDOUT, &line[..n]);
+    }
+}
+
+/// Write `minix.rs battery: rotation ok rounds=<rounds> n=<n>` and a newline
+/// to the front of `line`, and return the length.
+fn rotation_ok_line(line: &mut [u8], rounds: usize, n: usize) -> usize {
+    let mut len = append(line, 0, b"minix.rs battery: rotation ok rounds=");
+    len = append_dec(line, len, rounds as u64);
+    len = append(line, len, b" n=");
+    len = append_dec(line, len, n as u64);
+    append(line, len, b"\n")
+}
+
+/// Write `minix.rs battery: rotation FAIL round=<round> pid=<pid>
+/// status=0x<hex>` and a newline to the front of `line`, and return the
+/// length. The status is printed whole, not as its exit-code byte: a child
+/// reaped with anything in the low byte did not exit normally.
+fn rotation_fail_line(line: &mut [u8], round: usize, pid: i32, status: i32) -> usize {
+    let mut len = append(line, 0, b"minix.rs battery: rotation FAIL round=");
+    len = append_dec(line, len, round as u64);
+    len = append(line, len, b" pid=");
+    len = append_dec(line, len, u64::from(pid.unsigned_abs()));
+    len = append(line, len, b" status=0x");
+    len = append_hex(line, len, status as u32);
+    append(line, len, b"\n")
+}
+
+/// Room for [`rotation_fail_line`]'s longest line: 38 bytes of text before the
+/// round, 20 digits at most for it, ` pid=` and ten digits, ` status=0x` and
+/// eight, and the newline.
+const ROTATION_FAIL_LEN: usize = 96;
+
+/// Print [`rotation_fail_line`]'s line on fd 2.
+#[cfg_attr(test, allow(dead_code))]
+fn report_rotation_fail(vfs: Endpoint, round: usize, pid: i32, status: i32) {
+    let mut line = [0u8; ROTATION_FAIL_LEN];
+    let n = rotation_fail_line(&mut line, round, pid, status);
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
+}
+
+/// Print `minix.rs battery: rotation FAIL round=<round> <what> rc=-<N>` on
+/// fd 2: a `fork`, `exec` or `wait` of the rotation that answered an errno.
+#[cfg_attr(test, allow(dead_code))]
+fn report_round_rc(vfs: Endpoint, round: usize, what: &[u8], rc: i32) {
+    let mut line = [0u8; ROTATION_FAIL_LEN];
+    let mut n = append(&mut line, 0, b"minix.rs battery: rotation FAIL round=");
+    n = append_dec(&mut line, n, round as u64);
+    n = append(&mut line, n, b" ");
+    n = append(&mut line, n, what);
+    n = append(&mut line, n, b" rc=-");
+    n = append_dec(&mut line, n, u64::from(rc.unsigned_abs()));
+    n = append(&mut line, n, b"\n");
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
+}
+
+/// What the battery prints when the `read(0)` child is the only child it has
+/// left: from here on the battery is blocked in `wait()`, that child in
+/// `read(0)`, and `init` in its own `wait()` for the battery — nothing writes
+/// to the console but TTY's echo of what is typed, until that child has read
+/// a whole line. `tools/screendump.sh` waits for this line, and for
+/// [`STDIN_OK_LINE`], before it types;
+/// [`tests::the_dumper_and_the_battery_agree_on_the_keyboard`] holds the
+/// script's copy of the text to this one.
+const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
+
+/// The battery's end (chunk 6, spec B8): reap the proof children that are
+/// still alive, then exit with [`BATTERY_PASS`].
+///
+/// When the `read(0)` child is the only one left — the `/dev/hvc0` child
+/// reaped here or during the rotation, or never forked — it prints
+/// [`KBD_WAIT_LINE`], once, and waits again. **The line says who is left, not
+/// what that child is doing**: the child may still be in its first read, for
+/// the serial probe, with `stdin ok` yet to come, so a reader that wants "the
+/// next thing read is the keyboard's line" needs both lines. If the `read(0)`
+/// child is reaped first, or neither proof child is alive when the rotation
+/// ends, the line is not printed.
+///
+/// **On a boot that is not fed and typed at this never returns and never
+/// exits**: the battery stays blocked in `wait()` behind a child that is
+/// parked for good. Nothing is runnable then, so the boot is at rest; `init`
+/// prints no verdict.
+///
+/// The exit is with every descriptor closed: each probe above closes what it
+/// opens, so VFS's exit reset finds nothing of the battery's to close and
+/// `[diag vfs] pm-exit reset closed=1` stays `fileio`'s line to earn.
+///
+/// A `wait()` that fails while a proof child is still on the books prints
+/// `minix.rs battery: end FAIL wait rc=-<N>` and exits with [`ENDED_EARLY`]. A
+/// child that is neither proof child is reaped and ignored: it can only be
+/// left over from a round the rotation abandoned, which has already said so.
+#[cfg_attr(test, allow(dead_code))]
+fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> ! {
+    let mut said = false;
     loop {
-        let mut m = pm_msg(NOTIFY_MESSAGE);
-        let _ = ipc_sendrec(pm, &mut m);
+        if proofs.none_left() {
+            exit_request(pm, BATTERY_PASS)
+        }
+        if proofs.only_stdin_left() && !said {
+            said = true;
+            let _ = vfs_write(vfs, STDOUT, KBD_WAIT_LINE);
+        }
+        match wait_child(pm) {
+            Ok((pid, status)) => {
+                if let Some(marker) = proofs.take(pid) {
+                    report_proof_reap(vfs, marker, status);
+                }
+            }
+            Err(rc) => {
+                report_rc(vfs, b"end", b"wait", rc);
+                exit_request(pm, ENDED_EARLY)
+            }
+        }
     }
 }
 
@@ -488,8 +718,9 @@ fn idle_park(pm: Endpoint, vfs: Endpoint) -> ! {
 /// Standard input, pre-opened by VFS to the console like fds 1 and 2
 /// (`servers/vfs/src/fd.rs`'s `DEFAULT_ROW`). A forked child does not inherit
 /// its parent's descriptors — it is born with the same default row — so fd 0
-/// is the console in the proof child for the same reason it is in init.
-#[cfg_attr(any(test, feature = "idle-probe"), allow(dead_code))]
+/// is the console in the proof child for the same reason it is in the battery
+/// and in `init`.
+#[cfg_attr(test, allow(dead_code))]
 const STDIN: i32 = 0;
 
 /// The bytes `tools/feed-console.sh` writes to QEMU's stdin, which is the
@@ -498,7 +729,6 @@ const STDIN: i32 = 0;
 ///
 /// The script holds its own copy, as shell. [`tests::the_feeder_sends_the_probe`]
 /// reads the script and compares the two, so neither can move alone.
-#[cfg_attr(feature = "idle-probe", allow(dead_code))]
 const CONSOLE_PROBE: &[u8] = b"minix.rs stdin\n";
 
 // The `n=15` in the `stdin ok` marker is a literal — the line is a `grep -aF`
@@ -506,10 +736,11 @@ const CONSOLE_PROBE: &[u8] = b"minix.rs stdin\n";
 const _: () = assert!(CONSOLE_PROBE.len() == 15);
 
 /// The child's verdict on the serial probe. `tools/screendump.sh` waits for
-/// this line (up to the count) before it does anything to the boot;
-/// [`tests::the_dumper_and_init_agree_on_the_keyboard`] holds the two together.
-#[cfg_attr(feature = "idle-probe", allow(dead_code))]
-const STDIN_OK_LINE: &[u8] = b"minix.rs init: stdin ok n=15\n";
+/// this line (up to the count), and for [`KBD_WAIT_LINE`], before it does
+/// anything to the boot;
+/// [`tests::the_dumper_and_the_battery_agree_on_the_keyboard`] holds the
+/// script's copies to these.
+const STDIN_OK_LINE: &[u8] = b"minix.rs battery: stdin ok n=15\n";
 
 /// The bytes `tools/screendump.sh` types on the virtio keyboard — one QMP
 /// `send-key` per character, through `minixrs-fbcheck type` — and so the
@@ -520,16 +751,14 @@ const STDIN_OK_LINE: &[u8] = b"minix.rs init: stdin ok n=15\n";
 /// into `\n`.
 ///
 /// The script holds its own copy, as shell.
-/// [`tests::the_dumper_and_init_agree_on_the_keyboard`] reads the script and
-/// compares the two, so neither can move alone.
-#[cfg_attr(feature = "idle-probe", allow(dead_code))]
+/// [`tests::the_dumper_and_the_battery_agree_on_the_keyboard`] reads the
+/// script and compares the two, so neither can move alone.
 const KBD_PROBE: &[u8] = b"Minix.rs kbd!\n";
 
 /// The child's verdict on the keyboard's line. The script waits for it (up to
 /// the count) before it looks at the screen for what was typed; the same test
 /// holds the two together.
-#[cfg_attr(feature = "idle-probe", allow(dead_code))]
-const KBD_OK_LINE: &[u8] = b"minix.rs init: kbd ok n=14\n";
+const KBD_OK_LINE: &[u8] = b"minix.rs battery: kbd ok n=14\n";
 
 // The `n=14` in that line is a literal, like `stdin ok n=15`'s.
 const _: () = assert!(KBD_PROBE.len() == 14);
@@ -544,7 +773,7 @@ const _: () = assert!(KBD_PROBE.len() != CONSOLE_PROBE.len());
 /// [`BOOTS_BUF_LEN`] reasoning: input that runs past the probe in the same
 /// batch comes back as a longer count and is refused, instead of being left
 /// unread behind a verdict that says `ok`.
-#[cfg_attr(any(test, feature = "idle-probe"), allow(dead_code))]
+#[cfg_attr(test, allow(dead_code))]
 const STDIN_BUF_LEN: usize = 64;
 
 const _: () = assert!(STDIN_BUF_LEN > CONSOLE_PROBE.len());
@@ -556,11 +785,11 @@ const _: () = assert!(STDIN_BUF_LEN > KBD_PROBE.len());
 /// A **positive sentinel**, not 0, for [`report_exec_stack`]'s reason: 0 is
 /// what a child that never got as far as a verdict leaves behind. The child
 /// prints its own verdict, so the status carries only *that it gave one*.
-#[cfg_attr(any(test, feature = "idle-probe"), allow(dead_code))]
+#[cfg_attr(test, allow(dead_code))]
 const PROOF_CHILD_PASS: i32 = 0x53;
 /// ...and when it was not. Also positive: the child printed its `FAIL` line
-/// itself, and init must not print a second line for the same failure.
-#[cfg_attr(any(test, feature = "idle-probe"), allow(dead_code))]
+/// itself, and the parent must not print a second line for the same failure.
+#[cfg_attr(test, allow(dead_code))]
 const PROOF_CHILD_FAIL: i32 = 0x46;
 
 const _: () = assert!(PROOF_CHILD_PASS > 0 && PROOF_CHILD_PASS <= 0xff);
@@ -573,22 +802,17 @@ const _: () = assert!(PROOF_CHILD_PASS != PROOF_CHILD_FAIL);
 /// The child never returns from here: it runs [`stdin_probe_child`] and exits.
 /// The parent returns at once and waits for nothing — the child's `read(0)`
 /// is parked inside VFS until the console is fed, and the whole point of the
-/// slice is that this costs nobody else anything. [`main`]'s rotation reaps
-/// the child, keyed on the pid returned here, if and when it exits.
+/// slice is that this costs nobody else anything. Whichever `wait()` the
+/// child's exit completes — one of [`rotation`]'s or one of [`finish`]'s —
+/// reaps it, keyed on the pid returned here ([`ProofChildren`]).
 ///
-/// **Not under `idle-probe`.** That build ends by `wait()`ing until no child
-/// is left, and a child parked on an unfed console never exits, so the wait
-/// would never come back and `idle.park` would never print.
-///
-/// What the fork costs the rotation: one fork-pool slot for as long as the
-/// child lives (the whole boot when unfed, or when fed and never typed at),
-/// out of the pool's thirteen, of
-/// which the rotation uses about five with the boot stubs on and one without.
-/// Slice 6.6's [`fork_hvc0_probe`] costs a second, on the same terms.
-#[cfg(not(feature = "idle-probe"))]
+/// What the fork costs: one fork-pool slot for as long as the child lives —
+/// the whole boot when unfed, or when fed and never typed at. Slice 6.6's
+/// [`fork_hvc0_probe`] costs a second, on the same terms; the battery itself
+/// holds a third, and a round of the rotation four more while it runs.
 #[cfg_attr(test, allow(dead_code))]
 fn fork_stdin_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
-    fork_proof_child(pm, vfs, b"stdin", stdin_probe_child)
+    fork_proof_child(pm, vfs, STDIN_MARKER, stdin_probe_child)
 }
 
 /// Fork one proof child running `body`, and return its pid — or 0 if the fork
@@ -597,7 +821,6 @@ fn fork_stdin_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
 /// The one fork both proof children go through ([`fork_stdin_probe`],
 /// [`fork_hvc0_probe`]). `body` never returns: it prints its verdict and
 /// exits with [`PROOF_CHILD_PASS`] or [`PROOF_CHILD_FAIL`].
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn fork_proof_child(
     pm: Endpoint,
@@ -605,13 +828,7 @@ fn fork_proof_child(
     marker: &[u8],
     body: fn(Endpoint, Endpoint) -> !,
 ) -> i32 {
-    let mut m = pm_msg(PM_FORK);
-    let trap_rc = ipc_sendrec(pm, &mut m);
-    if trap_rc != OK {
-        report_rc(vfs, marker, b"fork", trap_rc);
-        return 0;
-    }
-    match m.m_type {
+    match fork(pm) {
         0 => body(pm, vfs),
         n if n > 0 => n,
         e => {
@@ -640,9 +857,9 @@ fn fork_proof_child(
 ///
 /// One line, on fd 1:
 ///
-/// - `minix.rs init: stdin ok n=15` ([`STDIN_OK_LINE`]) — the bytes read are
+/// - `minix.rs battery: stdin ok n=15` ([`STDIN_OK_LINE`]) — the bytes read are
 ///   [`CONSOLE_PROBE`], no more and no fewer;
-/// - `minix.rs init: stdin FAIL n=<count> first=<hex|none>`, then `rc=-N` if a
+/// - `minix.rs battery: stdin FAIL n=<count> first=<hex|none>`, then `rc=-N` if a
 ///   read answered an errno (`rc=-11` is VFS relaying `EAGAIN` instead of
 ///   parking), `eof` if one answered 0 (a console has no EOF), `over` if one
 ///   reported more than it was asked for, and nothing more if the count or
@@ -663,9 +880,9 @@ fn fork_proof_child(
 /// at a time and the loop goes round about as often as the probe is long.
 /// A second line, on fd 1:
 ///
-/// - `minix.rs init: kbd ok n=14` ([`KBD_OK_LINE`]) — the bytes read are
+/// - `minix.rs battery: kbd ok n=14` ([`KBD_OK_LINE`]) — the bytes read are
 ///   [`KBD_PROBE`];
-/// - `minix.rs init: kbd FAIL n=<count> first=<hex|none>` and the same tail
+/// - `minix.rs battery: kbd FAIL n=<count> first=<hex|none>` and the same tail
 ///   as `stdin FAIL`. A keymap that ignores Shift gives the right count of
 ///   the wrong bytes, `kbd FAIL n=14 first=6d` (`m`), and nothing after
 ///   `first=` (booted: mutation 6 of the slice's table, 2026-11-28).
@@ -682,12 +899,14 @@ fn fork_proof_child(
 /// typing begins and nothing else may write to the console until it ends.
 /// A prompt written here cannot provide that: this child does not know when
 /// the typing will come, and whatever another process printed in between
-/// would carry on along the prompt's row (measured — the spec's first design
-/// had a prompt, `minix.rs init: kbd> `; with the stubs on, init's own
-/// prologue prints between `stdin ok` and the typing on any host slower than
-/// the one that was measured). The script picks the moment instead: it types
-/// when init's `fs.hole ok` line ([`FS_HOLE_OK_LINE`]) has just ended a row
-/// and the leak battery behind it keeps init silent for a minute.
+/// would carry on along the prompt's row (measured in slice 6.8, whose first
+/// design had a prompt). The script picks the moment instead: it types once
+/// it has seen both this child's `stdin ok` ([`STDIN_OK_LINE`]) and the
+/// battery's `kbd wait` ([`KBD_WAIT_LINE`]). Whichever came second ended a
+/// row, and from then on the battery is blocked in `wait()`, this child in
+/// the read below and `init` in its `wait()` for the battery — no process
+/// writes to the console until this child has read the whole typed line,
+/// however long the typing takes to come.
 ///
 /// **The exit status is the last verdict given.** [`PROOF_CHILD_PASS`] after
 /// `kbd ok`; [`PROOF_CHILD_FAIL`] after `stdin FAIL` or after `stdin ok` and
@@ -702,8 +921,7 @@ fn fork_proof_child(
 /// that changed in 6.8. **Fed but not typed at** (the feeder without the
 /// screen check beside it): `stdin ok`, and then the same, parked on the
 /// second read instead of the first. **Fed and typed at:** both lines, and
-/// the exit the rotation reaps.
-#[cfg(not(feature = "idle-probe"))]
+/// the exit [`finish`] is waiting for — the battery's own exit follows it.
 #[cfg_attr(test, allow(dead_code))]
 fn stdin_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
     let serial = read_probe(vfs, CONSOLE_PROBE.len());
@@ -721,19 +939,21 @@ fn stdin_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
 }
 
 /// The word that names the serial read in its `FAIL` line
-/// ([`probe_fail_line`]).
-#[cfg(not(feature = "idle-probe"))]
+/// ([`probe_fail_line`]), and the `read(0)` child in the parent's
+/// ([`report_proof_reap`]).
 const STDIN_MARKER: &[u8] = b"stdin";
+
+/// The word that names the `/dev/hvc0` child in its `FAIL` lines, its own
+/// ([`hvc0_fail`] spells it out in the line's text) and the parent's.
+const HVC0_MARKER: &[u8] = b"hvc0";
 
 /// The same for the keyboard's read. A constant, and not a literal where
 /// [`stdin_probe_child`] calls [`probe_fail`], so that the host test which
 /// holds the line to `tools/screendump.sh`'s copy builds it from the word the
 /// child passes.
-#[cfg(not(feature = "idle-probe"))]
 const KBD_MARKER: &[u8] = b"kbd";
 
 /// What one of [`stdin_probe_child`]'s read loops came back with.
-#[cfg(not(feature = "idle-probe"))]
 struct ProbeRead {
     buf: [u8; STDIN_BUF_LEN],
     /// Bytes read into `buf`.
@@ -742,7 +962,6 @@ struct ProbeRead {
     stop: Option<i32>,
 }
 
-#[cfg(not(feature = "idle-probe"))]
 impl ProbeRead {
     /// Whether every read was answered properly and the bytes are `probe`,
     /// no more and no fewer.
@@ -754,7 +973,6 @@ impl ProbeRead {
 /// `read(0)` until `want` bytes are held, or an answer that is not a positive
 /// count that fits. Each read asks for all the room left in a buffer larger
 /// than `want`, so input that runs past the probe comes back and is counted.
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn read_probe(vfs: Endpoint, want: usize) -> ProbeRead {
     let mut r = ProbeRead {
@@ -775,7 +993,7 @@ fn read_probe(vfs: Endpoint, want: usize) -> ProbeRead {
     r
 }
 
-/// Write `minix.rs init: <marker> FAIL n=<count> first=<hex|none>`, its
+/// Write `minix.rs battery: <marker> FAIL n=<count> first=<hex|none>`, its
 /// tail and a newline to the front of `line`, and return the length —
 /// [`stdin_probe_child`] lists the spellings. `marker` is [`STDIN_MARKER`] or
 /// [`KBD_MARKER`].
@@ -784,9 +1002,8 @@ fn read_probe(vfs: Endpoint, want: usize) -> ProbeRead {
 /// test can read the line itself: `tools/screendump.sh` gives up at once on
 /// the keyboard's, and `tests/qemu-boot.forbidden` forbids `kbd FAIL` and
 /// `stdin FAIL`, and none of the three sees a rewording here.
-#[cfg(not(feature = "idle-probe"))]
 fn probe_fail_line(line: &mut [u8], marker: &[u8], r: &ProbeRead) -> usize {
-    let mut n = append(line, 0, b"minix.rs init: ");
+    let mut n = append(line, 0, b"minix.rs battery: ");
     n = append(line, n, marker);
     n = append(line, n, b" FAIL n=");
     n = append_dec(line, n, r.got as u64);
@@ -809,7 +1026,6 @@ fn probe_fail_line(line: &mut [u8], marker: &[u8], r: &ProbeRead) -> usize {
 
 /// Print [`probe_fail_line`]'s line on fd 1, and exit with
 /// [`PROOF_CHILD_FAIL`].
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn probe_fail(pm: Endpoint, vfs: Endpoint, marker: &[u8], r: &ProbeRead) -> ! {
     let mut line = [0u8; 64];
@@ -819,7 +1035,8 @@ fn probe_fail(pm: Endpoint, vfs: Endpoint, marker: &[u8], r: &ProbeRead) -> ! {
 }
 
 /// The parent's half of a proof child's verdict: say something only when the
-/// child said nothing. `marker` is `stdin` or `hvc0`.
+/// child said nothing. `marker` is [`STDIN_MARKER`] or [`HVC0_MARKER`], as
+/// [`ProofChildren::take`] returned it.
 ///
 /// `status` is the `W_EXITCODE` PM encodes, as in [`report_exec_stack`]. Either
 /// sentinel means the child printed its own line. Anything else — 0 above
@@ -830,7 +1047,6 @@ fn probe_fail(pm: Endpoint, vfs: Endpoint, marker: &[u8], r: &ProbeRead) -> ! {
 /// survived. The `stdin` child gives two verdicts since slice 6.8 and exits
 /// after the second; `stdin FAIL no-verdict` below a `stdin ok` is that child
 /// dying in its keyboard read ([`stdin_probe_child`]).
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn report_proof_reap(vfs: Endpoint, marker: &[u8], status: i32) {
     let code = (status >> 8) & 0xff;
@@ -847,22 +1063,19 @@ fn report_proof_reap(vfs: Endpoint, marker: &[u8], status: i32) {
 /// back (spec C11, C12).
 ///
 /// The script holds its own copy, as shell.
-/// [`tests::the_feeder_and_init_agree_on_hvc0`] reads the script and compares,
+/// [`tests::the_feeder_and_the_battery_agree_on_hvc0`] reads the script and compares,
 /// so neither can move alone.
-#[cfg_attr(feature = "idle-probe", allow(dead_code))]
 const HVC0_OUT: &[u8] = b"minix.rs hvc0 out\n";
 
 /// The bytes the feeder then writes to the host side of that chardev, and so
 /// the bytes the child must read back from the node: raw, exactly as sent.
 /// Held to the script's copy by the same test.
-#[cfg_attr(feature = "idle-probe", allow(dead_code))]
 const HVC0_IN: &[u8] = b"minix.rs hvc0 in\n";
 
 /// The child's verdict when every step did what it should. `tools/feed-console.sh`
 /// waits for this line (up to the count) in the serial log before it feeds the
 /// serial console; the same test holds the two together.
-#[cfg_attr(feature = "idle-probe", allow(dead_code))]
-const HVC0_OK_LINE: &[u8] = b"minix.rs init: hvc0 ok n=17\n";
+const HVC0_OK_LINE: &[u8] = b"minix.rs battery: hvc0 ok n=17\n";
 
 // The `n=17` in that line is a literal — it is a `grep -aF` marker and is
 // written whole, like `stdin ok n=15` — so this is what pins it to the probe's
@@ -875,7 +1088,7 @@ const _: () = assert!(HVC0_OUT.len() != HVC0_IN.len());
 /// Bytes the child asks for on each read of `/dev/hvc0` — the unmapped one
 /// included. **More than the probe holds**, [`STDIN_BUF_LEN`]'s reasoning:
 /// input that runs past the probe comes back as a longer count and is refused.
-#[cfg_attr(any(test, feature = "idle-probe"), allow(dead_code))]
+#[cfg_attr(test, allow(dead_code))]
 const HVC0_BUF_LEN: usize = 64;
 
 const _: () = assert!(HVC0_BUF_LEN > HVC0_IN.len());
@@ -884,18 +1097,15 @@ const _: () = assert!(HVC0_BUF_LEN > HVC0_IN.len());
 /// pid, or 0 if the fork was refused (reported as `hvc0 FAIL fork rc=-N`).
 ///
 /// [`fork_stdin_probe`]'s twin, and everything said there holds here: the
-/// child never returns, the parent waits for nothing, [`main`]'s rotation
-/// reaps the child by pid if and when it exits, it holds one fork-pool slot
-/// for as long as it lives, and it is **not forked under `idle-probe`** — on
-/// an unfed boot its read never completes, and that build ends by waiting
-/// until no child is left.
+/// child never returns, the parent waits for nothing in its prologue, the
+/// child is reaped by pid if and when it exits, and it holds one fork-pool
+/// slot for as long as it lives.
 ///
 /// It is the **second** of the two forks, and that is load-bearing — see the
 /// call site.
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn fork_hvc0_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
-    fork_proof_child(pm, vfs, b"hvc0", hvc0_probe_child)
+    fork_proof_child(pm, vfs, HVC0_MARKER, hvc0_probe_child)
 }
 
 /// The second proof child: write a line out through `/dev/hvc0`, have a read
@@ -931,9 +1141,9 @@ fn fork_hvc0_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
 ///
 /// Exactly one line, on fd 1 — the serial console, not the node under test:
 ///
-/// - `minix.rs init: hvc0 ok n=17` ([`HVC0_OK_LINE`]) — every step did what it
+/// - `minix.rs battery: hvc0 ok n=17` ([`HVC0_OK_LINE`]) — every step did what it
 ///   should;
-/// - `minix.rs init: hvc0 FAIL step=<step> …` otherwise, naming the first step
+/// - `minix.rs battery: hvc0 FAIL step=<step> …` otherwise, naming the first step
 ///   that did not: `step=open rc=-N`; `step=write n=<sent so far>` and the
 ///   answer that stopped it; `step=bad-read` and the answer that was not
 ///   `EFAULT`; `step=read n=<got so far>` and the answer that stopped it;
@@ -948,7 +1158,6 @@ fn fork_hvc0_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
 /// While this child is parked the `read(0)` child is too, on the other
 /// console, and it parked first — which is what makes VFS's retry walk pass
 /// over one reader to answer another (`[diag vfs] cons.other ok`).
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn hvc0_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
     use minixrs_kernel_shared::callnr::DEV_HVC0_PATH;
@@ -982,14 +1191,12 @@ fn hvc0_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
 
 /// A failed step of [`hvc0_steps`]: its name, the byte count so far if the
 /// step has one, and what stopped it.
-#[cfg(not(feature = "idle-probe"))]
 type Hvc0Fail = (&'static [u8], Option<usize>, Hvc0Why);
 
 /// Steps 2 to 4 of [`hvc0_probe_child`], on the open descriptor `fd`: the
 /// write, the refused read, the real reads and the compare. `Err` names the
 /// first step that did not do what it should. Returns rather than exits so
 /// that the caller closes `fd` whatever happened.
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn hvc0_steps(vfs: Endpoint, fd: i32) -> Result<(), Hvc0Fail> {
     let mut sent = 0usize;
@@ -1032,7 +1239,6 @@ fn hvc0_steps(vfs: Endpoint, fd: i32) -> Result<(), Hvc0Fail> {
 }
 
 /// What stopped a step of [`hvc0_probe_child`], for its `FAIL` line.
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 #[derive(Copy, Clone)]
 enum Hvc0Why {
@@ -1048,11 +1254,10 @@ enum Hvc0Why {
 ///
 /// `n` is a byte count so far, printed as ` n=<n>` when the step has one;
 /// `why` is spelled as [`hvc0_probe_child`] lists.
-#[cfg(not(feature = "idle-probe"))]
 #[cfg_attr(test, allow(dead_code))]
 fn hvc0_fail(pm: Endpoint, vfs: Endpoint, step: &[u8], n: Option<usize>, why: Hvc0Why) -> ! {
     let mut line = [0u8; 80];
-    let mut len = append(&mut line, 0, b"minix.rs init: hvc0 FAIL step=");
+    let mut len = append(&mut line, 0, b"minix.rs battery: hvc0 FAIL step=");
     len = append(&mut line, len, step);
     if let Some(n) = n {
         len = append(&mut line, len, b" n=");
@@ -1083,9 +1288,7 @@ fn hvc0_fail(pm: Endpoint, vfs: Endpoint, step: &[u8], n: Option<usize>, why: Hv
 
 /// `exit(status)` through PM. Never returns: PM tears the caller down and
 /// sends no reply, so the `SENDREC` stays blocked until the process is gone.
-/// The loop is the defensive park [`main`]'s child arm uses, for a `SENDREC`
-/// that failed outright.
-#[cfg(not(feature = "idle-probe"))]
+/// The loop is a defensive park, for a `SENDREC` that failed outright.
 #[cfg_attr(test, allow(dead_code))]
 fn exit_request(pm: Endpoint, status: i32) -> ! {
     use minixrs_kernel_shared::callnr::PM_EXIT;
@@ -1100,38 +1303,37 @@ fn exit_request(pm: Endpoint, status: i32) -> ! {
 
 /// Exercise the slice-5.4 write path, and report the result over it.
 ///
-/// Three things go to the console, in order:
+/// The milestone line itself — `hello via VFS write`, the first bytes a user
+/// process put on the console under its own POSIX call — is `init`'s, printed
+/// before the battery exists. Two things go to the console from here, in
+/// order:
 ///
-/// 1. **The banner** ([`HELLO`], fd 1) — the milestone. A user process, holding no
-///    kernel calls and no grant table of its own, put bytes on the console by
-///    calling `write`.
-/// 2. **A line longer than one `CDEV_WRITE`** ([`LOOP_LINE`], fd 1), and the
+/// 1. **A line longer than one `CDEV_WRITE`** ([`LOOP_LINE`], fd 1), and the
 ///    *count* it returned. Two independent halves of the same contract: the tail
 ///    marker appears only if VFS re-sent with `offset` advanced, and `match=1`
 ///    says VFS reported the whole buffer rather than the driver's clamp. Neither
 ///    subsumes the other — a `write()` that moved every byte but returned `OK`
 ///    would print the tail and still be broken, which is exactly the bug a caller
 ///    looping on a short write would then hit forever.
-/// 3. **The [`deny_probes`] refusals and a summary** (fd 2, so that descriptor
+/// 2. **The [`deny_probes`] refusals and a summary** (fd 2, so that descriptor
 ///    is proven too). Each probe is well-formed in every respect but one — the
 ///    slice-5.1 lesson that a check no marker exercises is a check that can
 ///    regress silently.
 ///
 /// `match=1` rather than the length itself, the slice-5.3 convention: it is
-/// self-checking, needs no formatting machinery (init has none), and does not have
-/// to be re-derived when the line's length changes.
+/// self-checking and does not have to be re-derived when the line's length
+/// changes.
 ///
-/// Best-effort: init's job is to keep the system running, so a failure here is
-/// reported and stepped over, never fatal.
+/// Best-effort, like every proof here: a failure is reported and stepped
+/// over, never fatal, so that one broken path costs its own markers and not
+/// everybody's.
 #[cfg_attr(test, allow(dead_code))]
 fn announce(vfs: Endpoint) {
-    let _ = vfs_write(vfs, STDOUT, HELLO.as_bytes());
-
     let rc = vfs_write(vfs, STDOUT, &LOOP_LINE);
     let verdict = if rc == LOOP_LINE_LEN as i32 {
-        "minix.rs init: vfs.long ok match=1\n"
+        "minix.rs battery: vfs.long ok match=1\n"
     } else {
-        "minix.rs init: vfs.long FAIL\n"
+        "minix.rs battery: vfs.long FAIL\n"
     };
     let _ = vfs_write(vfs, STDOUT, verdict.as_bytes());
 
@@ -1146,8 +1348,8 @@ fn announce(vfs: Endpoint) {
 ///     table accept any descriptor and this write *succeeds*.
 ///   - `no-such` — a request number one past `VFS_WRITE`. `ENOSYS`, from VFS's
 ///     dispatch — and the reply itself is the assertion: a server that dropped an
-///     unknown request instead of replying would leave init blocked here forever,
-///     taking the whole boot with it.
+///     unknown request instead of replying would leave the battery blocked here
+///     for ever, and every proof after this one with it.
 ///   - `bad-buf` — an unmapped buffer ([`UNMAPPED_VA`]). `EFAULT`, from the
 ///     kernel's page-table walk in the middle of TTY's safecopy, relayed back out
 ///     through the driver and VFS unchanged. It proves the errno survives two
@@ -1155,8 +1357,8 @@ fn announce(vfs: Endpoint) {
 ///   - `bad-len` — a negative byte count. `EINVAL`, and the check matters more
 ///     than it looks: left unchecked the length widens into a ~16 EiB `u64` on the
 ///     grant VFS is about to issue over the caller's buffer.
-///   - `pm-exit-gate` — `VFS_PM_EXIT` (chunk 5, M16) sent by init, naming
-///     [`NONE`]. `EPERM`: the request resets a process's whole descriptor row, so
+///   - `pm-exit-gate` — `VFS_PM_EXIT` (chunk 5, M16) sent by the battery,
+///     naming [`NONE`]. `EPERM`: the request resets a process's whole descriptor row, so
 ///     only PM may send it. With the gate gone VFS answers `OK` — `NONE`'s proc
 ///     number lies past the descriptor table, so the reset touches no row and
 ///     the probe costs nothing even then — and only this reply tells the two
@@ -1170,8 +1372,8 @@ fn announce(vfs: Endpoint) {
 /// the buffer, so a zero-length write never issues a grant — in host tests.
 #[cfg_attr(test, allow(dead_code))]
 fn deny_probes(vfs: Endpoint) {
-    let addr = HELLO.as_ptr() as usize as u64;
-    let len = HELLO.len() as i32;
+    let addr = SAMPLE.as_ptr() as usize as u64;
+    let len = SAMPLE.len() as i32;
 
     // (name, request, fd, buffer, length, expected reply)
     //
@@ -1201,7 +1403,11 @@ fn deny_probes(vfs: Endpoint) {
             return report_fail(vfs, name);
         }
     }
-    let _ = vfs_write(vfs, STDERR, "minix.rs init: vfs.deny ok n=5\n".as_bytes());
+    let _ = vfs_write(
+        vfs,
+        STDERR,
+        "minix.rs battery: vfs.deny ok n=5\n".as_bytes(),
+    );
 }
 
 // `pm-exit-gate` puts its endpoint where `vfs_request` puts a descriptor.
@@ -1213,20 +1419,21 @@ const _: () = assert!(VFS_PM_EXIT_PROC_OFF == VFS_FD_OFF);
 /// is what lets `brk` and `mmap` work — and what makes VM's own gates load-bearing:
 /// `VM_FORK` and `VM_EXEC` rewrite another process's bookkeeping and are PM-only.
 ///
-///   - `fork-gate` — `VM_FORK` from init. `EPERM`.
-///   - `exec-gate` — `VM_EXEC` from init. `EPERM`.
+///   - `fork-gate` — `VM_FORK` from the battery. `EPERM`.
+///   - `exec-gate` — `VM_EXEC` from the battery. `EPERM`.
 ///   - `no-such` — the top of VM's request band. `ENOSYS`; VM has no
 ///     `NR_VM_MSGS` to be band-relative against, so the last slot is the closest
 ///     spelling. As in [`deny_probes`] the reply itself is an assertion: a VM that
-///     dropped an unknown request would leave init blocked here forever.
+///     dropped an unknown request would leave the battery blocked here for ever.
 ///
 /// The gate targets are **deliberately invalid** (`NONE`, a zero-ish image end):
 /// with a gate missing VM answers `EINVAL` — distinguishable from `EPERM` — and
 /// touches no real process's bookkeeping.
 ///
-/// These live in init rather than `fileio`: the fork's IPC trap `__minixrs_ipc`
-/// is `hidden` libc-internal API a user program should not declare. init holds
-/// the same USER privilege, so the sender is still an ordinary user process.
+/// These live here rather than in `fileio`: the musl fork's IPC trap
+/// `__minixrs_ipc` is `hidden` libc-internal API a user program should not
+/// declare. The battery holds the same USER privilege, so the sender is still
+/// an ordinary user process.
 #[cfg_attr(test, allow(dead_code))]
 fn vm_deny_probes(vfs: Endpoint) {
     let vm = boot_endpoint(VM_PROC_NR);
@@ -1251,14 +1458,14 @@ fn vm_deny_probes(vfs: Endpoint) {
             return report_vm_fail(vfs, name);
         }
     }
-    let _ = vfs_write(vfs, STDERR, "minix.rs init: vm.deny ok n=3\n".as_bytes());
+    let _ = vfs_write(vfs, STDERR, "minix.rs battery: vm.deny ok n=3\n".as_bytes());
 }
 
 /// Report a failed [`vm_deny_probes`] probe, the way [`report_fail`] does for VFS.
 #[cfg_attr(test, allow(dead_code))]
 fn report_vm_fail(vfs: Endpoint, name: &str) {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: vm.deny FAIL ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: vm.deny FAIL ");
     n = append(&mut line, n, name.as_bytes());
     n = append(&mut line, n, b"\n");
     let _ = vfs_write(vfs, STDERR, &line[..n]);
@@ -1266,13 +1473,12 @@ fn report_vm_fail(vfs: Endpoint, name: &str) {
 
 // ----- Slice 5.8: the read path ---------------------------------------------
 
-/// Bytes init reads `/etc/motd` into.
+/// Bytes the battery reads `/etc/motd` into.
 ///
 /// A **local** in [`fs_demo`]'s frame, sized to hold the whole file with room to
-/// spare so one `read()` empties it and the second is a clean EOF. init's stack is
-/// one page, so this stays small deliberately — and it is what VFS grants on to
-/// MFS, which is legal because init stays blocked in the SENDREC for the whole
-/// copy, so the frame outlives every use of it.
+/// spare so one `read()` empties it and the second is a clean EOF. It is what
+/// VFS grants on to MFS, which is legal because the battery stays blocked in
+/// the SENDREC for the whole copy, so the frame outlives every use of it.
 const MOTD_BUF_LEN: usize = 64;
 
 // The buffer must be able to hold the whole file, or the "second read is EOF"
@@ -1283,8 +1489,8 @@ const _: () = assert!(MOTD_BUF_LEN > ROOTFS_MOTD.len());
 ///
 /// Three things get proven, in order, and none subsumes another:
 ///
-/// 1. **The milestone.** `/etc/motd`'s bytes reach the console: `mkfs` → MXBI blob
-///    → RAM frames → BDEV → MFS → magic grant → init → VFS → TTY → serial. The
+/// 1. **The milestone.** `/etc/motd`'s bytes reach the console: `mkfs` → the
+///    root device → BDEV → MFS → magic grant → the battery → VFS → TTY → serial. The
 ///    line is the file's own contents, so it cannot be printed by anything that
 ///    did not read the file.
 /// 2. **`fs.read`.** Emitted only when the first read moved bytes *and the second
@@ -1295,15 +1501,14 @@ const _: () = assert!(MOTD_BUF_LEN > ROOTFS_MOTD.len());
 /// 3. **`fs.fd`.** open → 3, open → 4, close both, re-open → 3. The lowest-free
 ///    contract, and the only exercise of `VFS_CLOSE` anywhere.
 ///
-/// Best-effort: init's job is to keep the system running, so a failure here is
-/// reported and stepped over, never fatal.
+/// Best-effort: a failure here is reported and stepped over, never fatal.
 #[cfg_attr(test, allow(dead_code))]
 fn fs_demo(vfs: Endpoint) {
     let mut buf = [0u8; MOTD_BUF_LEN];
 
     let fd = vfs_open(vfs, ROOTFS_MOTD_PATH);
     if fd < 0 {
-        return report_line(vfs, b"minix.rs init: fs.read FAIL open");
+        return report_line(vfs, b"minix.rs battery: fs.read FAIL open");
     }
 
     let n1 = vfs_read(vfs, fd, &mut buf);
@@ -1316,9 +1521,9 @@ fn fs_demo(vfs: Endpoint) {
     // clean EOF rather than the same bytes a second time.
     let n2 = vfs_read(vfs, fd, &mut buf);
     let verdict: &[u8] = if n1 > 0 && n2 == 0 {
-        b"minix.rs init: fs.read ok match=1\n"
+        b"minix.rs battery: fs.read ok match=1\n"
     } else {
-        b"minix.rs init: fs.read FAIL\n"
+        b"minix.rs battery: fs.read FAIL\n"
     };
     let _ = vfs_write(vfs, STDOUT, verdict);
     let _ = vfs_close(vfs, fd);
@@ -1350,9 +1555,9 @@ fn fd_demo(vfs: Endpoint) {
         vfs,
         STDOUT,
         if ok {
-            &b"minix.rs init: fs.fd ok match=1\n"[..]
+            &b"minix.rs battery: fs.fd ok match=1\n"[..]
         } else {
-            &b"minix.rs init: fs.fd FAIL\n"[..]
+            &b"minix.rs battery: fs.fd FAIL\n"[..]
         },
     );
 }
@@ -1394,7 +1599,7 @@ fn fd_demo(vfs: Endpoint) {
 ///
 /// There used to be a console-read probe too: `read()` on fd 1, expecting
 /// `ENOSYS` because TTY had no receive side. Slice 6.5 gave it one, and that read
-/// would now park init until somebody typed — the same growing-capability
+/// would now park the battery until somebody typed — the same growing-capability
 /// lesson, with a hang instead of a corruption. It is deleted rather than
 /// re-aimed at another errno: the console is not write-only any more, so there
 /// is no refusal left to assert, and the count moved with it.
@@ -1439,8 +1644,8 @@ fn open_denials(vfs: Endpoint) {
 
     // Slice 6.5 retired the probe that used to sit here: `read()` on fd 1,
     // expecting `ENOSYS`. TTY serves `CDEV_READ` now, so that read would be
-    // parked by VFS until input arrived and init would never get past this
-    // line. The count moved with it, as it did for `write-file` below.
+    // parked by VFS until input arrived and the battery would never get past
+    // this line. The count moved with it, as it did for `write-file` below.
 
     // Slice 5.10b: the flag-shaped refusals.
     for (name, path, flags, want) in [
@@ -1495,14 +1700,14 @@ fn open_denials(vfs: Endpoint) {
     }
 
     if denied == OPEN_DENIAL_PROBES {
-        let _ = vfs_write(vfs, STDERR, b"minix.rs init: open.deny ok n=11\n");
+        let _ = vfs_write(vfs, STDERR, b"minix.rs battery: open.deny ok n=11\n");
     }
 }
 
 // ----- Slice 5.11: the device nodes ------------------------------------------
 
-/// Bytes each device probe reads. A local in the probe's frame — init's stack is
-/// one page — and the whole buffer is checked, not sampled.
+/// Bytes each device probe reads. A local in the probe's frame, and the whole
+/// buffer is checked, not sampled.
 const DEV_BUF_LEN: usize = 64;
 
 /// What the buffer holds *before* a read: every byte must change on `/dev/zero`
@@ -1511,10 +1716,10 @@ const DEV_BUF_LEN: usize = 64;
 const DEV_POISON: u8 = 0xA5;
 
 // The literals in the `ok` lines below are pinned to the constants they report:
-// init cannot format an integer, so a count that drifted would print a stale
-// number and the marker would go stale with it.
+// each line is a `grep -aF` marker written whole, so a count that drifted
+// would print a stale number and the marker would go stale with it.
 const _: () = assert!(DEV_BUF_LEN == 64);
-const _: () = assert!(HELLO.len() == 35);
+const _: () = assert!(SAMPLE.len() == 33);
 
 /// Prove `/dev/zero`, `/dev/null`, and `/dev/console` through the POSIX path.
 ///
@@ -1539,26 +1744,26 @@ fn zero_demo(vfs: Endpoint) {
     let mut buf = [DEV_POISON; DEV_BUF_LEN];
     let fd = vfs_open(vfs, DEV_ZERO_PATH);
     if fd < 0 {
-        return report_line(vfs, b"minix.rs init: dev.zero FAIL open");
+        return report_line(vfs, b"minix.rs battery: dev.zero FAIL open");
     }
     let n1 = vfs_read(vfs, fd, &mut buf);
     if n1 != DEV_BUF_LEN as i32 {
         let _ = vfs_close(vfs, fd);
-        return report_line(vfs, b"minix.rs init: dev.zero FAIL short");
+        return report_line(vfs, b"minix.rs battery: dev.zero FAIL short");
     }
     if buf.iter().any(|&b| b != 0) {
         let _ = vfs_close(vfs, fd);
-        return report_line(vfs, b"minix.rs init: dev.zero FAIL dirty");
+        return report_line(vfs, b"minix.rs battery: dev.zero FAIL dirty");
     }
     let n2 = vfs_read(vfs, fd, &mut buf);
     if n2 != DEV_BUF_LEN as i32 {
         let _ = vfs_close(vfs, fd);
-        return report_line(vfs, b"minix.rs init: dev.zero FAIL eof");
+        return report_line(vfs, b"minix.rs battery: dev.zero FAIL eof");
     }
     if vfs_close(vfs, fd) != OK {
-        return report_line(vfs, b"minix.rs init: dev.zero FAIL close");
+        return report_line(vfs, b"minix.rs battery: dev.zero FAIL close");
     }
-    let _ = vfs_write(vfs, STDOUT, b"minix.rs init: dev.zero ok n=64\n");
+    let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: dev.zero ok n=64\n");
 }
 
 /// `/dev/null`: a write reports its whole count, a read is EOF and touches
@@ -1568,24 +1773,24 @@ fn null_demo(vfs: Endpoint) {
     let mut buf = [DEV_POISON; DEV_BUF_LEN];
     let fd = vfs_open(vfs, DEV_NULL_PATH);
     if fd < 0 {
-        return report_line(vfs, b"minix.rs init: dev.null FAIL open");
+        return report_line(vfs, b"minix.rs battery: dev.null FAIL open");
     }
-    if vfs_write(vfs, fd, HELLO.as_bytes()) != HELLO.len() as i32 {
+    if vfs_write(vfs, fd, SAMPLE) != SAMPLE.len() as i32 {
         let _ = vfs_close(vfs, fd);
-        return report_line(vfs, b"minix.rs init: dev.null FAIL write");
+        return report_line(vfs, b"minix.rs battery: dev.null FAIL write");
     }
     if vfs_read(vfs, fd, &mut buf) != 0 {
         let _ = vfs_close(vfs, fd);
-        return report_line(vfs, b"minix.rs init: dev.null FAIL read");
+        return report_line(vfs, b"minix.rs battery: dev.null FAIL read");
     }
     if buf.iter().any(|&b| b != DEV_POISON) {
         let _ = vfs_close(vfs, fd);
-        return report_line(vfs, b"minix.rs init: dev.null FAIL touched");
+        return report_line(vfs, b"minix.rs battery: dev.null FAIL touched");
     }
     if vfs_close(vfs, fd) != OK {
-        return report_line(vfs, b"minix.rs init: dev.null FAIL close");
+        return report_line(vfs, b"minix.rs battery: dev.null FAIL close");
     }
-    let _ = vfs_write(vfs, STDOUT, b"minix.rs init: dev.null ok n=35\n");
+    let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: dev.null ok n=33\n");
 }
 
 /// `/dev/console`: the marker is written **through the new descriptor**, not fd 1
@@ -1596,16 +1801,16 @@ fn null_demo(vfs: Endpoint) {
 fn console_demo(vfs: Endpoint) {
     let fd = vfs_open(vfs, DEV_CONSOLE_PATH);
     if fd < 0 {
-        return report_line(vfs, b"minix.rs init: dev.console FAIL open");
+        return report_line(vfs, b"minix.rs battery: dev.console FAIL open");
     }
-    let line = b"minix.rs init: dev.console ok\n";
+    let line = b"minix.rs battery: dev.console ok\n";
     let n = vfs_write(vfs, fd, line);
     let closed = vfs_close(vfs, fd);
     if n != line.len() as i32 {
-        return report_line(vfs, b"minix.rs init: dev.console FAIL write");
+        return report_line(vfs, b"minix.rs battery: dev.console FAIL write");
     }
     if closed != OK {
-        report_line(vfs, b"minix.rs init: dev.console FAIL close");
+        report_line(vfs, b"minix.rs battery: dev.console FAIL close");
     }
 }
 
@@ -1625,7 +1830,7 @@ const _: () = assert!(BOOTS_BUF_LEN > ROOTFS_BOOTS_INITIAL.len());
 /// proof (slice 6.4, spec P9).
 ///
 /// [`ROOTFS_BOOTS_PATH`] ships holding `0`. Each boot prints what it read as
-/// `minix.rs init: persist gen=<n>` and rewrites the file with `n + 1`, so:
+/// `minix.rs battery: persist gen=<n>` and rewrites the file with `n + 1`, so:
 ///
 /// - a boot of a freshly built image, and every boot from the ramdisk (which is
 ///   rebuilt from the boot archive each time), prints `gen=0`;
@@ -1651,7 +1856,7 @@ const _: () = assert!(BOOTS_BUF_LEN > ROOTFS_BOOTS_INITIAL.len());
 /// It proves that a write reaches the device and survives the machine. It says
 /// nothing about *when* — the flush is `virtio-blk`'s own marker.
 ///
-/// The failing steps, each `minix.rs init: persist FAIL <step>` on fd 2:
+/// The failing steps, each `minix.rs battery: persist FAIL <step>` on fd 2:
 ///
 /// | step           | what failed                                                  |
 /// | -------------- | ------------------------------------------------------------ |
@@ -1680,7 +1885,7 @@ fn persist_demo(vfs: Endpoint) {
         return report_rc(vfs, b"persist", b"read", n);
     }
     // `get` rather than an index: a peer reporting more than it was asked for
-    // is a `value` failure, not a panic in PID 1.
+    // is a `value` failure, not a panic in the battery.
     let Some(generation) = buf.get(..n as usize).and_then(boots_generation) else {
         let _ = vfs_close(vfs, fd);
         return report_step(vfs, b"persist", b"value");
@@ -1689,7 +1894,7 @@ fn persist_demo(vfs: Endpoint) {
     // The marker: what the device held when this boot started. Before the
     // close and before any write, so nothing below can change what it says.
     let mut line = [0u8; 64];
-    let mut len = append(&mut line, 0, b"minix.rs init: persist gen=");
+    let mut len = append(&mut line, 0, b"minix.rs battery: persist gen=");
     len = append_dec(&mut line, len, u64::from(generation));
     len = append(&mut line, len, b"\n");
     let _ = vfs_write(vfs, STDOUT, &line[..len]);
@@ -1743,10 +1948,11 @@ const _: () = assert!(!SCRATCH_CHUNK.is_multiple_of(BDEV_BLOCK_SIZE));
 
 /// One chunk's worth of the scratch pattern, generated at compile time.
 ///
-/// `.rodata`, not a mutable static: init writes these bytes and never modifies
-/// them, so the crate keeps zero `unsafe`. A stack buffer is out of the question —
-/// init's stack is one page, and a 4 KiB local would fault into VM's SIGSEGV arm,
-/// which prints nothing `tests/qemu-boot.forbidden` catches.
+/// `.rodata`, not a mutable static: the battery writes these bytes and never
+/// modifies them, so the crate keeps zero `unsafe`. Not a stack buffer either:
+/// the exec stack is 64 KiB, an overrun of it lands in the guard page and VM's
+/// SIGSEGV arm, which prints nothing `tests/qemu-boot.forbidden` catches, and
+/// a constant costs the frame nothing.
 static SCRATCH: [u8; SCRATCH_CHUNK] = scratch_chunk();
 
 const fn scratch_chunk() -> [u8; SCRATCH_CHUNK] {
@@ -1769,7 +1975,7 @@ const VERIFY_CHUNK: usize = 512;
 
 const _: () = assert!(VERIFY_CHUNK > 0);
 const _: () = assert!(BDEV_BLOCK_SIZE.is_multiple_of(VERIFY_CHUNK));
-// The marker's `n=` and `v=` are literals — init has no way to format an integer —
+// The marker's `n=` and `v=` are literals — the line is written whole —
 // so this is what makes the constant moving underneath them loud at compile time
 // rather than a line that quietly means something else. The `OPEN_DENIAL_PROBES`
 // reasoning, applied to a marker that carries the same number twice.
@@ -1814,17 +2020,16 @@ enum VerifyFail {
 /// 64 compared chunks now rather than a special case.
 ///
 /// The `ok` line goes to fd 1 and every `FAIL` to fd 2, both through VFS — the path
-/// under test, which is the standing rule here: init has no `SYS_DIAGCTL` (it is
-/// user-grade), so its proof and its report ride the same machinery, and a broken
+/// under test, which is the standing rule here: the battery has no `SYS_DIAGCTL`
+/// (it is user-grade), so its proof and its report ride the same machinery, and a broken
 /// write cannot print a clean line about itself.
 ///
-/// Best-effort: init's job is to keep the system running, so a failure here is
-/// reported and stepped over, never fatal.
+/// Best-effort: a failure here is reported and stepped over, never fatal.
 #[cfg_attr(test, allow(dead_code))]
 fn write_demo(vfs: Endpoint) {
     let fd = vfs_open(vfs, ROOTFS_SCRATCH_PATH);
     if fd < 0 {
-        return report_line(vfs, b"minix.rs init: fs.write FAIL open");
+        return report_line(vfs, b"minix.rs battery: fs.write FAIL open");
     }
 
     let mut off = 0usize;
@@ -1835,11 +2040,11 @@ fn write_demo(vfs: Endpoint) {
         let n = vfs_write(vfs, fd, &SCRATCH[..want]);
         if n != want as i32 {
             let _ = vfs_close(vfs, fd);
-            return report_line(vfs, b"minix.rs init: fs.write FAIL short");
+            return report_line(vfs, b"minix.rs battery: fs.write FAIL short");
         }
         let Some(next) = off.checked_add(want) else {
             let _ = vfs_close(vfs, fd);
-            return report_line(vfs, b"minix.rs init: fs.write FAIL short");
+            return report_line(vfs, b"minix.rs battery: fs.write FAIL short");
         };
         off = next;
     }
@@ -1848,24 +2053,28 @@ fn write_demo(vfs: Endpoint) {
     // marker a claim about bytes on the filesystem instead of about this loop.
     if off != ROOTFS_SCRATCH_LEN {
         let _ = vfs_close(vfs, fd);
-        return report_line(vfs, b"minix.rs init: fs.write FAIL total");
+        return report_line(vfs, b"minix.rs battery: fs.write FAIL total");
     }
     if vfs_close(vfs, fd) != OK {
-        return report_line(vfs, b"minix.rs init: fs.write FAIL close");
+        return report_line(vfs, b"minix.rs battery: fs.write FAIL close");
     }
 
     // Re-open: a fresh descriptor and a fresh lookup, so the size has to have
     // reached the inode for these reads to return anything.
     let fd = vfs_open(vfs, ROOTFS_SCRATCH_PATH);
     if fd < 0 {
-        return report_line(vfs, b"minix.rs init: fs.write FAIL reopen");
+        return report_line(vfs, b"minix.rs battery: fs.write FAIL reopen");
     }
     let verdict = verify_file(vfs, fd);
     let _ = vfs_close(vfs, fd);
 
     match verdict {
         Ok(verified) if verified == ROOTFS_SCRATCH_LEN => {
-            let _ = vfs_write(vfs, STDOUT, b"minix.rs init: fs.write ok n=32768 v=32768\n");
+            let _ = vfs_write(
+                vfs,
+                STDOUT,
+                b"minix.rs battery: fs.write ok n=32768 v=32768\n",
+            );
         }
         // `verify_file` cannot return a short `Ok` — its loop runs until the count
         // is reached — but saying so with an arm rather than a comment means a
@@ -1873,7 +2082,7 @@ fn write_demo(vfs: Endpoint) {
         Ok(verified) => report_at(vfs, b"fs.write", b"verify-short", verified),
         Err(VerifyFail::Read(at)) => report_at(vfs, b"fs.write", b"read", at),
         Err(VerifyFail::Mismatch(at)) => report_at(vfs, b"fs.write", b"verify", at),
-        Err(VerifyFail::NotEof) => report_line(vfs, b"minix.rs init: fs.write FAIL eof"),
+        Err(VerifyFail::NotEof) => report_line(vfs, b"minix.rs battery: fs.write FAIL eof"),
     }
 }
 
@@ -1938,11 +2147,11 @@ fn verify_file(vfs: Endpoint, fd: i32) -> Result<usize, VerifyFail> {
 /// The offset is what makes the line worth more than its absence: `read` at 28672
 /// is the indirect arm, `verify` at a multiple of 4096 is a whole lost block, and
 /// a mismatch anywhere else is a splice bug. Hand-assembled like every other line
-/// here — init has no formatting runtime.
+/// here — the battery has no formatting runtime but [`append`] and its kin.
 #[cfg_attr(test, allow(dead_code))]
 fn report_at(vfs: Endpoint, marker: &[u8], what: &[u8], at: usize) {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: ");
     n = append(&mut line, n, marker);
     n = append(&mut line, n, b" FAIL ");
     n = append(&mut line, n, what);
@@ -1966,8 +2175,8 @@ fn report_at(vfs: Endpoint, marker: &[u8], what: &[u8], at: usize) {
 /// Returns `true` when every byte matched and the file is exactly `text.len()`
 /// long. The trailing read is what turns `size >= len` into `size == len`.
 ///
-/// `buf` is the caller's, because init's stack is one page and each caller
-/// already has a `.rodata` constant to size it from.
+/// `buf` is the caller's, because each caller already has a `.rodata`
+/// constant to size it from.
 #[cfg_attr(test, allow(dead_code))]
 fn create_write_verify(
     vfs: Endpoint,
@@ -2028,11 +2237,11 @@ fn create_write_verify(
 /// `report_at` with `n.max(0)` prints `off=0` for `EIO`, `EBADF` and `EINVAL`
 /// alike — one line for three different bugs, in the same shape a report of a
 /// real byte offset takes. The magnitude is printed after a literal `-` because
-/// init cannot format a signed integer.
+/// [`append_dec`] formats unsigned integers only.
 #[cfg_attr(test, allow(dead_code))]
 fn report_rc(vfs: Endpoint, marker: &[u8], what: &[u8], rc: i32) {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: ");
     n = append(&mut line, n, marker);
     n = append(&mut line, n, b" FAIL ");
     n = append(&mut line, n, what);
@@ -2046,7 +2255,7 @@ fn report_rc(vfs: Endpoint, marker: &[u8], what: &[u8], rc: i32) {
 #[cfg_attr(test, allow(dead_code))]
 fn report_step(vfs: Endpoint, marker: &[u8], what: &[u8]) {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: ");
     n = append(&mut line, n, marker);
     n = append(&mut line, n, b" FAIL ");
     n = append(&mut line, n, what);
@@ -2060,7 +2269,7 @@ const CREATE_BUF_LEN: usize = 64;
 
 const _: () = assert!(CREATE_BUF_LEN >= ROOTFS_CREATE_TEXT.len());
 const _: () = assert!(CREATE_BUF_LEN >= ROOTFS_DIRGROW_TEXT.len());
-// The markers' `n=` are literals -- init cannot format an integer -- so these are
+// The markers' `n=` are literals -- each line is written whole -- so these are
 // what make the constants moving underneath them loud at compile time rather than
 // a line that quietly means something else.
 const _: () = assert!(ROOTFS_CREATE_TEXT.len() == 25);
@@ -2073,14 +2282,13 @@ const _: () = assert!(ROOTFS_DIRGROW_TEXT.len() == 25);
 /// at run time. The re-open is without `O_CREAT`, so the file has to be findable
 /// by an ordinary lookup.
 ///
-/// Best-effort: init's job is to keep the system running, so a failure here is
-/// reported and stepped over, never fatal.
+/// Best-effort: a failure here is reported and stepped over, never fatal.
 #[cfg_attr(test, allow(dead_code))]
 fn create_demo(vfs: Endpoint) {
     let mut buf = [0u8; CREATE_BUF_LEN];
     match create_write_verify(vfs, ROOTFS_CREATE_PATH, ROOTFS_CREATE_TEXT, &mut buf) {
         Ok(()) => {
-            let _ = vfs_write(vfs, STDOUT, b"minix.rs init: fs.create ok n=25\n");
+            let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.create ok n=25\n");
         }
         Err(what) => report_step(vfs, b"fs.create", what),
     }
@@ -2102,7 +2310,7 @@ fn dirgrow_demo(vfs: Endpoint) {
     let mut buf = [0u8; CREATE_BUF_LEN];
     match create_write_verify(vfs, ROOTFS_FULL_NEW_PATH, ROOTFS_DIRGROW_TEXT, &mut buf) {
         Ok(()) => {
-            let _ = vfs_write(vfs, STDOUT, b"minix.rs init: fs.dirgrow ok n=25\n");
+            let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.dirgrow ok n=25\n");
         }
         Err(what) => report_step(vfs, b"fs.dirgrow", what),
     }
@@ -2198,23 +2406,11 @@ fn hole_demo(vfs: Endpoint) {
     if eof != 0 {
         return report_step(vfs, b"fs.hole", b"eof");
     }
-    let _ = vfs_write(vfs, STDOUT, FS_HOLE_OK_LINE);
+    let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.hole ok\n");
 }
 
-/// [`hole_demo`]'s verdict when every byte was right — and, since slice 6.8,
-/// the line `tools/screendump.sh` waits for before it types at the keyboard.
-/// It is the last thing init prints before [`leak_probe`], whose 256 doomed
-/// writes keep init silent for about a minute of a default boot: the stretch
-/// in which a typed line can be echoed onto one console row with nothing
-/// else landing in it. **Moving a console line to between this one and
-/// `fs.leak ok`, or reordering the prologue around them, breaks the screen
-/// check's typed row** — [`stdin_probe_child`] has the reasoning, and
-/// [`tests::the_dumper_and_init_agree_on_the_keyboard`] holds the script's
-/// copy of the text to this one.
-const FS_HOLE_OK_LINE: &[u8] = b"minix.rs init: fs.hole ok\n";
-
-/// Byte `i` of `/etc/holey` **after** the hole has been filled: init's text where
-/// it wrote, and the shipped contents everywhere else.
+/// Byte `i` of `/etc/holey` **after** the hole has been filled: the battery's
+/// text where it wrote, and the shipped contents everywhere else.
 #[cfg_attr(test, allow(dead_code))]
 fn holey_expected(i: usize) -> u8 {
     match ROOTFS_HOLEY_TEXT.get(i) {
@@ -2260,7 +2456,7 @@ fn trunc_demo(vfs: Endpoint) {
     if n != 0 {
         return report_at(vfs, b"fs.trunc", b"read", n as usize);
     }
-    let _ = vfs_write(vfs, STDOUT, b"minix.rs init: fs.trunc ok n=0\n");
+    let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.trunc ok n=0\n");
 }
 
 // The marker's `n=` is a literal, so this is what pins it to the constant.
@@ -2303,7 +2499,7 @@ fn leak_probe(vfs: Endpoint) {
     let mut i = 0usize;
     while i < ROOTFS_LEAK_PROBES {
         // Built directly rather than through `vfs_write`, which takes a slice:
-        // the whole point is a buffer address init cannot form a reference to.
+        // the whole point is a buffer address no reference can be formed to.
         let rc = vfs_request(vfs, VFS_WRITE, fd, UNMAPPED_VA, LEAK_WRITE_LEN as i32);
         if rc != EFAULT {
             let _ = vfs_close(vfs, fd);
@@ -2323,20 +2519,20 @@ fn leak_probe(vfs: Endpoint) {
             if n == ENOSPC { b"enospc" } else { b"write" },
         );
     }
-    let _ = vfs_write(vfs, STDOUT, b"minix.rs init: fs.leak ok n=256\n");
+    let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.leak ok n=256\n");
 }
 
 // ----- Slice 5.9: the exec-from-FS denial battery ---------------------------
 
 /// The `PM_EXEC` requests that must be refused, each valid but for one thing —
-/// **and every one of them is init exec'ing *itself***.
+/// **and every one of them is the battery exec'ing *itself***.
 ///
 /// That is safe precisely because of the invariant the whole design rests on: a
 /// failed exec leaves the caller on its old image, untouched, because nothing is
 /// committed until `SYS_EXEC` reaches its point of no return. So this battery is
 /// not merely a set of probes, it **is** the rollback proof — if any one of them
-/// half-succeeded, init would be replaced mid-loop and every marker after this
-/// point would vanish along with the system.
+/// half-succeeded, the battery would be replaced mid-prologue and every marker
+/// after this point would vanish with it.
 ///
 ///   - `no-such` — an absolute path with no such file. `ENOENT`, from MFS's
 ///     directory scan, relayed by VFS and PM unflattened.
@@ -2359,11 +2555,11 @@ fn leak_probe(vfs: Endpoint) {
 ///     entire staging chain, the loader's rejection, and the rollback in one
 ///     message, and it is the only thing that distinguishes `ENOEXEC` from the
 ///     `ENOMEM` every loader failure used to fold into.
-///   - `stage-not-pm` — `VFS_EXEC_STAGE` sent by init *directly*. `EPERM`, from
-///     VFS's not-PM guard, and the only exercise of it anywhere.
+///   - `stage-not-pm` — `VFS_EXEC_STAGE` sent by the battery *directly*. `EPERM`,
+///     from VFS's not-PM guard, and the only exercise of it anywhere.
 ///
-/// Reported as a count on fd 1, through the write path under test, since init has
-/// no debug channel of its own.
+/// Reported as a count on fd 1, through the write path under test, since the
+/// battery has no debug channel of its own.
 #[cfg_attr(test, allow(dead_code))]
 fn exec_denials(pm: Endpoint, vfs: Endpoint) {
     let mut denied = 0usize;
@@ -2398,9 +2594,10 @@ fn exec_denials(pm: Endpoint, vfs: Endpoint) {
         return report_exec_fail(vfs, "empty");
     }
 
-    // VFS's not-PM guard: init asking VFS to stage an image on its own account.
-    // Reaches VFS at all only because init's `ipc_to` includes it (the shared
-    // USER privilege), which is exactly the situation the guard exists for.
+    // VFS's not-PM guard: the battery asking VFS to stage an image on its own
+    // account. Reaches VFS at all only because the battery's `ipc_to` includes
+    // it (the shared USER privilege), which is exactly the situation the guard
+    // exists for.
     let mut m = Message {
         m_source: 0,
         m_type: VFS_EXEC_STAGE,
@@ -2420,16 +2617,17 @@ fn exec_denials(pm: Endpoint, vfs: Endpoint) {
     }
 
     if denied == EXEC_DENIAL_PROBES {
-        let _ = vfs_write(vfs, STDOUT, b"minix.rs init: exec.deny ok n=8\n");
+        let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: exec.deny ok n=8\n");
     }
 }
 
 /// Probes [`exec_denials`] runs, named rather than counted inline — the
 /// `OPEN_DENIAL_PROBES` reason: adding one without counting it must make the
 /// marker *vanish*, which CI catches, rather than silently under-report, which it
-/// cannot. The `n=` in the marker is this number spelled out, because init has no
-/// way to format an integer.
+/// cannot. The `n=` in the marker is this number spelled out, because the line
+/// is a `grep -aF` marker and is written whole; the assert below pins the two.
 const EXEC_DENIAL_PROBES: usize = 8;
+const _: () = assert!(EXEC_DENIAL_PROBES == 8);
 
 /// Send one `PM_EXEC` with `target` written verbatim into the payload field, and
 /// return the reply `m_type`.
@@ -2440,7 +2638,8 @@ const EXEC_DENIAL_PROBES: usize = 8;
 /// The `min` is the only guard, and it cannot fire for anything this file sends.
 ///
 /// **On success this never returns**, since the kernel resumes the caller at the
-/// new image. Every call here is expected to fail; that is the point.
+/// new image. [`exec_denials`]' calls are all expected to fail, which is their
+/// point; a [`rotation`] child's is expected not to come back.
 #[cfg_attr(test, allow(dead_code))]
 fn exec_request(pm: Endpoint, target: &[u8]) -> i32 {
     let mut m = pm_msg(PM_EXEC);
@@ -2457,7 +2656,7 @@ fn exec_request(pm: Endpoint, target: &[u8]) -> i32 {
 #[cfg_attr(test, allow(dead_code))]
 fn report_exec_fail(vfs: Endpoint, name: &str) {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: exec.deny FAIL ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: exec.deny FAIL ");
     n = append(&mut line, n, name.as_bytes());
     n = append(&mut line, n, b"\n");
     let _ = vfs_write(vfs, STDERR, &line[..n]);
@@ -2468,19 +2667,19 @@ fn report_exec_fail(vfs: Endpoint, name: &str) {
 /// *vanish*, which CI catches, rather than silently under-report, which it cannot.
 ///
 /// The `n=` in the marker line is this number spelled out as a literal, because
-/// init has no formatting machinery and the line is a `grep -aF` marker. The two
-/// move together; the const below is what makes forgetting the second half loud.
+/// the line is a `grep -aF` marker and is written whole. The two move
+/// together; the const below is what makes forgetting the second half loud.
 const OPEN_DENIAL_PROBES: usize = 11;
 // The `n=11` literal in `open_denials`' marker line, pinned the same way
-// `fs.create`'s `n=25` is pinned against `ROOTFS_CREATE_TEXT.len()`: init cannot
-// format an integer, so nothing else ties the printed digit to this constant.
+// `fs.create`'s `n=25` is pinned against `ROOTFS_CREATE_TEXT.len()`: nothing
+// else ties the printed digits to this constant.
 const _: () = assert!(OPEN_DENIAL_PROBES == 11);
 
 /// Report a failing `open` probe by name, on fd 2.
 #[cfg_attr(test, allow(dead_code))]
 fn report_open_fail(vfs: Endpoint, name: &str) {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: open.deny FAIL ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: open.deny FAIL ");
     n = append(&mut line, n, name.as_bytes());
     n = append(&mut line, n, b"\n");
     let _ = vfs_write(vfs, STDERR, &line[..n]);
@@ -2505,8 +2704,8 @@ fn vfs_open_flags(vfs: Endpoint, path: &str, flags: i32) -> i32 {
 /// `open(path, O_RDWR)` through VFS — every existing caller's intent.
 ///
 /// `O_RDWR` rather than 0: the access mode is accepted and ignored by VFS, so
-/// either works, and naming the one that matches what init then does with the
-/// descriptor keeps a non-zero access mode on the live path.
+/// either works, and naming the one that matches what the battery then does with
+/// the descriptor keeps a non-zero access mode on the live path.
 #[cfg_attr(test, allow(dead_code))]
 fn vfs_open(vfs: Endpoint, path: &str) -> i32 {
     vfs_open_flags(vfs, path, O_RDWR)
@@ -2514,8 +2713,8 @@ fn vfs_open(vfs: Endpoint, path: &str) -> i32 {
 
 /// Send one `VFS_OPEN` and return the reply `m_type`.
 ///
-/// The path travels as a **raw address in init's own address space**: init is an
-/// ordinary user process with no grant table, so VFS is what reads the bytes out —
+/// The path travels as a **raw address in the battery's own address space**: the
+/// battery is an ordinary user process with no grant table, so VFS is what reads the bytes out —
 /// with `SYS_COPY`, taking the source from the kernel-stamped `m_source` and never
 /// from this payload, which is why there is no field here for it.
 ///
@@ -2560,27 +2759,31 @@ fn vfs_close(vfs: Endpoint, fd: i32) -> i32 {
 
 /// Report the first failing probe by name, on fd 2.
 ///
-/// Hand-assembled into a stack buffer: init has no formatting runtime (no
+/// Hand-assembled into a stack buffer: the battery has no formatting runtime (no
 /// `server-rt`, so no `diag_fmt`), and the buffer's address is what VFS grants on
-/// to the driver — legal because init stays blocked in the SENDREC for the whole
-/// copy, so the frame outlives every use of it.
+/// to the driver — legal because the battery stays blocked in the SENDREC for
+/// the whole copy, so the frame outlives every use of it.
 #[cfg_attr(test, allow(dead_code))]
 fn report_fail(vfs: Endpoint, name: &str) {
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: vfs.deny FAIL ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: vfs.deny FAIL ");
     n = append(&mut line, n, name.as_bytes());
     n = append(&mut line, n, b"\n");
     let _ = vfs_write(vfs, STDERR, &line[..n]);
 }
 
-/// Report the exec-ABI verdict the rotation's first child carried out (slice 5.5).
+/// Report the exec-ABI verdict the rotation's first `worker` carried out
+/// (slice 5.5).
 ///
 /// `worker` reads its own `sp` and checks the SysV initial stack `SYS_EXEC` built
-/// — `argc`/`argv`/`envp`/auxv — then exits with `0` or the number of the first
-/// failing check. That verdict has to leave the process somehow, and a console
-/// line per fork cycle would flood the log, so it rides out as the exit status
-/// and init prints it once. The kernel's own `[exec]` trace says only that the
-/// kernel *thinks* it wrote a frame; this line is the EL0 half of the proof.
+/// — `argc`/`argv`/`envp`/auxv — then exits with [`EXEC_STACK_PROBE_PASS`] or
+/// the number of the first failing check. That verdict leaves the process as
+/// its exit status, and the battery prints it — for the first `worker` only.
+/// [`rotation`] checks every `worker`'s status, the first one's too, and
+/// reports a wrong one as `rotation FAIL`; so a first `worker` that failed
+/// its check is named twice, here by what it found and there by its round.
+/// The kernel's own `[exec]` trace says only that the kernel *thinks* it
+/// wrote a frame; this line is the EL0 half of the proof.
 ///
 /// `status` is the `W_EXITCODE` PM encodes: the exit code sits in bits 8..16.
 ///
@@ -2594,12 +2797,12 @@ fn report_fail(vfs: Endpoint, name: &str) {
 fn report_exec_stack(vfs: Endpoint, status: i32) {
     let code = (status >> 8) & 0xff;
     if code == EXEC_STACK_PROBE_PASS {
-        let _ = vfs_write(vfs, STDOUT, b"minix.rs init: exec stack ok\n");
+        let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: exec stack ok\n");
         return;
     }
 
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs init: exec stack FAIL ");
+    let mut n = append(&mut line, 0, b"minix.rs battery: exec stack FAIL ");
     if code == 0 {
         n = append(&mut line, n, b"no-verdict\n");
     } else {
@@ -2607,16 +2810,17 @@ fn report_exec_stack(vfs: Endpoint, status: i32) {
         n = append_dec(&mut line, n, code as u64);
         n = append(&mut line, n, b"\n");
     }
-    // fd 2, like init's other failure report and worker's own — failures go to
-    // stderr, and it keeps that descriptor exercised on the path that matters.
+    // fd 2, like the battery's other failure reports and worker's own — failures
+    // go to stderr, and it keeps that descriptor exercised on the path that
+    // matters.
     let _ = vfs_write(vfs, STDERR, &line[..n]);
 }
 
 /// Append `src` to `line[..n]`, dropping any overflow, and return the new length.
 ///
-/// The whole of init's string formatting: no allocator, no `core::fmt`, and a
-/// truncating append rather than a fallible one, because a report that does not
-/// quite fit is still worth printing.
+/// The base of the battery's string formatting: no allocator, no `core::fmt`,
+/// and a truncating append rather than a fallible one, because a report that
+/// does not quite fit is still worth printing.
 #[cfg_attr(test, allow(dead_code))]
 fn append(line: &mut [u8], mut n: usize, src: &[u8]) -> usize {
     for &b in src {
@@ -2630,8 +2834,7 @@ fn append(line: &mut [u8], mut n: usize, src: &[u8]) -> usize {
 
 /// Append `v` in decimal to `line[..n]`, and return the new length.
 ///
-/// The other half of init's string formatting, and the reason a `FAIL` line can
-/// name an offset at all. 20 digits covers every `u64`, so nothing here can
+/// The reason a `FAIL` line can name an offset at all. 20 digits covers every `u64`, so nothing here can
 /// truncate a number into a different one — [`append`] drops the overflow if the
 /// destination is full, which is the same trade every report line already makes.
 #[cfg_attr(test, allow(dead_code))]
@@ -2652,11 +2855,29 @@ fn append_dec(line: &mut [u8], n: usize, mut v: u64) -> usize {
 
 /// Append `b` as two lowercase hex digits to `line[..n]`, and return the new
 /// length. For a byte that may not be printable — what arrived on the console.
-#[cfg_attr(any(test, feature = "idle-probe"), allow(dead_code))]
+#[cfg_attr(test, allow(dead_code))]
 fn append_hex2(line: &mut [u8], n: usize, b: u8) -> usize {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let pair = [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 0xf)]];
     append(line, n, &pair)
+}
+
+/// Append `v` in lowercase hex, without leading zeros, to `line[..n]`, and
+/// return the new length. For an exit status, printed whole.
+fn append_hex(line: &mut [u8], n: usize, mut v: u32) -> usize {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut digits = [0u8; 8];
+    let mut d = 0;
+    loop {
+        digits[d] = DIGITS[(v & 0xf) as usize];
+        v >>= 4;
+        d += 1;
+        if v == 0 || d == digits.len() {
+            break;
+        }
+    }
+    digits[..d].reverse();
+    append(line, n, &digits[..d])
 }
 
 /// Read a native-endian `i32` out of a reply payload.
@@ -2682,10 +2903,10 @@ fn vfs_write(vfs: Endpoint, fd: i32, buf: &[u8]) -> i32 {
 
 /// Send one request to VFS and return the reply `m_type`.
 ///
-/// The buffer travels as a **raw address in init's own address space**, not as a
-/// grant: init is an ordinary user process with no grant table and no privilege to
-/// issue one. VFS is what turns this address into a magic grant naming init as the
-/// owner — and it takes that owner from the kernel-stamped `m_source`, never from
+/// The buffer travels as a **raw address in the battery's own address space**, not
+/// as a grant: the battery is an ordinary user process with no grant table and no
+/// privilege to issue one. VFS is what turns this address into a magic grant naming
+/// the battery as the owner — and it takes that owner from the kernel-stamped `m_source`, never from
 /// anything in this payload, which is why there is no field here for it.
 ///
 /// `m_type` is a parameter rather than a constant so the unknown-request probe can
@@ -2777,7 +2998,7 @@ mod tests {
     }
 
     #[test]
-    fn the_feeder_and_init_agree_on_hvc0() {
+    fn the_feeder_and_the_battery_agree_on_hvc0() {
         // The line the feeder waits for on the host side of the second
         // console is the line the child writes there. (The script drops the
         // final newline to make its `grep -F` pattern; that it is final, and
@@ -2805,7 +3026,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dumper_and_init_agree_on_the_keyboard() {
+    fn the_dumper_and_the_battery_agree_on_the_keyboard() {
         // What the dumper types is what the child compares against, and it
         // reaches `minixrs-fbcheck type` through `printf -v … '%b'` — the
         // reading the decoder models, and the one form that keeps the final
@@ -2823,9 +3044,10 @@ mod tests {
             Some(KBD_PROBE.len() - 1)
         );
 
-        // The three log lines it waits for are init's, each up to where the
-        // script's copy stops: the serial verdict and the keyboard's less
-        // their counts, and the line that says init has gone quiet, whole.
+        // The three log lines it waits for are the battery's, each up to
+        // where the script's copy stops: the serial verdict and the
+        // keyboard's less their counts, and the line that says only the
+        // `read(0)` child is left, whole.
         let gate = dumper_bytes("GATE");
         assert!(STDIN_OK_LINE.starts_with(&gate));
         assert_eq!(&STDIN_OK_LINE[gate.len()..], b" n=15\n");
@@ -2834,9 +3056,12 @@ mod tests {
         assert!(KBD_OK_LINE.starts_with(&ok));
         assert_eq!(&KBD_OK_LINE[ok.len()..], b" n=14\n");
 
-        let quiet = dumper_bytes("QUIET");
-        assert!(FS_HOLE_OK_LINE.starts_with(&quiet));
-        assert_eq!(&FS_HOLE_OK_LINE[quiet.len()..], b"\n");
+        let parked = dumper_bytes("PARKED");
+        assert!(KBD_WAIT_LINE.starts_with(&parked));
+        assert_eq!(&KBD_WAIT_LINE[parked.len()..], b"\n");
+        // Neither gate line can be taken for the other, nor for the verdict
+        // that follows the typing.
+        assert!(!parked.starts_with(&ok) && !ok.starts_with(&parked));
 
         // And the failure it gives up on at once is the keyboard's `FAIL`
         // line as far as its count — the line itself, as the child would
@@ -2879,21 +3104,122 @@ mod tests {
         };
         assert_eq!(
             line_for(15, None),
-            b"minix.rs init: stdin FAIL n=15 first=78\n"
+            b"minix.rs battery: stdin FAIL n=15 first=78\n"
         );
         assert_eq!(
             line_for(0, Some(-5)),
-            b"minix.rs init: stdin FAIL n=0 first=none rc=-5\n"
+            b"minix.rs battery: stdin FAIL n=0 first=none rc=-5\n"
         );
         assert_eq!(
             line_for(3, Some(0)),
-            b"minix.rs init: stdin FAIL n=3 first=78 eof\n"
+            b"minix.rs battery: stdin FAIL n=3 first=78 eof\n"
         );
         assert_eq!(
             line_for(3, Some(40)),
-            b"minix.rs init: stdin FAIL n=3 first=78 over\n"
+            b"minix.rs battery: stdin FAIL n=3 first=78 over\n"
         );
         assert!(FORBIDDEN.lines().any(|l| l == "stdin FAIL"));
+    }
+
+    #[test]
+    fn a_round_counts_its_own_children_and_no_others() {
+        let mut proofs = ProofChildren { stdin: 7, hvc0: 8 };
+        let mut round = Round {
+            pids: [11, 12, 0, 14],
+        };
+        // Slot 2's fork was refused: three to reap, not four.
+        assert_eq!(round.live(), 3);
+        // A proof child reaped in between is the proofs', not the round's.
+        assert_eq!(round.take(8), None);
+        assert_eq!(proofs.take(8), Some(HVC0_MARKER));
+        assert_eq!(round.live(), 3);
+        // Reaped once, and only once.
+        assert_eq!(proofs.take(8), None);
+        assert_eq!(round.take(12), Some(1));
+        assert_eq!(round.take(12), None);
+        assert_eq!(round.live(), 2);
+        // Pid 0 is "no child", in a slot or on the books: never a match.
+        assert_eq!(round.take(0), None);
+        assert_eq!(proofs.take(0), None);
+        assert_eq!(round.take(11), Some(0));
+        assert_eq!(round.take(14), Some(3));
+        assert_eq!(round.live(), 0);
+    }
+
+    #[test]
+    fn kbd_wait_is_for_the_stdin_child_alone() {
+        let mut proofs = ProofChildren { stdin: 7, hvc0: 8 };
+        assert!(!proofs.only_stdin_left() && !proofs.none_left());
+        assert_eq!(proofs.take(8), Some(HVC0_MARKER));
+        assert!(proofs.only_stdin_left() && !proofs.none_left());
+        assert_eq!(proofs.take(7), Some(STDIN_MARKER));
+        assert!(!proofs.only_stdin_left() && proofs.none_left());
+
+        // The other order: the hvc0 child left last is not a keyboard wait.
+        let mut proofs = ProofChildren { stdin: 7, hvc0: 8 };
+        assert_eq!(proofs.take(7), Some(STDIN_MARKER));
+        assert!(!proofs.only_stdin_left() && !proofs.none_left());
+    }
+
+    #[test]
+    fn each_program_has_its_own_exit_status() {
+        let pass = wexit(EXEC_STACK_PROBE_PASS);
+        let [worker, hello, bigprog, fileio] = &ROTATION;
+        assert_eq!(worker.path, "worker");
+        assert_eq!(bigprog.path, "bigprog");
+
+        // `worker`: its sentinel, and never 0 — what a killed child leaves.
+        assert!(exit_is_expected(worker, pass));
+        assert!(!exit_is_expected(worker, 0));
+        // The C programs: 0, or `worker`'s when `worker` was packed for them.
+        for c in [hello, fileio] {
+            assert!(exit_is_expected(c, 0));
+            assert!(exit_is_expected(c, pass));
+            assert!(!exit_is_expected(c, wexit(1)));
+        }
+        // `bigprog` is never a stand-in.
+        assert!(exit_is_expected(bigprog, 0));
+        assert!(!exit_is_expected(bigprog, pass));
+        // Nobody is expected to be refused its exec, and a status with
+        // anything in its low byte is not a normal exit.
+        for t in &ROTATION {
+            assert!(!exit_is_expected(t, wexit(EXEC_REFUSED)));
+            assert!(!exit_is_expected(t, wexit(t.exit) | 1));
+            assert!(!exit_is_expected(t, EXEC_STACK_PROBE_PASS));
+        }
+    }
+
+    #[test]
+    fn the_rotation_lines() {
+        let mut line = [0u8; ROTATION_FAIL_LEN];
+        let n = rotation_ok_line(&mut line, ROTATION_ROUNDS, ROTATION_CHILDREN);
+        assert_eq!(&line[..n], b"minix.rs battery: rotation ok rounds=3 n=12\n");
+
+        let n = rotation_fail_line(&mut line, 2, 9, 0);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: rotation FAIL round=2 pid=9 status=0x0\n"
+        );
+        let n = rotation_fail_line(&mut line, 3, 41, wexit(EXEC_REFUSED));
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: rotation FAIL round=3 pid=41 status=0x4500\n"
+        );
+        // The longest it can be still ends in its newline.
+        let n = rotation_fail_line(&mut line, usize::MAX, i32::MIN, -1);
+        assert_eq!(line[n - 1], b'\n');
+        assert!(line[..n].ends_with(b" status=0xffffffff\n"));
+    }
+
+    #[test]
+    fn hex_has_no_leading_zeros() {
+        let mut line = [0u8; 16];
+        let n = append_hex(&mut line, 0, 0);
+        assert_eq!(&line[..n], b"0");
+        let n = append_hex(&mut line, 0, 0x5a00);
+        assert_eq!(&line[..n], b"5a00");
+        let n = append_hex(&mut line, 0, u32::MAX);
+        assert_eq!(&line[..n], b"ffffffff");
     }
 
     #[test]

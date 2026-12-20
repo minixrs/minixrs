@@ -28,12 +28,12 @@
 #
 #          minix.rs hvc0 out
 #
-#      has come out of it. init's second proof child writes that line through
-#      /dev/hvc0 (userland/init/src/main.rs, HVC0_OUT), so seeing it here is
-#      the guest-to-host direction, observed on the host. The firmware and
-#      Limine put about 800 bytes of escape-laden boot text on the same port
-#      first, so the line is looked for as a substring of everything read so
-#      far, never as "the first bytes".
+#      has come out of it. The battery's second proof child writes that line
+#      through /dev/hvc0 (userland/battery/src/main.rs, HVC0_OUT), so seeing
+#      it here is the guest-to-host direction, observed on the host. The
+#      firmware and Limine put about 800 bytes of escape-laden boot text on
+#      the same port first, so the line is looked for as a substring of
+#      everything read so far, never as "the first bytes".
 #   2. WAITS SETTLE seconds, then WRITES `minix.rs hvc0 in` and a newline --
 #      17 bytes -- to <base>.in, one time, in TWO CHUNKS (the first SPLIT
 #      bytes, GAP seconds, the rest). The child has a read parked on the node;
@@ -54,7 +54,7 @@
 #   3. POLLS <qemu-log> (which need not exist yet) for BOTH of
 #
 #          [diag vfs] cons.beside ok
-#          minix.rs init: hvc0 ok
+#          minix.rs battery: hvc0 ok
 #
 #      The first is slice 6.5's gate, unchanged, and why it is one is below.
 #      The second is the child's verdict on stage 2, and waiting for it is what
@@ -66,9 +66,10 @@
 #      to stdout one time, in TWO CHUNKS like stage 2's, and exits. Two chunks
 #      so that the second needs a second interrupt: it arrives only if TTY
 #      re-armed its line after draining the first (written in one piece, a
-#      dropped IRQ_ENABLE passed the boot -- slice 6.5, mutation 5). init's
-#      first proof child is blocked in `read(0)` for those bytes and prints
-#      `minix.rs init: stdin ok n=15` when they arrive (CONSOLE_PROBE).
+#      dropped IRQ_ENABLE passed the boot -- slice 6.5, mutation 5). The
+#      battery's first proof child is blocked in `read(0)` for those bytes
+#      and prints `minix.rs battery: stdin ok n=15` when they arrive
+#      (CONSOLE_PROBE).
 #
 # GAP and SETTLE are guesses, not measurements of anything the boot reports.
 # If both chunks of either probe land in one interrupt the boot still passes
@@ -77,8 +78,8 @@
 # a parked read into an unmapped buffer goes unexercised. Nothing in the log
 # says so in either case.
 #
-# A host test in userland/init reads the PROBE, HVC0_OUT, HVC0_IN and HVC0_OK
-# lines below and fails if any differs from what init holds.
+# A host test in userland/battery reads the PROBE, HVC0_OUT, HVC0_IN and
+# HVC0_OK lines below and fails if any differs from what the battery holds.
 #
 # THE COUPLING, stated rather than hidden: stage 4 comes after stage 3, so a
 # boot whose virtio console is broken never gets its serial probe either. It
@@ -86,14 +87,15 @@
 # ok` is listed first, and it names the cause.
 #
 # A SECOND COUPLING, since slice 6.8: tools/screendump.sh, run beside the same
-# boot, waits on three of init's lines in the same log, in this order, and the
-# first is this script's doing. `minix.rs init: stdin ok` is what stage 4
-# causes; the dumper types nothing at the keyboard until it has seen it.
-# `minix.rs init: fs.hole ok` is the guest's own, printed fed or unfed.
-# `minix.rs init: kbd ok` is caused by the dumper's typing, not by anything
-# written here. So a boot that never prints `stdin ok` -- unfed, or fed by a
-# feeder whose stage 3 gate never matched -- loses the keyboard's three
-# required lines as well: the dumper waits out its ceiling at its first gate
+# boot, waits on three of the battery's lines in the same log, and the first
+# two are this script's doing. `minix.rs battery: stdin ok` is what stage 4
+# causes. `minix.rs battery: kbd wait` is printed once the battery's only
+# child left is the read(0) one, which needs the hvc0 child to have exited --
+# what stage 2 causes. The dumper types nothing at the keyboard until it has
+# seen both. `minix.rs battery: kbd ok` is caused by the dumper's typing, not
+# by anything written here. So a boot that never prints `stdin ok` -- unfed,
+# or fed by a feeder whose stage 3 gate never matched -- loses the keyboard's
+# three required lines as well: the dumper waits out its ceiling at its gate
 # and never types.
 #
 # Why the serial probe waits for `cons.beside ok`, and not for a delay:
@@ -185,19 +187,19 @@
 set -euo pipefail
 
 # What is written to the serial console, as a printf %b string: `\n` is the
-# only escape in it. userland/init's host test parses THIS LINE -- keep it one
-# line, single-quoted. The same goes for the three HVC0_ lines below.
+# only escape in it. userland/battery's host test parses THIS LINE -- keep it
+# one line, single-quoted. The same goes for the three HVC0_ lines below.
 PROBE='minix.rs stdin\n'
 
 # What the guest writes to the second console, in the same %b spelling as
-# init's HVC0_OUT -- the line stage 1 waits for.
+# the battery's HVC0_OUT -- the line stage 1 waits for.
 HVC0_OUT='minix.rs hvc0 out\n'
 
-# What is written back to it (init's HVC0_IN).
+# What is written back to it (the battery's HVC0_IN).
 HVC0_IN='minix.rs hvc0 in\n'
 
 # The child's verdict in the serial log, without its count.
-HVC0_OK='minix.rs init: hvc0 ok'
+HVC0_OK='minix.rs battery: hvc0 ok'
 
 # Stage 1's grep pattern: the guest's line less the `\n` escape that ends it
 # (two characters here, a backslash and an `n`). grep -F wants no newline.
@@ -214,7 +216,7 @@ POLL=0.2
 
 # How long a FIFO that predates the script is read for, to empty it. What is
 # in a pipe is read at once; this only has to outlast `cat` starting up, and
-# stay far shorter than the time a boot takes to reach init.
+# stay far shorter than the time a boot takes to reach the battery.
 DRAIN=0.5
 
 # Where each probe is cut, and how long the feeder waits between the halves.

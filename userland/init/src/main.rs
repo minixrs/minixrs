@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
+//! minix.rs `init` — PID 1, the first user process.
+//!
+//! A real boot module: packed into the boot-image archive with its true proc
+//! number (`INIT_PROC_NR = 10`) and made runnable by the ordinary boot loop.
+//! It runs as an ordinary user process — the shared `USER_PRIV_ID` privilege:
+//! `SENDREC` to PM, VFS and VM, and no kernel calls — so everything it does
+//! goes through a server.
+//!
+//! It does four things, in this order, and nothing else:
+//!
+//! 1. **Says hello** on fd 1, through VFS and the TTY driver: PID 1's own
+//!    first write ([`HELLO`]).
+//! 2. **Starts the proof battery**: forks, and the child `PM_EXEC`s the boot
+//!    module [`BATTERY`]. Every proof of the boot lives in that program
+//!    (`userland/battery`), not here.
+//! 3. **Reaps it**: `PM_WAIT` until the pid that comes back is the battery's
+//!    ([`reap`]), then prints one verdict line ([`verdict_line`]) —
+//!    `minix.rs init: battery ok` when the battery's exit status carries
+//!    [`BATTERY_PASS`], `minix.rs init: battery FAIL …` otherwise.
+//! 4. **Parks** in `read(0)` for the rest of the boot ([`park`]).
+//!
+//! The battery finishes only on a boot that is fed and typed at
+//! (`tools/feed-console.sh`, `tools/screendump.sh`): two of its children wait
+//! for console input. On any other boot it never exits, `init` stays blocked in
+//! step 3's `PM_WAIT`, and no verdict line is printed.
+//!
+//! Built as a freestanding aarch64 ELF (`userland/init/user.ld`). It uses
+//! `minixrs-ipc` directly — no `server-rt`/SEF, because it is a plain user
+//! program, not a server. The `_start` shim and panic handler are gated to
+//! `not(test)`.
+
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(test), no_main)]
+
+minixrs_abi_note::brand!();
+
+use minixrs_ipc::ipc_sendrec;
+use minixrs_kernel_shared::Message;
+use minixrs_kernel_shared::callnr::{
+    PM_EXEC, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF, PM_EXIT, PM_FORK, PM_WAIT, VFS_BUF_OFF,
+    VFS_FD_OFF, VFS_LEN_OFF, VFS_READ, VFS_WRITE,
+};
+use minixrs_kernel_shared::com::{PM_PROC_NR, VFS_PROC_NR, boot_endpoint};
+use minixrs_kernel_shared::endpoint::Endpoint;
+use minixrs_kernel_shared::error::OK;
+use minixrs_kernel_shared::execstack::BATTERY_PASS;
+
+/// The boot loader primes `SP_EL0` before `eret`, so `_start` can dive straight
+/// into Rust without setting up a stack itself.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+#[cfg_attr(target_os = "minixrs", unsafe(link_section = ".text._start"))]
+pub extern "C" fn _start() -> ! {
+    main()
+}
+
+/// Standard input, output and error: pre-opened by VFS to the console in every
+/// process — which is what lets `init` write before any filesystem exists.
+#[cfg_attr(test, allow(dead_code))]
+const STDIN: i32 = 0;
+#[cfg_attr(test, allow(dead_code))]
+const STDOUT: i32 = 1;
+#[cfg_attr(test, allow(dead_code))]
+const STDERR: i32 = 2;
+
+/// PID 1's first write: an ordinary user process, holding no kernel calls and
+/// no grant table, putting bytes on the console by calling `write`.
+#[cfg_attr(test, allow(dead_code))]
+const HELLO: &[u8] = b"minix.rs init: hello via VFS write\n";
+
+/// The boot module `init` execs: `userland/battery`, packed by
+/// `kernel/build.rs` under this name (the package name less its `minixrs-`
+/// prefix). A module name, not a path — the battery is not on the root
+/// filesystem.
+#[cfg_attr(test, allow(dead_code))]
+const BATTERY: &[u8] = b"battery";
+
+const _: () = assert!(!BATTERY.is_empty() && BATTERY.len() < PM_EXEC_PATH_MAX);
+
+/// The exit status of the forked child when its `PM_EXEC` of [`BATTERY`] was
+/// refused. The child has already printed `battery FAIL exec rc=-N` itself, so
+/// [`verdict_line`] gives the parent nothing to add for this status.
+///
+/// Positive, like every status here that means something: 0 is what a child
+/// PM's kill path took leaves behind.
+const EXEC_REFUSED: i32 = 0x45;
+
+const _: () = assert!(EXEC_REFUSED > 0 && EXEC_REFUSED <= 0xff);
+const _: () = assert!(EXEC_REFUSED != BATTERY_PASS);
+
+/// Room for the longest line here: the `status=` spelling with eight hex
+/// digits is 46 bytes.
+const LINE_LEN: usize = 64;
+
+/// Bytes [`park`] asks for on each read. What comes back is thrown away.
+#[cfg_attr(test, allow(dead_code))]
+const PARK_BUF_LEN: usize = 64;
+
+/// Build a request message with an empty payload; `m_source` is stamped by the
+/// kernel.
+#[cfg_attr(test, allow(dead_code))]
+fn request(m_type: i32) -> Message {
+    Message {
+        m_source: 0,
+        m_type,
+        payload: [0u8; 96],
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn main() -> ! {
+    // By boot endpoint, not through DS: the user privilege opens `ipc_to` to
+    // PM, VFS and VM, so `init` could not ask DS even if it wanted to.
+    let pm = boot_endpoint(PM_PROC_NR);
+    let vfs = boot_endpoint(VFS_PROC_NR);
+
+    let _ = vfs_write(vfs, STDOUT, HELLO);
+
+    // fork(): PM replies to both halves of this SENDREC — the child sees
+    // `m_type == 0`, the parent the child's pid (`> 0`); a negative value is
+    // an errno.
+    let mut m = request(PM_FORK);
+    let trap_rc = ipc_sendrec(pm, &mut m);
+    let forked = if trap_rc != OK { trap_rc } else { m.m_type };
+
+    match forked {
+        0 => {
+            // The child. On success this never returns: the kernel resumes
+            // the process at the battery's `_start`.
+            let rc = exec_request(pm, BATTERY);
+            report_rc(vfs, b"exec", rc);
+            exit_request(pm, EXEC_REFUSED)
+        }
+        pid if pid > 0 => {
+            let mut line = [0u8; LINE_LEN];
+            match reap(pm, pid) {
+                Ok(status) => {
+                    let n = verdict_line(&mut line, status);
+                    // The pass on fd 1, a failure on fd 2 — as the battery
+                    // reports its own.
+                    let fd = if exited_with(status, BATTERY_PASS) {
+                        STDOUT
+                    } else {
+                        STDERR
+                    };
+                    let _ = vfs_write(vfs, fd, &line[..n]);
+                }
+                Err(rc) => report_rc(vfs, b"wait", rc),
+            }
+        }
+        rc => report_rc(vfs, b"fork", rc),
+    }
+
+    park(vfs)
+}
+
+/// `PM_WAIT` until the child PM hands back is `pid`, and return its status
+/// (the `W_EXITCODE` PM encodes); or `Err` with what PM — or the trap —
+/// answered instead of a pid.
+///
+/// **Keyed on the pid, not on the first reap.** With the kernel's
+/// `boot-stubs` feature on, PM seeds the demo stubs as `init`'s children, and
+/// stub D is killed by its own fault early in the boot: its zombie is what the
+/// first `wait()` returns, with a status that has nothing to do with the
+/// battery. Every child that is not the battery is reaped and ignored.
+///
+/// Blocks for as long as the battery runs — for the whole boot when nobody
+/// feeds the consoles.
+#[cfg_attr(test, allow(dead_code))]
+fn reap(pm: Endpoint, pid: i32) -> Result<i32, i32> {
+    loop {
+        let mut w = request(PM_WAIT);
+        let trap_rc = ipc_sendrec(pm, &mut w);
+        if trap_rc != OK {
+            return Err(trap_rc);
+        }
+        if w.m_type <= 0 {
+            // `ECHILD`, which cannot happen while the battery is unreaped — or
+            // a pid of 0, which PM never allocates.
+            return Err(w.m_type);
+        }
+        if w.m_type == pid {
+            let mut b = [0u8; 4];
+            b.copy_from_slice(&w.payload[0..4]);
+            return Ok(i32::from_ne_bytes(b));
+        }
+    }
+}
+
+/// The end of `init`: read fd 0 for ever and throw away what arrives.
+///
+/// A console read with nothing typed is parked inside VFS, so `init` is not
+/// runnable and costs the boot nothing — which a loop on `PM_WAIT` would not
+/// give: with no child left PM answers `ECHILD` at once, and the loop spins.
+/// Whatever is typed after the battery has finished ends up here, discarded.
+/// A read that fails is simply issued again; nothing here expects one to.
+#[cfg_attr(test, allow(dead_code))]
+fn park(vfs: Endpoint) -> ! {
+    let mut buf = [0u8; PARK_BUF_LEN];
+    loop {
+        let _ = vfs_request(
+            vfs,
+            VFS_READ,
+            STDIN,
+            buf.as_mut_ptr() as usize as u64,
+            buf.len() as i32,
+        );
+    }
+}
+
+/// Whether `status` — a `W_EXITCODE`, the exit code in bits 8..16 — is exactly
+/// a normal exit with `code`.
+fn exited_with(status: i32, code: i32) -> bool {
+    status == (code & 0xff) << 8
+}
+
+/// Write `init`'s verdict on the reaped battery's `status` to the front of
+/// `line`, and return its length:
+///
+/// - `minix.rs init: battery ok` — the status is [`BATTERY_PASS`]'s;
+/// - nothing (length 0) — it is [`EXEC_REFUSED`]'s: the battery never
+///   started, and the child that failed to exec it has said so;
+/// - `minix.rs init: battery FAIL status=0x<hex>` — anything else, with the
+///   whole status in hex. `status=0x0` above all: a battery that was killed,
+///   or one that exited 0, did not run to its end.
+fn verdict_line(line: &mut [u8], status: i32) -> usize {
+    if exited_with(status, BATTERY_PASS) {
+        return append(line, 0, b"minix.rs init: battery ok\n");
+    }
+    if exited_with(status, EXEC_REFUSED) {
+        return 0;
+    }
+    let mut n = append(line, 0, b"minix.rs init: battery FAIL status=0x");
+    n = append_hex(line, n, status as u32);
+    append(line, n, b"\n")
+}
+
+/// Write `minix.rs init: battery FAIL <what> rc=-<N>` to the front of `line`
+/// and return its length: the battery was never started (`fork`, `exec`) or
+/// could not be reaped (`wait`). The magnitude follows a literal `-`; every
+/// `rc` that reaches here is an errno, which is negative.
+fn rc_line(line: &mut [u8], what: &[u8], rc: i32) -> usize {
+    let mut n = append(line, 0, b"minix.rs init: battery FAIL ");
+    n = append(line, n, what);
+    n = append(line, n, b" rc=-");
+    n = append_dec(line, n, rc.unsigned_abs());
+    append(line, n, b"\n")
+}
+
+/// Print [`rc_line`]'s line on fd 2.
+#[cfg_attr(test, allow(dead_code))]
+fn report_rc(vfs: Endpoint, what: &[u8], rc: i32) {
+    let mut line = [0u8; LINE_LEN];
+    let n = rc_line(&mut line, what, rc);
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
+}
+
+/// Append `src` to `line[..n]`, dropping any overflow, and return the new
+/// length.
+fn append(line: &mut [u8], mut n: usize, src: &[u8]) -> usize {
+    for &b in src {
+        if n < line.len() {
+            line[n] = b;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Append `v` in decimal to `line[..n]`, and return the new length.
+fn append_dec(line: &mut [u8], n: usize, mut v: u32) -> usize {
+    let mut digits = [0u8; 10];
+    let mut d = 0;
+    loop {
+        digits[d] = b'0' + (v % 10) as u8;
+        v /= 10;
+        d += 1;
+        if v == 0 || d == digits.len() {
+            break;
+        }
+    }
+    digits[..d].reverse();
+    append(line, n, &digits[..d])
+}
+
+/// Append `v` in lowercase hex, without leading zeros, to `line[..n]`, and
+/// return the new length.
+fn append_hex(line: &mut [u8], n: usize, mut v: u32) -> usize {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut digits = [0u8; 8];
+    let mut d = 0;
+    loop {
+        digits[d] = DIGITS[(v & 0xf) as usize];
+        v >>= 4;
+        d += 1;
+        if v == 0 || d == digits.len() {
+            break;
+        }
+    }
+    digits[..d].reverse();
+    append(line, n, &digits[..d])
+}
+
+/// Send one `PM_EXEC` naming `target` and return what came back: the trap's
+/// result if the `SENDREC` itself failed, else PM's reply. **On success this
+/// never returns.**
+#[cfg_attr(test, allow(dead_code))]
+fn exec_request(pm: Endpoint, target: &[u8]) -> i32 {
+    let mut m = request(PM_EXEC);
+    let n = target.len().min(PM_EXEC_PATH_MAX);
+    m.payload[PM_EXEC_PATH_OFF..PM_EXEC_PATH_OFF + n].copy_from_slice(&target[..n]);
+    let trap_rc = ipc_sendrec(pm, &mut m);
+    if trap_rc != OK {
+        return trap_rc;
+    }
+    m.m_type
+}
+
+/// `exit(status)` through PM. Never returns: PM tears the caller down and
+/// sends no reply. The loop is a defensive park for a `SENDREC` that failed
+/// outright.
+#[cfg_attr(test, allow(dead_code))]
+fn exit_request(pm: Endpoint, status: i32) -> ! {
+    let mut m = request(PM_EXIT);
+    m.payload[0..4].copy_from_slice(&status.to_ne_bytes());
+    let _ = ipc_sendrec(pm, &mut m);
+    loop {
+        core::hint::spin_loop()
+    }
+}
+
+/// `write(fd, buf, buf.len())` through VFS. Returns the byte count written, or
+/// a negative errno.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_write(vfs: Endpoint, fd: i32, buf: &[u8]) -> i32 {
+    vfs_request(
+        vfs,
+        VFS_WRITE,
+        fd,
+        buf.as_ptr() as usize as u64,
+        buf.len() as i32,
+    )
+}
+
+/// Send one read or write request to VFS and return the reply `m_type`.
+///
+/// The buffer travels as a raw address in `init`'s own address space: a user
+/// process has no grant table. VFS turns the address into a grant naming the
+/// caller, which it takes from the kernel-stamped `m_source`.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_request(vfs: Endpoint, m_type: i32, fd: i32, buf: u64, len: i32) -> i32 {
+    let mut m = request(m_type);
+    m.payload[VFS_FD_OFF..VFS_FD_OFF + 4].copy_from_slice(&fd.to_ne_bytes());
+    m.payload[VFS_LEN_OFF..VFS_LEN_OFF + 4].copy_from_slice(&len.to_ne_bytes());
+    m.payload[VFS_BUF_OFF..VFS_BUF_OFF + 8].copy_from_slice(&buf.to_ne_bytes());
+
+    let trap_rc = ipc_sendrec(vfs, &mut m);
+    if trap_rc != OK {
+        return trap_rc;
+    }
+    m.m_type
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verdict(status: i32) -> Vec<u8> {
+        let mut line = [0u8; LINE_LEN];
+        let n = verdict_line(&mut line, status);
+        line[..n].to_vec()
+    }
+
+    #[test]
+    fn only_the_sentinel_is_a_pass() {
+        assert_eq!(verdict(BATTERY_PASS << 8), b"minix.rs init: battery ok\n");
+        // The sentinel anywhere but the exit-code byte is not an exit with it.
+        assert_eq!(
+            verdict(BATTERY_PASS),
+            b"minix.rs init: battery FAIL status=0x42\n"
+        );
+        assert_eq!(
+            verdict((BATTERY_PASS << 8) | 1),
+            b"minix.rs init: battery FAIL status=0x4201\n"
+        );
+    }
+
+    #[test]
+    fn status_zero_is_a_failure() {
+        // What PM's kill path leaves, and what `exit(0)` leaves.
+        assert_eq!(verdict(0), b"minix.rs init: battery FAIL status=0x0\n");
+    }
+
+    #[test]
+    fn every_other_status_is_printed_whole() {
+        assert_eq!(
+            verdict(0x5a00),
+            b"minix.rs init: battery FAIL status=0x5a00\n"
+        );
+        assert_eq!(
+            verdict(-1),
+            b"minix.rs init: battery FAIL status=0xffffffff\n"
+        );
+    }
+
+    #[test]
+    fn a_refused_exec_gets_no_second_line() {
+        assert_eq!(verdict(EXEC_REFUSED << 8), b"");
+    }
+
+    #[test]
+    fn the_longest_line_fits() {
+        let mut line = [0u8; LINE_LEN];
+        let n = verdict_line(&mut line, -1);
+        assert_eq!(n, 46);
+        assert_eq!(line[n - 1], b'\n');
+        let n = rc_line(&mut line, b"exec", i32::MIN);
+        assert_eq!(line[n - 1], b'\n');
+    }
+
+    #[test]
+    fn a_never_started_battery_names_the_step_and_the_errno() {
+        let line_for = |what: &[u8], rc: i32| {
+            let mut line = [0u8; LINE_LEN];
+            let n = rc_line(&mut line, what, rc);
+            line[..n].to_vec()
+        };
+        assert_eq!(
+            line_for(b"fork", -11),
+            b"minix.rs init: battery FAIL fork rc=-11\n"
+        );
+        assert_eq!(
+            line_for(b"exec", -2),
+            b"minix.rs init: battery FAIL exec rc=-2\n"
+        );
+        assert_eq!(
+            line_for(b"wait", -10),
+            b"minix.rs init: battery FAIL wait rc=-10\n"
+        );
+    }
+}
+
+// The freestanding panic handler; under `cargo test` std supplies its own.
+#[cfg(not(test))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    loop {
+        core::hint::spin_loop()
+    }
+}

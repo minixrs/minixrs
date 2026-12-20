@@ -35,31 +35,31 @@
 # full, and what it still does not see, is in tools/fbcheck/src/check.rs.
 #
 # WHY SCROLLED. Until the screen has scrolled, nothing has exercised the
-# scroll path: the grid shifting up and the screen being repainted from it.
-# In the default boot the line this script waits for (stage 2) appears with
-# 22 of the screen's 37 rows written, and a check that passed there would
-# pass a console whose scroll paints nothing (observed: slice 6.7, mutation
-# 7). So only a scrolled screen counts as a pass. The checker tells the two
-# apart from the log and the dump alone: a screen that has not scrolled
-# begins with the first thing the console wrote; one that has begins later
-# and is written down to its last rows. A screen that is right but has not
-# scrolled yet is reported as `early`, and the script looks again. A scrolled
-# screen is not long in coming: in the default disk boot the 38th console row
-# is written about a third of the way through a 600 s log, and the boot's
-# last required marker at 55% to 66% of it.
+# scroll path: the grid shifting up and the screen being repainted from it. A
+# check that passed on a screen still filling its 37 rows would pass a console
+# whose scroll paints nothing (observed: slice 6.7, mutation 7). So only a
+# scrolled screen counts as a pass. The checker tells the two apart from the
+# log and the dump alone: a screen that has not scrolled begins with the first
+# thing the console wrote; one that has begins later and is written down to
+# its last rows. A screen that is right but has not scrolled yet is reported
+# as `early`, and the script looks again. Since pre-Phase-7 chunk 6 the screen
+# has normally scrolled long before this script's first look: the battery's
+# prologue and the three rounds of its rotation write some eight hundred
+# console rows before the line stage 3 waits for (measured, a stub-free musl
+# disk boot, 2026-12-20).
 #
 # WHY IT TYPES (slice 6.8). The machine has a virtio keyboard, and a key
 # pressed on it is supposed to become a byte from read(0) AND a character on
 # the screen: TTY echoes keyboard input. The serial log can show the first --
-# init's `kbd ok` -- and cannot show the second: the echo reaches the UART a
-# character at a time, a scheduling round apart, and a kernel line can land
-# between any two of them, so no grep is sure to find the line. The screen is
-# the only place it is sure to exist whole. So this script, which used only
-# to OBSERVE the boot, now DRIVES the keyboard half of it (spec section 5,
-# ruling K13): it types init's keyboard probe over QMP, and asks the checker
-# for a dump in which one row is that text EXACTLY -- `--typed`, read from
-# the pixels alone, from column 0. Typing and dumping are in ONE script
-# because QMP
+# the battery's `kbd ok` -- and cannot show the second: the echo reaches the
+# UART a character at a time, a scheduling round apart, and a kernel line can
+# land between any two of them, so no grep is sure to find the line. The
+# screen is the only place it is sure to exist whole. So this script, which
+# used only to OBSERVE the boot, now DRIVES the keyboard half of it (spec
+# section 5, ruling K13): it types the battery's keyboard probe over QMP, and
+# asks the checker for a dump in which one row is that text EXACTLY --
+# `--typed`, read from the pixels alone, from column 0. Typing and dumping
+# are in ONE script because QMP
 # serves one client at a time: nothing here ever runs two fbcheck commands at
 # once, and nothing else may use the socket while this script runs. The
 # price: a boot checked against the marker files now needs this script beside
@@ -75,8 +75,9 @@
 #         --release < <(tools/feed-console.sh qemu.log) > qemu.log 2>&1 || true
 #     wait "$dumper"
 #
-# The boot must be a FED one, and one with the demo stubs ON (the default
-# build): stages 2 and 3 say why.
+# The boot must be a FED one: stages 2 and 3 say why. It need not have the
+# demo stubs on; until pre-Phase-7 chunk 6 it had to, and stage 3 says what
+# changed.
 #
 # What it does, in seven stages, in this order -- one sequence on the one QMP
 # socket:
@@ -99,12 +100,12 @@
 #      mkimage), and this build is then only a freshness check.
 #   2. POLLS <qemu-log> (which need not exist yet) for
 #
-#          minix.rs init: stdin ok
+#          minix.rs battery: stdin ok
 #
-#      init's console-read child prints it when the serial probe
+#      The battery's console-read child prints it when the serial probe
 #      tools/feed-console.sh writes has arrived -- the last event the feeder
 #      drives. The feeder gates on the same family of lines in the same log
-#      (`[diag vfs] cons.beside ok`, `minix.rs init: hvc0 ok`); this one
+#      (`[diag vfs] cons.beside ok`, `minix.rs battery: hvc0 ok`); this one
 #      comes after all of them, so nothing this script does to the guest --
 #      its keys, the pauses of its looks -- can disturb the feeder's timed
 #      exchanges. It is also the line after which that child reads fd 0 a
@@ -117,66 +118,59 @@
 #      log path is usually one an earlier boot wrote, and this script starts
 #      an instant before the boot's `> qemu.log` truncates it; one look could
 #      find the OLD boot's line. A stale line is gone by the next poll.
-#   3. POLLS the log for the line after which the console goes QUIET:
+#   3. POLLS the log for the line after which the guest WAITS FOR THE KEYS:
 #
-#          minix.rs init: fs.hole ok
+#          minix.rs battery: kbd wait
 #
 #      The typed row has to come out clean: the echo of thirteen characters,
 #      one row, from column 0, nothing else written into it. Every other
 #      process writes whole lines, so one line from anybody during the typing
-#      breaks the row -- and the console is busy exactly where the spec first
-#      put the typing. `stdin ok` arrives on the FEEDER's clock (its settles
-#      and gaps are wall-clock seconds), init's prologue on the GUEST's: on
-#      the machine this was measured on `stdin ok` came 2.6 s after init's
-#      `persist gen=0` with 40 s of silence behind it; slowed tenfold it came
-#      BEFORE `fs.fd ok`, `open.deny ok` and the three `dev.*` lines, which
-#      then print through the seconds after it. So the typing waits for a
-#      line that init prints itself, that ends a row (leaving the cursor at
-#      column 0), and that begins a long silence whatever the host's speed:
-#      `fs.hole ok` is the last thing init prints before its leak battery,
-#      256 doomed writes with nothing printed until `fs.leak ok` -- 59 to
-#      76 s later in the default disk and ramdisk boots measured, and longer
-#      on a slower host, against seven seconds of typing (measured, slice
-#      6.8, K15.5; stage 4 has the margin). The two proof children have said
-#      their lines by then and the rotation has not started, so init is the
-#      only console writer there is. userland/init holds the line and the
-#      leak battery together; its host test holds this script's copy of the
-#      text to init's.
+#      breaks the row. The battery prints `kbd wait` when its rotation is
+#      over and the read(0) child is the only child it has left, and then
+#      blocks in wait() for that child. With stage 2's line also in the log,
+#      that child is blocked in its second read(0), and init is blocked in
+#      wait() for the battery. So from the LATER of the two lines onwards no
+#      process writes to the console, and none can until the child has read a
+#      whole line from the keyboard -- that is, until this script has typed
+#      it. The later line ended a row, so the cursor is at column 0. The
+#      silence is not a stretch of the boot that has to be long enough: it
+#      lasts until the keys arrive, on any host, at any speed, stubs on or
+#      off. (Until pre-Phase-7 chunk 6 the typing had to fit a silence that
+#      only stub C's kernel-call flood made long, between two of init's own
+#      lines, and the script failed against a stub-free boot.)
+#
+#      BOTH lines are needed, in EITHER order. `kbd wait` alone says only
+#      who is left: the child may still be in its first read, where a key
+#      prints `stdin FAIL`. `stdin ok` alone says nothing about the battery,
+#      whose rotation may still be writing. Which comes first is the
+#      feeder's clock against the guest's: in the boot this was measured on
+#      (stub-free, 2026-12-20) the rotation was over long before the feeder
+#      had fed either console, `kbd wait` followed `hvc0 ok` at once, and
+#      `stdin ok` came last, three seconds later.
 #
 #      ONE look is enough here, and in stage 5: the two-looks rule defeats a
 #      stale log, and stage 2 has already seen this boot's own `stdin ok`
 #      twice, 0.2 s apart, in a log the shell truncated before the boot wrote
 #      a byte. Everything in the file from then on is this boot's.
 #
-#      If the line is ALREADY there when stage 2 ends, the script types at
-#      once. It cannot know how long ago the line was written; the typed look
-#      is the judge of whether the row came out clean. That happens in a
-#      STUB-FREE boot (`--no-default-features`), by design of that boot and
-#      not of this script: without stub C's kernel-call flood init's whole
-#      prologue is over in a fraction of a second, ten seconds before the
-#      feeder has finished, and from then on the rotation's programs write
-#      to the console without a pause: a dump taken a second after `kbd ok`
-#      no longer held the row. No moment of such a boot can show a typed
-#      row, so THIS SCRIPT FAILS AGAINST A STUB-FREE BOOT (measured) -- at
-#      stage 6, having typed: the keys still arrive and init still prints
-#      `kbd ok`, so the serial half of the keyboard's proof can be read
-#      from such a boot's log. Judge its screen with `minixrs-fbcheck
-#      dump-and-check --scrolled` by hand.
+#      A boot whose keyboard line never completes stays where it is: the
+#      battery never exits and init never prints its `battery ok`. That is
+#      also every boot this script is not run beside.
 #   4. TYPES the probe, once:
 #
 #          minixrs-fbcheck type --hold-ms 100 --gap-ms 400 <qmp-sock> $'Minix.rs kbd!\n'
 #
 #      fourteen keys, one QMP `send-key` each, `M` and `!` with shift held;
-#      the final newline is the return key. The text is init's KBD_PROBE --
-#      a host test in userland/init reads the KBD_PROBE line below and
-#      compares. A `type` that fails is fatal: half a line typed twice is
-#      not the probe, so there is no second attempt. The guest is not
-#      stopped while it types.
+#      the final newline is the return key. The text is the battery's
+#      KBD_PROBE -- a host test in userland/battery reads the KBD_PROBE line
+#      below and compares. A `type` that fails is fatal: half a line typed
+#      twice is not the probe, so there is no second attempt. The guest is
+#      not stopped while it types.
 #
 #      THE PACE: SLOW, ON PURPOSE. Each key is held 100 ms and the next
 #      pressed 400 ms after its release -- a key every half second, seven
-#      seconds for the fourteen. Three things bound it (measured, slice 6.8,
-#      K15.4), and only the first is tight:
+#      seconds for the fourteen. One thing bounds it (measured, slice 6.8,
+#      K15.4), and two that once did no longer do:
 #
 #        * NOT FASTER THAN THE DRIVER CAN TAKE, or keys are lost. The
 #          keyboard's driver has eight event buffers, a key edge takes two
@@ -201,55 +195,65 @@
 #          allowed only so many inside a row. A default boot's kernel writes
 #          none now, the checker allows none, and the typed row is placed in
 #          the log like every other row, however slowly it was typed.
-#        * INSIDE THE QUIET STRETCH. Nothing else may write to the console
-#          between the first key and stage 6's dump, and what guarantees
-#          that is the silence stage 3 waits for: `fs.hole ok` to `fs.leak
-#          ok`, 59 to 76 s in the boots measured. The typing takes 7 s of
-#          it -- `kbd ok` prints as the return key lands, and the dump is
-#          taken within the second -- so 7 s in at least 59; typed at a key
-#          every 1.7 s (24 s) it still passed, with 50 s to spare. The
-#          stretch and the dump are guest-paced and only the typing itself
-#          is host-paced, so a slower host only widens the margin. A pace
-#          set from the environment has to keep (hold + gap) x 14 well
-#          inside that minute; nothing checks it but stage 6, which fails
-#          when a line lands in the row.
-#   5. POLLS the log for init's verdict on what it read from fd 0:
+#        * NO SLOWER LIMIT FROM THE CONSOLE EITHER. Until pre-Phase-7 chunk
+#          6 the typing had to fit a quiet stretch of the boot. Now nothing
+#          else can write to the console between the first key and the
+#          child's `kbd ok` however long the keys take (stage 3), so a pace
+#          set from the environment is bounded only by SCREENDUMP_KBD_WAIT
+#          and the ceiling.
+#   5. POLLS the log for the child's verdict on what it read from fd 0:
 #
-#          minix.rs init: kbd ok
+#          minix.rs battery: kbd ok
 #
 #      for at most SCREENDUMP_KBD_WAIT seconds from the end of the typing
 #      (`type` returns one gap after the last key's release, so every key
 #      has been sent by then, however slow the pace; the line follows within
 #      a second or two). Not there by then: a key was lost on the way (the
 #      driver, TTY's pull, the keymap's modifier state) and the child is
-#      parked one byte short -- exit 1. `minix.rs init: kbd FAIL` instead:
+#      parked one byte short -- exit 1. `minix.rs battery: kbd FAIL` instead:
 #      the count was right and the bytes were not -- exit 1 at once. The
 #      line says the keys became bytes; it says nothing about the screen.
-#   6. THE TYPED LOOK, at once -- nothing may scroll the row away first:
+#   6. THE TYPED LOOK, at once:
 #
 #          minixrs-fbcheck dump-and-check --scrolled --typed 'Minix.rs kbd!' \
 #              <qmp-sock> <out.ppm> <qemu-log>
 #
 #      One dump, judged twice: it must be the boot's console (below), and one
 #      of its rows must be the typed text exactly. With the row there the
-#      checker says so either way -- `fbcheck: early ... (not scrolled yet)
-#      typed=yes`, exit 2, which is what a default boot gives (the screen has
-#      27 of its 37 rows written at `fs.hole ok`), or `fbcheck: ok ...
-#      scrolled=yes typed=yes`, exit 0, which settles stage 7 as well. The
-#      dump is copied to <out>.typed.ppm (<out.ppm> less its `.ppm`, plus
-#      `.typed.ppm`), since the later looks overwrite <out.ppm>. Anything
-#      else -- `FAIL typed row not on screen`, or a screen that is not the
-#      boot's -- uses up one of SCREENDUMP_TYPED_TRIES, a second apart; when
-#      they are gone the script exits 1. Few tries, because little here is
-#      transient: the console is quiet, so only a dump taken mid-glyph can
-#      differ from the next one.
-#   7. LOOKS, every SCREENDUMP_GAP seconds:
+#      checker says so either way, and the script takes either as the typed
+#      verdict:
+#
+#        * `fbcheck: ok ... scrolled=yes typed=yes`, exit 0 -- the normal
+#          case: the screen scrolled long before the gate, so one dump
+#          carries both verdicts, and the script exits 0 here without a
+#          stage 7.
+#        * `fbcheck: early ... (not scrolled yet) typed=yes`, exit 2 -- the
+#          row is there on a screen that has not scrolled. Stage 7 then has
+#          to find a scrolled one.
+#
+#      The dump is copied to <out>.typed.ppm (<out.ppm> less its `.ppm`,
+#      plus `.typed.ppm`), since any later look overwrites <out.ppm>.
+#      Anything else -- `FAIL typed row not on screen`, or a screen that is
+#      not the boot's -- uses up one of SCREENDUMP_TYPED_TRIES, a second
+#      apart; when they are gone the script exits 1. Few tries, because
+#      little here is transient. After the typed row the console gets two
+#      more rows, the child's `kbd ok` and init's `battery ok`, within the
+#      second, and then nothing: the battery has exited and init is parked.
+#      So only a dump taken while one of those two is being painted can
+#      differ from the next one, and the typed row stays on the screen for
+#      as long as the boot lives.
+#   7. LOOKS, every SCREENDUMP_GAP seconds, if stage 6's screen had not
+#      scrolled:
 #
 #          minixrs-fbcheck dump-and-check --scrolled <qmp-sock> <out.ppm> <qemu-log>
 #
-#      Not `--typed` now: the typed row is on its way off the top, and is
-#      no longer required. While it is still there -- ten rows from the
-#      bottom at `fs.hole ok` -- it is a row like any other.
+#      Not `--typed` now: that verdict has been given, and the row is placed
+#      like any other for as long as it is on the screen. In a boot whose
+#      battery has finished nothing more is written, so a screen that had
+#      not scrolled by stage 6 never will, and this stage runs to the
+#      ceiling and fails: fewer console rows before the gate than the screen
+#      holds means the scroll path went unexercised, which is the failure
+#      this script exists to report.
 #
 #      Each look, over QMP, stops the guest, has QEMU write the screen to
 #      <out.ppm> as a PPM, lets the guest run again -- always, whatever the
@@ -270,19 +274,23 @@
 #          uses up one of SCREENDUMP_TRIES, and each says why on stderr.
 #          When they are used up the script exits 1.
 #
-#      The tries are not politeness. The screen is never quiet, so a dump can
-#      land with a glyph half-painted or a scroll half-repainted (the guest
-#      is stopped between two pixel stores); the check refuses such a dump
-#      and the next one is of a different instant. A screen that is WRONG
-#      fails every try.
+#      The tries are for a dump that lands with a glyph half-painted or a
+#      scroll half-repainted (the guest is stopped between two pixel
+#      stores); the check refuses such a dump and the next one is of a
+#      different instant. A screen that is WRONG fails every try.
 #
 # It exits 0 only with BOTH verdicts: a `typed=yes` (stage 6) and a
-# `scrolled=yes` (stage 6 or 7). Each is printed when it is given, as
+# `scrolled=yes` (stage 6 or 7). Each is printed when it is given -- both at
+# once, as a rule:
+#
+#     screendump: look <n> passed ... : fbcheck: ok ... scrolled=yes typed=yes
+#
+# or one after the other:
 #
 #     screendump: look <n> ... : fbcheck: early ... (not scrolled yet) typed=yes
 #     screendump: look <n> passed ... : fbcheck: ok ... scrolled=yes
 #
-# and the last line names both.
+# and the last line, `screendump: PASS ...`, names both.
 #
 # The QMP socket is ${MINIXRS_QMP:-<repo root>/target/qmp.sock} -- the default
 # tools/qemu-run.sh uses, computed the same way. Set MINIXRS_QMP for the boot
@@ -312,9 +320,8 @@
 #   SCREENDUMP_KEY_HOLD_MS=<ms>   how long each key is held (default 100)
 #   SCREENDUMP_KEY_GAP_MS=<ms>    from a key's release to the next key
 #                                 (default 400). Stage 4 says what bounds
-#                                 the pair: slower is safe while fourteen
-#                                 keys still fit the quiet minute, faster
-#                                 loses keys.
+#                                 the pair: slower is safe, faster loses
+#                                 keys.
 #   SCREENDUMP_KBD_WAIT=<seconds> how long stage 5 waits for `kbd ok` after
 #                                 the typing (default 60)
 #   SCREENDUMP_CEILING=<seconds>  give up this long after starting (default
@@ -330,23 +337,24 @@
 
 set -euo pipefail
 
-# The line stage 2 waits for, without its count: init prints
-# `minix.rs init: stdin ok n=15` (userland/init/src/main.rs). If it moves and
-# this does not, the script waits out its ceiling -- loudly. userland/init's
-# host test parses THIS LINE and the four below it: keep each one line,
-# single-quoted.
-GATE='minix.rs init: stdin ok'
+# The line stage 2 waits for, without its count: the battery's read(0) child
+# prints `minix.rs battery: stdin ok n=15` (userland/battery/src/main.rs). If
+# it moves and this does not, the script waits out its ceiling -- loudly.
+# userland/battery's host test parses THIS LINE and the four below it: keep
+# each one line, single-quoted.
+GATE='minix.rs battery: stdin ok'
 
-# The line stage 3 waits for, whole: init's last before its leak battery.
-QUIET='minix.rs init: fs.hole ok'
+# The line stage 3 waits for, whole: the battery's, printed when the read(0)
+# child is the only child it has left.
+PARKED='minix.rs battery: kbd wait'
 
 # What stage 4 types, as a printf %b string: `\n` is the only escape in it,
-# and it is the return key. init's KBD_PROBE.
+# and it is the return key. The battery's KBD_PROBE.
 KBD_PROBE='Minix.rs kbd!\n'
 
-# init's verdict on it, without its count, and the failure's spelling.
-KBD_OK='minix.rs init: kbd ok'
-KBD_FAIL='minix.rs init: kbd FAIL'
+# The child's verdict on it, without its count, and the failure's spelling.
+KBD_OK='minix.rs battery: kbd ok'
+KBD_FAIL='minix.rs battery: kbd FAIL'
 
 # The row stage 6 asks the screen for: the probe less the `\n` escape that
 # ends it (two characters here, a backslash and an `n`).
@@ -474,21 +482,19 @@ while ((seen < 2)); do
 done
 echo "screendump: saw '$GATE' after ${SECONDS}s" >&2
 
-# ---- Stage 3: the line after which the console is quiet. One look. ----------
+# ---- Stage 3: the line that says only the read(0) child is left. One look. --
 
-if has_line "$QUIET" "$LOG"; then
-    # Nothing says how long ago: the typed look decides whether it mattered.
-    echo "screendump: '$QUIET' was already in $LOG (a stub-free boot? this script needs the stubs on); typing at once" >&2
-else
-    until has_line "$QUIET" "$LOG"; do
-        if ((SECONDS >= CEILING)); then
-            echo "screendump: gave up after ${CEILING}s: $LOG never showed '$QUIET'; nothing was typed and no dump was taken" >&2
-            exit 1
-        fi
-        sleep "$POLL"
-    done
-    echo "screendump: saw '$QUIET' after ${SECONDS}s; typing through $SOCK" >&2
-fi
+# Either order: the line may have been there before stage 2's, and how long
+# ago does not matter -- the guest waits for the keys from the later of the
+# two onwards.
+until has_line "$PARKED" "$LOG"; do
+    if ((SECONDS >= CEILING)); then
+        echo "screendump: gave up after ${CEILING}s: $LOG showed '$GATE' and never '$PARKED' (the battery still in its rotation, or its hvc0 child never fed?); nothing was typed and no dump was taken" >&2
+        exit 1
+    fi
+    sleep "$POLL"
+done
+echo "screendump: saw '$PARKED' after ${SECONDS}s; typing through $SOCK" >&2
 
 # ---- Stage 4: type the probe. Once; a failure is fatal. ---------------------
 
@@ -501,11 +507,11 @@ fi
 typed_at=$SECONDS
 echo "screendump: typed '$KBD_ROW' and return after ${SECONDS}s, ${KEY_HOLD_MS} ms down and ${KEY_GAP_MS} ms apart: $typed" >&2
 
-# ---- Stage 5: init's verdict on what it read. One look. ---------------------
+# ---- Stage 5: the child's verdict on what it read. One look. ----------------
 
 until has_line "$KBD_OK" "$LOG"; do
     if has_line "$KBD_FAIL" "$LOG"; then
-        echo "screendump: FAIL $LOG shows '$KBD_FAIL': init read the right number of bytes from the keyboard and they were not the probe; no dump was taken" >&2
+        echo "screendump: FAIL $LOG shows '$KBD_FAIL': the battery's child read the right number of bytes from the keyboard and they were not the probe; no dump was taken" >&2
         exit 1
     fi
     if ((SECONDS - typed_at >= KBD_WAIT)); then
