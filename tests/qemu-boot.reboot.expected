@@ -24,6 +24,18 @@
 # persistence probe runs BEFORE the battery for that reason, and the reboot is
 # a short boot: it needs to get only as far as the probe's line.
 #
+# ("The battery" in this file's older text is the WRITE battery, a handful of
+# probes. Since pre-Phase-7 chunk 6 the program that runs all of them, the
+# persistence probe included, is also called the battery -- `userland/battery`,
+# which init forks and execs -- and the proof line below begins `minix.rs
+# battery: ` where it began `minix.rs init: `. The contract is unchanged: the
+# same three lines, one renamed. The reboot is not fed and not typed at, so
+# that program never finishes here -- it runs its rotation, then waits for
+# proof children nobody will feed -- and this pair asks for none of the lines
+# that need it to: no `kbd wait`, no `minix.rs init: battery ok`. Nor does it
+# ask for `[idle] wake ok` or `rotation ok`, though a reboot left to run
+# prints both.)
+#
 # What it shows: a write made during one boot is on the device in the next --
 # writes REACH THE DEVICE and survive the machine. What it does not show:
 # anything about the flush. QEMU serves a raw image through the host's page
@@ -33,7 +45,7 @@
 # moved here, the reboot still printing gen=1 and passing this pair. The flush
 # has its own marker, in tests/qemu-boot.disk.expected.
 
-# The proof. init read /etc/boots before writing anything, and it held `1`: the
+# The proof. The battery read /etc/boots before writing anything, and it held `1`: the
 # image ships `0` (ROOTFS_BOOTS_INITIAL), and the only thing that stores `1` is
 # the previous boot's rewrite -- an O_TRUNC open, a one-byte write and a close,
 # through VFS, MFS and virtio-blk, into the root partition. The digit is
@@ -43,9 +55,9 @@
 # It is gen=1 exactly, not "anything but 0": the reboot is the SECOND boot of
 # the image. A third boot prints gen=2 (run by hand, recorded in the phase
 # file), which is what shows the counter counts rather than merely changes.
-# Mutation 9 (init skips the rewrite) was run: the disk boot is unchanged and
+# Mutation 9 (the probe skips its rewrite) was run: the disk boot is unchanged and
 # the reboot prints `persist gen=0` -- missing here, forbidden beside.
-minix.rs init: persist gen=1
+minix.rs battery: persist gen=1
 
 # The two lines that make gen=1 a statement about THE DISK: the root the
 # counter was read from is the GPT partition of the attached image (part=2,

@@ -3,13 +3,16 @@
 # tools/check-boot-log.sh -- verify a QEMU serial boot log against the
 # checked-in marker lists.
 #
-#   usage: tools/check-boot-log.sh <disk|ramdisk|reboot> <qemu-log>
+#   usage: tools/check-boot-log.sh <disk|ramdisk|reboot|stubs> <qemu-log>
 #
 # The first argument names the boot the log came from, and so which marker
 # files it is checked against. It is REQUIRED.
 #
 # `disk` and `ramdisk` are the root backend a FULL boot ran with (MINIXRS_ROOT
-# in tools/qemu-run.sh; `disk` is that script's default). Both boots attach the
+# in tools/qemu-run.sh; `disk` is that script's default). A full boot is the
+# default build -- the demo stubs off -- fed by tools/feed-console.sh and typed
+# at by tools/screendump.sh; the common expected file says which of its lines
+# need which. Both boots attach the
 # boot disk; `disk` means it carries the root partition and MFS mounted through
 # it, `ramdisk` means it carries none and MFS fell back to the ramdisk. Every
 # substring in tests/qemu-boot.expected AND tests/qemu-boot.<backend>.expected
@@ -27,6 +30,18 @@
 # (tests/qemu-boot.reboot.expected says more). The pair requires what a fresh
 # boot cannot print and forbids what a fresh boot must, so a `disk` log fails
 # `reboot` and a reboot's log fails `disk`.
+#
+# `stubs` is the short boot of a kernel built with `--features boot-stubs`
+# (disk root, unfed, untyped). It is checked against
+# tests/qemu-boot.stubs.expected -- the lines only the demo stubs cause, and
+# NOT the common expected file, most of which a short unfed boot never reaches
+# and one line of which (`[idle] wake ok`) a stubs-on boot cannot print -- and
+# against tests/qemu-boot.forbidden, the COMMON forbidden file, whole, together
+# with tests/qemu-boot.stubs.forbidden: no panic and no `FAIL` line is any more
+# legitimate with the stubs on. A default boot's log fails `stubs` (the stubs'
+# lines are missing and the idle line is forbidden), and a stubs-on log fails
+# `disk` (the idle line and everything past the point it was stopped at are
+# missing).
 #
 # Blank lines and '#' comment lines are ignored. Every violation is reported
 # (not just the first) before the non-zero exit, so one run shows the whole
@@ -46,7 +61,7 @@
 
 set -euo pipefail
 
-USAGE="usage: $0 <disk|ramdisk|reboot> <qemu-log>"
+USAGE="usage: $0 <disk|ramdisk|reboot|stubs> <qemu-log>"
 
 if [[ $# -ne 2 ]]; then
     echo "$USAGE" >&2
@@ -58,7 +73,8 @@ LOG="$2"
 ROOT="$(git rev-parse --show-toplevel)"
 
 # Which lists apply. A full boot reads the common pair and its backend's; the
-# reboot reads its own pair and nothing else.
+# reboot reads its own pair and nothing else; the stubs boot reads its own
+# expected file, and the common forbidden file beside its own.
 case "$BACKEND" in
     disk | ramdisk)
         EXPECTED=("$ROOT/tests/qemu-boot.expected" "$ROOT/tests/qemu-boot.$BACKEND.expected")
@@ -68,8 +84,12 @@ case "$BACKEND" in
         EXPECTED=("$ROOT/tests/qemu-boot.reboot.expected")
         FORBIDDEN=("$ROOT/tests/qemu-boot.reboot.forbidden")
         ;;
+    stubs)
+        EXPECTED=("$ROOT/tests/qemu-boot.stubs.expected")
+        FORBIDDEN=("$ROOT/tests/qemu-boot.forbidden" "$ROOT/tests/qemu-boot.stubs.forbidden")
+        ;;
     *)
-        echo "error: the first argument must be 'disk', 'ramdisk' or 'reboot', got '$BACKEND'" >&2
+        echo "error: the first argument must be 'disk', 'ramdisk', 'reboot' or 'stubs', got '$BACKEND'" >&2
         echo "$USAGE" >&2
         exit 64
         ;;

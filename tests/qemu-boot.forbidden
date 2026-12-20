@@ -1,9 +1,21 @@
 # tests/qemu-boot.forbidden -- substrings that must NOT appear in a healthy
 # boot log. One literal substring per line; blank lines and '#' comments are
-# ignored. This is the COMMON set, forbidden on every boot; each root backend
-# adds its own pair beside it (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden}).
+# ignored. This is the COMMON set, forbidden on every full boot; each root
+# backend adds its own pair beside it
+# (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden}). Since pre-Phase-7
+# chunk 6 it is also applied to the short boot with the demo stubs on
+# (tools/check-boot-log.sh stubs, beside tests/qemu-boot.stubs.forbidden): no
+# panic and no `FAIL` line is legitimate under the stubs either. It is NOT
+# applied to the reboot (tests/qemu-boot.reboot.forbidden says why).
+#
+# The proof lines that began `minix.rs init: ` begin `minix.rs battery: ` since
+# that chunk -- the program that prints them moved out of init -- and so do
+# their `FAIL` spellings below. init's own failure line is `minix.rs init:
+# battery FAIL`, in the last block of this file.
+#
 # These are the kernel's halt-path banners (panic.rs, exception.rs,
-# irq.rs). Designed [pf] faults from stubs C/D are healthy and NOT listed.
+# irq.rs). The designed [pf] faults of stubs C and D, on a boot that has them,
+# are healthy and NOT listed.
 !!! KERNEL PANIC:
 # Same-EL (EL1) exception -- what a kernel dereference of a bad user pointer
 # produced before slice 5.1's PT-walk copy engine. `!!! KERNEL PANIC:` catches
@@ -17,12 +29,14 @@
 do_irq: unexpected INTID
 # Slice 5.5: the exec initial stack failed its EL0 check. Both spellings are
 # listed because they fail independently: worker writes its own line straight to
-# fd 2 (belt and braces, in case the exit-status path is what broke), and init
-# prints the reaped verdict with the number of the first failing check. Either
-# one appearing means a process is being handed a frame musl's crt could not
-# read -- and neither can appear in a healthy boot.
+# fd 2 (belt and braces, in case the exit-status path is what broke), and the
+# battery prints the first worker's reaped verdict -- `exec stack FAIL code=<N>`
+# with the number of the first failing check, `no-verdict` for a worker reaped
+# with status 0, `no-exec` for one whose exec was refused. Any of them
+# appearing means a process is being handed a frame musl's crt could not read,
+# or was never handed one -- and none can appear in a healthy boot.
 minix.rs worker: stack FAIL
-minix.rs init: exec stack FAIL
+minix.rs battery: exec stack FAIL
 # Slice 5.6: hello's runtime errno check ran but disagreed. Distinct from the
 # marker simply going missing (which means hello never ran at all): this spelling
 # means the C program executed and got the wrong errno or return value, i.e. the
@@ -32,36 +46,36 @@ minix.rs hello: errno FAIL
 # marker vanishing (hello never ran): this means it ran and writev mis-counted.
 minix.rs hello: iov FAIL
 # Slice 5.10a: the write path ran and disagreed with itself. Distinct from the
-# marker simply going missing (init never got that far): this spelling means the
-# write, the re-open, or the read-back executed and produced the wrong answer --
+# marker simply going missing (the battery never got that far): this spelling
+# means the write, the re-open, or the read-back executed and produced the wrong answer --
 # and the failing spellings carry a byte offset, so `verify off=` at a multiple
 # of 4096 is a whole lost block while `read off=28672` is the indirect arm.
-minix.rs init: fs.write FAIL
+minix.rs battery: fs.write FAIL
 # Slice 5.10b: a create/truncate probe ran and disagreed with itself. Distinct
-# from the marker simply going missing (init never got that far): these
+# from the marker simply going missing (the battery never got that far): these
 # spellings mean the probe executed and produced the wrong answer, and the ones
 # carrying `off=` name the byte where it went wrong -- `fs.hole FAIL verify
 # off=0` is a dropped zone pointer (the `dirty` half of the write-back
 # condition), and `off=4096` is a write that disturbed the zone already there.
-minix.rs init: fs.create FAIL
-minix.rs init: fs.dirgrow FAIL
-minix.rs init: fs.hole FAIL
-minix.rs init: fs.trunc FAIL
-minix.rs init: fs.leak FAIL
+minix.rs battery: fs.create FAIL
+minix.rs battery: fs.dirgrow FAIL
+minix.rs battery: fs.hole FAIL
+minix.rs battery: fs.trunc FAIL
+minix.rs battery: fs.leak FAIL
 # Slice 5.11: a device probe ran and disagreed with itself. Distinct from the
-# marker simply going missing (init never got that far): these spellings mean the
+# marker simply going missing (the battery never got that far): these spellings mean the
 # open, read, write, or close executed and produced the wrong answer, and the
 # word after FAIL names the step -- `dev.zero FAIL short` is null answering for
 # zero (or a clamp), `dev.null FAIL touched` is a read that wrote, `dev.console
 # FAIL write` is the table's console row not reaching TTY.
-minix.rs init: dev.zero FAIL
-minix.rs init: dev.null FAIL
-minix.rs init: dev.console FAIL
+minix.rs battery: dev.zero FAIL
+minix.rs battery: dev.null FAIL
+minix.rs battery: dev.console FAIL
 # ...and VFS's prologue battery against the memory driver's CDEV validator.
 [diag vfs] mem.deny FAIL
-# ...and init's batteries against VM: a PM-only gate missing, or an unknown request
+# ...and the battery's probes of VM: a PM-only gate missing, or an unknown request
 # mishandled.
-minix.rs init: vm.deny FAIL
+minix.rs battery: vm.deny FAIL
 # Pre-Phase-6 chunk 2: VM refused a VM_EXEC. Both of handle_exec's failing arms
 # print this prefix -- a zero image_end (a branded PT_LOAD-less image, whose
 # origin must never become a heap at VA 0) and a negative rc from region::exec.
@@ -127,31 +141,33 @@ minix.rs fileio: exit-reset FAIL
 # that was refused with EAGAIN did not go out, so a parked reader was not told
 # to ask again (reception itself carries on). One substring covers all three.
 [diag tty] rx FAIL
-# Slice 6.5: init's console-read child got something other than the feeder's
-# probe (tools/feed-console.sh; tests/qemu-boot.expected has the whole path).
-# The child prints `minix.rs init: stdin FAIL n=<count> first=<hex|none>` --
+# Slice 6.5: the battery's console-read child got something other than the
+# feeder's probe (tools/feed-console.sh; tests/qemu-boot.expected has the whole
+# path). The child prints `minix.rs battery: stdin FAIL n=<count> first=<hex|none>` --
 # how many bytes it read and the first of them -- followed by `rc=-<N>` when a
 # read answered an errno (rc=-11 is VFS relaying TTY's EAGAIN instead of
 # parking the read), `eof` when one answered 0 (a console has no EOF), or
 # `over` when one reported more than was asked for; with none of those the
 # count or the bytes were simply wrong (input lost, doubled, echoed back or
-# rewritten on the way). init prints two more spellings itself: `stdin FAIL
-# fork rc=-<N>`, the child could not be forked, and `stdin FAIL no-verdict`,
-# the child was reaped without having reported (killed before its verdict).
+# rewritten on the way). The battery prints two more spellings itself: `stdin
+# FAIL fork rc=-<N>`, the child could not be forked, and `stdin FAIL
+# no-verdict`, the child was reaped without having reported (killed before its
+# verdict, and before the battery's wait: a child killed while the battery is
+# already in wait() is not reaped at all, and prints nothing).
 # Like the required `stdin ok` line this describes a FED boot: type at a hand-run
 # boot and the first line entered lands in that read and prints this, which is
 # correct and harmless there. Unprefixed, so every spelling is covered.
 stdin FAIL
-# Slice 6.6: init's /dev/hvc0 child (tests/qemu-boot.expected has the whole
-# path) found a step that did not do what it should, and names the first one:
-# `minix.rs init: hvc0 FAIL step=open rc=-<N>`; `step=write n=<sent>` and the
+# Slice 6.6: the battery's /dev/hvc0 child (tests/qemu-boot.expected has the
+# whole path) found a step that did not do what it should, and names the first one:
+# `minix.rs battery: hvc0 FAIL step=open rc=-<N>`; `step=write n=<sent>` and the
 # answer that stopped the write of its line; `step=bad-read` and whatever the
 # read into an unmapped buffer answered that was not EFAULT (`count=<n>` is a
 # driver that claimed to have copied into a hole, `rc=-11` VFS relaying
 # EAGAIN instead of parking); `step=read n=<got>` and the answer that stopped
 # the real reads; `step=compare n=<got> first=<hex>`, the right count of the
 # wrong bytes; `step=close rc=-<N>`. An answer is `rc=-<N>`, `eof` for 0, `over` for more than was
-# asked, `count=<n>` otherwise. init prints two more spellings itself, as for
+# asked, `count=<n>` otherwise. The battery prints two more spellings itself, as for
 # `stdin FAIL`: `hvc0 FAIL fork rc=-<N>` and `hvc0 FAIL no-verdict`. Bytes
 # LOST by the driver print none of these: the child comes up short and stays
 # parked, and the failure is the missing `hvc0 ok`. A FED boot's line, like
@@ -219,7 +235,7 @@ devio FAIL
 # other than one) and `close2`. A rewrite step failing AFTER `persist gen=<n>`
 # was printed is the case this line exists for: the expected marker is already
 # satisfied by then, and the next boot of the image would not count.
-minix.rs init: persist FAIL
+minix.rs battery: persist FAIL
 # Slice 6.6: virtio-console. `virtio FAIL step=<step>`: its bring-up failed at
 # the named step, or (`step=io`) the device broke while serving -- a queue
 # fault, a used element nobody was waiting for, a refused re-arm, a failed
@@ -315,8 +331,8 @@ kbd.deny FAIL
 # TTY's one grant on its staging buffer; `sendrec rc=<rc>`: the call itself.
 # Printed once per boot, for the first; the keyboard is dead from then on.
 [diag tty] kbd FAIL
-# init's read(0) child read the right NUMBER of bytes after `stdin ok` and
-# they were not what tools/screendump.sh typed: `minix.rs init: kbd FAIL
+# The battery's read(0) child read the right NUMBER of bytes after `stdin ok`
+# and they were not what tools/screendump.sh typed: `minix.rs battery: kbd FAIL
 # n=<count> first=<hex|none>` and `stdin FAIL`'s tail (`rc=-<N>`, `eof`,
 # `over`, or nothing when the bytes were simply wrong). A keymap that ignores
 # Shift prints `kbd FAIL n=14 first=6d` (booted: mutation 6 of the slice's
@@ -433,18 +449,46 @@ skip=no-module for=vgpu
 [diag vfs] cdev.write FAIL
 [diag vfs] cdev.short FAIL
 [diag vfs] cdev.deny FAIL
-# init (userland/init): the long write's length, the /etc/motd read, the
+# The battery (userland/battery; these six were init's lines when the chunk
+# derived them): the long write's length, the /etc/motd read, the
 # descriptor-number reuse, and the three batteries of calls that must be
 # refused (exec, open, raw VFS requests).
-minix.rs init: vfs.long FAIL
-minix.rs init: fs.read FAIL
-minix.rs init: fs.fd FAIL
-minix.rs init: exec.deny FAIL
-minix.rs init: open.deny FAIL
-minix.rs init: vfs.deny FAIL
+minix.rs battery: vfs.long FAIL
+minix.rs battery: fs.read FAIL
+minix.rs battery: fs.fd FAIL
+minix.rs battery: exec.deny FAIL
+minix.rs battery: open.deny FAIL
+minix.rs battery: vfs.deny FAIL
 # TTY links driver-rt (for its interrupt line), and driver-rt's `adopt` holds
 # the `virtio FAIL step=…` lines the five virtio drivers print. Nothing in TTY
 # calls `adopt` today, so this cannot print; it is forbidden because the
 # derivation attributes a library's lines to every crate that links it, and
 # the day TTY adopts a device the line is already caught.
 [diag tty] virtio FAIL
+
+# Pre-Phase-7 chunk 6: the lines the battery split added, re-derived with
+# tools/derive-fail-markers.sh (which must print nothing after an edit here).
+# None is legitimate on any checked boot, fed or not, stubs on or off.
+#
+# init's verdict on the battery it started (tests/qemu-boot.expected has the
+# `ok` line). `battery FAIL status=0x<hex>`: the battery was reaped with a
+# status that is not BATTERY_PASS -- `0x0` an exit(0) or a kill that landed
+# before init's wait, `0x100` the battery's own early exit after a failed
+# wait (`end FAIL`, below), `0x4500` a battery that was never exec'd, which
+# the forked child has already said as `battery FAIL exec rc=-<N>`. `battery
+# FAIL fork rc=-<N>` and `battery FAIL wait rc=-<N>`: init could not fork the
+# child, or could not wait for it. One substring covers all five. A battery
+# killed while init is already blocked in its wait prints NONE of them (PM
+# does not wake a waiting parent for a kill; pre-Phase-7 chunk 8): that case
+# is the required `minix.rs init: battery ok` going missing.
+minix.rs init: battery FAIL
+# The rotation found something wrong and withheld `rotation ok`: `rotation
+# FAIL round=<r> pid=<p> status=0x<hex>` is a child reaped with a status its
+# program does not exit with (or a child left over from an abandoned round),
+# and `rotation FAIL round=<r> fork|exec|wait rc=-<N>` a refused fork, a
+# refused exec (printed by the forked child) or a failed wait.
+minix.rs battery: rotation FAIL
+# The battery's wait for its proof children failed after the rotation: `end
+# FAIL wait rc=-<N>`. It then exits with a status init reports as `battery
+# FAIL status=0x100`.
+minix.rs battery: end FAIL

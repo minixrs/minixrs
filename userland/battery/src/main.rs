@@ -617,7 +617,7 @@ fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bool {
             };
             if let Some(marker) = proofs.take(pid) {
                 // Not the round's: it has not reaped one of its own yet.
-                report_proof_reap(vfs, marker, status);
+                report_taken_proof(vfs, marker, status);
                 continue;
             }
             // Before the round is asked: the first `worker` may be a child of
@@ -762,7 +762,7 @@ fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren, abandoned: bo
         match wait_child(pm) {
             Ok((pid, status)) => {
                 if let Some(marker) = proofs.take(pid) {
-                    report_proof_reap(vfs, marker, status);
+                    report_taken_proof(vfs, marker, status);
                 }
             }
             Err(rc) => {
@@ -1119,6 +1119,23 @@ fn report_proof_reap(vfs: Endpoint, marker: &[u8], status: i32) {
     let code = (status >> 8) & 0xff;
     if code != PROOF_CHILD_PASS && code != PROOF_CHILD_FAIL {
         report_step(vfs, marker, b"no-verdict");
+    }
+}
+
+/// [`report_proof_reap`] for a marker [`ProofChildren::take`] handed back.
+///
+/// Each arm names its constant, where passing `marker` straight through would
+/// do the same thing, because `tools/derive-fail-markers.sh` derives the
+/// forbidden `FAIL` lines from the call sites of the line builders and follows
+/// a literal, a `const` or a parameter — not a local. With the local it
+/// reported both callers as "could not derive", and the two `no-verdict`
+/// spellings were no longer held to `tests/qemu-boot.forbidden`.
+#[cfg_attr(test, allow(dead_code))]
+fn report_taken_proof(vfs: Endpoint, marker: &'static [u8], status: i32) {
+    if marker == STDIN_MARKER {
+        report_proof_reap(vfs, STDIN_MARKER, status);
+    } else {
+        report_proof_reap(vfs, HVC0_MARKER, status);
     }
 }
 
