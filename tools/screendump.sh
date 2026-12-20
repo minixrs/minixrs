@@ -14,32 +14,25 @@
 # character cell with the renderer that painted it and then places the whole
 # screen in the serial log -- which the renderer never wrote.
 #
-# "Places" is not grep. The serial line has three writers and the console is
+# "Places" is not grep. The serial line has two writers and the console is
 # one of them (measured, slice 6.7: 54 MB of log for some 60 KB of console):
-#
-#   * the kernel writes whole lines -- `[ipc 1414500] caller=17 ...`,
-#     `[ksys ...`, `[diag vfs] ...`, `[pf ...` -- which can begin in the
-#     MIDDLE of a console line, the console line carrying on after them;
-#   * the kernel also writes one byte per 10 ms of guest time, the first
-#     letter of the running process's name (kernel/src/clock.rs), singly or in
-#     runs, anywhere: the log held `minix.rs hello: iov CCCCCCCCCC......` for
-#     the screen row `minix.rs hello: iov ......`.
+# the kernel writes whole lines -- `[ipc 1414500] caller=17 ...`, `[ksys ...`,
+# `[diag vfs] ...`, `[pf ...` -- which can begin in the MIDDLE of a console
+# line, the console line carrying on after them.
 #
 # So the checker cuts the log at TTY's own `[diag tty] fb ok` line, takes
 # every kernel line out of the rest -- from a `[`, a lower-case name and a
 # space or `]`, through the line end -- and requires the screen, read top to
-# bottom, to be ONE UNBROKEN STRETCH of what is left: each row where the row
-# above leaves off, a line ending where a row stops short of the last column,
-# a line wrapping where it does not. Between the bytes of a row only tick
-# bytes are forgiven -- ASCII letters or `?`, at most 120 per row, and any
-# number in the one row this script names as typed (stage 4 says why). A row
-# cut short, shifted, repeated, out of order or left over from before a
-# scroll breaks the stretch. The verdict's `stray=<n>` counts the rows that
-# needed tick bytes allowed and `worst=<n>` is the most one row needed of the
-# rows held to the 120 -- watch it against that; the typed row counts in
-# `stray=` and never in `worst=`. The rule in full, and what it still does
-# not see (letters lost from a row, above all), is in
-# tools/fbcheck/src/check.rs.
+# bottom, to be ONE UNBROKEN STRETCH of what is left, BYTE FOR BYTE: each row
+# where the row above leaves off, a line ending where a row stops short of
+# the last column, a line wrapping where it does not, and nothing between two
+# rows but the blanks a screen cannot show and the line end. No byte is
+# passed over, a letter no more than any other. (The kernel used to write one
+# byte per tick into the log and the checker used to allow for it; that byte
+# is now behind the kernel's `tick-trace` feature, and a boot made with it
+# fails here.) A row cut short, shifted, repeated, out of order, left over
+# from before a scroll, or one character off breaks the stretch. The rule in
+# full, and what it still does not see, is in tools/fbcheck/src/check.rs.
 #
 # WHY SCROLLED. Until the screen has scrolled, nothing has exercised the
 # scroll path: the grid shifting up and the screen being repainted from it.
@@ -59,14 +52,14 @@
 # pressed on it is supposed to become a byte from read(0) AND a character on
 # the screen: TTY echoes keyboard input. The serial log can show the first --
 # init's `kbd ok` -- and cannot show the second: the echo reaches the UART a
-# character at a time, a scheduling round apart, with the kernel's tick bytes
-# between the characters, so no grep finds the line. The screen is the only
-# place it exists whole. So this script, which used only to OBSERVE the boot,
-# now DRIVES the keyboard half of it (spec section 5, ruling K13): it types
-# init's keyboard probe over QMP, and asks the checker for a dump in which one
-# row is that text EXACTLY -- `--typed`, read from the pixels alone, from
-# column 0, with none of the forgiveness for tick bytes that placing the
-# screen in the log allows. Typing and dumping are in ONE script because QMP
+# character at a time, a scheduling round apart, and a kernel line can land
+# between any two of them, so no grep is sure to find the line. The screen is
+# the only place it is sure to exist whole. So this script, which used only
+# to OBSERVE the boot, now DRIVES the keyboard half of it (spec section 5,
+# ruling K13): it types init's keyboard probe over QMP, and asks the checker
+# for a dump in which one row is that text EXACTLY -- `--typed`, read from
+# the pixels alone, from column 0. Typing and dumping are in ONE script
+# because QMP
 # serves one client at a time: nothing here ever runs two fbcheck commands at
 # once, and nothing else may use the socket while this script runs. The
 # price: a boot checked against the marker files now needs this script beside
@@ -202,22 +195,12 @@
 #          200 ms (100/100) lost some. CI's runner is that kind of host
 #          (its boots get 1200 s where this machine's take 600). Half a
 #          second is ten times the slowest period that lost nothing here.
-#        * NO SLOWER LIMIT FROM THE SCREEN CHECK -- there was one, and it is
-#          why this script once typed a key every 79 ms. The echo reaches
-#          the serial log a character per round with five of the kernel's
-#          tick bytes behind it, and goes on collecting them until the next
-#          key: the probe's row held 70 at a key every 79 ms and holds 415
-#          at this pace (1400 at a key every 1.7 s), against the 120 the
-#          checker allows inside a row (tools/fbcheck/src/check.rs,
-#          MAX_STRAY). So the pace had a wall on each side, 1.6 times away
-#          either way on one machine. The cap is there so that a row cannot
-#          be read into the log by calling its missing letters tick bytes;
-#          the typed row's letters are not taken from the log at all --
-#          stage 6 compares its cells with KBD_ROW exactly -- so the checker
-#          now places the row it is told was typed with no cap on the tick
-#          bytes inside it (`--typed` in stage 6, `--was-typed` in stage 7,
-#          where the row is still on the screen, moving up it). Every other
-#          row keeps the 120.
+#        * NO SLOWER LIMIT FROM THE SCREEN CHECK. There was one while the
+#          kernel wrote a byte per tick into the serial log: a row typed
+#          slowly gathered those bytes between its letters, and the checker
+#          allowed only so many inside a row. A default boot's kernel writes
+#          none now, the checker allows none, and the typed row is placed in
+#          the log like every other row, however slowly it was typed.
 #        * INSIDE THE QUIET STRETCH. Nothing else may write to the console
 #          between the first key and stage 6's dump, and what guarantees
 #          that is the silence stage 3 waits for: `fs.hole ok` to `fs.leak
@@ -262,14 +245,11 @@
 #      differ from the next one.
 #   7. LOOKS, every SCREENDUMP_GAP seconds:
 #
-#          minixrs-fbcheck dump-and-check --scrolled --was-typed 'Minix.rs kbd!' \
-#              <qmp-sock> <out.ppm> <qemu-log>
+#          minixrs-fbcheck dump-and-check --scrolled <qmp-sock> <out.ppm> <qemu-log>
 #
 #      Not `--typed` now: the typed row is on its way off the top, and is
-#      no longer required. It is still THERE when the screen first scrolls,
-#      though -- ten rows from the bottom at `fs.hole ok` -- so the checker
-#      is told which row it was, or it would hold that row to the 120 and
-#      refuse every screen until it had gone.
+#      no longer required. While it is still there -- ten rows from the
+#      bottom at `fs.hole ok` -- it is a row like any other.
 #
 #      Each look, over QMP, stops the guest, has QEMU write the screen to
 #      <out.ppm> as a PPM, lets the guest run again -- always, whatever the
@@ -469,8 +449,9 @@ fi
 
 # ---- Stage 2: the gate line in the serial log, on two consecutive polls. ----
 
-# grep needs -a (the log reads as binary: raw tick bytes) and -F (the pattern
-# is a literal). A file that does not exist yet is a file without the line.
+# grep needs -a (a serial log can read as binary: the firmware's escape
+# sequences are in it, and a guest may write any byte) and -F (the pattern is
+# a literal). A file that does not exist yet is a file without the line.
 has_line() {
     grep -aqF -- "$1" "$2" 2>/dev/null
 }
@@ -603,9 +584,9 @@ while :; do
     looks=$((looks + 1))
     # One line either way: `ok` and `early` on stdout, `FAIL` on stderr.
     status=0
-    # `--was-typed`: the typed row, while it is still on the screen, is
-    # placed without the cap on tick bytes. It asks for nothing.
-    verdict="$("$FBCHECK" dump-and-check --scrolled --was-typed "$KBD_ROW" "$SOCK" "$OUT" "$LOG" 2>&1)" || status=$?
+    # Not `--typed`: the row is no longer required, and while it is still
+    # on the screen it is placed like any other.
+    verdict="$("$FBCHECK" dump-and-check --scrolled "$SOCK" "$OUT" "$LOG" 2>&1)" || status=$?
     if ((status == 0)); then
         echo "screendump: look $looks passed after ${SECONDS}s: $verdict ($OUT)" >&2
         echo "screendump: PASS typed=yes at look $typed_look ($TYPED_OUT) and scrolled=yes at look $looks ($OUT)" >&2

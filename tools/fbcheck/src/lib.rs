@@ -16,9 +16,9 @@
 //!   makes this more than the renderer agreeing with itself. The serial
 //!   line has other writers, so the log is read as it really is: the
 //!   kernel's own lines are taken out, and the screen must then be one
-//!   unbroken stretch of what is left — every row where the row above leaves
-//!   off — with nothing in it but the kernel's per-tick bytes. The check
-//!   also says whether the screen has scrolled yet ([`outcome`]): only a
+//!   unbroken stretch of what is left, byte for byte — every row where the
+//!   row above leaves off, and nothing between two rows but blanks and a
+//!   line end. The check also says whether the screen has scrolled yet ([`outcome`]): only a
 //!   scrolled screen proves the scroll path. [`check`]'s module docs give
 //!   the rule exactly, and what it does not see.
 //! * [`qmp`] takes the dump from a running QEMU: `stop`, `screendump`, `cont`.
@@ -27,12 +27,8 @@
 //! text into the guest, one `send-key` per character
 //! ([`qmp::type_text`]), and a check can be asked for the row that typing
 //! should have left on the screen ([`verdict`], `--typed`). That row is
-//! matched **exactly** in the decoded cells, with none of the allowance the
-//! placement step makes for tick bytes — so for that one row, a lost letter
-//! is seen. And because its content is settled that way, the placement step
-//! does not hold that row to its cap on tick bytes: a line typed slowly has
-//! hundreds of them between its letters in the log ([`check`]'s "The typed
-//! row").
+//! matched **exactly** in the decoded cells; in the log it is placed like
+//! every other row.
 //!
 //! * [`cli`] reads the command line.
 //!
@@ -118,14 +114,12 @@ pub fn verdict(
 
 /// Apply the check to a dump file and a serial-log file.
 ///
-/// `typed` is the row the caller says a keyboard typed, if it says so
-/// (`--typed` or `--was-typed`): [`check::check_typed`] places that row
-/// without the cap on tick bytes. It requires nothing — [`verdict`] does.
-pub fn check_files(dump: &Path, log: &Path, typed: Option<&str>) -> Result<Report, String> {
+/// Whether a typed row is on the screen is not asked here: [`verdict`] does.
+pub fn check_files(dump: &Path, log: &Path) -> Result<Report, String> {
     let image = std::fs::read(dump).map_err(|e| format!("reading {}: {e}", dump.display()))?;
     let image = ppm::Ppm::parse(&image).map_err(|e| format!("{}: {e}", dump.display()))?;
     let log = std::fs::read(log).map_err(|e| format!("reading {}: {e}", log.display()))?;
-    check::check_typed(&image, &log, typed.map(str::as_bytes)).map_err(|e| e.to_string())
+    check::check(&image, &log).map_err(|e| e.to_string())
 }
 
 /// Dump the running guest's screen to `out`, then check it against `log`.
@@ -138,11 +132,10 @@ pub fn dump_and_check(
     sock: &Path,
     out: &Path,
     log: &Path,
-    typed: Option<&str>,
     timeout: Duration,
 ) -> Result<Report, String> {
     qmp::dump(sock, out, timeout)?;
-    check_files(out, log, typed)
+    check_files(out, log)
 }
 
 #[cfg(test)]
@@ -176,10 +169,10 @@ mod tests {
         let scratch = Scratch::new();
         let dump = scratch.path("screen.ppm");
         std::fs::write(&dump, screen(TEXT)).unwrap();
-        let report = check_files(&dump, &log_file(&scratch, TEXT), None).unwrap();
+        let report = check_files(&dump, &log_file(&scratch, TEXT)).unwrap();
         assert_eq!(
             report.to_string(),
-            "ok 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no"
+            "ok 80x160 10x10 rows=8 wraps=0 scrolled=no"
         );
     }
 
@@ -190,17 +183,15 @@ mod tests {
 
         // Eight lines on ten rows: right, and not scrolled.
         std::fs::write(&dump, screen(TEXT)).unwrap();
-        let report = check_files(&dump, &log_file(&scratch, TEXT), None).unwrap();
+        let report = check_files(&dump, &log_file(&scratch, TEXT)).unwrap();
         assert!(!report.scrolled);
         assert_eq!(
             outcome(&report, false),
-            Outcome::Pass("ok 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no".into())
+            Outcome::Pass("ok 80x160 10x10 rows=8 wraps=0 scrolled=no".into())
         );
         assert_eq!(
             outcome(&report, true),
-            Outcome::Early(
-                "early 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 (not scrolled yet)".into()
-            )
+            Outcome::Early("early 80x160 10x10 rows=8 wraps=0 (not scrolled yet)".into())
         );
 
         // Three more lines and it has scrolled: a pass either way.
@@ -213,9 +204,9 @@ eleven 11
         ]
         .concat();
         std::fs::write(&dump, screen(&more)).unwrap();
-        let report = check_files(&dump, &log_file(&scratch, &more), None).unwrap();
+        let report = check_files(&dump, &log_file(&scratch, &more)).unwrap();
         assert!(report.scrolled);
-        let line = "ok 80x160 10x10 rows=9 wraps=0 stray=0 worst=0 scrolled=yes";
+        let line = "ok 80x160 10x10 rows=9 wraps=0 scrolled=yes";
         assert_eq!(outcome(&report, true), Outcome::Pass(line.into()));
         assert_eq!(outcome(&report, false), Outcome::Pass(line.into()));
     }
@@ -226,7 +217,7 @@ eleven 11
     fn report_of(scratch: &Scratch, text: &[u8]) -> Report {
         let dump = scratch.path("screen.ppm");
         std::fs::write(&dump, screen(text)).unwrap();
-        check_files(&dump, &log_file(scratch, text), None).unwrap()
+        check_files(&dump, &log_file(scratch, text)).unwrap()
     }
 
     #[test]
@@ -242,13 +233,13 @@ eleven 11
         assert_eq!(
             verdict(&report, false, None),
             Ok(Outcome::Pass(
-                "ok 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no".into()
+                "ok 80x160 10x10 rows=8 wraps=0 scrolled=no".into()
             ))
         );
         assert_eq!(
             verdict(&report, true, None),
             Ok(Outcome::Early(
-                "early 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 (not scrolled yet)".into()
+                "early 80x160 10x10 rows=8 wraps=0 (not scrolled yet)".into()
             ))
         );
     }
@@ -260,7 +251,7 @@ eleven 11
         assert_eq!(
             verdict(&report, false, Some("kbd> Mi!")),
             Ok(Outcome::Pass(
-                "ok 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no typed=yes".into()
+                "ok 80x160 10x10 rows=8 wraps=0 scrolled=no typed=yes".into()
             ))
         );
 
@@ -269,7 +260,7 @@ eleven 11
         let more = [TYPED, b"nine 9\nten 10\n"].concat();
         let report = report_of(&scratch, &more);
         assert!(report.scrolled);
-        let line = "ok 80x160 10x10 rows=9 wraps=0 stray=0 worst=0 scrolled=yes typed=yes";
+        let line = "ok 80x160 10x10 rows=9 wraps=0 scrolled=yes typed=yes";
         for want_scrolled in [false, true] {
             assert_eq!(
                 verdict(&report, want_scrolled, Some("kbd> Mi!")),
@@ -286,8 +277,7 @@ eleven 11
         assert_eq!(
             verdict(&report, true, Some("kbd> Mi!")),
             Ok(Outcome::Early(
-                "early 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 (not scrolled yet) typed=yes"
-                    .into()
+                "early 80x160 10x10 rows=8 wraps=0 (not scrolled yet) typed=yes".into()
             ))
         );
     }
@@ -304,7 +294,7 @@ eleven 11
             assert_eq!(
                 err,
                 "typed row not on screen: \"kbd> Mi!\" (the screen is otherwise right: \
-                 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no)"
+                 80x160 10x10 rows=8 wraps=0 scrolled=no)"
             );
         }
         // And a right screen that has: the row scrolled away, or never came.
@@ -355,15 +345,16 @@ eleven 11
         let scratch = Scratch::new();
         let dump = scratch.path("screen.ppm");
         std::fs::write(&dump, screen(TYPED)).unwrap();
-        let err = check_files(&dump, &log_file(&scratch, TEXT), None).unwrap_err();
+        let err = check_files(&dump, &log_file(&scratch, TEXT)).unwrap_err();
         assert!(
             err.starts_with("screen row 2 is not in the serial log"),
             "{err}"
         );
     }
 
-    /// [`TYPED`]'s log as a slow typist leaves it: sixty tick bytes after
-    /// each character of the typed row but the last, 420 in the row.
+    /// [`TYPED`]'s log as a slow typist left it while the kernel wrote a
+    /// byte per tick: sixty of them after each character of the typed row
+    /// but the last, 420 in the row.
     fn slowly(scratch: &Scratch) -> std::path::PathBuf {
         let mut echo = Vec::new();
         for (i, &byte) in b"kbd> Mi!".iter().enumerate() {
@@ -378,78 +369,39 @@ eleven 11
     }
 
     #[test]
-    fn a_row_typed_slowly_passes_when_it_is_named_and_only_then() {
+    fn a_row_with_letters_between_its_characters_fails_typed_or_not() {
         let scratch = Scratch::new();
         let dump = scratch.path("screen.ppm");
         std::fs::write(&dump, screen(TYPED)).unwrap();
         let log = slowly(&scratch);
 
-        // Unnamed: the placement check's refusal, in the words it always had.
+        // The placement check's refusal, and there is no report for
+        // `--typed` to be asked of: naming the row forgives nothing.
         assert_eq!(
-            check_files(&dump, &log, None).unwrap_err(),
-            "screen row 2 is not in the serial log's console text, even allowing 120 tick bytes inside it: \"kbd> Mi!\""
+            check_files(&dump, &log).unwrap_err(),
+            "screen row 2 is not in the serial log's console text: \"kbd> Mi!\""
         );
-        // Named, the screen places, and the verdict lines are the lines
-        // they were: `--typed`'s with its ` typed=yes`...
-        let report = check_files(&dump, &log, Some("kbd> Mi!")).unwrap();
+        // The same screen against the log without them passes, typed.
+        let report = check_files(&dump, &log_file(&scratch, TYPED)).unwrap();
         assert_eq!(
             verdict(&report, false, Some("kbd> Mi!")),
             Ok(Outcome::Pass(
-                "ok 80x160 10x10 rows=8 wraps=0 stray=1 worst=0 scrolled=no typed=yes".into()
-            ))
-        );
-        assert_eq!(
-            verdict(&report, true, Some("kbd> Mi!")),
-            Ok(Outcome::Early(
-                "early 80x160 10x10 rows=8 wraps=0 stray=1 worst=0 (not scrolled yet) typed=yes"
-                    .into()
-            ))
-        );
-        // ... and `--was-typed`'s, which requires nothing, without it.
-        assert_eq!(
-            verdict(&report, false, None),
-            Ok(Outcome::Pass(
-                "ok 80x160 10x10 rows=8 wraps=0 stray=1 worst=0 scrolled=no".into()
-            ))
-        );
-        // Another row named: this one is a row like any other again.
-        let err = check_files(&dump, &log, Some("two 2")).unwrap_err();
-        assert!(
-            err.starts_with("screen row 2 is not in the serial log"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn a_named_row_that_is_not_on_the_screen_changes_nothing_about_placement() {
-        // What `--was-typed` is for: the row has scrolled away, and the
-        // screen is judged as if nothing had been named.
-        let scratch = Scratch::new();
-        let report = report_of(&scratch, TEXT);
-        let dump = scratch.path("screen.ppm");
-        let named = check_files(&dump, &log_file(&scratch, TEXT), Some("kbd> Mi!")).unwrap();
-        assert_eq!(named, report);
-        assert_eq!(
-            verdict(&named, false, None),
-            Ok(Outcome::Pass(
-                "ok 80x160 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no".into()
+                "ok 80x160 10x10 rows=8 wraps=0 scrolled=no typed=yes".into()
             ))
         );
     }
 
     #[test]
-    fn dump_and_check_hands_the_named_row_to_the_check() {
+    fn dump_and_check_refuses_a_row_with_letters_between_its_characters() {
         let scratch = Scratch::new();
         let (sock, out) = (scratch.path("q.sock"), scratch.path("screen.ppm"));
         let log = slowly(&scratch);
         let server = serve(&sock, Some(GREETING), healthy(screen(TYPED)));
-        let report = dump_and_check(&sock, &out, &log, Some("kbd> Mi!"), SHORT).unwrap();
-        assert_eq!((report.stray, report.worst), (1, 0));
-        server.join().unwrap();
-        let sock = scratch.path("q2.sock");
-        let server = serve(&sock, Some(GREETING), healthy(screen(TYPED)));
-        let err = dump_and_check(&sock, &out, &log, None, SHORT).unwrap_err();
-        assert!(err.contains("even allowing 120 tick bytes"), "{err}");
+        let err = dump_and_check(&sock, &out, &log, SHORT).unwrap_err();
+        assert!(
+            err.starts_with("screen row 2 is not in the serial log's console text: "),
+            "{err}"
+        );
         server.join().unwrap();
     }
 
@@ -459,24 +411,24 @@ eleven 11
         let log = log_file(&scratch, TEXT);
 
         let missing = scratch.path("missing.ppm");
-        let err = check_files(&missing, &log, None).unwrap_err();
+        let err = check_files(&missing, &log).unwrap_err();
         assert!(err.contains("missing.ppm"), "{err}");
 
         let png = scratch.path("screen.png");
         std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
-        let err = check_files(&png, &log, None).unwrap_err();
+        let err = check_files(&png, &log).unwrap_err();
         assert!(err.contains("screen.png") && err.contains("P6"), "{err}");
 
         let dump = scratch.path("screen.ppm");
         std::fs::write(&dump, screen(TEXT)).unwrap();
-        let err = check_files(&dump, &scratch.path("no.log"), None).unwrap_err();
+        let err = check_files(&dump, &scratch.path("no.log")).unwrap_err();
         assert!(err.contains("no.log"), "{err}");
 
         // And the check's own refusal comes through as its message.
-        let err = check_files(&dump, &log_file(&scratch, b"another boot\n"), None).unwrap_err();
+        let err = check_files(&dump, &log_file(&scratch, b"another boot\n")).unwrap_err();
         assert_eq!(
             err,
-            "screen row 0 is not in the serial log's console text, even allowing 120 tick bytes inside it: \"one 1\""
+            "screen row 0 is not in the serial log's console text: \"one 1\""
         );
     }
 
@@ -486,7 +438,7 @@ eleven 11
         let (sock, out) = (scratch.path("q.sock"), scratch.path("screen.ppm"));
         let server = serve(&sock, Some(GREETING), healthy(screen(TEXT)));
 
-        let report = dump_and_check(&sock, &out, &log_file(&scratch, TEXT), None, SHORT).unwrap();
+        let report = dump_and_check(&sock, &out, &log_file(&scratch, TEXT), SHORT).unwrap();
         assert_eq!(report.non_blank_rows, 8);
         assert_eq!(report.text[7], "eight 8");
 
@@ -503,10 +455,10 @@ eleven 11
         let server = serve(&sock, Some(GREETING), healthy(image.clone()));
 
         let log = log_file(&scratch, b"one 1\ntwo 2\n");
-        let err = dump_and_check(&sock, &out, &log, None, SHORT).unwrap_err();
+        let err = dump_and_check(&sock, &out, &log, SHORT).unwrap_err();
         assert_eq!(
             err,
-            "screen row 2 is not in the serial log's console text, even allowing 120 tick bytes inside it: \"three 3\""
+            "screen row 2 is not in the serial log's console text: \"three 3\""
         );
         assert_eq!(std::fs::read(&out).unwrap(), image, "the dump is kept");
         // The guest was let go before the check ran.
@@ -527,7 +479,7 @@ eleven 11
                 _ => vec![RETURN.into()],
             }
         });
-        let err = dump_and_check(&sock, &out, &log_file(&scratch, TEXT), None, SHORT).unwrap_err();
+        let err = dump_and_check(&sock, &out, &log_file(&scratch, TEXT), SHORT).unwrap_err();
         assert!(err.contains("no console"), "{err}");
         server.join().unwrap();
     }

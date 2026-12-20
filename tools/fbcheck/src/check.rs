@@ -15,8 +15,8 @@
 //! nothing after them, and a line end (`\n` or `\r`) — or the check fails
 //! rather than read half a number from a line still being written.
 //!
-//! It is read exactly, with no allowance for stray bytes, because none can be
-//! in it: the kernel writes the whole of a `[diag …]` line inside one kernel
+//! It is read exactly, and nothing can be in it that is not its own: the
+//! kernel writes the whole of a `[diag …]` line inside one kernel
 //! call (`diag_print` in `kernel/src/system/do_diagctl.rs` — the prefix, the
 //! text and the line end, with nothing able to run in between), like every
 //! other kernel line.
@@ -50,7 +50,7 @@
 //! ### What the serial log really is
 //!
 //! Measured on fed boots (slice 6.7; 54 MB of log for a default disk boot, of
-//! which some 60 KB is this console): the serial line has three writers, and
+//! which some 60 KB is this console): the serial line has two writers, and
 //! only one is the console.
 //!
 //! * **TTY**, writing the console's bytes; its lines end `\r\n`. TTY writes
@@ -62,12 +62,14 @@
 //!   begin **in the middle of a console line**, which carries on after it:
 //!   `…-----[ksys 1412800] caller=17 call=0 result=0\r\n-----…`. A million of
 //!   them in that boot.
-//! * **The kernel, a byte at a time.** One byte per 10 ms of guest time while
-//!   a process is running: the first byte of its name
-//!   (`kernel/src/clock.rs`). They come singly (`minix.rs initt: dev.null
-//!   ok`) and, when nothing else prints between ticks, in **runs**
-//!   (`minix.rs hello: iov CCCCCCCCCC....`), anywhere: inside a console line,
-//!   and — thousands at a time — between two of them.
+//!
+//! There used to be a third. The kernel wrote one byte per tick, the first
+//! letter of the running process's name, anywhere in the log, and this check
+//! passed over letters to allow for it. That byte is now printed only by a
+//! kernel built with its `tick-trace` feature, which no boot that is checked
+//! uses, and the allowance went with it: **no byte of the console stream is
+//! passed over.** A log made by a `tick-trace` kernel is expected to fail
+//! here.
 //!
 //! ### The console stream
 //!
@@ -77,11 +79,7 @@
 //! or more of `a`–`z`, `_`, `.`, `-` and then a space or a `]` — `[ipc `,
 //! `[ksys `, `[diag tty]`, `[efault ` — and runs through the next `\n`, or to
 //! the end of the log if it has none yet. Everything else is kept, in order.
-//! What is left is the console's bytes with the tick bytes still among them.
-//!
-//! A **stray byte** is what a tick prints: an ASCII letter, or the `?` the
-//! kernel prints for a process without a name. Never a digit, a space,
-//! punctuation or a line end.
+//! What is left is the console's bytes and nothing else.
 //!
 //! ### The rule
 //!
@@ -89,28 +87,22 @@
 //! removed. Walking the rows from the top down to the last non-blank one, the
 //! stream must hold, in this order and with nothing else between:
 //!
-//! * **the row's text**, byte for byte, with stray bytes allowed between two
-//!   of its bytes, in runs of any length, [`MAX_STRAY`] in total for the row
-//!   (any number for the one row a caller names as typed, below);
+//! * **the row's text**, byte for byte;
 //! * then **up to the row's width in blanks**, one directly after another —
 //!   a line may really end in spaces, which a screen cannot show;
-//! * then **a line end** (`\n`, or `\r` and `\n`), after which the next row
-//!   starts a new line — or, only if the text and blanks reached the last
-//!   column, **nothing**: the line wrapped, and the next row's text carries
-//!   straight on. (A line of exactly the screen's width followed by a newline
-//!   takes one row, not two — F8's deferred wrap — so a full row may be
-//!   followed by either.)
+//! * then **a line end** (`\n`, or `\r` with `\n` directly after it), after
+//!   which the next row starts a new line — or, only if the text and blanks
+//!   reached the last column, **nothing**: the line wrapped, and the next
+//!   row's text carries straight on. (A line of exactly the screen's width
+//!   followed by a newline takes one row, not two — F8's deferred wrap — so
+//!   a full row may be followed by either.)
 //!
 //! A blank row between two others is thus an empty line (or one of blanks).
-//! Stray bytes may also sit, in any number, *between* those pieces: before a
-//! row's first byte, after its last, and between a line end's `\r` and
-//! `\n`. Those are not counted against [`MAX_STRAY`], which is about what is
-//! inside a row; the runs between lines reach thousands. They are bounded by
-//! what they are: a run ends at the first byte that is not a letter or `?`.
-//! The one place between pieces where none is allowed is after a trailing
-//! blank: a blank is followed by another blank or by the line end, or else a
-//! word lost after a space (`errno` for `errno ok`) would read as a blank and
-//! two tick bytes. No console line of the measured boots ends in a blank.
+//! "Nothing else between" is meant exactly: a byte the screen does not show
+//! — a letter as much as a digit — inside a row's text, before its first
+//! byte, after its last, among its trailing blanks or between a line end's
+//! `\r` and `\n` refuses the screen, and so does a byte the screen shows and
+//! the stream lacks.
 //!
 //! Two rows are treated specially, and only these two:
 //!
@@ -120,9 +112,10 @@
 //!   lines, than the screen did. What follows its text is not looked at.
 //! * **The top row** decides whether the screen has scrolled, below.
 //!
-//! Every way of reading the stream is followed at once — which byte is the
-//! row's and which a stray, whether a full row wrapped or ended — so a match
-//! cannot be missed by committing early.
+//! Every way of reading the stream is followed at once — whether a full row
+//! wrapped or ended, how many of a line's trailing blanks the row took,
+//! where a scrolled screen's top row begins — so a match cannot be missed by
+//! committing early.
 //!
 //! ### Scrolled, or not yet
 //!
@@ -147,102 +140,29 @@
 //! path — the grid shifting and the screen being repainted from it. A caller
 //! that wants that proved asks for a scrolled screen (`--scrolled`).
 //!
-//! ### The cap on strays, and what it costs
+//! ### A typed row
 //!
-//! [`MAX_STRAY`] is 120. The longest run measured *inside* a console line was
-//! 30, on a fast host under hardware acceleration; ticks are counted in guest
-//! time, so a slower host — CI's — writes proportionally more of them into
-//! the same pause, and a cap near the measurement would refuse an honest
-//! screen there. [`Report::stray`] is the number of rows that needed any and
-//! [`Report::worst`] the most one row needed — the figure to watch.
-//!
-//! What the cap is *for*: every stray byte allowed is a letter the row might
-//! really have had and lost, so an unbounded allowance would let a row be
-//! "found" in almost any stretch of letters by calling what does not fit a
-//! tick byte. The cap keeps a row's claim on the log close to the row.
-//!
-//! The price of allowing them at all: **a row that has lost letters still
-//! passes.** `minix.rs it: stdin ok` is accepted for the log's `minix.rs
-//! init: stdin ok`, with `ni` taken for tick bytes — up to [`MAX_STRAY`]
-//! letters inside a row, and any number of letters at the very start of a
-//! line (`x.rs init: …`, with `mini` taken for a run before the line) or at
-//! its very end (`… stdio o` for `… stdio ok`) — so a line made of nothing
-//! but letters can be shown as a blank row. Measured runs before a line are
-//! of any letters in any order (`vp`, `tCCCCC`), so no shape tells them from
-//! text.
-//!
-//! ### The typed row
-//!
-//! One row can be exempt from the cap: the row a caller names as typed
-//! ([`check_typed`]; `--typed` and `--was-typed` on the command line). It is
-//! the row a keyboard produced (slice 6.8, K13), and its bytes reach the
-//! serial line unlike any other row's. A program writes a line in one call;
-//! a typed line is **echoed**, a character each time TTY is scheduled after
-//! a key arrives, and between two keys the kernel goes on printing a tick
-//! byte every 10 ms of guest time. So the log holds the row with a run of
-//! tick bytes after every character, as long as the typist was slow:
-//! measured, about five per 50 ms scheduling round — 70 in a
-//! thirteen-character row typed a key every 79 ms, 415 at a key every
-//! 500 ms, 1400 at one every 1.7 s. The typist cannot simply be fast instead: the keyboard's driver
-//! has eight event buffers, and a host that falls behind drops keys typed
-//! quickly (`tools/screendump.sh`, stage 4). A cap the typed row must fit
-//! under makes the pace a window with a wall on each side, and the window
-//! moves with the host.
-//!
-//! The exemption is safe for the reason the cap exists. The cap guards a
-//! row's *content* against being read into the log; the named row's content
-//! is not in question — a caller that names it compares the decoded cells
-//! with its own string, exactly ([`has_row`]), and the string came from the
-//! caller, not from the screen or the log. All that is left to ask of the
-//! log is what the cap never decided anyway: that the row's bytes lie in
-//! the console stream, in order, where the rows around it say it should be.
-//!
-//! So, for a row whose text **is** the named text — [`has_row`]'s test: from
-//! column 0, trailing blanks aside, nothing more and nothing less — and for
-//! no other row:
-//!
-//! * any number of stray bytes may lie between its bytes;
-//! * and nothing else changes. Only stray bytes are passed over — a digit, a
-//!   blank, punctuation or a line end inside it still refuses it; its bytes
-//!   must come in order; it must begin where the row above leaves off and be
-//!   followed by its line end; kernel lines are taken out first as for every
-//!   row; a row that merely contains the text, or has it at another column,
-//!   is not it and keeps the cap. If two rows are the text, both are exempt.
-//!
-//! In the report the row counts in [`Report::stray`] if it needed any stray
-//! byte, like any row, and **never** in [`Report::worst`], which stays what
-//! it was: the most a row *held to the cap* needed, a number to watch
-//! against [`MAX_STRAY`]. (A typed row that needed few is therefore not in
-//! `worst` either: naming it takes it out of that figure whatever it
-//! needed.) Nothing in the verdict line says a row was exempt.
-//!
-//! A refusal of the named row says so — "the typed row … allowing any number
-//! of tick bytes" — since "even allowing 120" would be false of it.
-//!
-//! Without a named row, or when no row of the screen is the text named, the
-//! check and every message of it are exactly what they are without this
-//! section. Naming a row *requires* nothing here: whether it is on the
-//! screen is [`Report::shows_row`]'s question, asked by the caller.
-//!
-//! What it costs: inside the named row the log is no longer evidence about
-//! letters at all — but it was weak evidence before (a row may lose up to
-//! [`MAX_STRAY`] letters and pass, below), and for this row the exact
-//! comparison with the caller's string is strictly stronger. And a screen
-//! showing the text on a row where the console never wrote it is still
-//! refused, unless the stream happens to hold the text's bytes at that
-//! place, in order, with nothing but letters and `?` between them — its
-//! punctuation and blanks included, which no tick byte supplies.
+//! A caller can ask whether one row of the screen is a text it names
+//! ([`has_row`], [`Report::shows_row`]; `--typed` on the command line): the
+//! row a keyboard produced (slice 6.8, K13). That is a comparison of the
+//! decoded cells with the caller's string and has nothing to do with the
+//! log. In the log the row is placed like any other. Its bytes get there
+//! differently — TTY echoes a typed line a character each time it is
+//! scheduled after a key arrives, so kernel lines can stand between any two
+//! of its characters — but those are taken out as they are everywhere, and
+//! what is left is the row, byte for byte.
 //!
 //! ### What step 3 does not see
 //!
-//! * **Lost letters**, as above. A lost digit, space or punctuation mark is
-//!   seen; so is any wrong, extra or moved character.
 //! * **The end of the last non-blank row.** It is matched as a prefix, so a
 //!   last row cut short passes.
 //! * **The head of a scrolled screen's top row.** It may begin anywhere in a
 //!   line, so a top row that has lost its first characters passes — and so
 //!   does a wrapped line that begins there and has lost characters anywhere
-//!   along it, since the whole of it can be read as starting later.
+//!   along it, since the whole of it can be read as starting later. For the
+//!   same reason a full screen whose stream has something before the
+//!   console's first line reads as a later stretch: scrolled, when it has
+//!   not.
 //! * **A frozen screen.** A screen that stopped being drawn some time ago is
 //!   still an unbroken stretch of the stream. Nothing here compares the
 //!   screen's last row with the stream's end.
@@ -255,8 +175,9 @@
 //!   `\n` returns to the start of the row; a screen made from any of them is
 //!   refused. Nothing in the boot writes one to the console.
 //!
-//! Row order, a repeated row, a row cut short and a row shifted left are all
-//! seen: each breaks the stretch.
+//! Row order, a repeated row, a row cut short, a row shifted left and a
+//! character lost from a row — inside it, at its start or at its end, a
+//! letter as much as any other — are all seen: each breaks the stretch.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -271,15 +192,6 @@ use crate::ppm::{self, Ppm};
 
 /// The fewest non-blank rows a passing screen has (F10, step 3).
 pub const MIN_ROWS: usize = 8;
-
-/// The most stray bytes — the kernel's tick bytes — tolerated inside one
-/// row's text in the log. Four times the longest run measured on a fast
-/// host; see the module docs. The one row a caller names as typed is not
-/// held to it ("The typed row", there).
-pub const MAX_STRAY: usize = 120;
-
-// The matcher keeps one bit per stray count in a `u128`.
-const _: () = assert!(MAX_STRAY < 128);
 
 /// Where red sits in the pixels this module packs a dump into. A PPM has no
 /// shifts of its own; these three are the checker's choice.
@@ -320,32 +232,18 @@ pub struct Report {
     /// Rows that reached the last column and whose line carried straight on
     /// in the row below: wrapped lines.
     pub wraps: usize,
-    /// Rows that matched only by allowing stray bytes inside them — the row
-    /// named as typed among them, if it needed any.
-    pub stray: usize,
-    /// The most stray bytes any one row needed, of the rows held to the cap:
-    /// at most [`MAX_STRAY`]. The row named as typed is not held to it and
-    /// is not counted here, whatever it needed.
-    pub worst: usize,
     /// Every row's text, top to bottom, trailing blanks removed.
     pub text: Vec<String>,
 }
 
 impl Report {
     /// The verdict's fields, without its first word:
-    /// `800x600 100x37 rows=<non-blank> wraps=<n> stray=<n> worst=<n>`.
+    /// `800x600 100x37 rows=<non-blank> wraps=<n>`.
     pub fn fields(&self) -> String {
         let g = &self.geometry;
         format!(
-            "{}x{} {}x{} rows={} wraps={} stray={} worst={}",
-            g.width,
-            g.height,
-            g.cols,
-            g.rows,
-            self.non_blank_rows,
-            self.wraps,
-            self.stray,
-            self.worst
+            "{}x{} {}x{} rows={} wraps={}",
+            g.width, g.height, g.cols, g.rows, self.non_blank_rows, self.wraps
         )
     }
 }
@@ -411,8 +309,7 @@ pub enum CheckError {
     },
     /// Step 3: fewer than [`MIN_ROWS`] rows hold text.
     TooFewRows { found: usize },
-    /// Step 3: a row's text is nowhere in the console stream, stray bytes
-    /// allowed for.
+    /// Step 3: a row's text is nowhere in the console stream.
     RowNotInLog { row: usize, text: String },
     /// Step 3: a row's text is in the console stream, but not where the
     /// screen has it: not after the row above it.
@@ -421,9 +318,6 @@ pub enum CheckError {
     /// in the stream is neither the end of its line nor a wrap into the next
     /// row.
     RowEndsEarly { row: usize, text: String },
-    /// Step 3: the row named as typed is nowhere in the console stream,
-    /// whatever number of stray bytes is allowed for inside it.
-    TypedRowNotInLog { row: usize, text: String },
     /// Step 3: the screen reads as a later stretch of the stream — it has
     /// lost the console's first line — but is not full. `last` is its last
     /// non-blank row.
@@ -490,13 +384,7 @@ impl fmt::Display for CheckError {
             ),
             Self::RowNotInLog { row, text } => write!(
                 f,
-                "screen row {row} is not in the serial log's console text, even allowing \
-                 {MAX_STRAY} tick bytes inside it: {text:?}"
-            ),
-            Self::TypedRowNotInLog { row, text } => write!(
-                f,
-                "screen row {row}, the typed row, is not in the serial log's console text, \
-                 allowing any number of tick bytes inside it: {text:?}"
+                "screen row {row} is not in the serial log's console text: {text:?}"
             ),
             Self::RowMisplaced { row, text } => write!(
                 f,
@@ -624,18 +512,6 @@ pub fn render(fmt: &Format, grid: &Grid) -> Canvas {
 /// `Ok` is a screen that is the boot's; whether it has scrolled yet is
 /// [`Report::scrolled`], and a caller that needs a scrolled one checks it.
 pub fn check(image: &Ppm, log: &[u8]) -> Result<Report, CheckError> {
-    check_typed(image, log, None)
-}
-
-/// [`check`], told which row a keyboard typed (slice 6.8, decision K13).
-///
-/// A row of the screen that is exactly `typed` — as [`has_row`] reads it:
-/// from column 0, trailing blanks aside — is placed in the log with **no cap**
-/// on the tick bytes inside it; see "The typed row" in the module docs. Every
-/// other row is held to [`MAX_STRAY`], and with `None`, or a `typed` that no
-/// row of this screen is, this is [`check`] exactly. Whether the row is on the
-/// screen at all is not this function's question: ask [`Report::shows_row`].
-pub fn check_typed(image: &Ppm, log: &[u8], typed: Option<&[u8]>) -> Result<Report, CheckError> {
     // Step 1.
     let (geometry, at) = fb_ok_line(log)?;
     let dump = (image.width(), image.height());
@@ -661,14 +537,12 @@ pub fn check_typed(image: &Ppm, log: &[u8], typed: Option<&[u8]>) -> Result<Repo
     // then takes out with the other kernel lines: what is left is what this
     // TTY wrote, from its first byte.
     let console = console_stream(log.get(at..).unwrap_or(&[]));
-    let placed = place(&console, &rows, fmt.cols(), typed)?;
+    let placed = place(&console, &rows, fmt.cols())?;
     Ok(Report {
         geometry,
         non_blank_rows: placed.non_blank,
         scrolled: placed.scrolled,
-        wraps: placed.tally.wraps,
-        stray: placed.tally.stray,
-        worst: placed.tally.worst,
+        wraps: placed.wraps,
         text: rows.iter().map(|row| lossy(trimmed(row))).collect(),
     })
 }
@@ -682,8 +556,8 @@ pub fn geometry_from_log(log: &[u8]) -> Result<Geometry, CheckError> {
 /// starts.
 ///
 /// Read exactly. It is a kernel line, written whole inside one kernel call
-/// (the module docs say where), so no tick byte can be in it and none is
-/// allowed for. It must have its line end (`\n` or `\r`): without one it may
+/// (the module docs say where), so nothing can be in it that is not the
+/// line's own. It must have its line end (`\n` or `\r`): without one it may
 /// still be being written, and "rows=10" the start of "rows=100".
 fn fb_ok_line(log: &[u8]) -> Result<(Geometry, usize), CheckError> {
     let at = rfind(log, FB_OK).ok_or(CheckError::NoGeometryLine)?;
@@ -881,30 +755,13 @@ fn starts_kernel_line(text: &[u8]) -> bool {
     name > 0 && matches!(rest.get(name), Some(b' ' | b']'))
 }
 
-/// May `byte` be one of the kernel's tick bytes? A letter — the first byte of
-/// a process's name — or the `?` printed for a process without one.
-const fn may_be_stray(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'?'
-}
-
-/// What one reading of the screen cost. Ordered so that the smallest is the
-/// reading to report: the fewest strays in its worst row first.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Tally {
-    /// The most stray bytes inside any one row held to the cap.
-    worst: usize,
-    /// Rows with any stray byte inside them.
-    stray: usize,
-    /// Rows whose line carried on in the row below.
-    wraps: usize,
-}
-
 /// How the screen sits in the console stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Placed {
     non_blank: usize,
     scrolled: bool,
-    tally: Tally,
+    /// Rows whose line carried on in the row below.
+    wraps: usize,
 }
 
 /// Where a walk down the screen stopped.
@@ -936,152 +793,75 @@ enum Top {
     Later,
 }
 
-/// Positions in the stream reached so far, each with the cheapest way there.
-type Reached = BTreeMap<usize, Tally>;
+/// Positions in the stream reached so far, each with the fewest wrapped rows
+/// of any reading that gets there.
+type Reached = BTreeMap<usize, usize>;
 
-fn reach_cheapest(reached: &mut Reached, at: usize, tally: Tally) {
+fn reach_fewest(reached: &mut Reached, at: usize, wraps: usize) {
     reached
         .entry(at)
-        .and_modify(|known| *known = (*known).min(tally))
-        .or_insert(tally);
+        .and_modify(|known| *known = (*known).min(wraps))
+        .or_insert(wraps);
 }
 
-/// The console stream, and for each position where the run of stray bytes
-/// starting there ends.
-struct Stream<'a> {
-    bytes: &'a [u8],
-    /// `run_end[p]`: the first position at or after `p` that does not hold a
-    /// stray byte (`bytes.len()` if there is none).
-    run_end: Vec<usize>,
+/// If `text` is in `stream` at `at` itself, byte for byte: the position
+/// after it.
+fn text_at(stream: &[u8], at: usize, text: &[u8]) -> Option<usize> {
+    stream
+        .get(at..)?
+        .starts_with(text)
+        .then_some(at + text.len())
 }
 
-impl<'a> Stream<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        let mut run_end = vec![bytes.len(); bytes.len() + 1];
-        for (p, &byte) in bytes.iter().enumerate().rev() {
-            if !may_be_stray(byte) {
-                run_end[p] = p;
-            } else if let Some(&next) = run_end.get(p + 1) {
-                run_end[p] = next;
-            }
-        }
-        Self { bytes, run_end }
-    }
-
-    /// The first position at or after `at` that is not a stray byte.
-    fn past_strays(&self, at: usize) -> usize {
-        self.run_end.get(at).copied().unwrap_or(self.bytes.len())
-    }
-
-    /// If, strays aside, `byte` is next at `at`: the position after it.
-    fn then(&self, at: usize, byte: u8) -> Option<usize> {
-        let at = self.past_strays(at);
-        (self.bytes.get(at) == Some(&byte)).then_some(at + 1)
-    }
-
-    /// If, strays aside, a line end is next at `at` — `\n`, or `\r` and
-    /// `\n` — the position after it.
-    fn line_end(&self, at: usize) -> Option<usize> {
-        self.then(at, b'\n')
-            .or_else(|| self.then(self.then(at, b'\r')?, b'\n'))
-    }
-
-    /// If `byte` is at `at` itself, no strays allowed: the position after it.
-    fn here(&self, at: usize, byte: u8) -> Option<usize> {
-        (self.bytes.get(at) == Some(&byte)).then_some(at + 1)
-    }
-
-    /// If a line end is at `at` itself: the position after it. (Strays may
-    /// still sit between its `\r` and its `\n`.)
-    fn line_end_here(&self, at: usize) -> Option<usize> {
-        self.here(at, b'\n')
-            .or_else(|| self.then(self.here(at, b'\r')?, b'\n'))
-    }
-
-    /// Where a row's text beginning with `first` may start, given that the
-    /// row above left off at `at`: `first` itself, after any strays.
-    fn starts(&self, at: usize, first: u8) -> impl Iterator<Item = usize> + '_ {
-        // A first byte that could itself be a stray may be any one of a run
-        // of them; one that could not is the byte the run ends at.
-        let end = self.past_strays(at);
-        let from = if may_be_stray(first) { at } else { end };
-        (from..=end).filter(move |&p| self.bytes.get(p) == Some(&first))
-    }
+/// If a line end is in `stream` at `at` itself — `\n`, or `\r` with `\n`
+/// directly after it — the position after it.
+fn line_end_at(stream: &[u8], at: usize) -> Option<usize> {
+    text_at(stream, at, b"\n").or_else(|| text_at(stream, at, b"\r\n"))
 }
 
 /// Walk the rows `texts` (trailing blanks removed; the last one non-blank)
-/// down the stream and return the cheapest reading, or where every reading
-/// stopped.
+/// down the stream and return the fewest wrapped rows of any reading, or
+/// where every reading stopped.
 ///
-/// A row whose text is `exempt` is read with [`reach_uncapped`] instead of
-/// [`reach`]: nothing else about the walk knows it from another row.
-fn walk(
-    stream: &Stream,
-    texts: &[&[u8]],
-    cols: usize,
-    top: Top,
-    exempt: Option<&[u8]>,
-) -> Result<Tally, Stop> {
-    // Where the row about to be read may begin, strays aside.
+/// Nothing is passed over: each piece — a row's text, each blank after it,
+/// its line end — is wanted at the very position the piece before it ended.
+fn walk(stream: &[u8], texts: &[&[u8]], cols: usize, top: Top) -> Result<usize, Stop> {
+    // Where the row about to be read may begin.
     let mut gaps = Reached::new();
     let first_row = texts.first().copied().unwrap_or(&[]);
-    // The start of the stream, and the strays that may precede its first
-    // line: where a screen that has not scrolled begins.
-    let head = stream.past_strays(0);
-    match (top, first_row.first()) {
+    match (top, first_row.is_empty()) {
+        // The start of the stream: where a screen that has not scrolled
+        // begins.
         (Top::Start, _) => {
-            gaps.insert(0, Tally::default());
+            gaps.insert(0, 0);
         }
         // A blank top row of a scrolled screen is an empty line: it begins
         // where some line begins.
-        (Top::Later, None) => {
-            for (p, _) in stream
-                .bytes
-                .iter()
-                .enumerate()
-                .filter(|&(_, &b)| b == b'\n')
-            {
-                gaps.insert(p + 1, Tally::default());
+        (Top::Later, true) => {
+            for (p, _) in stream.iter().enumerate().filter(|&(_, &b)| b == b'\n') {
+                gaps.insert(p + 1, 0);
             }
         }
         // Any other may begin anywhere — it may be the tail of a line whose
         // head has scrolled away — except at the stream's start.
-        (Top::Later, Some(_)) => {}
+        (Top::Later, false) => {}
     }
 
     for (row, &text) in texts.iter().enumerate() {
         // The row's text.
         let mut ends = Reached::new();
-        match text.split_first() {
-            None => ends = std::mem::take(&mut gaps),
-            Some((&first, tail)) => {
-                let mut from: Vec<(usize, Tally)> = Vec::new();
-                if row == 0 && top == Top::Later {
-                    from.extend(
-                        (head + 1..stream.bytes.len())
-                            .filter(|&p| stream.bytes.get(p) == Some(&first))
-                            .map(|p| (p, Tally::default())),
-                    );
-                } else {
-                    for (&at, &tally) in &gaps {
-                        from.extend(stream.starts(at, first).map(|p| (p, tally)));
-                    }
+        if text.is_empty() {
+            ends = std::mem::take(&mut gaps);
+        } else if row == 0 && top == Top::Later {
+            for at in 1..stream.len() {
+                if let Some(end) = text_at(stream, at, text) {
+                    ends.insert(end, 0);
                 }
-                if exempt == Some(text) {
-                    ends = reach_uncapped(stream.bytes, std::mem::take(&mut from), tail);
-                }
-                for (start, tally) in from {
-                    let mut ways = reach(stream.bytes, start, tail, MAX_STRAY);
-                    while ways != 0 {
-                        let strays = ways.trailing_zeros() as usize;
-                        ways &= ways - 1;
-                        let tally = Tally {
-                            worst: tally.worst.max(strays),
-                            stray: tally.stray + usize::from(strays > 0),
-                            wraps: tally.wraps,
-                        };
-                        reach_cheapest(&mut ends, start + text.len() + strays, tally);
-                    }
+            }
+        } else {
+            for (&at, &wraps) in &gaps {
+                if let Some(end) = text_at(stream, at, text) {
+                    reach_fewest(&mut ends, end, wraps);
                 }
             }
         }
@@ -1094,38 +874,22 @@ fn walk(
         }
 
         // What follows it: blanks up to the last column, then a line end —
-        // or, at the last column only, the next row straight away. Strays
-        // may follow the text; once a blank has been read, only blanks and
-        // the line end may, with nothing between — or a word lost after a
-        // space ("errno" for "errno ok") would read as a blank and a run of
-        // tick bytes.
+        // or, at the last column only, the next row straight away. Each
+        // directly after the one before: a word lost after a space ("errno"
+        // for "errno ok") is not a blank and a line end.
         let blanks = cols.saturating_sub(text.len());
         gaps = Reached::new();
-        for (&end, &tally) in &ends {
+        for (&end, &wraps) in &ends {
             let mut at = end;
             for seen in 0..=blanks {
-                let line_end = if seen == 0 {
-                    stream.line_end(at)
-                } else {
-                    stream.line_end_here(at)
-                };
-                if let Some(next) = line_end {
-                    reach_cheapest(&mut gaps, next, tally);
+                if let Some(next) = line_end_at(stream, at) {
+                    reach_fewest(&mut gaps, next, wraps);
                 }
                 if seen == blanks {
-                    let wrapped = Tally {
-                        wraps: tally.wraps + 1,
-                        ..tally
-                    };
-                    reach_cheapest(&mut gaps, at, wrapped);
+                    reach_fewest(&mut gaps, at, wraps + 1);
                     break;
                 }
-                let blank = if seen == 0 {
-                    stream.then(at, BLANK)
-                } else {
-                    stream.here(at, BLANK)
-                };
-                match blank {
+                match text_at(stream, at, &[BLANK]) {
                     Some(next) => at = next,
                     None => break,
                 }
@@ -1140,28 +904,21 @@ fn walk(
 }
 
 /// Step 3: place the screen in the console stream.
-fn place(
-    console: &[u8],
-    rows: &[Vec<u8>],
-    cols: usize,
-    typed: Option<&[u8]>,
-) -> Result<Placed, CheckError> {
-    let exempt = typed.and_then(nameable);
+fn place(console: &[u8], rows: &[Vec<u8>], cols: usize) -> Result<Placed, CheckError> {
     let texts: Vec<&[u8]> = rows.iter().map(|row| trimmed(row)).collect();
     let non_blank = texts.iter().filter(|text| !text.is_empty()).count();
     let Some(last) = texts.iter().rposition(|text| !text.is_empty()) else {
         return Err(CheckError::TooFewRows { found: 0 });
     };
     let shown = texts.get(..=last).unwrap_or(&texts);
-    let stream = Stream::new(console);
 
-    let placed = match walk(&stream, shown, cols, Top::Start, exempt) {
-        Ok(tally) => Placed {
+    let placed = match walk(console, shown, cols, Top::Start) {
+        Ok(wraps) => Placed {
             non_blank,
             scrolled: false,
-            tally,
+            wraps,
         },
-        Err(from_start) => match walk(&stream, shown, cols, Top::Later, exempt) {
+        Err(from_start) => match walk(console, shown, cols, Top::Later) {
             // After a scroll the cursor is on the last row and every row
             // above it has been written.
             Ok(_) if last + 2 < rows.len() => {
@@ -1170,10 +927,10 @@ fn place(
                     rows: rows.len(),
                 });
             }
-            Ok(tally) => Placed {
+            Ok(wraps) => Placed {
                 non_blank,
                 scrolled: true,
-                tally,
+                wraps,
             },
             Err(later) => {
                 // Say where the reading that got furthest stopped.
@@ -1182,7 +939,7 @@ fn place(
                 } else {
                     from_start
                 };
-                return Err(refusal(console, &texts, stop, exempt));
+                return Err(refusal(console, &texts, stop));
             }
         },
     };
@@ -1193,7 +950,7 @@ fn place(
 }
 
 /// Turn where a walk stopped into what to tell a person.
-fn refusal(console: &[u8], texts: &[&[u8]], stop: Stop, exempt: Option<&[u8]>) -> CheckError {
+fn refusal(console: &[u8], texts: &[&[u8]], stop: Stop) -> CheckError {
     let text_of = |row: usize| lossy(texts.get(row).copied().unwrap_or(&[]));
     match stop {
         Stop::End(row) => CheckError::RowEndsEarly {
@@ -1203,19 +960,8 @@ fn refusal(console: &[u8], texts: &[&[u8]], stop: Stop, exempt: Option<&[u8]>) -
         Stop::Text(row) => {
             let text = texts.get(row).copied().unwrap_or(&[]);
             // A blank row "is" anywhere; only its place can be wrong.
-            let typed = exempt == Some(text);
-            let somewhere = if typed {
-                in_stream_uncapped(console, text)
-            } else {
-                find_stray(console, text).is_some()
-            };
-            if text.is_empty() || somewhere {
+            if text.is_empty() || find(console, text).is_some() {
                 CheckError::RowMisplaced {
-                    row,
-                    text: text_of(row),
-                }
-            } else if typed {
-                CheckError::TypedRowNotInLog {
                     row,
                     text: text_of(row),
                 }
@@ -1235,9 +981,8 @@ fn refusal(console: &[u8], texts: &[&[u8]], stop: Stop, exempt: Option<&[u8]>) -
 /// `rows` is a screen's decoded cells, row by row — whole rows or rows already
 /// trimmed, it makes no difference. A row matches only if its cells **from
 /// column 0** are `want`'s bytes, one for one, and every cell after them is
-/// blank. Nothing is forgiven: this reads the decoded cells alone and never
-/// the serial log, so none of the allowance step 3 makes for the kernel's
-/// tick bytes applies. A row with a letter missing, a letter extra, a letter
+/// blank. This reads the decoded cells alone and never the serial log, and
+/// nothing is forgiven. A row with a letter missing, a letter extra, a letter
 /// in the other case, or the text one column to the right is not a match;
 /// neither is a row that merely contains `want`, nor a `want` longer than the
 /// screen is wide (it wrapped, and is two rows). The row may be on the screen
@@ -1251,8 +996,7 @@ pub fn has_row<R: AsRef<[u8]>>(rows: &[R], want: &[u8]) -> bool {
 
 /// `want` as a row's text, if a row can be it: its trailing blanks removed,
 /// and then not empty and nothing in it the console cannot draw as itself.
-/// A row *is* `want` when its own trimmed text equals this — the one test
-/// both [`has_row`] and the typed row's exemption from the cap use.
+/// A row *is* `want` when its own trimmed text equals this.
 fn nameable(want: &[u8]) -> Option<&[u8]> {
     let want = trimmed(want);
     (!want.is_empty() && want.iter().all(|byte| (0x20..=0x7E).contains(byte))).then_some(want)
@@ -1289,206 +1033,6 @@ fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     hay.windows(needle.len()).rposition(|w| w == needle)
-}
-
-/// Where a tolerant search found its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Found {
-    /// Index of the text's first byte in the haystack.
-    start: usize,
-    /// One past its last byte, strays included.
-    end: usize,
-    /// How many stray bytes sit inside it: 0 for an exact occurrence.
-    strays: usize,
-}
-
-/// Find `needle` anywhere in `hay`, allowing runs of stray bytes between its
-/// bytes, [`MAX_STRAY`] in total. An exact occurrence is preferred; failing
-/// that, the occurrence needing the fewest strays, and of those the leftmost.
-///
-/// Used only to word a refusal: is a row's text nowhere, or merely not where
-/// the screen has it?
-fn find_stray(hay: &[u8], needle: &[u8]) -> Option<Found> {
-    if let Some(start) = find(hay, needle) {
-        return Some(Found {
-            start,
-            end: start + needle.len(),
-            strays: 0,
-        });
-    }
-    let (&first, tail) = needle.split_first()?;
-    let mut best: Option<Found> = None;
-    for (start, _) in hay.iter().enumerate().filter(|&(_, &b)| b == first) {
-        // Only an occurrence better than the best so far is of interest. No
-        // occurrence is exact, so one stray cannot be bettered.
-        let limit = match best {
-            Some(Found { strays: 1, .. }) => break,
-            Some(found) => found.strays - 1,
-            None => MAX_STRAY,
-        };
-        let ways = reach(hay, start, tail, limit);
-        if ways != 0 {
-            let strays = ways.trailing_zeros() as usize;
-            best = Some(Found {
-                start,
-                end: start + needle.len() + strays,
-                strays,
-            });
-        }
-    }
-    best
-}
-
-/// Is `needle` anywhere in `hay`, with any number of stray bytes between its
-/// bytes? [`find_stray`]'s question for the row named as typed, and like it
-/// used only to word a refusal.
-fn in_stream_uncapped(hay: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, tail)) = needle.split_first() else {
-        return false;
-    };
-    let starts = hay
-        .iter()
-        .enumerate()
-        .filter(|&(_, &byte)| byte == first)
-        .map(|(start, _)| (start, Tally::default()));
-    !reach_uncapped(hay, starts, tail).is_empty()
-}
-
-/// Every number of stray bytes, up to `limit`, with which `tail` can follow
-/// the byte at `hay[start]`: bit `k` is set if it can with exactly `k`.
-///
-/// While reading, bit `k` of `ways` says the needle's bytes so far can be
-/// laid on `hay` from `start` with exactly `k` strays among them, the latest
-/// at `start + j + k`. Every way of placing the strays is followed at once,
-/// which a matcher that commits to the first byte that fits cannot do.
-fn reach(hay: &[u8], start: usize, tail: &[u8], limit: usize) -> u128 {
-    let mut ways: u128 = 1;
-    for (j, &want) in (1..).zip(tail) {
-        let mut next: u128 = 0;
-        let mut from = ways;
-        while from != 0 {
-            let k = from.trailing_zeros() as usize;
-            from &= from - 1;
-            // Walk forward from the byte after the previous one: each byte
-            // may be the one wanted, and may be skipped only as a stray.
-            let mut strays = k;
-            while let Some(&byte) = hay.get(start + j + strays) {
-                if byte == want {
-                    next |= 1 << strays;
-                }
-                if strays >= limit || !may_be_stray(byte) {
-                    break;
-                }
-                strays += 1;
-            }
-        }
-        ways = next;
-        if ways == 0 {
-            break;
-        }
-    }
-    ways
-}
-
-/// Add `tally` to `slot` if it is cheaper than what is there.
-fn cheaper(slot: &mut Option<Tally>, tally: Option<Tally>) {
-    *slot = match (*slot, tally) {
-        (Some(known), Some(new)) => Some(known.min(new)),
-        (known, new) => known.or(new),
-    };
-}
-
-/// [`reach`] without a limit, for the row named as typed: every position at
-/// which `tail` can end, having followed a byte at one of `starts`, with
-/// **any number** of stray bytes among its bytes — each with the cheapest
-/// tally that gets there.
-///
-/// `starts` gives each start with the tally of the reading that led to it.
-/// The tally at an end is its start's, with one more row in
-/// [`Tally::stray`] if a stray byte was passed over on the way and none if
-/// not. [`Tally::worst`] is left alone: it is the most a row *held to the
-/// cap* needed, and this row is not held to it.
-///
-/// What is allowed is otherwise what [`reach`] allows — the two agree
-/// wherever the limit does not bind, which a test checks exhaustively over
-/// short strings. Only a stray byte is passed over, and a byte that is
-/// neither stray nor the one wanted ends every reading that has come to it.
-///
-/// [`reach`] keeps one bit per stray count, which is what bounds it to 127;
-/// this keeps positions instead. For each byte of `tail` it sweeps the
-/// stream once, forwards, from the earliest position any reading has
-/// reached: `carried` is the cheapest reading that is passing over the run
-/// of strays the sweep is in, and a sweep with nothing carried jumps to the
-/// next position a reading waits at. So every start is followed at once, as
-/// in [`reach`], and the cost is the length of `tail` times the stretch of
-/// stream the readings cover — thousands of tick bytes inside the row, each
-/// one a letter the row might be continuing with, cost what they would cost
-/// to read.
-fn reach_uncapped(
-    hay: &[u8],
-    starts: impl IntoIterator<Item = (usize, Tally)>,
-    tail: &[u8],
-) -> Reached {
-    // Where the next byte of the row is looked for -> the cheapest reading
-    // that got there with no stray inside the row, and with some.
-    let mut at: BTreeMap<usize, [Option<Tally>; 2]> = BTreeMap::new();
-    for (start, tally) in starts {
-        let [clean, _] = at.entry(start + 1).or_default();
-        cheaper(clean, Some(tally));
-    }
-    for &want in tail {
-        let mut next: BTreeMap<usize, [Option<Tally>; 2]> = BTreeMap::new();
-        let mut waiting = at.iter().peekable();
-        let mut carried: Option<Tally> = None;
-        let mut p = 0;
-        loop {
-            if carried.is_none() {
-                match waiting.peek() {
-                    Some(&(&q, _)) => p = q,
-                    None => break,
-                }
-            }
-            let [clean, strayed] = waiting
-                .next_if(|&(&q, _)| q == p)
-                .map_or([None, None], |(_, &here)| here);
-            let Some(&byte) = hay.get(p) else {
-                break;
-            };
-            if byte == want {
-                // The readings waiting here take it as they are; one that
-                // was carried here passed over a stray to do it.
-                let [to_clean, to_strayed] = next.entry(p + 1).or_default();
-                cheaper(to_clean, clean);
-                cheaper(to_strayed, strayed);
-                cheaper(to_strayed, carried);
-            }
-            if may_be_stray(byte) {
-                cheaper(&mut carried, clean);
-                cheaper(&mut carried, strayed);
-            } else {
-                carried = None;
-            }
-            p += 1;
-        }
-        at = next;
-        if at.is_empty() {
-            break;
-        }
-    }
-    let mut ends = Reached::new();
-    for (end, [clean, strayed]) in at {
-        if let Some(tally) = clean {
-            reach_cheapest(&mut ends, end, tally);
-        }
-        if let Some(tally) = strayed {
-            let tally = Tally {
-                stray: tally.stray + 1,
-                ..tally
-            };
-            reach_cheapest(&mut ends, end, tally);
-        }
-    }
-    ends
 }
 
 #[cfg(test)]
@@ -1593,7 +1137,7 @@ mod tests {
         );
         assert_eq!(
             report.to_string(),
-            "ok 85x168 10x10 rows=8 wraps=0 stray=0 worst=0 scrolled=no"
+            "ok 85x168 10x10 rows=8 wraps=0 scrolled=no"
         );
     }
 
@@ -1636,7 +1180,7 @@ mod tests {
         assert_eq!(report.text[35], "minix.rs init: rotation line 49");
         assert_eq!(
             report.to_string(),
-            "ok 800x600 100x37 rows=36 wraps=0 stray=0 worst=0 scrolled=yes"
+            "ok 800x600 100x37 rows=36 wraps=0 scrolled=yes"
         );
     }
 
@@ -1686,10 +1230,10 @@ mod tests {
             b"[diag tty] fb ok w=x h=168 cols=10 rows=10\n",
             b"[diag tty] fb ok h=168 w=85 cols=10 rows=10\n",
             b"[diag tty] fb ok w=850000000000 h=168 cols=10 rows=10\n",
-            // Three stray bytes among the numbers: past the tolerance there.
+            // Letters among the numbers and the labels.
             b"[diag tty] fb ok w=8x5 h=1x68 cols=1x0 rows=10\n",
             b"[diag tty] fb ok w=85 h=168 cxolxs=10 rxows=10\n",
-            // A stray is a letter or `?`: not a space, a sign or a digit.
+            // A space, a sign, a second space or a full stop too many.
             b"[diag tty] fb ok w=85 h=168 cols=10 rows=10 \n",
             b"[diag tty] fb ok w=-85 h=168 cols=10 rows=10\n",
             b"[diag tty] fb ok w=85  h=168 cols=10 rows=10\n",
@@ -1932,7 +1476,7 @@ mod tests {
         );
         assert_eq!(
             err.to_string(),
-            "screen row 3 is not in the serial log's console text, even allowing 120 tick bytes inside it: \"delta\""
+            "screen row 3 is not in the serial log's console text: \"delta\""
         );
 
         // One byte different is absent too, in the first row and in the last.
@@ -2147,9 +1691,19 @@ mod tests {
         let report = check(&dump(W, H, EIGHT), &bytes).unwrap();
         assert_eq!((report.non_blank_rows, report.scrolled), (8, false));
 
-        // After it, a byte that is neither console text nor a tick byte
-        // breaks the stretch: the row after it does not follow the row above.
-        for junk in [&b"\xFF"[..], b"\x00", b"7", b"-", b"zulu 9\n"] {
+        // After it, any byte that is not console text breaks the stretch —
+        // a letter or a `?` as much as another: the row after it does not
+        // follow the row above.
+        for junk in [
+            &b"\xFF"[..],
+            b"\x00",
+            b"7",
+            b"-",
+            b"zulu 9\n",
+            b"C",
+            b"?",
+            b"tCCCCC",
+        ] {
             let body = EIGHT.replace(b"charlie 3", &[junk, b"charlie 3"].concat());
             assert_eq!(
                 check(&dump(W, H, EIGHT), &log(W, H, &body)),
@@ -2163,117 +1717,107 @@ mod tests {
     }
 
     #[test]
-    fn the_kernels_tick_byte_inside_a_line_is_tolerated() {
-        // Measured, slice 6.7: the log held "minix.rs initt: dev.null ok n=35"
-        // for a row the screen showed without the second `t`.
+    fn a_stray_letter_inside_a_row_is_refused() {
+        // Measured, slice 6.7, when the kernel wrote a byte per tick: the log
+        // held "minix.rs initt: dev.null ok n=35" for a row the screen showed
+        // without the second `t`. No boot that is checked writes one now,
+        // and a log that has one is not this screen's.
         let row = b"minix.rs init: dev.null ok n=35\n";
         let text = [row.as_slice(), EIGHT].concat();
-        let body = text.replace(b"minix.rs init:", b"minix.rs initt:");
         let (w, h) = (320, 160);
-        let report = check(&dump(w, h, &text), &log(w, h, &body)).unwrap();
+        let image = dump(w, h, &text);
+        let report = check(&image, &log(w, h, &text)).unwrap();
         assert_eq!(report.text[0], "minix.rs init: dev.null ok n=35");
-        assert_eq!(report.stray, 1, "one row needed the tolerance");
-        assert_eq!(report.worst, 1);
         assert_eq!(report.non_blank_rows, 9);
         assert_eq!(
             report.to_string(),
-            "ok 320x160 40x10 rows=9 wraps=0 stray=1 worst=1 scrolled=no"
+            "ok 320x160 40x10 rows=9 wraps=0 scrolled=no"
         );
 
-        // Two strays in one row, and strays in two rows.
+        let refused = Err(CheckError::RowNotInLog {
+            row: 0,
+            text: "minix.rs init: dev.null ok n=35".into(),
+        });
+        let body = text.replace(b"minix.rs init:", b"minix.rs initt:");
+        assert_eq!(check(&image, &log(w, h, &body)), refused);
+        // Two in one row.
         let body = body.replace(b"dev.null", b"dev.nSull");
-        let report = check(&dump(w, h, &text), &log(w, h, &body)).unwrap();
-        assert_eq!(report.stray, 1);
-        let body = body.replace(b"charlie 3", b"charVlie 3");
-        let report = check(&dump(w, h, &text), &log(w, h, &body)).unwrap();
-        assert_eq!(report.stray, 2);
+        assert_eq!(check(&image, &log(w, h, &body)), refused);
+        // One, in a later row only: that is the row named.
+        let body = text.replace(b"charlie 3", b"charVlie 3");
+        assert_eq!(
+            check(&image, &log(w, h, &body)),
+            Err(CheckError::RowNotInLog {
+                row: 3,
+                text: "charlie 3".into()
+            })
+        );
     }
 
     #[test]
-    fn a_run_of_tick_bytes_inside_a_row_is_tolerated() {
+    fn a_run_of_stray_letters_is_refused_inside_a_row_before_it_and_after_it() {
         // Measured, slice 6.7: "minix.rs hello: iov CCCCCCCCCC......" in the
         // log for a row without the Cs.
         let text = [b"hello: iov ..........ok\n".as_slice(), EIGHT].concat();
-        let body = text.replace(b"iov ...", b"iov CCCCCCCCCC...");
-        let (w, h) = (320, 160);
-        let report = check(&dump(w, h, &text), &log(w, h, &body)).unwrap();
-        assert_eq!(report.text[0], "hello: iov ..........ok");
-        assert_eq!((report.stray, report.worst), (1, 10));
-
-        // A later row that needs fewer does not lower the worst.
-        let two = body.replace(b"charlie 3", b"chaVrlie 3");
-        let report = check(&dump(w, h, &text), &log(w, h, &two)).unwrap();
-        assert_eq!((report.stray, report.worst), (2, 10));
-
-        // Runs in several places of one row add up; mixed letters and `?`.
-        let body = body.replace(b"hello:", b"htCello?:");
-        let report = check(&dump(w, h, &text), &log(w, h, &body)).unwrap();
-        assert_eq!((report.stray, report.worst), (1, 13));
-
-        // A run BEFORE the row's first byte or after its last is not in it.
-        let body = [
-            b"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC".as_slice(),
-            &text,
-            b"tttt",
-        ]
-        .concat();
-        let report = check(&dump(w, h, &text), &log(w, h, &body)).unwrap();
-        assert_eq!((report.stray, report.worst), (0, 0));
-    }
-
-    #[test]
-    fn more_tick_bytes_than_the_cap_in_one_row_are_refused() {
-        assert_eq!(MAX_STRAY, 120);
-        let text = [b"hello: iov ...ok\n".as_slice(), EIGHT].concat();
         let (w, h) = (320, 160);
         let image = dump(w, h, &text);
-        let with_run = |n: usize| {
-            let run = [b"iov ".as_slice(), &vec![b'C'; n], b"..."].concat();
-            log(w, h, &text.replace(b"iov ...", &run))
-        };
-        // Exactly the cap passes, and says so.
-        let report = check(&image, &with_run(MAX_STRAY)).unwrap();
-        assert_eq!((report.stray, report.worst), (1, MAX_STRAY));
-        // One more does not.
+        let nowhere = Err(CheckError::RowNotInLog {
+            row: 0,
+            text: "hello: iov ..........ok".into(),
+        });
+        let body = text.replace(b"iov ...", b"iov CCCCCCCCCC...");
+        assert_eq!(check(&image, &log(w, h, &body)), nowhere);
+        // Runs in several places of one row; mixed letters and `?`.
+        let body = text.replace(b"hello:", b"htCello?:");
+        assert_eq!(check(&image, &log(w, h, &body)), nowhere);
+
+        // A run BEFORE a row's first byte: the row is in the stream, and not
+        // where the row above leaves off.
+        let body = text.replace(b"charlie 3", b"tCCCCCcharlie 3");
         assert_eq!(
-            check(&image, &with_run(MAX_STRAY + 1)),
-            Err(CheckError::RowNotInLog {
-                row: 0,
-                text: "hello: iov ...ok".into()
+            check(&image, &log(w, h, &body)),
+            Err(CheckError::RowMisplaced {
+                row: 3,
+                text: "charlie 3".into()
             })
         );
-        // Nor does the cap spread over two places with one more somewhere.
-        let body = with_run(MAX_STRAY).replace(b"hello:", b"hetllo:");
-        assert!(matches!(
-            check(&image, &body),
-            Err(CheckError::RowNotInLog { row: 0, .. })
-        ));
-        // The cap is on what is INSIDE a row. A run before the row, however
-        // long, is not.
-        let body = [vec![b'C'; 40 * MAX_STRAY], text.clone()].concat();
+        // A run AFTER its last byte: no line end follows the row.
+        let body = text.replace(b"charlie 3\n", b"charlie 3tttt\n");
+        assert_eq!(
+            check(&image, &log(w, h, &body)),
+            Err(CheckError::RowEndsEarly {
+                row: 3,
+                text: "charlie 3".into()
+            })
+        );
+
+        // A run before the console's FIRST line: the screen is not the start
+        // of the stream, so it is read as a later stretch of it, and eight
+        // rows on ten are not a scrolled screen.
+        let body = [b"CCCC".as_slice(), EIGHT].concat();
+        assert_eq!(
+            check(&dump(W, H, EIGHT), &log(W, H, &body)),
+            Err(CheckError::NotFull { last: 7, rows: 10 })
+        );
+        // Nine rows on ten are: the screen passes, as scrolled, which it is
+        // not. Pinned, not wanted — the top row of a later stretch may begin
+        // anywhere ("What step 3 does not see").
+        let body = [b"CCCC".as_slice(), &text].concat();
         let report = check(&image, &log(w, h, &body)).unwrap();
-        assert_eq!((report.stray, report.worst), (0, 0));
+        assert!(report.scrolled);
     }
 
     #[test]
-    fn only_a_letter_or_a_question_mark_can_be_a_tick_byte() {
+    fn no_byte_between_two_of_a_rows_bytes_is_passed_over() {
+        // A letter or `?` — what a tick used to print — as much as a digit,
+        // a space, punctuation, a control or a high byte: with it between
+        // them, "ab" and "cd" are not the row "abcd".
         let text = [b"abcd\n".as_slice(), EIGHT].concat();
         let image = dump(W, H, &text);
-        for stray in *b"xCZa?" {
-            let body = [b"ab".as_slice(), &[stray], b"cd\n", EIGHT].concat();
-            let report = check(&image, &log(W, H, &body)).unwrap();
-            assert_eq!(
-                (report.stray, report.worst),
-                (1, 1),
-                "{:?}",
-                char::from(stray)
-            );
-        }
-        // A digit, a space, punctuation, a control or a high byte between
-        // them, and "ab" and "cd" are not the row "abcd".
+        assert!(check(&image, &log(W, H, &text)).is_ok());
         for stray in [
-            b'7', b'0', b' ', b'.', b'-', b'[', b'@', b'`', b'{', b'\t', 0x00, 0x1B, 0x7F, 0x80,
-            0xFF,
+            b'x', b'C', b'Z', b'a', b'?', b'7', b'0', b' ', b'.', b'-', b'[', b'@', b'`', b'{',
+            b'\t', 0x00, 0x1B, 0x7F, 0x80, 0xFF,
         ] {
             let body = [b"ab".as_slice(), &[stray], b"cd\n", EIGHT].concat();
             assert_eq!(
@@ -2284,7 +1828,7 @@ mod tests {
                 }),
                 "{stray:#04x}"
             );
-            // Not even with real tick bytes around it.
+            // Nor with letters around it.
             let body = [b"abC".as_slice(), &[stray], b"Ccd\n", EIGHT].concat();
             assert!(check(&image, &log(W, H, &body)).is_err(), "{stray:#04x}");
         }
@@ -2328,13 +1872,13 @@ mod tests {
                 })
             );
         }
-        // Nor with tick bytes on both sides of the line end.
+        // Nor with letters on both sides of the line end.
         let body = [b"abC\r\nCcd\n".as_slice(), EIGHT].concat();
         assert!(check(&dump(W, H, &text), &log(W, H, &body)).is_err());
     }
 
     #[test]
-    fn no_tick_byte_is_allowed_for_in_the_fb_ok_line() {
+    fn a_letter_inside_the_fb_ok_line_is_not_forgiven() {
         // The kernel writes the line inside one kernel call; nothing can land
         // in it, so a line with something in it is not the line.
         let image = dump(W, H, EIGHT);
@@ -2364,165 +1908,6 @@ mod tests {
         // Before the line is not in it.
         let line = b"S[diag tty] fb ok w=85 h=168 cols=10 rows=10\n";
         assert!(check(&image, &[&line[..], EIGHT].concat()).is_ok());
-    }
-
-    // --- the tolerant matcher ------------------------------------------------------
-
-    fn strays(hay: &[u8], needle: &[u8]) -> Option<usize> {
-        find_stray(hay, needle).map(|found| found.strays)
-    }
-
-    #[test]
-    fn the_tolerant_search_prefers_an_exact_occurrence() {
-        assert_eq!(
-            find_stray(b"axb ab", b"ab"),
-            Some(Found {
-                start: 4,
-                end: 6,
-                strays: 0
-            })
-        );
-        assert_eq!(
-            find_stray(b"..axb..", b"ab"),
-            Some(Found {
-                start: 2,
-                end: 5,
-                strays: 1
-            })
-        );
-        assert_eq!(find_stray(b"abc", b""), None);
-        assert_eq!(find_stray(b"", b"a"), None);
-        assert_eq!(strays(b"a", b"a"), Some(0));
-    }
-
-    #[test]
-    fn the_tolerant_search_is_not_greedy() {
-        // `-` is never a stray, so these have one reading each. Cases where
-        // taking the first byte that fits, or the first start that begins to
-        // fit, loses the match.
-        assert_eq!(strays(b"aax-", b"aa-"), Some(1));
-        assert_eq!(strays(b"axa-", b"aa-"), Some(1));
-        assert_eq!(
-            strays(b"a-axa-", b"aa-"),
-            Some(1),
-            "the second start, not the first"
-        );
-        assert_eq!(strays(b"-a-xx-b", b"-ab"), None);
-        assert_eq!(strays(b"initt:", b"init:"), Some(1));
-        assert_eq!(strays(b"iov CCCCCCCCCC...", b"iov ..."), Some(10));
-        // A needle byte that is itself a letter may be the stray or the
-        // match: `a(b)b(xx)a`, not `ab` and then no `a`.
-        assert_eq!(strays(b"abbxxa", b"aba"), Some(3));
-        assert_eq!(strays(b"abb-a", b"aba"), None, "`-` is in the way");
-        // Strays before the first byte or after the last are not inside it.
-        assert_eq!(strays(b"xxxa-bxxx", b"a-b"), Some(0));
-        // The fewest strays of any occurrence, and of those the leftmost.
-        assert_eq!(
-            find_stray(b"-xxxa -xa -ya", b"-a"),
-            Some(Found {
-                start: 6,
-                end: 9,
-                strays: 1
-            })
-        );
-        // ... including when one start works with fewer or with more.
-        assert_eq!(
-            find_stray(b"axbbbb", b"abbb"),
-            Some(Found {
-                start: 0,
-                end: 5,
-                strays: 1
-            })
-        );
-    }
-
-    #[test]
-    fn the_tolerant_search_agrees_with_trying_every_deletion() {
-        // The rule, spelled out the slow way: some stretch of `hay` starts
-        // and ends with the needle's first and last bytes and becomes the
-        // needle when some of its inner letters — at most `limit` — are
-        // taken out. Checked for every needle of up to 4 bytes over {a, -}
-        // against every haystack of up to 6 bytes over {a, x, -}, at every
-        // limit that can matter, from every start.
-        fn strings(alphabet: &[u8], max: usize) -> Vec<Vec<u8>> {
-            let mut all = vec![vec![]];
-            let mut from = 0;
-            for _ in 0..max {
-                let upto = all.len();
-                for i in from..upto {
-                    for &c in alphabet {
-                        let mut s = all[i].clone();
-                        s.push(c);
-                        all.push(s);
-                    }
-                }
-                from = upto;
-            }
-            all
-        }
-        /// Every number of deletions that turns a stretch starting at
-        /// `start` into the needle, as a bitmask.
-        fn slow(hay: &[u8], start: usize, needle: &[u8]) -> u128 {
-            let mut ways = 0;
-            for end in start + needle.len()..=hay.len() {
-                let stretch = &hay[start..end];
-                let inner = stretch.len().saturating_sub(2);
-                for mask in 0u32..1 << inner {
-                    let mut kept = Vec::new();
-                    let mut legal = true;
-                    for (i, &b) in stretch.iter().enumerate() {
-                        let out = i >= 1 && i <= inner && mask & (1 << (i - 1)) != 0;
-                        if out {
-                            legal &= b.is_ascii_alphabetic() || b == b'?';
-                        } else {
-                            kept.push(b);
-                        }
-                    }
-                    if legal && kept == needle {
-                        ways |= 1 << mask.count_ones();
-                    }
-                }
-            }
-            ways
-        }
-        let hays = strings(b"ax-", 6);
-        let mut tolerant = 0;
-        for needle in strings(b"a-", 4).iter().filter(|n| !n.is_empty()) {
-            for hay in &hays {
-                let mut overall: Option<usize> = None;
-                for start in 0..hay.len() {
-                    if hay[start] != needle[0] {
-                        continue;
-                    }
-                    let want = slow(hay, start, needle);
-                    for limit in 0..=5 {
-                        assert_eq!(
-                            reach(hay, start, &needle[1..], limit),
-                            want & ((1 << (limit + 1)) - 1),
-                            "needle {:?} in {:?} from {start}, limit {limit}",
-                            String::from_utf8_lossy(needle),
-                            String::from_utf8_lossy(hay)
-                        );
-                    }
-                    if want != 0 {
-                        let n = want.trailing_zeros() as usize;
-                        overall = Some(overall.map_or(n, |o| o.min(n)));
-                    }
-                }
-                assert_eq!(
-                    find_stray(hay, needle).map(|f| f.strays),
-                    overall,
-                    "needle {:?} in {:?}",
-                    String::from_utf8_lossy(needle),
-                    String::from_utf8_lossy(hay)
-                );
-                tolerant += usize::from(overall.is_some_and(|n| n > 0));
-            }
-        }
-        assert!(
-            tolerant > 500,
-            "the comparison exercised the tolerance: {tolerant}"
-        );
     }
 
     // --- the log as it really is: fixtures cut from a measured boot -------------
@@ -2651,13 +2036,12 @@ mod tests {
     }
 
     /// A log in the measured shape: kernel lines between every console line
-    /// and wherever `|` stands in `body`, and a tick run before each line.
+    /// and wherever `|` stands in `body`.
     fn noisy(w: u32, h: u32, body: &[u8]) -> Vec<u8> {
         let mut out = b"UEFI firmware\r\n\x1b[2J\x1b[01;01H[fb] ok w=800\r\n".to_vec();
         out.extend_from_slice(IPC);
         out.extend_from_slice(&fb_ok(w, h));
         for line in body.split_inclusive(|&b| b == b'\n') {
-            out.extend_from_slice(b"tCCCCC");
             for piece in line.split_inclusive(|&b| b == b'|') {
                 let (text, cut) = match piece.split_last() {
                     Some((b'|', text)) => (text, true),
@@ -2691,11 +2075,11 @@ mod tests {
         .concat();
         let (w, h) = (160, 320);
         let image = dump(w, h, &text);
-        // Uninterrupted, but with kernel lines and tick runs between lines.
+        // Uninterrupted, but with kernel lines between lines.
         let report = check(&image, &noisy(w, h, &text)).unwrap();
         assert_eq!(report.text[0], "minix.rs init: vfs l");
         assert_eq!(report.text[2], "vfs-loop-end");
-        assert_eq!((report.wraps, report.stray, report.worst), (2, 0, 0));
+        assert_eq!(report.wraps, 2);
 
         // Kernel lines in the middle of a row, at a row boundary, and twice
         // in one row: the row is split across two kernel lines.
@@ -2708,8 +2092,8 @@ mod tests {
             let body = [cut, EIGHT].concat();
             let report = check(&image, &noisy(w, h, &body)).unwrap();
             assert_eq!(
-                (report.non_blank_rows, report.wraps, report.stray),
-                (11, 2, 0),
+                (report.non_blank_rows, report.wraps),
+                (11, 2),
                 "{:?}",
                 String::from_utf8_lossy(cut)
             );
@@ -2720,21 +2104,30 @@ mod tests {
             EIGHT,
         ]
         .concat();
-        assert!(find_stray(&noisy(w, h, &body), b"minix.rs init: vfs l").is_some());
-        assert!(find_stray(&noisy(w, h, &body), b"ong write ----------").is_none());
+        assert!(find(&noisy(w, h, &body), b"minix.rs init: vfs l").is_some());
+        assert!(find(&noisy(w, h, &body), b"ong write ----------").is_none());
     }
 
     #[test]
-    fn tick_runs_after_a_kernel_line_inside_a_row_are_tolerated() {
-        // Measured: "…-----[ksys …]\r\n[ipc …]\r\nCCCCC-----…vfs-loop-end".
+    fn letters_after_a_kernel_line_inside_a_row_are_refused() {
+        // Measured, slice 6.7, when the kernel wrote a byte per tick:
+        // "…-----[ksys …]\r\n[ipc …]\r\nCCCCC-----…vfs-loop-end".
         let text = [b"write ----------vfs-loop-end\n".as_slice(), EIGHT].concat();
         let (w, h) = (320, 160);
-        let raw = noisy(w, h, &text).replace(
-            b"write -----",
-            &[b"write -----".as_slice(), KSYS, IPC, b"CCCCC"].concat(),
+        let image = dump(w, h, &text);
+        // The kernel lines alone, the row passes.
+        let cut = [b"write -----".as_slice(), KSYS, IPC].concat();
+        let raw = noisy(w, h, &text).replace(b"write -----", &cut);
+        assert!(check(&image, &raw).is_ok());
+        // With letters after them, it is not the row.
+        let raw = noisy(w, h, &text).replace(b"write -----", &[&cut[..], b"CCCCC"].concat());
+        assert_eq!(
+            check(&image, &raw),
+            Err(CheckError::RowNotInLog {
+                row: 0,
+                text: "write ----------vfs-loop-end".into()
+            })
         );
-        let report = check(&dump(w, h, &text), &raw).unwrap();
-        assert_eq!((report.stray, report.worst), (1, 5));
     }
 
     #[test]
@@ -2753,7 +2146,7 @@ mod tests {
             b"minix.rs init: dev.nul ok n=35\n",
             b"minix.rs inis: dev.null ok n=35\n",
             b"",
-            // A stray digit, space, or punctuation mark.
+            // A digit, a space or a punctuation mark too many.
             b"minix.rs init: dev.null ok n=335\n",
             b"minix.rs init: dev.null  ok n=35\n",
             b"minix.rs init:: dev.null ok n=35\n",
@@ -2778,13 +2171,18 @@ mod tests {
     }
 
     #[test]
-    fn a_row_that_lost_letters_still_passes_which_is_the_cost_of_the_tolerance() {
-        // Pinned, not wanted: the log's `ni` is taken for two tick bytes.
+    fn a_row_that_lost_letters_inside_it_is_refused() {
+        // The screen shows `it` where the console wrote `init`.
         let shown = [b"minix.rs it: stdin ok\n".as_slice(), EIGHT].concat();
         let written = [b"minix.rs init: stdin ok\n".as_slice(), EIGHT].concat();
         let (w, h) = (320, 160);
-        let report = check(&dump(w, h, &shown), &noisy(w, h, &written)).unwrap();
-        assert_eq!((report.stray, report.worst), (1, 2));
+        assert_eq!(
+            check(&dump(w, h, &shown), &noisy(w, h, &written)),
+            Err(CheckError::RowNotInLog {
+                row: 0,
+                text: "minix.rs it: stdin ok".into()
+            })
+        );
     }
 
     #[test]
@@ -2971,9 +2369,14 @@ mod tests {
                 String::from_utf8_lossy(cut)
             );
         }
-        // Letters lost from the END of a line are not seen: they read as tick
-        // bytes before the line end. Pinned, not wanted.
-        assert!(doctored(|rows| rows[2] = b"3: thr").is_ok());
+        // Letters lost from the END of a line are seen like anything else.
+        assert_eq!(
+            doctored(|rows| rows[2] = b"3: thr"),
+            Err(CheckError::RowEndsEarly {
+                row: 2,
+                text: "3: thr".into()
+            })
+        );
         // A word lost after a space, a digit lost, punctuation lost.
         let body = b"errno ok\nn=15\ndone.\n4\n5\n6\n7\n8\n9\n";
         let shown = |rows: &[&[u8]]| check(&dump_rows(rows), &log(W, H, body));
@@ -3017,7 +2420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_shifted_left_is_refused_when_it_lost_more_than_letters() {
+    fn a_row_shifted_left_is_refused_whatever_it_lost() {
         for shifted in [&b" three"[..], b"three"] {
             assert_eq!(
                 doctored(|rows| rows[2] = shifted),
@@ -3027,13 +2430,17 @@ mod tests {
                 })
             );
         }
-        // Having lost only letters from its front, it is not: they read as a
-        // run of tick bytes before the line. Pinned, not wanted.
+        // Having lost only letters from its front, too.
         let body = b"alpha 1\nbravo 22\ncharlie 3\ndelta\necho 5\nfoxtrot\ngolf\nhotel 8\n";
         let mut rows = lines(body);
         rows[2] = b"lie 3";
-        let report = check(&dump_rows(&rows), &log(W, H, body)).unwrap();
-        assert_eq!(report.stray, 0, "a run between rows is not inside one");
+        assert_eq!(
+            check(&dump_rows(&rows), &log(W, H, body)),
+            Err(CheckError::RowMisplaced {
+                row: 2,
+                text: "lie 3".into()
+            })
+        );
     }
 
     #[test]
@@ -3110,7 +2517,7 @@ mod tests {
         let written = [EIGHT, b"nine: partial, then finished\nten\neleven\n"].concat();
         let report = check(&dump(W, H, &shown), &log(W, H, &written)).unwrap();
         assert_eq!(report.text[8], "nine: par");
-        // The same exemption lets a last row that was cut short through.
+        // The same rule lets a last row that was cut short through.
         // Pinned, not wanted.
         assert!(doctored(|rows| rows[9] = b"10: t").is_ok());
         // It is still its text that must be there.
@@ -3154,17 +2561,30 @@ mod tests {
     }
 
     #[test]
-    fn tick_bytes_are_allowed_after_a_rows_text_but_not_after_a_trailing_blank() {
+    fn nothing_but_blanks_and_a_line_end_may_follow_a_rows_text() {
         let honest = lines(EIGHT);
-        // After the text, before the line end; between `\r` and `\n`.
-        for end in [&b"CCCCC\r\n"[..], b"t\n", b"\rv\n", b"C\rC\n"] {
+        let cut_short = Err(CheckError::RowEndsEarly {
+            row: 3,
+            text: "delta".into(),
+        });
+        // Letters after the text, before the line end; between `\r` and
+        // `\n`; and a `\r` with no `\n` at all.
+        for end in [
+            &b"CCCCC\r\n"[..],
+            b"t\n",
+            b"?\n",
+            b"\rv\n",
+            b"C\rC\n",
+            b"\r",
+        ] {
             let body = EIGHT.replace(b"delta\n", &[b"delta".as_slice(), end].concat());
-            assert!(
-                check(&dump_rows(&honest), &log(W, H, &body)).is_ok(),
+            assert_eq!(
+                check(&dump_rows(&honest), &log(W, H, &body)),
+                cut_short,
                 "{end:?}"
             );
         }
-        // After a blank, they would be a lost word.
+        // After a blank: a lost word.
         let body = EIGHT.replace(b"delta\n", b"delta ok\n");
         assert_eq!(
             check(&dump_rows(&honest), &log(W, H, &body)),
@@ -3219,16 +2639,18 @@ mod tests {
     }
 
     #[test]
-    fn a_row_with_one_letter_missing_is_not_the_row_though_placement_forgives_it() {
-        // The console wrote `kbd> Mi!`; the screen lost the `i`. Step 3 takes
-        // the `i` for a tick byte and passes the screen — the typed row is
-        // read with no such allowance.
+    fn a_row_with_one_letter_missing_is_not_the_row_and_placement_refuses_it_too() {
+        // The console wrote `kbd> Mi!`; the screen lost the `i`. Step 3
+        // refuses the screen before anybody asks for the row.
         let mut rows = lines(TYPED);
         rows[2] = b"kbd> M!";
-        let report = check(&dump_rows(&rows), &log(W, H, TYPED)).unwrap();
-        assert_eq!((report.stray, report.worst), (1, 1));
-        assert_eq!(report.text[2], "kbd> M!");
-        assert!(!report.shows_row("kbd> Mi!"));
+        assert_eq!(
+            check(&dump_rows(&rows), &log(W, H, TYPED)),
+            Err(CheckError::RowNotInLog {
+                row: 2,
+                text: "kbd> M!".into()
+            })
+        );
         // The last letter, the first letter, a letter in the middle.
         for lost in ["kbd> Mi", "bd> Mi!", "kbd>Mi!", "kd> Mi!"] {
             let rows: [&[u8]; 1] = [lost.as_bytes()];
@@ -3332,7 +2754,7 @@ mod tests {
         assert!(!report.shows_row("kbd> M\u{fffd}!"));
     }
 
-    // --- the typed row is exempt from the cap ---------------------------------------
+    // --- the typed row is placed like any other -------------------------------------
 
     /// What `tools/screendump.sh` types, less its return key.
     const KBD: &[u8] = b"Minix.rs kbd!";
@@ -3346,9 +2768,9 @@ mod tests {
         [b"alpha 1\nbravo 22\n".as_slice(), KBD, b"\n", &EIGHT[27..]].concat()
     }
 
-    /// `row` as TTY's echo leaves it in the serial log when it is typed
-    /// slowly: `ticks` tick bytes after each of its characters but the last,
-    /// taken in turn from `from`.
+    /// `row` as TTY's echo left it in the serial log while the kernel wrote
+    /// a byte per tick: `ticks` of them after each of its characters but the
+    /// last, taken in turn from `from`.
     fn echoed(row: &[u8], ticks: usize, from: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut tick = from.iter().copied().cycle();
@@ -3367,185 +2789,46 @@ mod tests {
     }
 
     #[test]
-    fn a_row_typed_slowly_places_only_when_it_is_named() {
-        // What fbcheck's default pace, 100 ms down and 400 ms apart, leaves
-        // (415 tick bytes in the row, measured), and some more: 40 between
-        // each two characters, 480 in the row.
+    fn a_typed_row_with_letters_between_its_characters_is_refused() {
         let image = dump(KW, KH, &kbd_text());
-        let body = kbd_log(&echoed(KBD, 40, b"C"));
-        assert_eq!(body.len() - kbd_log(KBD).len(), 480);
-
-        // Unnamed, it is a row like any other and 480 is past the cap:
-        // what the check always said.
-        let refused = Err(CheckError::RowNotInLog {
-            row: 2,
-            text: "Minix.rs kbd!".into(),
-        });
-        assert_eq!(check(&image, &body), refused);
-        assert_eq!(check_typed(&image, &body, None), refused);
-
-        // Named, it places, and is the row asked for.
-        let report = check_typed(&image, &body, Some(KBD)).unwrap();
+        let report = check(&image, &kbd_log(KBD)).unwrap();
         assert!(report.shows_row("Minix.rs kbd!"));
         assert_eq!(report.non_blank_rows, 8);
         assert!(!report.scrolled);
-        // It needed forgiveness, so it is counted; `worst` is about the rows
-        // the cap applies to, and none of those needed any.
-        assert_eq!((report.stray, report.worst), (1, 0));
-        assert_eq!(
-            report.to_string(),
-            "ok 320x160 40x10 rows=8 wraps=0 stray=1 worst=0 scrolled=no"
-        );
-        // Blanks after the name are not part of it, as for `has_row`.
-        assert!(check_typed(&image, &body, Some(b"Minix.rs kbd!   ")).is_ok());
-    }
 
-    #[test]
-    fn naming_a_row_changes_nothing_for_a_screen_that_placed_without_it() {
-        let image = dump(KW, KH, &kbd_text());
-        // Typed fast: 70 tick bytes, inside the cap.
-        let fast = kbd_log(&echoed(KBD, 5, b"C").replace(b"kCCCCC", b"kCCCCCCCCCCCCCCC"));
-        let unnamed = check(&image, &fast).unwrap();
-        assert_eq!((unnamed.stray, unnamed.worst), (1, 70));
-        // Named, the same screen: the row still counts as one that needed
-        // tick bytes allowed, and no longer sets `worst`.
-        let named = check_typed(&image, &fast, Some(KBD)).unwrap();
-        assert_eq!((named.stray, named.worst), (1, 0));
-        // No tick bytes at all: nothing to count either way.
-        let clean = kbd_log(KBD);
-        assert_eq!(
-            check(&image, &clean),
-            check_typed(&image, &clean, Some(KBD))
-        );
-        assert_eq!(check(&image, &clean).unwrap().stray, 0);
-        // A name no row of the screen is: `check` exactly, pass or refusal.
-        for other in [&b"kbd> Mi!"[..], b"alpha", b"", b"   ", b"Minix.rs\tkbd!"] {
-            assert_eq!(
-                check_typed(&image, &fast, Some(other)),
-                check(&image, &fast),
-                "{other:?}"
-            );
-            let slow = kbd_log(&echoed(KBD, 40, b"C"));
-            assert_eq!(
-                check_typed(&image, &slow, Some(other)),
-                check(&image, &slow),
-                "{other:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_typed_row_with_thousands_of_tick_bytes_places_and_quickly() {
+        // One letter after each character; the 480 a slow typist's row once
+        // held; thousands, of the row's own letters. However few or many,
+        // and whether or not a caller will go on to ask for the row.
         let started = std::time::Instant::now();
-        let image = dump(KW, KH, &kbd_text());
-        // 5 000 between each two characters, 60 000 in the row — and the
-        // tick bytes are the row's own letters, so that every one of them
-        // is a byte the row might be continuing with.
-        for ticks in [&b"C"[..], b"Minxrskbd", b"iiiiM", b"?d"] {
-            let body = kbd_log(&echoed(KBD, 5000, ticks));
-            let report = check_typed(&image, &body, Some(KBD)).unwrap();
-            assert_eq!((report.stray, report.worst), (1, 0), "{ticks:?}");
+        for (ticks, from) in [
+            (1, &b"C"[..]),
+            (40, b"C"),
+            (5000, b"Minxrskbd"),
+            (5000, b"?d"),
+        ] {
+            assert_eq!(
+                check(&image, &kbd_log(&echoed(KBD, ticks, from))),
+                Err(CheckError::RowNotInLog {
+                    row: 2,
+                    text: "Minix.rs kbd!".into()
+                }),
+                "{ticks} of {from:?}"
+            );
         }
-        // The same when the screen has scrolled and the typed row is its
-        // top row, which may begin anywhere in the stream.
-        let scrolled = [
-            b"gone 0\n".as_slice(),
-            KBD,
-            b"\n",
-            &TWELVE[..TWELVE.len() - 38],
-        ]
-        .concat();
-        let image = dump(KW, KH, &scrolled);
-        let body = log(
-            KW,
-            KH,
-            &scrolled.replace(KBD, &echoed(KBD, 5000, b"Minxrskbd")),
-        );
-        let report = check_typed(&image, &body, Some(KBD)).unwrap();
-        assert_eq!(report.text[0], "Minix.rs kbd!");
-        assert!(report.scrolled);
-        assert_eq!((report.stray, report.worst), (1, 0));
-        // Refusing is as quick as placing: the row's last byte is not there.
-        let body = kbd_log(&echoed(b"Minix.rs kbd?", 5000, b"Minxrskbd"));
-        let image = dump(KW, KH, &kbd_text());
-        assert!(check_typed(&image, &body, Some(KBD)).is_err());
-        // A second or two of an idle host's time, unoptimised; a matcher
-        // that followed each start on its own would need 10^10 steps for the
-        // rows above. The bound is loose because hosts are not idle: it is
-        // there to tell minutes from seconds.
+        // Refusing a long stream is quick; the bound tells minutes from
+        // seconds on a busy host.
         let took = started.elapsed();
         assert!(
             took < std::time::Duration::from_secs(60),
-            "the uncapped rows took {took:?}"
+            "the refusals took {took:?}"
         );
     }
 
     #[test]
-    fn only_the_named_row_is_exempt_from_the_cap() {
-        // The typed row needs 480; `delta` needs the cap, then one more.
+    fn the_typed_row_is_placed_like_any_other_row() {
         let image = dump(KW, KH, &kbd_text());
-        let with = |n: usize| {
-            let delta = [b"del".as_slice(), &vec![b'C'; n], b"ta"].concat();
-            kbd_log(&echoed(KBD, 40, b"C")).replace(b"delta", &delta)
-        };
-        let report = check_typed(&image, &with(MAX_STRAY), Some(KBD)).unwrap();
-        assert_eq!((report.stray, report.worst), (2, MAX_STRAY));
-        assert_eq!(
-            check_typed(&image, &with(MAX_STRAY + 1), Some(KBD)),
-            Err(CheckError::RowNotInLog {
-                row: 3,
-                text: "delta".into()
-            })
-        );
-        // `worst` is the most a CAPPED row needed, whatever the typed row did.
-        let report = check_typed(&image, &with(7), Some(KBD)).unwrap();
-        assert_eq!((report.stray, report.worst), (2, 7));
-        // Naming `delta` instead lets that row through and stops the
-        // keyboard's.
-        assert_eq!(
-            check_typed(&image, &with(MAX_STRAY + 1), Some(b"delta")),
-            Err(CheckError::RowNotInLog {
-                row: 2,
-                text: "Minix.rs kbd!".into()
-            })
-        );
-    }
-
-    #[test]
-    fn a_row_that_contains_the_typed_text_or_has_it_at_an_offset_is_not_exempt() {
-        for shown in [
-            &b" Minix.rs kbd!"[..],
-            b"$ Minix.rs kbd!",
-            b"Minix.rs kbd!!",
-            b"Minix.rs kbd! x",
-            b"Minix.rs kbd",
-            b"minix.rs kbd!",
-        ] {
-            let text = kbd_text().replace(KBD, shown);
-            let image = dump(KW, KH, &text);
-            let slow = log(KW, KH, &text.replace(shown, &echoed(shown, 40, b"C")));
-            // 520 or so tick bytes inside a row that is not the row named.
-            assert_eq!(
-                check_typed(&image, &slow, Some(KBD)),
-                Err(CheckError::RowNotInLog {
-                    row: 2,
-                    text: lossy(shown)
-                }),
-                "{:?}",
-                lossy(shown)
-            );
-            // Which is all that is wrong with it.
-            assert!(check_typed(&image, &log(KW, KH, &text), Some(KBD)).is_ok());
-            assert!(check_typed(&image, &slow, Some(shown)).is_ok());
-        }
-    }
-
-    #[test]
-    fn the_exempt_row_is_still_held_to_everything_but_the_cap() {
-        let image = dump(KW, KH, &kbd_text());
-        let honest = echoed(KBD, 40, b"C");
-        assert!(check_typed(&image, &kbd_log(&honest), Some(KBD)).is_ok());
-        let nowhere = Err(CheckError::TypedRowNotInLog {
+        assert!(check(&image, &kbd_log(KBD)).is_ok());
+        let nowhere = Err(CheckError::RowNotInLog {
             row: 2,
             text: "Minix.rs kbd!".into(),
         });
@@ -3562,59 +2845,48 @@ mod tests {
             b"Minix.rs  kbd!",
         ] {
             assert_eq!(
-                check_typed(&image, &kbd_log(&echoed(wrong, 40, b"C")), Some(KBD)),
+                check(&image, &kbd_log(wrong)),
                 nowhere,
                 "{:?}",
                 lossy(wrong)
             );
         }
-        // Only a tick byte may be passed over: not a digit, a blank,
-        // punctuation, a control or a high byte, however many real tick
-        // bytes stand around it.
+        // A byte the screen does not show, of any kind, inside it.
         for junk in [
-            b'7', b'0', b' ', b'.', b'-', b'!', b'[', b'@', b'`', b'{', b'\t', 0x00, 0x1B, 0x7F,
-            0x80, 0xFF,
+            b'C', b'?', b'7', b'0', b' ', b'.', b'-', b'!', b'[', b'@', b'`', b'{', b'\t', 0x00,
+            0x1B, 0x7F, 0x80, 0xFF,
         ] {
-            let body = honest.replace(b"nCCCCC", &[b"nCC".as_slice(), &[junk], b"CCC"].concat());
-            assert_eq!(
-                check_typed(&image, &kbd_log(&body), Some(KBD)),
-                nowhere,
-                "{junk:#04x}"
-            );
+            let row = KBD.replace(b"n", &[b'n', junk]);
+            assert_eq!(check(&image, &kbd_log(&row)), nowhere, "{junk:#04x}");
         }
-        // Nor a line end, of either kind: two lines are not one row.
+        // A line end, of either kind: two lines are not one row.
         for end in [&b"\n"[..], b"\r\n", b"\r"] {
-            let body = honest.replace(b"nCCCCC", &[b"nCC".as_slice(), end, b"CCC"].concat());
-            assert_eq!(
-                check_typed(&image, &kbd_log(&body), Some(KBD)),
-                nowhere,
-                "{end:?}"
-            );
+            let row = KBD.replace(b"n", &[b"n".as_slice(), end].concat());
+            assert_eq!(check(&image, &kbd_log(&row)), nowhere, "{end:?}");
         }
-        // Nor another console line written into the middle of it.
-        let body = honest.replace(b"nCCCCC", b"nCCminix.rs init: fs.leak ok\r\nCCC");
-        assert_eq!(check_typed(&image, &kbd_log(&body), Some(KBD)), nowhere);
+        // Another console line written into the middle of it.
+        let row = KBD.replace(b"n", b"nminix.rs init: fs.leak ok\r\n");
+        assert_eq!(check(&image, &kbd_log(&row)), nowhere);
         // Console text that looks like a kernel line takes the rest of the
         // row's line with it, as it does for any row.
-        let body = honest.replace(b"nCCCCC", b"nCC[ok] CCC");
-        assert_eq!(check_typed(&image, &kbd_log(&body), Some(KBD)), nowhere);
+        let row = KBD.replace(b"n", b"n[ok] ");
+        assert_eq!(check(&image, &kbd_log(&row)), nowhere);
 
         // Real kernel lines between its letters are taken out, as ever: this
-        // is what the echo looks like in a measured log.
-        let body = honest
-            .replace(b"nCCCCC", &[b"nCC".as_slice(), KSYS, IPC, b"CCC"].concat())
-            .replace(b"kCCCCC", &[b"k".as_slice(), IPC, b"CCCCC"].concat());
-        let report = check_typed(&image, &kbd_log(&body), Some(KBD)).unwrap();
-        assert_eq!((report.stray, report.worst), (1, 0));
+        // is what the echo looks like in a log, a character per scheduling
+        // round.
+        let row = KBD
+            .replace(b"n", &[b"n".as_slice(), KSYS, IPC].concat())
+            .replace(b" kbd", &[b" k".as_slice(), IPC, b"bd"].concat());
+        let report = check(&image, &kbd_log(&row)).unwrap();
+        assert!(report.shows_row("Minix.rs kbd!"));
 
-        // What follows the row is judged as for any row: a line end, with
-        // tick bytes before it if there are any — not more text.
-        let body = kbd_log(&honest).replace(b"!\n", b"!CCCC\r\n");
-        assert!(check_typed(&image, &body, Some(KBD)).is_ok());
-        for after in [&b"! ok\n"[..], b"!7\n", b"!C7\n", b"! C\n"] {
-            let body = kbd_log(&honest).replace(b"!\n", after);
+        // What follows the row is judged as for any row: a line end, and
+        // neither letters before it nor more text.
+        for after in [&b"!CCCC\r\n"[..], b"! ok\n", b"!7\n", b"!C7\n", b"! C\n"] {
+            let body = kbd_log(KBD).replace(b"!\n", after);
             assert_eq!(
-                check_typed(&image, &body, Some(KBD)),
+                check(&image, &body),
                 Err(CheckError::RowEndsEarly {
                     row: 2,
                     text: "Minix.rs kbd!".into()
@@ -3625,155 +2897,25 @@ mod tests {
     }
 
     #[test]
-    fn the_exempt_row_must_be_where_the_screen_has_it() {
-        // The log has the echo, slowly typed, one line LATER than the screen
-        // shows it: in the log, and not where the row above leaves off.
+    fn the_typed_row_must_be_where_the_screen_has_it() {
+        // The log has the echo one line LATER than the screen shows it: in
+        // the log, and not where the row above leaves off.
         let image = dump(KW, KH, &kbd_text());
-        let slow = echoed(KBD, 40, b"C");
         let moved = [
             b"alpha 1\nbravo 22\ndelta\n".as_slice(),
-            &slow,
+            KBD,
             b"\n",
             &EIGHT[33..],
         ]
         .concat();
         assert_eq!(
-            check_typed(&image, &log(KW, KH, &moved), Some(KBD)),
+            check(&image, &log(KW, KH, &moved)),
             Err(CheckError::RowMisplaced {
                 row: 2,
                 text: "Minix.rs kbd!".into()
             })
         );
-        // Unnamed, the same log has no such row within the cap.
-        assert_eq!(
-            check(&image, &log(KW, KH, &moved)),
-            Err(CheckError::RowNotInLog {
-                row: 2,
-                text: "Minix.rs kbd!".into()
-            })
-        );
-        // On the screen twice, typed twice: both rows are the row named.
-        let twice = kbd_text().replace(b"golf", KBD);
-        let body = log(
-            KW,
-            KH,
-            &[
-                b"alpha 1\nbravo 22\n".as_slice(),
-                &slow,
-                b"\ndelta\necho 5\nfoxtrot\n",
-                &echoed(KBD, 300, b"t"),
-                b"\nhotel 8\n",
-            ]
-            .concat(),
-        );
-        let report = check_typed(&dump(KW, KH, &twice), &body, Some(KBD)).unwrap();
-        assert_eq!((report.stray, report.worst), (2, 0));
-        // The message for a named row says what was allowed.
-        let text = CheckError::TypedRowNotInLog {
-            row: 2,
-            text: "Minix.rs kbd!".into(),
-        }
-        .to_string();
-        assert_eq!(
-            text,
-            "screen row 2, the typed row, is not in the serial log's console text, allowing any \
-             number of tick bytes inside it: \"Minix.rs kbd!\""
-        );
     }
-
-    #[test]
-    fn the_uncapped_matcher_agrees_with_the_capped_one_wherever_both_apply() {
-        // Every needle of up to 4 bytes over {a, -} from every start of every
-        // haystack of up to 7 bytes over {a, x, -}: the ends the uncapped
-        // matcher reaches are those the capped one reaches with a limit no
-        // haystack this short can meet, and it says "strays" for exactly the
-        // ends that needed one.
-        fn strings(alphabet: &[u8], max: usize) -> Vec<Vec<u8>> {
-            let mut all = vec![vec![]];
-            let mut from = 0;
-            for _ in 0..max {
-                let upto = all.len();
-                for i in from..upto {
-                    for &c in alphabet {
-                        let mut s = all[i].clone();
-                        s.push(c);
-                        all.push(s);
-                    }
-                }
-                from = upto;
-            }
-            all
-        }
-        let base = Tally {
-            worst: 3,
-            stray: 2,
-            wraps: 1,
-        };
-        let hays = strings(b"ax-", 7);
-        let (mut some, mut strayed) = (0usize, 0usize);
-        for needle in strings(b"a-", 4).iter().filter(|n| !n.is_empty()) {
-            for hay in &hays {
-                let mut every = Reached::new();
-                let mut all_starts = Vec::new();
-                for start in 0..hay.len() {
-                    if hay[start] != needle[0] {
-                        continue;
-                    }
-                    all_starts.push((start, base));
-                    let mut expect = Reached::new();
-                    let mut ways = reach(hay, start, &needle[1..], MAX_STRAY);
-                    while ways != 0 {
-                        let k = ways.trailing_zeros() as usize;
-                        ways &= ways - 1;
-                        let tally = Tally {
-                            stray: base.stray + usize::from(k > 0),
-                            ..base
-                        };
-                        expect.insert(start + needle.len() + k, tally);
-                        reach_cheapest(&mut every, start + needle.len() + k, tally);
-                        strayed += usize::from(k > 0);
-                    }
-                    some += usize::from(!expect.is_empty());
-                    assert_eq!(
-                        reach_uncapped(hay, [(start, base)], &needle[1..]),
-                        expect,
-                        "needle {:?} in {:?} from {start}",
-                        lossy(needle),
-                        lossy(hay)
-                    );
-                }
-                // And from every start at once, the cheapest way to each end.
-                assert_eq!(
-                    reach_uncapped(hay, all_starts, &needle[1..]),
-                    every,
-                    "needle {:?} in {:?}",
-                    lossy(needle),
-                    lossy(hay)
-                );
-            }
-        }
-        assert!(some > 1000 && strayed > 1000, "{some} {strayed}");
-        // Of two starts that reach one end, the cheaper is kept.
-        let dear = Tally {
-            worst: 9,
-            ..Tally::default()
-        };
-        assert_eq!(
-            reach_uncapped(b"aab", [(0, Tally::default()), (1, dear)], b"b"),
-            Reached::from([(
-                3,
-                Tally {
-                    stray: 1,
-                    ..Tally::default()
-                }
-            )])
-        );
-        assert_eq!(
-            reach_uncapped(b"aab", [(0, dear), (1, Tally::default())], b"b"),
-            Reached::from([(3, Tally::default())])
-        );
-    }
-
     // --- helpers -----------------------------------------------------------------
 
     #[test]
