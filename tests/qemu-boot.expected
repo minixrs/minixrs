@@ -1517,6 +1517,13 @@ minix.rs init: kbd ok n=14
 # is the same driver's, above the Transport trait, re-proved over the kernel.
 [virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
 
+# The card's DMA window: the same 16 pages at the same VA every other virtio
+# driver is given. Printed since slice 6.9 and required since pre-Phase-7
+# chunk 4 -- it was the one driver's `[dma]` line no file asked for (6.9's
+# debt 10). The substring stops before `pa=`, which follows the firmware's
+# memory map.
+[dma] vnet va=0xc0000000 pages=16
+
 # Slot 25: the GPU (slice 6.10, G12), DeviceID 16, in vnet's page at PA
 # 0xa003200 (measured, 6.10 Task 0), assigned to vgpu (proc slot 15, G1) --
 # and, its page being vnet's, as devio too: no `[devmap] vgpu` line, only its

@@ -375,3 +375,75 @@ skip=no-module for=vgpu
 # `fb notify FAIL rc=<rc>`, once per boot. TTY carries on; the screen stops
 # being refreshed, which the screen check would also catch.
 [diag tty] fb notify FAIL
+
+# Pre-Phase-7 chunk 4: the `FAIL` lines code could print and no file forbade
+# (6.4's debt 6). Derived from source by tools/derive-fail-markers.sh, which
+# reports every `FAIL` family no forbidden file covers and must report nothing
+# after an edit here; docs/conventions/testing-and-markers.md has the recipe.
+# Each is the failure arm of a check whose `ok` line the expected file already
+# requires (one exception, below), so each was already caught -- by an absence.
+# Forbidding the line makes the log say which check failed, and keeps the catch
+# when the `ok` line's own first occurrence is somebody else's.
+#
+# Every line carries its speaker's full prefix: a bare `mount FAIL` would also
+# match `[diag vfs] fs.mount FAIL`, and a bare `grant.test FAIL` is how PM's
+# line went unforbidden beside VFS's. None is legitimate on either backend: the
+# ramdisk (no-root fallback) boot's designed failures are `[diag vblk] root
+# FAIL no root partition` and MFS's `bdev.root vblk rc=-6 fallback=memory`,
+# which is not a `FAIL` line.
+#
+# memory (drivers/memory): GET_RAMDISK refused, bad geometry, or the ramdisk's
+# head/tail label or block count failed its self-check. `memory` checks its
+# ramdisk on both backends.
+[diag memory] ramdisk FAIL
+# MFS (fs/mfs): the DS lookup of `memory` on the path that did not select vblk
+# (`bdev.ds FAIL rc=… fallback=…`), the mount (`mount FAIL grant rc=` / a bad
+# superblock), the /etc/motd and /etc/pattern self-checks, the device's last
+# block, and the ten-probe block-device denial battery.
+[diag mfs] bdev.ds FAIL
+[diag mfs] mount FAIL
+[diag mfs] fs.selfcheck FAIL
+[diag mfs] fs.indirect FAIL
+[diag mfs] bdev.tail FAIL
+[diag mfs] bdev.deny FAIL
+# PM (servers/pm): the safecopy through VFS's grant, the raw sys_copy, the
+# magic grant, the seven-probe grant denial battery, the DS lookup of `vfs`.
+# `exec.vm FAIL` is the one with no `ok` twin: VM refused VM_EXEC after the
+# kernel's SYS_EXEC had already succeeded (`[diag vm] exec FAIL`, forbidden
+# above, is VM's side of the same event).
+[diag pm] grant.test FAIL
+[diag pm] copy FAIL
+[diag pm] magic FAIL
+[diag pm] grant.deny FAIL
+[diag pm] vfs.ds FAIL
+[diag pm] exec.vm FAIL
+# VFS (servers/vfs): the DS lookups of `mfs`, `memory` and `tty` (each falls
+# back to the boot endpoint and says so), MFS's mount reply, the fourteen-probe
+# filesystem denial battery, the staging of an exec image, and the character
+# device write, short write and denial battery through TTY. (`cdev.short FAIL
+# rc=4096` is the kernel's notification-is-never-a-SENDREC-reply rule broken,
+# not a console-write bug: docs/conventions/kernel.md.)
+[diag vfs] fs.ds FAIL
+[diag vfs] mem.ds FAIL
+[diag vfs] cdev.ds FAIL
+[diag vfs] fs.mount FAIL
+[diag vfs] fs.deny FAIL
+[diag vfs] exec.stage FAIL
+[diag vfs] cdev.write FAIL
+[diag vfs] cdev.short FAIL
+[diag vfs] cdev.deny FAIL
+# init (userland/init): the long write's length, the /etc/motd read, the
+# descriptor-number reuse, and the three batteries of calls that must be
+# refused (exec, open, raw VFS requests).
+minix.rs init: vfs.long FAIL
+minix.rs init: fs.read FAIL
+minix.rs init: fs.fd FAIL
+minix.rs init: exec.deny FAIL
+minix.rs init: open.deny FAIL
+minix.rs init: vfs.deny FAIL
+# TTY links driver-rt (for its interrupt line), and driver-rt's `adopt` holds
+# the `virtio FAIL step=…` lines the five virtio drivers print. Nothing in TTY
+# calls `adopt` today, so this cannot print; it is forbidden because the
+# derivation attributes a library's lines to every crate that links it, and
+# the day TTY adopts a device the line is already caught.
+[diag tty] virtio FAIL
