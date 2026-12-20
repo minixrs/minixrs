@@ -301,9 +301,9 @@ path — and a step after the backend comparison runs `tools/check-netdump.py` o
 It fails the job unless each holds the driver's boot frame, byte for byte, and slirp's reply after
 it; the three captures are uploaded with the logs. The checker's `--self-test` runs in `fmt`, beside
 the link checker's. There is no separate `cargo test` job: the host tests run inside `coverage`.
-Keep the expectations timing-robust (first occurrences, never counts), because CI's TCG is slower
-than a local run. `Cargo.lock` is committed so `audit` / `deny` are reproducible, and third-party
-actions are pinned to commit SHAs.
+Keep the expectations timing-robust (first occurrences, never counts), because CI's runner and a
+local machine run the boot at different speeds. `Cargo.lock` is committed so `audit` / `deny` are
+reproducible, and third-party actions are pinned to commit SHAs.
 
 ## Generated C headers
 

@@ -101,7 +101,7 @@ measurements:
 2. **Whether edk2 boots from a modern virtio-mmio disk** (6.4). H4 forces version 2; the firmware
    has to read the ESP from the same device. **Measured by 6.4 (2026-11-21, QEMU 11.0.3, Homebrew's
    edk2): it does**, and the driver brings the same device up afterwards — see 6.4's figures below.
-   CI's firmware build has not been measured.
+   CI's firmware build was not measured until pre-Phase-7 chunk 5 read it: it does there too.
 3. **Whether the ramfb framebuffer reaches the kernel** (6.7) — that Limine reports it and that it
    survives `ExitBootServices`. How it is then mapped is not a measurement: H9 decides it.
    **Measured by 6.7 (2026-11-26, QEMU 11.0.3, Homebrew's edk2): it does.** Limine reports one
@@ -716,9 +716,9 @@ request. A device that does not offer the feature is used read-write anyway, wit
 saying so.
 
 **Measure first:** unverified fact 2 — measured, and edk2 can (below), so no second attachment was
-needed. CI's firmware has not been measured (debt 7). If it cannot boot from a modern virtio-mmio
-disk, the fallback is a second, firmware-only attachment of the **same** image file — recorded as a
-deviation, not adopted quietly.
+needed. CI's firmware was not measured within the slice (debt 7; since read, and it can). If it
+cannot boot from a modern virtio-mmio disk, the fallback is a second, firmware-only attachment of
+the **same** image file — recorded as a deviation, not adopted quietly.
 
 **Proof:** no `fat:rw:` in the QEMU command line; `/bin/hello` exec'd from the MinixFS partition; a
 write to the root survives into a second boot of the same image, which the ramdisk could never show;
@@ -781,7 +781,7 @@ Silicon).**
   across the slice's tasks ranged 68.4%–82.7% (disk) and 47.7%–59.3% (ramdisk). 900 s read as 3.63x
   on those and is 2.27x on the musl readings, so all three numbers were corrected within the slice,
   before the branch ran on CI. [`ci.md`](../conventions/ci.md) has the full statement. The runner's
-  own TCG factor is still unmeasured (debt 13).
+  own TCG factor was unmeasured until pre-Phase-7 chunk 5 read it (debt 13).
 - *The driver's stack.* The 20 480-byte partition-table buffer is a `.bss` static; the largest frame
   in the built driver is `main`'s, 10 080 bytes of the 64 KiB stack.
 
@@ -848,11 +848,16 @@ listed.
    forbidden file, each with its speaker's full prefix; the script now reports nothing. It is a tool
    and not a CI gate, so the next unforbidden line is found when somebody runs it
    ([`testing-and-markers.md`](../conventions/testing-and-markers.md#markers)).
-7. **CI's firmware has not been measured** (owner: the first CI run of this branch, which is the
+7. ~~**CI's firmware has not been measured** (owner: the first CI run of this branch, which is the
    measurement). Debian's `QEMU_EFI.fd` booting from a version-2 virtio-mmio disk and reading
    `mkimage`'s FAT32 and GPT, the 1200 s / 180 s budgets against the runner's TCG, whether the
    pre-built `mkimage` is seen as fresh by the nested cargo on Linux, and whether the runner's QEMU
-   still needs `ipxe-qemu` are all untested until then.
+   still needs `ipxe-qemu` are all untested until then.~~ **Read by pre-Phase-7 chunk 5**
+   (2026-12-20): the runner's firmware boots the disk and reads both tables, the budgets hold at
+   about four times the disk boot and six times the reboot. Whether the nested cargo sees the
+   pre-built `mkimage` as fresh a log cannot show — it runs with `-q` — and the cost if it does not
+   is the second that step takes. The readings are under [Boot budget](#boot-budget); `ipxe-qemu` is
+   6.9's debt 6.
 8. ~~**An unresolved rustdoc link** (owner: any slice touching `kernel-shared`).
    `kernel-shared/src/execstack.rs:135` links to `sp`, which rustdoc cannot resolve. It predates
    this slice and was only noticed by it.~~ **Paid by pre-Phase-7 chunk 1** (2026-12-12): the link
@@ -901,7 +906,11 @@ listed.
     log: if it is thin, raise the two full boots and `timeout-minutes` together; if there is far
     more than 3x to spare, lower them, since each full boot burns its whole timeout and 1200 s costs
     every booting run 10 minutes over 900 s. The ramdisk boot has one musl reading, not two. 6.3's
-    own 66.8% / 48.1% were not re-checked for flavour and may be the same mistake.
+    own 66.8% / 48.1% were not re-checked for flavour and may be the same mistake. **Paid by
+    pre-Phase-7 chunk 5** (2026-12-20), after the merge and not before it: the runner's disk boot
+    reaches its last required marker about 300 s into its 1200 s, a factor of 4.0, and the boot gets
+    there sooner on the runner than on the dev machine, not later. Neither "thin" nor "far more than
+    3x": no timeout moved ([Boot budget](#boot-budget)).
 
 6.3's debt 3 (`fs.trunc ok n=0` cannot see a dropped truncate) is **not** paid here, by ruling: the
 persistence probe sits beside the write battery and does not change it.
@@ -1078,10 +1087,13 @@ and canonical mode with Phase 7, both in `drivers/tty`'s `input.rs`.
    reader before its first file read and `fileio` reads `/etc/motd` every fourth rotation turn for
    ever, but nothing makes init wait for the child to park. A sync point would have to be visible to
    VFS, which this slice deliberately did not add.
-4. **CI's fed boots are unmeasured** (owner: this branch's first CI run, which is the measurement).
-   `ci.yml` feeds the disk and ramdisk boots with `FEED_CONSOLE_CEILING=1300`; none of it has run on
-   the runner's bash, QEMU or firmware. `actionlint` reports shellcheck's informational SC2094 on
-   the read-and-write of one log file, which is the design.
+4. ~~**CI's fed boots are unmeasured** (owner: this branch's first CI run, which is the
+   measurement). `ci.yml` feeds the disk and ramdisk boots with `FEED_CONSOLE_CEILING=1300`; none of
+   it has run on the runner's bash, QEMU or firmware. `actionlint` reports shellcheck's
+   informational SC2094 on the read-and-write of one log file, which is the design.~~ **Paid by
+   pre-Phase-7 chunk 5** (2026-12-20): eight fed full boots across four merged runs each printed
+   `cons.other ok`, `hvc0 ok n=17` and `stdin ok n=15`, the feeder writing 22 to 31 s into the boot
+   ([Boot budget](#boot-budget)).
 5. **No echo and no line discipline** (owner: 6.8 for echo, Phase 7 for canonical mode). A `read()`
    returns raw bytes as received; typing at a hand-run boot shows nothing. **Paid by 6.8 for the
    keyboard; the serial half is re-owned.** TTY writes each keyboard byte its ring accepted back to
@@ -1151,7 +1163,12 @@ and canonical mode with Phase 7, both in `drivers/tty`'s `input.rs`.
     guard or without it, on every boot, with nothing to say the proof has gone. Re-run "remove the
     guard" after any such change and expect `cdev.short FAIL rc=4096`.
 18. **The feeder's 3 s gap is a guess** (owner: this branch's first CI run, with debt 4). If both
-    chunks of the probe land in one drain the re-arm goes unproved and the boot still passes.
+    chunks of the probe land in one drain the re-arm goes unproved and the boot still passes. **Read
+    by pre-Phase-7 chunk 5** (2026-12-20), **and still open: a log cannot show it.** No line is
+    printed at the serial probe's first chunk, and the trace samples one call in a hundred, so the
+    runner's logs hold nothing that separates one drain from two. What they do hold is `hvc0`'s
+    half, which is 6.6's debt 2. Owner now: whoever gives TTY a line at a drain that leaves a read
+    short.
 
 ### Slice 6.6: `virtio-console` as a second CDEV backend
 
@@ -1380,7 +1397,14 @@ ledger's, each with what it costs if it was wrong.
    parked request into an unmapped buffer goes unexercised. The boot passes either way and nothing
    in the log says so. Making "parked when the bytes arrive" deterministic needs a VFS-side marker
    the feeder can gate on — a park on `vcon` specifically, since `cons.park` is printed once per
-   boot and the serial reader takes it.
+   boot and the serial reader takes it. **Read by pre-Phase-7 chunk 5** (2026-12-20): **`GAP` is
+   answered for `hvc0`** — in all eight runner boots `cons.other ok`, printed at the first chunk's
+   walk, comes 206 000 to 297 000 IPCs before `hvc0 ok`, 2.8 to 4.1 s at the runner's rate, so the
+   line was printed at the first chunk and not the second. By the marker file's own account of that
+   line, that means the read was parked when the first chunk came and the chunks came apart: **both
+   guesses held in these eight boots, by inference** ([Boot budget](#boot-budget)). **What stays
+   open** is that no line says so: a boot where the first chunk beats the read still passes, with
+   the two lines adjacent. The marker above is still what it needs.
 3. **VFS's `grant_test` fix is an ordering fix, not a retry** (owner: whoever next adds a blocking
    call to VFS's prologue, or changes when the boot stubs first fault). A stub that faulted before
    VFS's first instruction after `sef_startup` would still win the race. The forbidden `[diag vfs]
@@ -1401,7 +1425,12 @@ ledger's, each with what it costs if it was wrong.
 7. **The pipe chardev is measured on one machine** (owner: this branch's first CI run). C2's four
    conditions hold on macOS with QEMU 11.0.3; the runner's QEMU, firmware and FIFOs are unmeasured,
    and both of CI's full boots share the default FIFO pair, which is safe only because they run one
-   after the other.
+   after the other. **Read by pre-Phase-7 chunk 5** (2026-12-20): on the runner's QEMU 8.2.2 the
+   pipe carries the guest's line out and the feeder's answer in, on every one of eight full boots,
+   two to a job on the one pair. **Left open, because the artifact does not carry
+   `target/hvc0.out`:** how many bytes the runner's firmware writes to the port, and whether Linux
+   leaves unread bytes in the FIFO after QEMU exits. Neither has an owner unless a fed boot loses
+   `hvc0 ok` there.
 8. **One waiter, last asker wins, now in two drivers** (6.5's debt 6; owner unchanged). `vcon` uses
    the same `driver-rt::cdev::Waiter`. Unreachable while VFS is each driver's only CDEV client.
    **Untouched by 6.8:** VFS is still the only caller of both, and the third driver to hold a
@@ -1452,7 +1481,7 @@ above).
 design-dependent code). Limine reports one framebuffer — 800×600, pitch 3200, 32 bpp, RGB, 8-bit
 channels at r16/g8/b0 — the memory map calls its range kind 7 (`FRAMEBUFFER`), and it survives
 `ExitBootServices`: a block stored through the HHDM afterwards is in a `screendump`. CI's firmware
-(`qemu-efi-aarch64`) is unmeasured until the branch's first run (debt 10).
+(`qemu-efi-aarch64`) was unmeasured until pre-Phase-7 chunk 5 read it (debt 10).
 
 **What it settled.** The kernel asks Limine for a framebuffer and decides **once**, at boot, whether
 TTY may have it. The decision is the pure `kernel-shared::framebuffer::validate` (F2): 32 bpp, RGB,
@@ -1593,7 +1622,12 @@ beside the boot, and reverted.
     reports a framebuffer under `qemu-efi-aarch64`, in what mode — another default moves three
     expected markers together — and how large `worst=` gets on a slower host against the cap of 120.
     **The last question was closed unmeasured by pre-Phase-7 chunk 4** (2026-12-19): the cap and the
-    `worst=` field are deleted with the tick byte they counted. The firmware questions stand.
+    `worst=` field are deleted with the tick byte they counted. ~~The firmware questions stand.~~
+    **Paid by pre-Phase-7 chunk 5** (2026-12-20). QEMU 8.2.2 and `qemu-efi-aarch64`
+    `2024.02-2ubuntu0.10`; since 6.10 the question is the GPU's, and every runner boot prints `[fb]
+    gpu w=800 h=600`, so that firmware leaves the device alone and Limine reports no framebuffer.
+    The three runs that still had the field read `worst=5` early and `worst=10` scrolled, against
+    the cap of 120 ([Boot budget](#boot-budget)).
 11. **The renderer's host tests under Miri are untimed** (owner: this branch's first CI run).
     `minixrs-tty` was already on the advisory Miri job's list, and several new tests paint whole
     800×600 images. **Measured in 6.8: they did not finish.** With the keymap's sweeps bounded the
@@ -2051,7 +2085,12 @@ each with what it costs if it was wrong.
 16. **CI's runner is unmeasured for all of it** (owner: this branch's first CI run). Its QEMU's
     device name and `QueueNumMax`, its firmware's treatment of the keyboard, the length of the quiet
     stretch, and above all whether 100 ms down and 400 apart is slow enough on a host whose boots
-    take twice as long.
+    take twice as long. **Read by pre-Phase-7 chunk 5** (2026-12-20): the name is
+    `QEMU_Virtio_Keyboard` there too, the firmware leaves the keyboard usable, the quiet stretch is
+    about 55 s in the disk boot and 41 s in the ramdisk one, and all eight boots report `kbd ok
+    n=14` — no key lost, on a host whose boots are not slower at all ([Boot budget](#boot-budget)).
+    **Left open: `QueueNumMax`**, which no driver prints; owner none, since every queue is clamped
+    to 8.
 17. **`cargo miri test -p minixrs-tty` did not finish — paid here; the runner's time and
     `virtio-input`'s Miri leaks are still owed** (owner: this branch's first CI run for the first,
     whoever adds `minixrs-virtio-input` to the `miri` job's list for the second; with 6.7's debt
@@ -2069,7 +2108,9 @@ each with what it costs if it was wrong.
     job has `timeout-minutes: 120`. Still owed: the runner's own time, which this branch's first CI
     run measures, and — found on the way — `cargo miri test -p minixrs-virtio-input` passes its 86
     tests and then fails on 28 leaks from the `Pages` test helper in `bringup.rs`, which no CI job
-    runs.
+    runs. **The runner's time was read by pre-Phase-7 chunk 5** (2026-12-20): the `cargo miri test`
+    step took 1389, 1128, 1044 and 789 s on four merged runs, 13 to 23 minutes against the 120
+    allowed ([Boot budget](#boot-budget)). The leaks are still owed, to the same owner.
 18. **`vinput` is named by boot endpoint and has one consumer** (owner: with 6.2's debt 1, the slice
     that first lets a driver restart; and whoever adds a second consumer, such as a display server).
     TTY and VFS's probe both skip DS, which is right only while no driver can exit; a second reader
@@ -2333,7 +2374,7 @@ costs if it was wrong.
 - *Mutations were reverted by snapshot and restore, overriding the plan's `git checkout`; a variant,
   4b, was added* (Task 6). If wrong: nothing; the rule is `testing-and-markers.md`'s.
 - *`ipxe-qemu` stays, unproved, with its comments corrected* (Task 8, the coordinator's). If wrong:
-  every CI run installs a package it does not need (debt 6).
+  every CI run installs a package it does not need (debt 6; pre-Phase-7 chunk 5's PR takes it out).
 - *The trackers and docs were written with the milestone boot pending; the book's Phase 6 / Phase 7
   status lines were left for 6.10 (N12, 6.8's debt 24), but every other book statement 6.9 made
   false was corrected — introduction, roadmap, architecture, IPC, MINIX 3 mapping, build, boot;
@@ -2366,10 +2407,24 @@ costs if it was wrong.
    user's to schedule; until then, whoever next edits `ci.yml`'s install step). Its two attributions
    — the virtio-blk-PCI ESP drive (gone at 6.4) and the default `virtio-net-pci` (gone at 6.9) — no
    longer hold. Whether the runner's QEMU wants `efi-virtio.rom` for anything else is unmeasured.
+   **Scheduled by pre-Phase-7 chunk 5** (2026-12-20): that chunk's PR takes the package out of the
+   install step, so its own CI run is the run made without it. If a boot there dies with QEMU naming
+   `efi-virtio.rom`, the package goes back with the reason written beside it. **Paid** (2026-12-20,
+   run 50653810681, on `55e6dd7`: apt lists `ipxe-qemu` only among the recommended packages it was
+   told to skip, all three boots end at their timeouts, both full boots pass their 271 marker checks
+   and the reboot its 7, both screen verdicts and both captures pass, and no log names
+   `efi-virtio.rom`. The disk boot's last marker is at 24.00 % of its log and the ramdisk boot's at
+   14.49 %, inside the four runs read before it). The package is not needed and stays out.
 7. **CI's runner is unmeasured for all of it** (owner: this branch's first CI run). Its QEMU's slirp
    (the guard), `filter-dump`'s capture and link type, `QueueNumMax` and the offered features, the
    reply's length and timing, whether `ipv6=off` silences slirp there, the firmware's treatment of
-   the card, and the boot budget with the card on.
+   the card, and the boot budget with the card on. **Read by pre-Phase-7 chunk 5** (2026-12-20): the
+   guard passes, the capture has the same format and link type, the reply is 64 bytes some 15 to 22
+   µs after the request, slirp sends nothing over IPv6, and the budget is debt 13 of 6.4. **One
+   answer differs from the dev machine's: the runner's firmware uses the card**, sending two IPv6
+   frames from its MAC before the kernel starts ([Boot budget](#boot-budget)). **Left open:
+   `QueueNumMax` and the raw feature offer**, which no driver prints; owner none unless a
+   negotiated-features marker moves.
 8. **Neither queue walk has an iteration cap** (N6; owner: with 6.8's debt 13 — whoever hardens a
    driver against a hostile device). A device that completes receive buffers as fast as they are
    re-posted keeps `vnet` out of `receive`. Nothing waits on `vnet`, so the cost is the driver
@@ -2552,15 +2607,34 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 
 **CI's runner, unmeasured** (owner: as written, each branch's first CI run; see above).
 
-- **6.4 debt 7** (the firmware and image on CI), **6.4 debt 13** (the runner's TCG factor), **6.5
-  debts 4 and 18** (fed boots; the feeder's gap), **6.6 debts 2 and 7** (`SETTLE`/`GAP`; the pipe
-  chardev), **6.7 debts 10 and 11** (QEMU, firmware, Miri time), **6.8 debts 16 and 17** (the
-  keyboard on the runner; the `minixrs-tty` Miri time, and `virtio-input`'s Miri leaks, owned by
-  whoever adds it to the `miri` list), **6.9 debt 7** (slirp, the capture), and 6.10's: whether the
-  runner's firmware leaves the GPU alone and `screendump` reads its scanout
-  ([`ci.md`](../conventions/ci.md)).
-- **6.9 debt 6** — `ipxe-qemu` is kept with no known reason. Owner: a CI run made without it on
-  purpose, the user's to schedule.
+Pre-Phase-7 chunk 5 read four merged runs (2026-12-20; the figures are under
+[Boot budget](#boot-budget)). Paid there: 6.4 debts 7 and 13, 6.5 debt 4, 6.7 debts 10 and 11, the
+runner's Miri time of 6.8 debt 17, and 6.10's question — the runner's firmware leaves the GPU alone
+and `screendump` reads its scanout. What is left is in two parts. **What a log cannot show:**
+
+- **6.5 debt 18** — whether the serial probe's two chunks land in two drains. Nothing is printed at
+  the first. Owner: whoever gives TTY a line at a drain that leaves a read short.
+- **6.6 debt 2, what is left of it** — `SETTLE` and `GAP` held in all eight boots read, by inference
+  from the IPC counter; no line says so, and a boot where they do not hold still passes. Owner: as
+  written, a VFS-side park marker on `vcon`.
+- **6.6 debt 7, the remainder** — what the runner's firmware writes to the port and what Linux
+  leaves in a FIFO; the artifact has no `target/hvc0.out`. Owner: none unless a fed boot loses `hvc0
+  ok` on CI.
+- **6.8 debt 16 and 6.9 debt 7, `QueueNumMax` and the raw feature offer** — no driver prints either.
+  Owner: none; every queue is clamped to 8.
+- **6.8 debt 17, the remainder** — `virtio-input`'s 28 Miri leaks, owned by whoever adds it to the
+  `miri` list.
+- **6.4 debt 7, one clause** — whether the nested cargo sees the pre-built `mkimage` as fresh: it
+  runs with `-q`. Owner: none; the cost is about a second.
+
+**6.9 debt 6 is paid too**, by a fifth run: chunk 5's own PR took `ipxe-qemu` out of the install
+step and its `qemu-smoke` (run 50653810681) passed without it.
+
+**What a log can show, and none of the five does:**
+
+- **A run with no musl sysroot cached** — all four runs read restored it; the job took 44 of its 90
+  minutes. Owner: whoever next sees the job near its limit, or the first run after a musl bump,
+  whose job log answers it.
 
 **Marker files and the screen check.**
 
@@ -2718,7 +2792,8 @@ boot is the first backend's. The reboot is the short one, 180 s against its own 
 first written,* the raise was to 900 s, from two figures (82.7% and 59.3% of a 300 s log) that the
 slice's review round found to be SDK-flavour boots; re-measured in the flavour CI builds, 900 s was
 2.27x rather than the 3.63x it was chosen for, and the slice corrected it to 1200 s (3.03x) before
-its first CI run. That run is still the only measurement of the runner's own factor (6.4's debt 13).
+its first CI run. That run was the measurement of the runner's own factor (6.4's debt 13), and
+nobody read it until pre-Phase-7 chunk 5 (below).
 
 *6.8's outcome:* typing adds about seven seconds of wall clock **beside** the boot, not inside it,
 and no timeout moved. During the slice the fed disk boot's last required marker read 55.41% of a 600
@@ -2760,7 +2835,7 @@ The branch is not slower. Its lead of six to eight points is inside the ~12 % sp
 between two boots of one tree, so it shows nothing either way; a plausible and unproved cause is the
 hidden default `virtio-net-pci` the merge base still carries and the branch does not. No timeout
 moved: the disk boot's last marker is about 345 s in, against CI's 1200 s. The runner's own figures
-are still 6.4's debt 13 and 6.9's debt 7.
+were 6.4's debt 13 and 6.9's debt 7, read below.
 
 *6.10's outcome:* the GPU adds a driver whose every register access is a kernel call, a 1.9 MB copy
 per coalesced flush, and `vnet`'s register accesses moved onto kernel calls too (G15). The
@@ -2777,6 +2852,143 @@ The disk boot did not move, so G15's trigger is not met and no timeout changes (
 CI's 1200 s). The ramdisk reads 4.5 points slower, inside the ~12 % spread — a second disk boot of
 the branch read 65.46 %, ten points off its first. The whole-surface flush is the plausible cost if
 it is real; CI's ramdisk timing is where it would show.
+
+### The runner, read
+
+*Pre-Phase-7 chunk 5, 2026-12-20.* Every figure above is a dev machine's. These are the runner's,
+read from the job logs and `qemu-boot-log` artifacts of four merged runs. Nothing was re-run; the
+scripts that did the reading are not in the tree.
+
+| Run         | Tree               | What it is                           |
+| ----------- | ------------------ | ------------------------------------ |
+| 47779429663 | `e868b5d` (PR #80) | 6.10: the first with every device    |
+| 47853284193 | `36eadf6` (`main`) | PR #80's merge                       |
+| 50559852353 | `b1c30dc` (`main`) | pre-Phase-7 chunk 3's merge          |
+| 50637008201 | `b695d0f` (PR #86) | chunk 4: the first with no tick byte |
+
+**The machine.** `ubuntu-24.04-arm`, image `20261129.199.1` for the first two runs and
+`20261213.212.1` for the last two. QEMU **8.2.2** (`1:8.2.2+ds-0ubuntu1.20`), three major versions
+behind the dev machine's 11.0.3. Firmware `qemu-efi-aarch64` `2024.02-2ubuntu0.10`, which announces
+itself in each log as `UEFI firmware (version 2024.02-2ubuntu0.10 …)`. `ipxe-qemu`
+`1.21.1+git-20220113.fbbdc3926-0ubuntu2`. `hello` is 234 632 bytes in the first two runs' `SYS_EXEC`
+lines and 236 752 in the last two (chunk 2's toolchain refresh lies between): the musl flavour in
+all four.
+
+**The budget (6.4 debt 13).** The last required marker, by the prescribed reading — its byte
+position as a fraction of the log, times the boot's timeout. It is `[diag vfs] pm-exit reset
+closed=1` in both full boots and `minix.rs init: persist gen=1` in the reboot:
+
+| Run       |            Disk |         Ramdisk |         Reboot |
+| --------- | --------------: | --------------: | -------------: |
+| `e868b5d` | 24.44 % (293 s) | 14.50 % (174 s) | 12.11 % (22 s) |
+| `36eadf6` | 24.11 % (289 s) | 14.52 % (174 s) | 12.26 % (22 s) |
+| `b1c30dc` | 23.85 % (286 s) | 14.47 % (174 s) | 12.07 % (22 s) |
+| `b695d0f` | 24.03 % (288 s) | 14.49 % (174 s) | 12.02 % (22 s) |
+
+The fraction reads about ten seconds early, because the firmware's first seconds write few bytes. A
+second reading goes by the clock: `screendump.sh` reports `fs.hole ok` 86 to 88 s into the disk boot
+and 57 to 58 s into the ramdisk one, and the kernel's IPC counter advances 70 000 to 75 000 a second
+there (4.1 M between `stdin ok` at 31 s and `fs.hole ok` at 88 s). Counted forward from `fs.hole ok`
+at that rate, the last marker is at about **300 s** in the disk boot and about **184 s** in the
+ramdisk one. On the later figures the budgets are **4.0x** for the disk boot, **6.5x** for the
+ramdisk boot. The reboot's 22 s is the fraction's figure and reads early too, by an amount its own
+log cannot give: the reboot is not screen-checked, so nothing puts a clock beside it. Its counter is
+about 1.5 M at `persist gen=1`, some 21 s of guest run at the full boots' rate; a full boot's
+counter starts about 8 s after the boot does (88 s at `fs.hole ok`, less 5.8 M calls at that rate).
+Carrying that 8 s over — an inference from another boot — puts the line at about **29 s**, and the
+factor at about **6x** on either figure. For scale only: 6.4 recorded about 34 s of wall clock for
+that line on the dev machine, on that slice's tree.
+
+Three things follow.
+
+- **The boot is not slower on the runner; its markers arrive sooner.** The 6.10 branch, four commits
+  before `e868b5d`, read 55.23 % of a 600 s disk log locally, about 331 s, and 43.00 % of the
+  ramdisk one, about 258 s; a second local disk boot read 65.46 %, about 393 s. The runner's 293 s
+  and 174 s are 0.89 (or 0.75) and 0.67 of those. Every budget in this phase was set on the opposite
+  assumption. The cause is not known: the runner's IPC counter is *slower* than the dev machine's
+  (84 to 87 M over 1200 s, against 54 to 55 M over 600 s locally, a figure from 6.9's tree), so it
+  is not simply a faster host and the gain is in the boot's device-bound stretches, on another QEMU
+  and another host — not measured further.
+- **The runner is steady.** Four runs over two weeks span 0.6 points for the disk boot and 0.05 for
+  the ramdisk one — and they are three different trees — against the ten points two boots of one
+  tree have differed by on the dev machine. A budget comparison is better taken from two CI
+  artifacts than from two local boots.
+- **No timeout moves** — a ruling, since debt 13 offered both directions. 4.0x is neither thin nor
+  "far more than 3x", and pre-Phase-7 chunk 6 changes what a boot does; it re-reads these numbers on
+  its own first run. The cost of holding: each booting run still spends 43 minutes in boots that
+  have proved everything in their first five.
+
+The job took 44 minutes of its `timeout-minutes: 90` in all four runs: the boot step is 2580 s to
+the second, the kernel build 21 to 28 s, the QEMU install 17 to 27 s. All four restored the musl
+sysroot from its cache and compiled the kernel from source; a run that has to build musl was not
+read.
+
+**The firmware and the image (6.4 debt 7).** Debian's `QEMU_EFI.fd` boots from the version-2
+virtio-mmio disk and reads `mkimage`'s GPT and FAT32: `BdsDxe: loading Boot0001 "UEFI Misc Device"`,
+then Limine, then the kernel, in every boot. The pre-built `mkimage` is fresh to the nested cargo:
+no boot log holds a `Compiling minixrs-mkimage` line — which proves less than it seems, since the
+nested cargo runs with `-q` and would print none. What each log does show is the outer `cargo run`
+compiling the kernel crate inside the boot's timeout, in about 2 s.
+
+**The fed boots (6.5 debts 4 and 18, 6.6 debts 2 and 7).** All eight full boots printed `cons.other
+ok`, `hvc0 ok n=17` and `stdin ok n=15`, in that order, with no `FAIL` but the ramdisk boot's one
+allowed fallback line. The feeder's own report, in the job log: the guest's `hvc0` line seen 21 s
+into each disk boot and 16 to 17 s into each ramdisk one, `hvc0` fed at 27 s and 22 to 23 s, the
+serial probe at 30 to 31 s and 27 to 28 s, against 34 s and 28 s for that probe on the dev machine
+in 6.6's recorded boots. So the runner's bash, its QEMU's `pipe` chardev over two FIFOs and its
+firmware carry the bytes both ways, twice a job on the default pair.
+
+Whether a probe's two chunks arrive apart is read from the IPC counter. VFS prints `cons.other ok`
+at the walk of `hvc0`'s first chunk and init prints `hvc0 ok` after the second; between them the
+counter moves 206 000 to 229 000 in the four disk boots and 275 000 to 297 000 in the ramdisk ones —
+2.8 to 4.1 s at that rate, where the feeder's `GAP` is 3. Had the first chunk beaten the read, the
+marker file says, the line would print at the second chunk's walk, directly before `hvc0 ok`. So in
+these boots the read was parked when the first chunk came and the chunks came apart: `SETTLE` and
+`GAP` both do what they are for — an inference from a sampled counter, not a line that says so. The
+serial probe has no line at its first chunk, and the trace is one call in a hundred: **a log cannot
+show whether TTY drained it twice** (6.5 debt 18, open). Nor can it show what the firmware wrote to
+the port, since `target/hvc0.out` is not in the artifact (6.6 debt 7's remainder).
+
+**The screen and the keyboard (6.7 debt 10, 6.8 debt 16, 6.10).** Every boot prints `[fb] gpu w=800
+h=600 pitch=3200 r=16 g=8 b=0 pages=469`: the runner's firmware leaves the GPU alone as Homebrew's
+does, Limine reports no framebuffer, and the kernel allocates the surface. `screendump` over the
+unix QMP socket works on QEMU 8.2.2. Each verdict is `typed=yes` at look 1 and `scrolled=yes` at
+look 8 or 9 (163 to 175 s) in the disk boot and look 6 (114 to 115 s) in the ramdisk one. The
+keyboard is `name=QEMU_Virtio_Keyboard`; the typing starts at `fs.hole ok` and ends 7 to 8 s later;
+and all eight boots report `kbd ok n=14`, so a key every half second loses none there. The quiet
+stretch from `fs.hole ok` to `fs.leak ok` is about 55 s in the disk boot and 41 s in the ramdisk
+one, by the counter (59 to 76 s locally). The three runs that still printed them read `stray=2
+worst=5` before the scroll and `stray=6 worst=10` after, against the cap of 120 chunk 4 has since
+deleted.
+
+**The network (6.9 debt 7).** The install step's slirp guard passes: on 8.2.2 `-M none -netdev help`
+lists `user`. `filter-dump` writes what it writes on macOS — classic pcap, little-endian, version
+2.4, snaplen 65 536, link type 1 — and `check-netdump.py` prints `netdump: ok tx=1 rx=1` for both
+full boots of every run. The reply is 64 bytes from `52:55:0a:00:02:02`, 15 to 22 µs after the
+request by the capture's clock, and the driver's line is `rx ok len=64 type=0x0806 n=1` and no
+other: `ipv6=off` silences slirp there too.
+
+**The runner's firmware uses the card, which the dev machine's does not.** All twelve captures — the
+reboots' too — hold four frames, not two. The first two are from the card's own MAC, 0.1 to 0.9 s
+apart, the later of them 3.8 to 5.1 s before the driver's ARP request: an MLD listener report (86
+bytes) and a neighbour solicitation from `::` for `fe80::5054:ff:fe12:3456` (78 bytes), which is
+duplicate address detection. The driver logs one transmit, so the sender is taken to be the firmware
+— Debian's edk2 carries a network stack — bringing IPv6 up on the NIC before the kernel starts; the
+capture shares no clock with the log, so that is an inference. Slirp, with `ipv6=off`, answers
+neither. Nothing fails: the checker counts boot frames and the replies after them, and its self-test
+already has a case with other frames around the pair; the driver resets the device and reports the
+same `virtio ok features=0x100000020`. It is recorded because a later check that counted *every*
+frame from the card's MAC, or assumed the device untouched at kernel entry, would pass locally and
+fail on CI.
+
+`QueueNumMax` and the raw feature offer are printed by no driver, for any device: a log cannot show
+them (the remainder of 6.8 debt 16 and 6.9 debt 7).
+
+**Miri (6.7 debt 11, 6.8 debt 17).** The advisory job's `cargo miri test` step took **1389, 1128,
+1044 and 789 s** on the four runs — 13 to 23 minutes, against `timeout-minutes: 120` and the 6265 s
+the dev machine's readings added up to. `minixrs-tty`'s library half is 128 passed and 6 ignored
+there. The limit is five to nine times what the job needs; it stays, by the same ruling as the boot
+timeouts, since an advisory job's limit costs nothing until it is hit.
 
 ## Non-goals for Phase 6
 

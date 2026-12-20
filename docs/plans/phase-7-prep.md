@@ -34,7 +34,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 2** — dependency and toolchain refresh
 - [x] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
 - [x] **Chunk 4** — marker-file pass, and the per-tick byte off the console
-- [ ] **Chunk 5** — read the CI runner: the measurements every slice left owed
+- [x] **Chunk 5** — read the CI runner: the measurements every slice left owed
 - [ ] **Chunk 6** — the proof battery out of `init`; the default boot idles
 - [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
 - [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
@@ -521,6 +521,48 @@ changes what a boot does.
 
 **Proof:** the "CI's runner, unmeasured" group of the debt list is empty or names only what a log
 cannot show.
+
+**Outcome** (2026-12-20). Read from four merged runs — PR #80's, its merge, chunk 3's merge and PR
+#86's — and recorded under [The runner, read](phase-6-virtio.md#the-runner-read), with
+[`ci.md`](../conventions/ci.md)'s "unmeasured until the first CI run" passages replaced by what was
+read. There is no spec or plan file: the chunk is a reading, and this paragraph is its ledger.
+
+- **The boot reaches its markers sooner on the runner than on the dev machine, not later.** The disk
+  boot's last required marker is about 300 s into its 1200 s (4.0x), the ramdisk boot's about 184 s
+  (6.5x), the reboot's about 29 s into 180 (6x), each a projection by the clock from the byte
+  fractions recorded beside it; the 6.10 branch read about 331 s and 258 s locally. Four runs span
+  0.6 points. Nothing is near a timeout, so there is no finding for chunk 6 — only a better
+  instrument: compare two runs' artifacts, not two local boots.
+- **The runner is QEMU 8.2.2 and Debian's edk2 2024.02**, and everything the slices measured on QEMU
+  11 and Homebrew's edk2 holds there: the disk boot, the fed boots and the pipe chardev, the typing,
+  the screen check, slirp and the capture, the GPU left alone by the firmware. Miri takes 13 to 23
+  minutes of its 120.
+- **One difference found:** the runner's firmware brings IPv6 up on the NIC and sends two frames
+  from its MAC before the kernel starts. No check trips on it.
+
+**Rulings.** (1) *No timeout moved*, though 6.4's debt 13 allowed lowering at "far more than 3x":
+4.0x was judged not that, and chunk 6 changes the boot. If wrong, each booting run goes on spending
+about 34 minutes it does not need. (2) *The `ipxe-qemu` run is this chunk's own PR*, which removes
+the package — the one edit outside documentation, against "No code" above, because the debt needs a
+run and a throwaway branch would leave the package in. If wrong, the PR's boot fails and the package
+goes back. (3) *`SETTLE` and `GAP` were called held for `hvc0` in the boots read*, from the IPC
+counter between two lines and the marker file's account of when the first prints — an inference from
+a sampled trace, not a line that says so. If wrong, the `hvc0` park and re-post are unproved on CI
+as they were before. (4) *The Miri limit stays at 120 minutes.*
+
+**The Proof was met in two steps.** The four runs read all installed `ipxe-qemu`, so 6.9 debt 6
+waited on this PR's own run, made without it: run 50653810681, on `55e6dd7`: apt lists `ipxe-qemu`
+only among the recommended packages it was told to skip, all three boots end at their timeouts, both
+full boots pass their 271 marker checks and the reboot its 7, both screen verdicts and both captures
+pass, and no log names `efi-virtio.rom`. The disk boot's last marker is at 24.00 % of its log and
+the ramdisk boot's at 14.49 %, inside the four runs read before it. The one item left that a log
+could show and these do not is a run with no musl sysroot cached.
+
+**Left open**, by name, in the debt list: the serial probe's two drains (6.5 debt 18), a line that
+says `SETTLE` and `GAP` held (6.6 debt 2), `mkimage`'s freshness to the nested cargo (6.4 debt 7),
+the firmware's bytes on `hvc0` and Linux's FIFO residue (6.6 debt 7), `QueueNumMax` and the raw
+feature offers (6.8 debt 16, 6.9 debt 7), `virtio-input`'s Miri leaks (6.8 debt 17), both of which a
+log cannot show or these did not.
 
 ## Chunk 6: The proof battery out of `init`; the default boot idles
 

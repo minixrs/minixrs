@@ -472,9 +472,11 @@ VINPUT_ARGS=(
 # starts, so a capture never holds two boots' frames; anything that is not a
 # regular file in its place was refused above, before the build.
 #
-# The firmware does nothing with the card that reaches the wire or delays the
-# boot: no DHCP, no PXE or HTTP boot attempt, an empty capture (measured, 6.9
-# Task 0).
+# Homebrew's edk2 does nothing with the card that reaches the wire or delays
+# the boot: no DHCP, no PXE or HTTP boot attempt, an empty capture (measured,
+# 6.9 Task 0). Debian's edk2, CI's, sends two IPv6 frames from the card's MAC
+# before the kernel starts (read from four CI runs, pre-Phase-7 chunk 5); it
+# attempts no network boot either.
 VNET_ARGS=(
     -netdev "user,id=net0,net=10.0.2.0/24,restrict=on,ipv6=off"
     -device "virtio-net-device,bus=virtio-mmio-bus.$BUS_VNET,netdev=net0,mac=52:54:00:12:34:56"

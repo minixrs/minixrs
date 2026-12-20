@@ -136,15 +136,17 @@ whole-project picture.
   still running; the cap is so that a boot that never parks a read does not leave a poller behind
   for long. Whoever changes a full boot's timeout changes its ceiling in the same edit. And the
   redirection reads and writes one log file on one command line, which `actionlint`'s shellcheck
-  reports as an informational SC2094 — that is the design, not a finding. **None of this has run on
-  CI**: the feeder was exercised only on a dev machine (macOS, QEMU 11, Homebrew's edk2), so whether
-  the runner's bash, QEMU and firmware carry the bytes the same way — deliver each probe's two
-  chunks as two interrupts, and behave as macOS does with a `pipe` chardev over FIFOs nobody else
-  holds — is unmeasured until the branch's first CI run. `cons.other ok`, `hvc0 ok` and `stdin ok`
-  all missing there with `cons.beside ok` present is the feeder path or the FIFOs, not a driver,
-  until shown otherwise: the feeder's stderr says which stage it reached. The three keyboard lines
-  go missing with them, since the typing waits for `stdin ok`; those three missing **alone** is the
-  dumper's path, the next bullet's
+  reports as an informational SC2094 — that is the design, not a finding. **On the runner it behaves
+  as on the dev machine** (read 2026-12-20 from four merged runs,
+  [The runner, read](../plans/phase-6-virtio.md#the-runner-read)): its bash, QEMU 8.2.2 and firmware
+  carry the bytes both ways over the `pipe` chardev's FIFOs, the feeder writes 22 to 31 s into a
+  boot, and by the IPC counter the `hvc0` probe's read is parked when its first chunk arrives and
+  the second comes seconds later — an inference; no line says it. Whether the *serial* probe's two
+  chunks are two drains, a log cannot show. `cons.other ok`, `hvc0 ok` and `stdin ok` all missing
+  there with `cons.beside ok` present is the feeder path or the FIFOs, not a driver, until shown
+  otherwise: the feeder's stderr says which stage it reached. The three keyboard lines go missing
+  with them, since the typing waits for `stdin ok`; those three missing **alone** is the dumper's
+  path, the next bullet's
 - **Both full boots are typed at and screen-checked, by one script, and the check blocks** (slices
   6.7 and 6.8). It is steps inside `qemu-smoke`, not a job, so the gate count does not move. Before
   each full boot the boot step starts `MINIXRS_FBCHECK=target/release/minixrs-fbcheck
@@ -205,9 +207,13 @@ whole-project picture.
   missing `user` netdev backend. slirp is a QEMU build option, and a QEMU without it would refuse
   the netdev only inside the boot's `timeout`, where it reads as an unexplained non-124 exit. The
   `-M none` is not decoration: on QEMU 11.0.3 `-netdev help` alone exits 1 with "No machine
-  specified" and prints no list, so the plain form fails on a QEMU that has slirp. **None of this
-  has run on CI**: that the runner's QEMU has slirp and that its `filter-dump` writes the capture as
-  on macOS are unmeasured until the branch's first CI run
+  specified" and prints no list, so the plain form fails on a QEMU that has slirp. **On the runner**
+  (read 2026-12-20, [The runner, read](../plans/phase-6-virtio.md#the-runner-read)) the guard passes
+  and `filter-dump` writes the same classic, link-type-1 capture as on macOS — but **the capture
+  holds four frames there, not two**: Debian's edk2 brings IPv6 up on the card and sends an MLD
+  report and a neighbour solicitation from its MAC, 3.8 to 5.4 s before the driver's ARP request.
+  The checker passes over them: it counts boot frames and the replies addressed to the card. A check
+  that counts every frame from the card's MAC would pass locally and fail on CI
 - **`qemu-smoke` builds `tools/fbcheck` in a step of its own before the first boot** — the tool that
   checks each dump and, since slice 6.8, types at each full boot's keyboard — for `mkimage`'s reason
   below and one more: handed to the script through `MINIXRS_FBCHECK`, the pre-built binary means
@@ -217,19 +223,20 @@ whole-project picture.
 - **The screen check uses the default QMP socket, `target/qmp.sock`, for both boots** — safe for the
   reason the default FIFO pair is: the boots run one after the other. A job that ran two at once
   would give each its own `MINIXRS_QMP` as well as its own `MINIXRS_HVC0` (its own `MINIXRS_NETDUMP`
-  every boot has already, run in sequence or not — the capture bullet below). Like the feeder,
-  **none of this has run on CI**: since slice 6.10 the screen is the `virtio-gpu-device`'s, not
-  `ramfb`'s — whether the runner's QEMU and `qemu-efi-aarch64` firmware leave the GPU alone as
-  Homebrew's edk2 does (no GOP, so Limine reports no framebuffer), and whether `screendump` over a
-  unix QMP socket behaves as on macOS — is unmeasured until the branch's first CI run. A firmware
-  that **did** drive the GPU would hand Limine a framebuffer, the kernel would allocate no GPU
-  surface, and `vgpu` would print the forbidden `no surface` — a loud failure, not a silent one. The
-  install step asks for `virtio-gpu-device` by name, as it asks for slirp. So is the typing (slice
-  6.8): what the runner's firmware does with the virtio keyboard, and whether a key every half
-  second loses none on a host that slow — a lost key shows as a missing `kbd ok`, never as a `FAIL`
-  line. The screen's mode is the kernel's constant since 6.10, so a different firmware default no
-  longer moves the three geometry markers ([Markers](./testing-and-markers.md#markers)); `[fb] none`
-  on both boots is the GPU not reaching the probe (the device, or the runner's QEMU), not the driver
+  every boot has already, run in sequence or not — the capture bullet below). Since slice 6.10 the
+  screen is the `virtio-gpu-device`'s, not `ramfb`'s, and **the runner's QEMU 8.2.2 and
+  `qemu-efi-aarch64` firmware leave the GPU alone as Homebrew's edk2 does** (no GOP, so Limine
+  reports no framebuffer): every boot of four merged runs prints `[fb] gpu w=800 h=600`, and
+  `screendump` over the unix QMP socket works there (read 2026-12-20,
+  [The runner, read](../plans/phase-6-virtio.md#the-runner-read)). A firmware that **did** drive the
+  GPU would hand Limine a framebuffer, the kernel would allocate no GPU surface, and `vgpu` would
+  print the forbidden `no surface` — a loud failure, not a silent one. The install step asks for
+  `virtio-gpu-device` by name, as it asks for slirp. The typing (slice 6.8) holds there too: all
+  eight full boots read report `kbd ok n=14`, so a key every half second loses none on the runner —
+  a lost key shows as a missing `kbd ok`, never as a `FAIL` line. The screen's mode is the kernel's
+  constant since 6.10, so a different firmware default no longer moves the three geometry markers
+  ([Markers](./testing-and-markers.md#markers)); `[fb] none` on both boots is the GPU not reaching
+  the probe (the device, or the runner's QEMU), not the driver
 - **The boots run in sequence in one job, not as a matrix.** A matrix would rename the required
   "QEMU boot smoke" check, which needs a branch-protection edit, and two QEMUs on one runner would
   starve each other. The price is the job's `timeout-minutes`, **90** since slice 6.4 (50 before
@@ -259,13 +266,14 @@ whole-project picture.
   clock** on that machine at a load average of 8 to 10 — against 2327 s for the same two halves with
   `--skip paint::`, so the 42 paint tests that still run cost about as much as everything else in
   the crate. The other seven packages then on the `-p` list took 1635 s there, which is where the
-  job's `timeout-minutes: 120` comes from (6265 s is 104 minutes). **The runner's own time is still
-  unmeasured** — read the job's duration on the branch's first CI run, and if it is cancelled at the
-  limit find the test it stopped in before raising the number. Do not read Miri's `finished in` for
-  any of this: its clock is virtual, and it reported 1271 s + 174 s for the 4630. A new host test
-  that takes more than about 0.1 s natively needs the same attribute, or a size that is smaller
-  under `cfg!(miri)` the way the keymap's sweeps are. `minixrs-fbcheck` is not on the list: it has
-  no `unsafe` either, and its tests open unix sockets
+  job's `timeout-minutes: 120` comes from (6265 s is 104 minutes). **The runner's own time is far
+  under that**: the `cargo miri test` step took 1389, 1128, 1044 and 789 s on four merged runs (read
+  2026-12-20, [The runner, read](../plans/phase-6-virtio.md#the-runner-read)), 13 to 23 minutes. If
+  the job is ever cancelled at the limit, find the test it stopped in before raising the number. Do
+  not read Miri's `finished in` for any of this: its clock is virtual, and it reported 1271 s + 174
+  s for the 4630. A new host test that takes more than about 0.1 s natively needs the same
+  attribute, or a size that is smaller under `cfg!(miri)` the way the keymap's sweeps are.
+  `minixrs-fbcheck` is not on the list: it has no `unsafe` either, and its tests open unix sockets
 - **`mkimage`'s host tests run in `coverage`, and nowhere else.** There is no `cargo test` job:
   `coverage` runs `cargo llvm-cov --workspace --exclude minixrs-kernel`, which executes every host
   test in the workspace, the image writer's included. `minixrs-mkimage` is deliberately not in the
@@ -274,19 +282,21 @@ whole-project picture.
   that job is configured to check. As of slice 6.4 that is a configuration and a local result, not a
   CI one: `cargo miri test -p minixrs-driver-rt` was run locally on the parser's commit and again on
   the slice's final tree (2026-11-22: 113 passed, 0 failed), and the branch had not run on CI
-- **Two things about the 6.4 boot are not validated until a CI run says so**, because both were
-  measured only against Homebrew's edk2 under QEMU 11.0.3: that Debian's `QEMU_EFI.fd` boots from a
-  modern (version 2) virtio-mmio disk and reads the FAT32 and GPT `tools/mkimage` writes, and that
-  1200 s / 180 s clear the runner's real TCG slowdown. If the firmware cannot, the disk boot's log
-  holds no kernel banner at all and the checker reports every marker missing. The job also still
-  installs `ipxe-qemu`, **and since slice 6.9 no known reason remains for it.** The workflow's
-  comment first attributed its `efi-virtio.rom` to the virtio-blk-PCI ESP drive, which 6.4 removed;
-  then — `info qtree` on a dev machine's QEMU 11.0.3 — to the `romfile` of `virtio-net-pci`, the
-  default NIC `-M virt` added while the runner named no network. QEMU adds that NIC only when no
-  network option is given (`info network`, same QEMU), and since 6.9 every boot gives one — the
-  `-netdev user` behind its `virtio-net-device` — so the default NIC is gone too. The package is
-  kept, unproved, until a CI run made without it on purpose shows it unneeded; that run is a debt of
-  6.9's in
+- **The runner is QEMU 8.2.2 and Debian's edk2 2024.02, not the dev machine's QEMU 11 and Homebrew's
+  edk2 — and both things 6.4 left unvalidated hold there** (read 2026-12-20,
+  [The runner, read](../plans/phase-6-virtio.md#the-runner-read)): Debian's `QEMU_EFI.fd` boots from
+  a modern (version 2) virtio-mmio disk and reads the FAT32 and GPT `tools/mkimage` writes, and 1200
+  s / 180 s clear the runner's TCG with room (the budget bullet below). Had the firmware failed, the
+  disk boot's log would hold no kernel banner and the checker would report every marker missing.
+  **The job no longer installs `ipxe-qemu`** (pre-Phase-7 chunk 5): since slice 6.9 no known reason
+  remained for it. The workflow's comment first attributed its `efi-virtio.rom` to the
+  virtio-blk-PCI ESP drive, which 6.4 removed; then — `info qtree` on a dev machine's QEMU 11.0.3 —
+  to the `romfile` of `virtio-net-pci`, the default NIC `-M virt` added while the runner named no
+  network. QEMU adds that NIC only when no network option is given (`info network`, same QEMU), and
+  since 6.9 every boot gives one — the `-netdev user` behind its `virtio-net-device` — so the
+  default NIC is gone too. The run made without it on purpose was chunk 5's own PR (run
+  50653810681): every boot and every check passed, so the package stays out. The record is 6.9's
+  debt 6, in
   [`phase-6-virtio.md`](../plans/phase-6-virtio.md#slice-69-virtio-net-packet-io-only--milestone)
 - **A slice can break the boot-timing budget, and "it passes locally" is not the check.** The budget
   was 45 s until slice 5.9, 120 s until 5.10a, and 240 s until 5.10b; **every raise has had the same
@@ -337,12 +347,25 @@ whole-project picture.
   measurement. **Take the budget measurement in the musl flavour** — `MINIXRS_SDK=/nonexistent` on
   the build *and* on the timed boot — and confirm it from the log's `len=` before using the number.
   6.3's 66.8% / 48.1% predate this discovery and their flavour could not be re-checked, so do not
-  compare a new reading against them without re-taking the merge base. **Still unmeasured: the
-  runner's own TCG factor.** Nothing of 6.4 had run on CI when 1200 s was chosen; the branch's first
-  CI run is that measurement (what remains of 6.4's budget debt in
-  [`phase-6-virtio.md`](../plans/phase-6-virtio.md)). The reboot's 180 s comes from a different
-  number: it needs one line, `persist gen=1`, which lands about 34 s of local wall clock after
-  `cargo run` starts. CI's TCG is slower than local, so raise with real headroom rather than
+  compare a new reading against them without re-taking the merge base. **The runner's own TCG factor
+  was read on 2026-12-20, and the boot is not slower there.** Nothing of 6.4 had run on CI when 1200
+  s was chosen. There are **two readings, and they are not interchangeable**. By the prescribed byte
+  fraction, on four merged runs the disk boot's last required marker sits at 23.85 to 24.44 % of its
+  1200 s log (286 to 293 s), the ramdisk boot's at 14.5 % (174 s) and the reboot's `persist gen=1`
+  at 12 % of 180 s (22 s) — compare a new fraction with these. By the clock — `screendump.sh`'s wall
+  time at `fs.hole ok`, carried forward by the IPC counter — the same markers are at about 300 s,
+  about 184 s and (carrying a full boot's offset over to the reboot, which has no clock of its own)
+  about 29 s; the factors are taken from these: **4.0x**, **6.5x** and about **6x**. The 6.10 branch
+  read about 331 s and 258 s on the dev machine, so the boot reaches its markers *sooner* on the
+  runner — though the runner's IPC counter runs slower, so it is not simply a faster host — and it
+  is far steadier: 0.6 points across four runs, against ten between two local boots of one tree. No
+  timeout moved. **A budget comparison can therefore be taken from two runs' `qemu-boot-log`
+  artifacts**, which is a better instrument than two local boots; the local rules below still apply
+  to a reading taken before the push
+  ([The runner, read](../plans/phase-6-virtio.md#the-runner-read)). The reboot's 180 s comes from a
+  different number: it needs one line, `persist gen=1`, which lands about 34 s of local wall clock
+  after `cargo run` starts. CI's TCG was assumed slower than local when this was written and has
+  since been read as no slower for this boot (above); still raise with real headroom rather than
   trimming to what passes here — think in the *ratio*, not the wall-clock seconds, which are a
   property of the dev machine. Two mechanical notes: `git stash` does **not** give you the "before"
   once the slice is committed on a branch — detach to the merge base, and stash only the doc edits

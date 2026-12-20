@@ -715,8 +715,9 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   line — `tx:` no boot frame, `rx:` no reply after it, `capture:` a file it cannot read or that is
   not a classic Ethernet pcap — and exits 1; a bad command line is exit 2. `--mac` checks for
   another card's address.
-- **Or read it by eye with `tcpdump -r <capture> -n -e`.** A healthy boot's capture is exactly two
-  frames, tens of microseconds apart (the disk boot of 6.9 Task 5):
+- **Or read it by eye with `tcpdump -r <capture> -n -e`.** A healthy boot's capture on a dev machine
+  with Homebrew's edk2 is exactly two frames, tens of microseconds apart (the disk boot of 6.9 Task
+  5):
 
   ```text
   52:54:00:12:34:56 > ff:ff:ff:ff:ff:ff, ethertype ARP (0x0806), length 42: Request who-has 10.0.2.2 tell 10.0.2.15, length 28
@@ -724,8 +725,11 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   ```
 
   The reply is 64 bytes because slirp zero-pads its 42-byte answer; the driver's `rx ok len=64`
-  counts the same padding. A third frame, or a capture whose request does not come from the card's
-  MAC, is the first thing to look at when the checker fails.
+  counts the same padding. **On CI a healthy capture is four frames**: Debian's edk2 sends an MLD
+  report and a neighbour solicitation (ethertype `0x86dd`) from the card's MAC a few seconds before
+  the request, and the checker passes ([`ci.md`](./ci.md)). Any *other* extra frame, or a capture
+  whose request does not come from the card's MAC, is the first thing to look at when the checker
+  fails.
 
 ## Feature toggles and dependency claims
 

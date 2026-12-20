@@ -264,8 +264,9 @@ full boot and one for the reboot:
 A few properties of the checker matter when you're reading its output rather than just running it:
 
 - **The marker files test first occurrences only**, never counts — keep expectations timing-robust,
-  since CI's TCG is slower than local and a marker that only ever appears once is the only kind that
-  survives that difference.
+  since CI's host and the local one run the boot at different speeds (the runner reaches the markers
+  sooner, with a slower IPC counter — [`ci.md`](./ci.md)) and a marker that only ever appears once
+  is the only kind that survives that difference.
 - **It works on a partial log.** Once it reports PASS on a still-growing log, the verdict is final
   and the boot can be stopped — the 5.10b review round got all 97 markers well inside the 600 s
   budget. Only `qemu-smoke`'s exit-124 assertion needs the timeout to actually elapse. Copy the log
@@ -707,7 +708,8 @@ exactly one boot frame — the driver sends it once and never again (N5), so a s
   `frames.rs`'s host test checks `boot_frame` against are two copies, and no test holds them equal;
   changing one fails nothing on the other's side.
 - **The reboot's capture is not checked**, and nothing requires the 180 s reboot's driver to have
-  run — though the recorded reboots' captures held the same two frames.
+  run — though the reboots' captures recorded in 6.9 held the same two frames, and CI's hold the
+  same four as its full boots ([`ci.md`](./ci.md)).
 
 ### Reading the verdict
 
