@@ -55,3 +55,46 @@ approved 2026-12-19; its decisions are `M1`–`M7`. This file is the plan and th
    reviewer and its fix rounds.
 
 ## Ledger
+
+- **Task 1.** The script finds **29** families, not the spec's 27. PM's `grant.test FAIL` was hidden
+  from the spec's sweep by VFS's line of the same words (the M2 collision, found in the spec's own
+  count). `[diag tty] virtio FAIL` comes from the rule that a library crate's lines belong to every
+  crate that links it; TTY calls none of `adopt`. Ruling 1.
+- **Task 1.** A *family* is the text through the word `FAIL`; the literal cut at its first field is
+  a *variant* (74 of them uncovered, in 29 families). Fragments assembled by a helper are followed
+  to their call sites rather than listed, or the script could never exit 0. Test-only code is
+  skipped. Not run on Linux: no gawk, mawk or Docker on the machine. Ruling 2.
+- **Task 2.** All 29 are common: each is the failure arm of a check both backends run. The spec's M2
+  allowed a per-backend placement; none was needed, and both full boots confirm it.
+- **Task 3.** No other bare-byte write exists: `Uart::putc` has two callers, both inside the
+  `write_str` implementation. The spec's "no stray byte" check became a count of letters inside
+  `bigprog`'s dot runs — 382 with `tick-trace` in 45 s, 0 without, 0 in both full boots — because a
+  general "every byte belongs to a line" parser would have been `fbcheck`'s rule written twice.
+  Ruling 3.
+- **Task 4.** `--was-typed` is now an operand-count usage error (exit 64), not a named refusal.
+  `check_files` and `dump_and_check` lose their `typed` parameter. A stray byte right after the `fb
+  ok` line on a full, unscrolled screen reads as `scrolled=yes` — the existing "head of a scrolled
+  top row" blind spot, reachable before by any non-letter and now by a letter too; pinned by a test
+  and listed in `check.rs`. Rulings 4 and 5. 165 host tests became 154.
+- **Task 5.** `ANY` stays a literal in `user_stub.S`: it is a sentinel no boot slot moves. The file
+  carries an `#error` so a missing define is one message.
+- **Task 6.** Both full boots 271 of 271, the reboot 7 of 7, `diff-backends.sh` clean, both screen
+  verdicts on both boots, both captures `ok`. Screen mutation 7 and the lost-letter mutation both
+  fail the script; the pre-chunk checker passes the lost-letter dump. The other screen mutations
+  were not re-booted (spec §3 said so).
+- **Task 7.** The docs task ran while the boots did and edited comments in `feed-console.sh`, which
+  those boots were executing. No fed line went missing in either boot; noted because it was luck of
+  the editor's write, not design. Two remainder bullets were added to `phase-6-virtio.md`'s
+  open-debt list with no owner named. Ruling 6.
+
+## Rulings
+
+| # | Ruling                                                                                | By        | If wrong                                                                                         |
+| - | ------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| — | M1–M7, the spec's table                                                               | user      | as the spec says                                                                                 |
+| 1 | `[diag tty] virtio FAIL` is forbidden though TTY cannot print it                      | this plan | One marker line to delete, and the script's library rule to narrow                               |
+| 2 | The script follows helper-assembled fragments and skips test-only code                | subagent  | A fragment shape it does not know is silently a miss; its header lists the shapes                |
+| 3 | "No stray byte" is proved by the dot-run count and the screen check, not a log parser | this plan | A stray byte that never lands in a dot run or on a checked screen row goes unseen                |
+| 4 | `--was-typed` and the lib's `typed` parameters are removed, not kept as no-ops        | subagent  | An outside caller breaks at once; none exists in the repo                                        |
+| 5 | The stray-byte-before-the-banner reading (`scrolled=yes`) is pinned, not fixed        | subagent  | A false `scrolled=yes` from a log with junk right after `fb ok`; the fix is anchoring the stream |
+| 6 | Two residual debts are recorded with no owner                                         | subagent  | They are read by nobody until someone names one; a line each                                     |

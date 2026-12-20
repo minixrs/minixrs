@@ -508,7 +508,7 @@ the prep.
 - [x] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
 - [x] **Chunk 2** — dependency and toolchain refresh
 - [x] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
-- [ ] **Chunk 4** — marker-file pass, and the per-tick byte off the console
+- [x] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [ ] **Chunk 5** — read the CI runner: the measurements every slice left owed
 - [ ] **Chunk 6** — the proof battery out of `init`; the default boot idles
 - [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
