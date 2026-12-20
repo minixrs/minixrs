@@ -333,9 +333,10 @@ fifo_ready() {
     return 1
 }
 
-# grep needs -a (both the capture and the log read as binary: firmware escapes
-# in one, raw tick bytes in the other) and -F (every pattern is a literal,
-# brackets and all). A file that does not exist yet is a file without the line.
+# grep needs -a (neither the capture nor the log is sure to be text: both can
+# hold firmware escapes and whatever bytes the guest writes) and -F (every
+# pattern is a literal, brackets and all). A file that does not exist yet is a
+# file without the line.
 has_line() {
     grep -aqF -- "$1" "$2" 2>/dev/null
 }

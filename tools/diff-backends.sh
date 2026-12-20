@@ -47,8 +47,10 @@
 # Why this shape, all three measured on two boots of the SAME backend (the
 # control, 6.3 Task 0): the servers interleave differently from boot to boot,
 # so the streams are compared separately; VFS prints one `pm-exit reset` line
-# per exit for as long as the boot runs, so repeats are dropped; and a tick
-# character can precede a line, so a line is matched wherever it starts.
+# per exit for as long as the boot runs, so repeats are dropped; and a kernel
+# line can begin in the middle of a console line (and, until pre-Phase-7
+# chunk 4 put the kernel's per-tick character behind `tick-trace`, straight
+# after one of those), so a line is matched wherever it starts.
 #
 # What it cannot see: a backend-dependent change in how often a line repeats,
 # or in the order of lines between the two servers.
@@ -145,7 +147,8 @@ self_test() {
     trap 'rm -rf "$dir"' RETURN
     disk="$dir/disk.log"
     ram="$dir/ram.log"
-    # A tick before a line, CRLF endings, interleaving and repeats that differ.
+    # A byte before a line (a line that begins mid-console-line), CRLF endings,
+    # interleaving and repeats that differ.
     printf '[diag mfs] sef ready\r\nC[diag vfs] sef ready\r\n[diag mfs] bdev.ds ok name=vblk ep=11\r\n[diag mfs] mount ok\r\n[diag vfs] fs.mount ok\r\n[diag vfs] pm-exit reset closed=1\r\n' >"$disk"
     printf '[diag vfs] sef ready\r\n[diag mfs] sef ready\r\n[diag mfs] bdev.ds ok name=memory ep=3\r\n[diag vfs] fs.mount ok\r\nC[diag mfs] mount ok\r\n[diag vfs] pm-exit reset closed=1\r\n[diag vfs] pm-exit reset closed=1\r\n' >"$ram"
     local fails=0

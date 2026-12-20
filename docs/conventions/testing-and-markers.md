@@ -173,36 +173,78 @@ full boot and one for the reboot:
   pair holds none of the seven.
 - **The GPU's lines are common too** (slice 6.10). Required: `[as] vgpu nr=15`, the probe's
   `[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio`, `[dma] vgpu va=0xc0000000
-  pages=16` (unlike `vnet`'s, required), and the driver's `deny ok n=2`, `virtio ok
-  features=0x100000000 q0=8 display=800x600`, `scanout ok res=1 w=800 h=600 fmt=B8G8R8X8` and `flush
-  ok n=1`. `q0=` and `display=` were pinned on the real driver's first boot (QEMU 11.0.3's
-  `QueueNumMax` 1024 clamped to 8; `GET_DISPLAY_INFO` 800×600 for `xres`/`yres` 800×600); `fmt=` is
-  in the line because the grey console makes a red/blue swap invisible to the screen check.
-  Forbidden: `[diag vgpu] no device`, `no surface`, `surface FAIL`, `virtio FAIL`, `FAIL`, `deny
-  FAIL`, `skip=no-module for=vgpu`, and `[diag tty] fb notify FAIL`. A refused devio access anywhere
-  prints `devio FAIL` (forbidden, unprefixed so it catches any driver). `flush ok n=1` says one
-  transfer-and-flush pair completed; that TTY's later notifications keep the display current is the
-  screen check's to say, through `scrolled=yes`, which needs flushes long after bring-up.
-- **The network card's six lines are common, and need no host's help** (slice 6.9). The runner
-  attaches the card to every boot, so the common expected file requires `[as] vnet nr=14`, the
-  probe's `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio` (since slice 6.10 the GPU
-  shares the card's page, so the card is reached through `SYS_DEVIO`), and the driver's `virtio ok …
+  pages=16` (required, as every virtio driver's `[dma]` line is — `vnet`'s too, since pre-Phase-7
+  chunk 4), and the driver's `deny ok n=2`, `virtio ok features=0x100000000 q0=8 display=800x600`,
+  `scanout ok res=1 w=800 h=600 fmt=B8G8R8X8` and `flush ok n=1`. `q0=` and `display=` were pinned
+  on the real driver's first boot (QEMU 11.0.3's `QueueNumMax` 1024 clamped to 8; `GET_DISPLAY_INFO`
+  800×600 for `xres`/`yres` 800×600); `fmt=` is in the line because the grey console makes a
+  red/blue swap invisible to the screen check. Forbidden: `[diag vgpu] no device`, `no surface`,
+  `surface FAIL`, `virtio FAIL`, `FAIL`, `deny FAIL`, `skip=no-module for=vgpu`, and `[diag tty] fb
+  notify FAIL`. A refused devio access anywhere prints `devio FAIL` (forbidden, unprefixed so it
+  catches any driver). `flush ok n=1` says one transfer-and-flush pair completed; that TTY's later
+  notifications keep the display current is the screen check's to say, through `scrolled=yes`, which
+  needs flushes long after bring-up.
+- **The network card's seven lines are common, and need no host's help** (slice 6.9; the seventh
+  since pre-Phase-7 chunk 4). The runner attaches the card to every boot, so the common expected
+  file requires `[as] vnet nr=14`, the probe's `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet
+  access=devio` (since slice 6.10 the GPU shares the card's page, so the card is reached through
+  `SYS_DEVIO`), the kernel's `[dma] vnet va=0xc0000000 pages=16`, and the driver's `virtio ok …
   mac=52:54:00:12:34:56`, `getinfo.deny ok n=2` (`n=1` until 6.10 added `GET_SCANOUT` to the
   battery), `tx ok len=42` and `rx ok len=64 type=0x0806 n=1`; the common forbidden file has `[diag
   vnet] virtio FAIL`, `no device`, `ds FAIL`, `getinfo.deny FAIL` and `tx FAIL`, and since 6.10
   `[devmap] vnet` — a mapping of the shared page — beside `[virtio] refuse`, the probe's refusal
-  line that 6.10 deleted and forbids so a stale kernel is caught. `[dma] vnet` is printed and not
-  required (6.9's debt 10). Nothing feeds or types them: the driver sends its one frame and slirp
-  answers, on a stub-free boot as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply
-  zero-padded to 64 bytes by slirp — a measurement of the backend, as the framebuffer's geometry is
-  of the firmware. In every recorded boot `rx ok` prints **before** `tx ok`; the files test first
-  occurrences, not order, so either order passes. The serial lines say what the driver saw; that the
-  frames crossed the wire, and whose they were, is [the capture's](#the-network-capture) to say. The
-  reboot's pair holds none of the six.
+  line that 6.10 deleted and forbids so a stale kernel is caught. `[dma] vnet` was printed from 6.9
+  on and required by no file — the one driver's DMA line nothing asked for — until pre-Phase-7 chunk
+  4 added it; like the other four drivers' it is asserted as a prefix that stops before the
+  firmware-dependent `pa=`, and with the kernel's line suppressed for `vnet` the checker reported it
+  `MISSING`. Nothing feeds or types the seven: the driver sends its one frame and slirp answers, on
+  a stub-free boot as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply zero-padded to 64
+  bytes by slirp — a measurement of the backend, as the framebuffer's geometry is of the firmware.
+  In every recorded boot `rx ok` prints **before** `tx ok`; the files test first occurrences, not
+  order, so either order passes. The serial lines say what the driver saw; that the frames crossed
+  the wire, and whose they were, is [the capture's](#the-network-capture) to say. The reboot's pair
+  holds none of the seven.
 - **A new marker goes in the common pair unless it exists because of one backend.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required of both drivers. A marker moved into a per-backend file stops being
   required of the other backend, so that is a decision, not a tidy-up.
+- **The forbidden `FAIL` lines are derived from source, and a new one carries its speaker's full
+  prefix** (pre-Phase-7 chunk 4). `tools/derive-fail-markers.sh` reads every Rust and C source under
+  `servers/`, `drivers/`, `fs/`, `userland/` and `kernel/src`, takes each string literal of live
+  code in which `FAIL` stands as a word, cuts it at its first format field, and prefixes it the way
+  its crate prints it: `[diag <name>] ` for a crate that speaks through `diag_fmt`/`diag_print` —
+  the name followed from `kernel/build.rs` through `com.rs` to the boot table, not listed in the
+  script — and nothing for `userland/*` and the kernel, whose literals are the line. The text up to
+  and including `FAIL` is a *family*, and the script prints every family that no line of any
+  `tests/qemu-boot*.forbidden` file is a substring of. Run on the tree before that chunk's marker
+  edit it printed 29 (6.4's debt 6: one of `memory`'s, six of MFS's, six of PM's, nine of VFS's, six
+  of init's, and `[diag tty] virtio FAIL`); all 29 are in the common forbidden file now, each under
+  a comment naming its source. Four rules go with it:
+  - **Re-derive after any edit to a forbidden file, and after adding a `FAIL` line to code: run
+    `tools/derive-fail-markers.sh`; it must print nothing and exit 0.** Exit 1 is something
+    uncovered or underivable. `--all` prints every variant at every print site with its verdict and
+    the files that cover it; `--self-test` builds a fixture tree and pins the exact output;
+    `--root <dir>` reads another tree. It is a tool, not a gate — nothing in CI runs it, so a new
+    unforbidden line lands unnoticed until somebody does.
+  - **Write the line with its full prefix** — `[diag mfs] mount FAIL`, never `mount FAIL`. The bare
+    text is a substring of `[diag vfs] fs.mount FAIL` as well, so it would fire on the other
+    server's failure and the file would no longer say which server it forbids. The same collision
+    hid a gap: `[diag vfs] grant.test FAIL` was forbidden and PM's line of the same text was not,
+    and a sweep that compared the text without its prefix took PM's for covered.
+  - **Which file is a reading, not a derivation.** A family goes in the common file unless a healthy
+    boot of one backend prints it, and then it goes in the *other* backend's file only. Read the
+    print sites before placing it: the `ramdisk` boot is the no-root fallback and fails by design
+    (`[diag vblk] root FAIL no root partition`). The script counts a family as covered when *any*
+    forbidden file has it, so it cannot check the placement; the two full boots do.
+  - **Its stated limits** (the script's header has them in full). It does not know whether a literal
+    is ever printed: a `const`, a `Display` arm and a dead function all count, and a library's
+    literals are attributed to every crate that links it — which is why `[diag tty] virtio FAIL` is
+    forbidden although nothing in TTY calls `driver-rt`'s `adopt`. It does not see a line whose
+    `FAIL` comes out of a format field, a line-building helper called from another file, a `mod
+    tests;` kept in its own file outside `tests/`, or a library's library. A `.S` file holding
+    `FAIL` is not parsed, and a fragment it cannot follow to a whole line is listed under "could not
+    derive" rather than dropped. A variant that a marker only *continues* (the marker is longer than
+    the variant) is reported as partially covered and does not fail the run.
 - **`tools/diff-backends.sh <disk-log> <ramdisk-log>` checks what the marker files cannot: that
   nothing *else* differs.** It takes each log's `[diag mfs]` lines and `[diag vfs]` lines as two
   separate streams, keeps the first occurrence of each line in order, and fails unless the VFS
@@ -237,9 +279,10 @@ A few properties of the checker matter when you're reading its output rather tha
   still 7; 6.8 added nine expected and seven forbidden, so 213 and still 7; 6.9 added six expected
   and five forbidden, so 224 and still 7; 6.10 added seven expected and ten forbidden across three
   commits — 227 after `vnet` moved to devio (one expected, two forbidden), 233 after the `vgpu` slot
-  and the surface (three and three), and **241** after the driver (three and five), still 7 —
-  counted from the files as committed: 147 + 81 common, 8 + 5 per backend, 3 + 4 for the reboot);
-  count the marker files rather than quoting a number from a plan.
+  and the surface (three and three), and 241 after the driver (three and five), still 7; pre-Phase-7
+  chunk 4 added one expected line, `[dma] vnet`, and the 29 derived forbidden ones, so **271** and
+  still 7 — counted from the files as committed: 148 + 110 common, 8 + 5 per backend, 3 + 4 for the
+  reboot); count the marker files rather than quoting a number from a plan.
 - **The fork-cycle markers name slots, and a long-lived child of init moves them.** PM's fork pool
   starts at 20 (since slice 6.10's `vgpu` slot) and init's first forks are its two proof children,
   so the `read(0)` child holds slot 20, the `/dev/hvc0` child slot 21, and the rotation's first
@@ -315,46 +358,57 @@ is the verdict.
 
 1. **Geometry.** The dump is exactly the `w=` × `h=` of the log's *last* `[diag tty] fb ok` line,
    and the grid the renderer library derives from that size is exactly that line's `cols=` ×
-   `rows=`. The line must be complete and is read **exactly**, with no allowance for stray bytes:
-   the kernel writes a `[diag …]` line whole, inside one kernel call, so nothing can land in it.
+   `rows=`. The line must be complete and is read **exactly**: the kernel writes a `[diag …]` line
+   whole, inside one kernel call, so nothing can land in it.
 2. **Every cell is a glyph.** Each 8×16 cell decodes — all 128 pixels one of the two console
    colours, forming one printable character — and every pixel outside the grid is background. The
    decoded text, painted again by the same library, must reproduce the dump pixel for pixel.
 3. **The text is the boot's, and it is where the boot put it.** At least 8 rows (`MIN_ROWS`) are
    non-blank, and **the screen, read top to bottom, is one unbroken stretch of the console stream
-   after the last `[diag tty] fb ok` line**: every row where the row above it leaves off, a line
-   ending where a row stops short of the last column, a line wrapping where it does not.
+   after the last `[diag tty] fb ok` line, byte for byte**: every row where the row above it leaves
+   off, a line ending where a row stops short of the last column, a line wrapping where it does not,
+   and nothing between two rows but the blanks a screen cannot show and the line end.
 
 Step 3 is what makes this more than the renderer agreeing with itself: the log was written by TTY's
 UART sink, which shares nothing with the renderer but the bytes it was handed. A golden glyph drawn
 by hand in `font`'s host tests covers what is left — a font read wrongly on both sides. Because the
 rows are anchored to each other, **row order, a repeated row, a row cut short, a row shifted left
-and a row left over from before a scroll are all seen**: each breaks the stretch.
+and a row left over from before a scroll are all seen**: each breaks the stretch. And because no
+byte of the stream is passed over, so is **a character lost from a row** — inside it, at its start
+or at its end, a letter as much as any other.
 
 ### How the screen is placed in the log
 
-Not with `grep`. The serial line has three writers and the console is one of them:
+Not with `grep`. The serial line has two writers and the console is one of them; the other is the
+kernel, whose trace lines can begin in the middle of a console line
+([What the serial log really is](#what-the-serial-log-really-is)).
 
 - **The console stream.** The log is cut at the `fb ok` line step 1 used — nothing before it was
   drawn by this TTY — and every kernel line is taken out of the rest: from a `[` followed by one or
   more of `a`–`z`, `_`, `.`, `-` and then a space or a `]` (`[ipc `, `[ksys `, `[diag tty]`,
-  `[efault `), through the next `\n`. What is left is the console's bytes with the kernel's tick
-  bytes still among them.
-- **A stray byte** is what a tick prints: an ASCII letter, or `?`. Never a digit, a space,
-  punctuation or a line end.
+  `[efault `), through the next `\n`. What is left is the console's bytes and nothing else.
 - **The walk.** From the top row down to the last non-blank one, the stream must hold, in order and
-  with nothing else between: the row's text (trailing blanks removed), byte for byte, with stray
-  bytes allowed between two of its bytes — **at most 120 per row** (`MAX_STRAY`); then up to the
+  with nothing else between: the row's text (trailing blanks removed), byte for byte; then up to the
   row's width in blanks; then a line end — or, only if the row reached the last column, nothing,
   because the line wrapped and the next row carries straight on. A full row may be followed by
   either, since a line of exactly the screen's width followed by a newline takes one row.
-- **Stray bytes between the pieces are not counted.** Before a row's first byte, after its last and
-  inside a line end they may come in any number — the runs between lines reach thousands — and a run
-  ends at the first byte that is not a letter or `?`. The one place none is allowed is after a
-  trailing blank.
+- **"Nothing else between" is meant exactly.** A byte the screen does not show — a letter as much as
+  a digit — inside a row's text, before its first byte, after its last, among its trailing blanks or
+  between a line end's `\r` and `\n` refuses the screen, and so does a byte the screen shows and the
+  stream lacks.
 - **Two rows are special.** The last non-blank row needs only its text to be there: it may be the
   line still being written, and the log is read after the dump. The top row decides whether the
   screen has scrolled.
+
+**No byte is passed over, and that is a deletion, not a setting.** Until pre-Phase-7 chunk 4 the
+kernel wrote one byte per tick into the serial log — the first letter of the running process's name,
+or `?` — and the walk allowed for it: up to 120 letters-or-`?` inside a row (`MAX_STRAY`), any
+number between rows, and no cap at all for the one row named as typed. The byte is now printed only
+by a kernel built with its `tick-trace` feature
+([`build-and-boot.md`](./build-and-boot.md#feature-toggles-and-dependency-claims)), which no checked
+boot uses, and the allowance was removed with it rather than set to zero: the cap, the typed row's
+exemption, the `--was-typed` flag and the verdict's `stray=` and `worst=` fields are gone, so there
+is no constant to raise. **A log made by a `tick-trace` kernel is expected to fail this check.**
 
 ### Scrolled, or not yet
 
@@ -377,18 +431,15 @@ therefore reports a right-but-unscrolled screen as `early` — neither pass nor 
 These are the checker's own list ("What step 3 does not see"). Know them before citing a passing
 screen check as evidence.
 
-- **Lost letters.** This is the price of allowing tick bytes at all. Letters missing from *inside* a
-  row pass, up to the cap of 120 (the one row named as typed is the exception in both directions —
-  no cap, and no lost letter, since it is compared exactly; [below](#the-typed-look)): `minix.rs it:
-  stdin ok` is accepted for the log's `minix.rs init: stdin ok`, with `ni` taken for tick bytes. So
-  do any number of letters missing from the very **start** of a line (`x.rs init: …`, with `mini`
-  taken for a run before the line) or from its very **end** (`… stdio o` for `… stdio ok`) — so a
-  line made of nothing but letters can be shown as a blank row. A lost digit, space or punctuation
-  mark is seen; so is any wrong, extra or moved character.
 - **The end of the last non-blank row.** It is matched as a prefix, so a last row cut short passes.
 - **The head of a scrolled screen's top row.** It may begin anywhere in a line, so a top row that
   lost its first characters passes — and so does a **wrapped line that begins there** and lost
   characters anywhere along it, since the whole of it can be read as starting later.
+- **Whether a full screen has really scrolled, when something precedes the console's first line.**
+  The same freedom, read the other way: a full screen whose stream holds a byte before TTY's banner
+  — a stray byte straight after the `fb ok` line, say — no longer begins at the start of the stream,
+  so it is read as a later stretch and reported `scrolled=yes` when it has not scrolled. A screen
+  that is not full is refused in that case, not passed.
 - **A frozen screen.** A screen that stopped being drawn some time ago is still an unbroken stretch
   of the stream; nothing compares the screen's last row with the stream's end.
 - **Console text that looks like a kernel line is falsely refused.** A console line holding `[word]`
@@ -399,30 +450,34 @@ screen check as evidence.
 - **Bytes the screen draws differently are falsely refused too.** A tab (a cursor move), an
   unprintable byte (`?`) and a `\r` not followed by `\n` (back to the start of the row) each make a
   screen the log does not hold as drawn. Nothing in the boot writes one to the console.
-- **A line that ends in a blank followed by tick bytes** is a third false-failure risk the rule
-  accepts: no stray may follow a trailing blank. No console line of the measured boots ends in one.
 - **Nothing about colour beyond the two it draws.** Grey has three equal channels, so swapped
   channel shifts put the same pixels on the screen (mutation 5 moved nothing).
 - **One instant, one screenful.**
+
+**Lost letters are no longer on this list.** While the walk passed over tick bytes, a letter missing
+from inside a row, or any number from its start or its end, could be read as a tick byte in the log
+and the row passed; a line that ended in a blank followed by tick bytes was a false failure the rule
+accepted. Both entries went with the allowance: a missing character of any kind now breaks the
+stretch, wherever in the row it is — except in the two places the first two entries name.
 
 ### The typed look
 
 Slice 6.8 gave the machine a keyboard, and a key pressed on it is supposed to become a byte from
 `read(0)` **and** a character on the screen, because TTY echoes keyboard input. The serial log shows
 the first half (init's `kbd ok n=14`) and cannot show the second: the echo reaches the UART a
-character at a time, a scheduling round apart, with tick bytes between the characters, so no `grep`
-finds the line. The screen is the only place it exists whole. So `screendump.sh` types init's
-keyboard probe — `Minix.rs kbd!` and return, fourteen keys, one QMP `send-key` each through
-`minixrs-fbcheck type` — and then asks for one dump with `--typed 'Minix.rs kbd!'`.
+character at a time, a scheduling round apart, and a kernel line can land between any two of them,
+so no `grep` is sure to find the line. The screen is the only place it is sure to exist whole. So
+`screendump.sh` types init's keyboard probe — `Minix.rs kbd!` and return, fourteen keys, one QMP
+`send-key` each through `minixrs-fbcheck type` — and then asks for one dump with `--typed 'Minix.rs
+kbd!'`.
 
 **What `typed=yes` proves.** Some row of the dump is that text **exactly**: from column 0, character
-for character, with only blanks after it — read from the decoded cells alone, with none of the
-allowance for tick bytes that placing the screen in the log makes. A row one letter short, one
-letter long, or at a column offset is not the row (`FAIL typed row not on screen`). Since the dump
-must also pass the three steps above, the row is on the boot's own console, in order, where its
-neighbours put it. Together with init's `kbd ok` — the same fourteen keys arrived as the right
-fourteen bytes — that is the echo, end to end: device, driver, TTY's pull, the keymap's Shift (the
-`M` and the `!`), the echo rule and the renderer.
+for character, with only blanks after it — read from the decoded cells alone, never from the log. A
+row one letter short, one letter long, or at a column offset is not the row (`FAIL typed row not on
+screen`). Since the dump must also pass the three steps above, the row is on the boot's own console,
+in order, where its neighbours put it. Together with init's `kbd ok` — the same fourteen keys
+arrived as the right fourteen bytes — that is the echo, end to end: device, driver, TTY's pull, the
+keymap's Shift (the `M` and the `!`), the echo rule and the renderer.
 
 **What it does not prove.** That the row was *echoed* rather than written by somebody else — only
 its place after `fs.hole ok`, and the fact that no process prints that text, say so. Anything about
@@ -432,25 +487,15 @@ should (a byte the full ring dropped is not echoed) — no checked boot fills th
 about a window: `send-key` enters QEMU at the same input layer a window's key events do, and the
 window boot itself is a hand check.
 
-**The typed row is exempt from the 120-stray cap, and that is the one thing naming it changes in the
-placement step.** A program writes a line in one call; a typed line is echoed a character per key,
-and the kernel goes on printing tick bytes between two keys for as long as the typist takes — 415
-inside the thirteen-character row at the script's pace, measured, more than three times the cap. For
-a row of the screen that **is** the named text, and for no other, any number of stray bytes may lie
-between its bytes; everything else about placement is unchanged (in order, where the rows around it
-say, only letters and `?` passed over). The cap exists so that a row cannot be read into the log by
-calling its missing letters tick bytes, and this row's letters are not taken from the log at all.
-**What it costs:** that one row is placed in the log by order alone — a screen showing the text on a
-row where the console never wrote it is refused only if the stream does not happen to hold those
-bytes, punctuation and blanks included, at that place. The row counts in `stray=` and never in
-`worst=`. The argument in full is `check.rs`'s "The typed row".
-
-**`--was-typed` carries the exemption to the later looks, and requires nothing.** The typed row is
-still on the screen when it first scrolls — ten rows from the bottom at `fs.hole ok` — and without
-the flag every scrolled look would hold it to the 120 and fail (`… even allowing 120 tick bytes
-inside it`) until it had gone off the top. So the looks after the typed one pass `--was-typed
-'Minix.rs kbd!'`: the same exemption for a row that is the text, no requirement that such a row
-exist, and a verdict line exactly as without it. A check takes one flag or the other, never both.
+**In the log the typed row is placed like any other.** Naming it with `--typed` asks one thing more
+of the screen and changes nothing about placement: the row's bytes must be in the console stream
+where the rows around it say, byte for byte. They get there differently — TTY echoes a typed line a
+character each time it is scheduled after a key arrives, so kernel lines can stand between any two
+of its characters — but kernel lines are taken out as they are everywhere, and what is left is the
+row. So the looks after the typed one need no flag for it: the row is still on the screen when it
+first scrolls, ten rows from the bottom at `fs.hole ok`, and is a row like any other until it has
+gone off the top. (It was not always so; the last paragraph of this section has what the row used to
+need.)
 
 **When it types: in init's quiet stretch, and on a line the guest prints.** The row is clean only if
 the cursor is at column 0 when the first key lands and nothing else writes to the console until the
@@ -497,11 +542,18 @@ slow or loaded host, is this before it is a bug. Slower is safe while fourteen k
 quiet stretch (a key every 1.7 s, 24 s in all, still passed).
 
 **A proof that passes only inside a two-sided timing window measured on one machine is not a CI
-gate: remove a bound rather than tune between two.** As first built the typed row had to fit under
-the 120-stray cap as well, which made slow typing fail too; the pace that passed was 35 ms held and
-35 ms apart, about 1.6 times from the wall on each side on one machine, with CI's runner known to be
-slower. That was refused. The fix was not a better number but one bound fewer — the exemption above
-— after which the pace could be set ten times clear of the bound that is left (slice 6.8, K13).
+gate: remove a bound rather than tune between two.** This is history now, kept for the rule. As
+first built the typed row had an upper bound on its pace as well as the lower one: the kernel wrote
+a byte per tick into the serial log, the echoed row gathered those bytes between its characters for
+as long as the typist took, and the placement step allowed only 120 of them inside a row — so slow
+typing failed too. The pace that passed was 35 ms held and 35 ms apart, about 1.6 times from the
+wall on each side on one machine, with CI's runner known to be slower. That was refused. The fix was
+not a better number but one bound fewer: the typed row was exempted from the cap (slice 6.8, K13;
+415 tick bytes were measured inside the thirteen-character row at the script's pace), and a second
+flag, `--was-typed`, carried the exemption to the later looks, after which the pace could be set ten
+times clear of the bound that was left. Pre-Phase-7 chunk 4 then removed the cause: with the
+per-tick byte out of the default boot, the cap, the exemption and `--was-typed` were all deleted,
+and the only bound on the pace is the lower one above.
 
 ### The script: seven stages, early, tries, and the ceiling
 
@@ -521,8 +573,9 @@ outline.
    answers `fbcheck: early … (not scrolled yet) typed=yes` — the screen has 27 of its 37 rows
    written at `fs.hole ok` — and that is the `typed=yes` verdict; the dump is kept as
    `<out>.typed.ppm`. Anything else uses up one of `SCREENDUMP_TYPED_TRIES` (3), a second apart.
-7. **Looks every 10 seconds** (`SCREENDUMP_GAP`) with `dump-and-check --scrolled --was-typed
-   'Minix.rs kbd!'` until a scrolled screen passes.
+7. **Looks every 10 seconds** (`SCREENDUMP_GAP`) with `dump-and-check --scrolled` — no `--typed`
+   now, the typed row being a row like any other on its way off the top — until a scrolled screen
+   passes.
 
 **Every look pauses the guest**: `stop`, `screendump`, `cont` — `cont` always — and the log is read
 only *after* the dump, since TTY writes the UART before it draws. The guest is not stopped while the
@@ -553,19 +606,15 @@ right is `ok … scrolled=no`, exit 0.
 
 ### Reading the verdict
 
-`<fields>` is `<w>x<h> <cols>x<rows> rows=<n> wraps=<n> stray=<n> worst=<n>`: the geometry, the
-non-blank rows, the rows that reached the last column and whose line carried straight on below, the
-rows that matched only by allowing stray bytes inside them, and the most any one row *held to the
-cap* needed — a row named with `--typed` or `--was-typed` counts in `stray` and never in `worst`.
-With `--typed` the `ok` and `early` lines end ` typed=yes`; nothing in a verdict line says a row was
-exempt. **Watch `worst` against the 120.** The longest run measured inside a console line was 30, on
-a fast host under hardware acceleration; ticks are counted in guest time, so a slower host writes
-proportionally more of them into the same pause, and the cap was set with room for CI — where
-`worst` is unmeasured until the branch's first run. The `FAIL` reasons of step 3 say which way the
-stretch broke:
+`<fields>` is `<w>x<h> <cols>x<rows> rows=<n> wraps=<n>`: the geometry, the non-blank rows, and the
+rows that reached the last column and whose line carried straight on below. With `--typed` the `ok`
+and `early` lines end ` typed=yes`. (Until pre-Phase-7 chunk 4 two more fields followed `wraps=`,
+`stray=<n>` and `worst=<n>`, counting the tick bytes the walk had passed over.) The `FAIL` reasons
+of step 3 say which way the stretch broke:
 
-- `screen row N is not in the serial log's console text, even allowing 120 tick bytes inside it` —
-  the row's text is nowhere in the stream;
+- `screen row N is not in the serial log's console text: "<text>"` — the row's text, byte for byte,
+  is nowhere in the stream. A row with one character wrong, missing or extra reads this way, and so
+  does a row of a `tick-trace` kernel's log that a tick byte landed in;
 - `screen row N is in the serial log's console text, but not where the screen has it` — it does not
   follow the row above (shifted, repeated, out of order, or left over from before a scroll);
 - `screen row N stops where the serial log's console text goes on` — cut short, or the row below is
@@ -576,10 +625,10 @@ stretch broke:
 - `typed row not on screen: "<row>" (the screen is otherwise right: <fields> scrolled=yes|no)` —
   with `--typed` only: the console is the boot's and no row of it is the text exactly. Something
   wrote into the row, the echo is off, or the row has already scrolled away. Note that this line
-  contains the text `scrolled=yes`, so a `grep` for the pass has to anchor on `fbcheck: ok`;
-- `screen row N, the typed row, is not in the serial log's console text, allowing any number of tick
-  bytes inside it` — the named row is on the screen and its bytes are not in the stream there, in
-  order.
+  contains the text `scrolled=yes`, so a `grep` for the pass has to anchor on `fbcheck: ok`.
+
+A typed row that is on the screen and not in the log has no reason of its own any more: it fails as
+any row does, with one of the first three.
 
 After the script ends `<out.ppm>` is the last dump taken, and `<out>.typed.ppm` (`<out.ppm>` less
 its `.ppm`) is the typed look's.
@@ -590,22 +639,27 @@ Measured on fed boots in slice 6.7 — 54 MB of log for a default disk boot, of 
 the console's — and worth knowing for anything that reads console lines out of a serial log, not
 only for this check:
 
+- **The serial line has two writers**: TTY, writing the console's bytes, and the kernel, writing
+  whole lines.
 - **The kernel's trace lines are written whole, but they begin in the middle of console lines**,
   which carry on after them: `…-----[ksys 1412800] caller=17 call=0 result=0\r\n-----…`. About a
-  million kernel lines in that boot.
-- **The kernel's tick bytes arrive in runs as well as singly.** One byte per 10 ms of guest time
-  while a process runs — the first byte of its name, or `?` (`kernel/src/clock.rs`) — so a console
-  line can read `minix.rs initt: dev.null ok`, and, when nothing else prints between ticks,
-  `minix.rs hello: iov CCCCCCCCCC....`. Between two lines they come thousands at a time.
-- **A tick byte lands inside roughly one console line in a thousand**: 0.13% with no painting and
-  0.09% with the changed-cells repaint, on 300 s stub-free boots (the figures are in
+  million kernel lines in that boot. Nothing lands inside a kernel line.
+- **There is no third writer in a default boot.** When those figures were taken the kernel also
+  wrote one byte per 10 ms of guest time while a process ran — the first byte of its name, or `?` —
+  singly inside console lines (`minix.rs initt: dev.null ok`) and thousands at a time between them;
+  one landed inside roughly one console line in a thousand (the figures are in
   [the 6.7 spec](../superpowers/specs/2026-11-26-framebuffer-console-design.md#7-corrections-found-in-implementation)).
+  Since pre-Phase-7 chunk 4 that byte is compiled only into a kernel built with `tick-trace`
+  (`kernel/src/clock.rs`); a default build prints none.
 
-`check-boot-log.sh` matches with `grep -F` and allows for neither, so a marker that is a *console*
-line — the `minix.rs …` family — is exposed to both in a way a kernel-printed `[diag …]` line is
-not. That exposure predates the screen; slice 6.7 measured the rate above and not how often a marker
-is hit. If one console-line marker is missing with its neighbours present, grep the log for its two
-halves before believing it.
+`check-boot-log.sh` matches with `grep -F` and allows for nothing, so a marker that is a *console*
+line — the `minix.rs …` family — is still exposed in a way a kernel-printed `[diag …]` line is not:
+TTY's EL0 stores can be preempted part-way through a line, and a kernel line written then lands
+inside the marker's text and splits it. That exposure is what is left; the tick byte's share of it
+is gone. How often a kernel line splits a marker has not been measured — 6.7's rate was the tick
+byte's — and it is why the console-line markers are short substrings, which chunk 4 deliberately
+left as they were. If one console-line marker is missing with its neighbours present, grep the log
+for its two halves before believing it.
 
 ## The network capture
 
