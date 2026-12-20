@@ -10,8 +10,8 @@ require `[dma] vnet`, take the kernel's per-tick byte off the serial line, and t
 endpoints to `com.rs`.
 
 **Debts paid** (by [the Phase 6 list](../../plans/phase-6-virtio.md#open-debts-at-phase-6s-close)'s
-slice-and-number): 6.4 debt 6; 6.9 debt 10; 6.7 debts 7 and 12; 6.8 debts 12 and 20; 6.10's
-`user_stub.S` debt.
+slice-and-number): 6.4 debt 6; 6.9 debt 10; 6.7 debt 7 (in part — §7) and debt 12; 6.8 debts 12 and
+20; 6.10's `user_stub.S` debt.
 
 ## 1. What exists, and what this chunk changes
 
@@ -20,7 +20,8 @@ Read in the source on 2026-12-19 at `b1c30dc`.
 **Unforbidden `FAIL` lines.** A sweep of every `"…FAIL` string literal under `servers/`, `drivers/`,
 `fs/`, `userland/init` and `kernel/src`, cut at its first `{` and matched with `grep -F` against the
 three forbidden files a full boot reads, finds **27 families printed by code and forbidden nowhere**
-(the phase file said "about thirty"):
+— 29 by the script this design then built; §7 has the two it missed — (the phase file said "about
+thirty"):
 
 | Crate            | Families | Unforbidden | Which                                                                                                         |
 | ---------------- | -------: | ----------: | ------------------------------------------------------------------------------------------------------------- |
@@ -145,18 +146,18 @@ them).
 
 ## 3. Verification
 
-| Behaviour                                  | Proof                                                                                                                                                                                                                  |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The derivation script finds what it should | `--self-test`; run on the tree before the marker edits it reports the 27, after them nothing                                                                                                                           |
-| Each new forbidden line can fail a boot    | one mutation per speaker — `memory`, MFS, VFS, PM, `init` — that makes it print a newly forbidden line; `check-boot-log.sh` observed reporting that line. Stub-free where the marker allows                            |
-| No new line is legitimate on a backend     | both full boots pass `check-boot-log.sh`; `diff-backends.sh` clean                                                                                                                                                     |
-| `[dma] vnet` is required                   | a mutation suppressing the line for `vnet`; observed `MISSING`                                                                                                                                                         |
-| The default boot prints no tick byte       | a script check over both full-boot logs: after the banner, every byte belongs to a line that is a kernel line or console text — no letter-or-`?` run between two line ends. The same check fails on a `tick-trace` log |
-| `tick-trace` still works                   | one hand-run stub-free boot with the feature; the bytes are there                                                                                                                                                      |
-| `fbcheck` refuses a stray or lost byte     | host tests: each "tolerated" test becomes a "refused" one; `cargo test -p minixrs-fbcheck`                                                                                                                             |
-| The screen check still passes, and bites   | both full boots give `typed=yes` and `scrolled=yes`; 6.7's mutation 7 (a scroll that repaints nothing) re-run and still failing; a new mutation dropping one echoed letter fails where it used to pass                 |
-| Stub endpoints follow `com.rs`             | the default boot's stub A–D markers pass; deleting one `-D` fails the build                                                                                                                                            |
-| Nothing else moved                         | the reboot passes `check-boot-log.sh reboot`; every run-locally gate of [`ci.md`](../../conventions/ci.md)                                                                                                             |
+| Behaviour                                  | Proof                                                                                                                                                                                                  |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The derivation script finds what it should | `--self-test`; run on the tree before the marker edits it reports the uncovered families (29, §7), after them nothing                                                                                  |
+| Each new forbidden line can fail a boot    | one mutation per speaker — `memory`, MFS, VFS, PM, `init` — that makes it print a newly forbidden line; `check-boot-log.sh` observed reporting that line. Stub-free where the marker allows            |
+| No new line is legitimate on a backend     | both full boots pass `check-boot-log.sh`; `diff-backends.sh` clean                                                                                                                                     |
+| `[dma] vnet` is required                   | a mutation suppressing the line for `vnet`; observed `MISSING`                                                                                                                                         |
+| The default boot prints no tick byte       | replaced in implementation (§7): a count of letters inside `bigprog`'s dot runs — none in either full-boot log, hundreds in a `tick-trace` log — and the screen check, which now allows no stray byte  |
+| `tick-trace` still works                   | one hand-run stub-free boot with the feature; the bytes are there                                                                                                                                      |
+| `fbcheck` refuses a stray or lost byte     | host tests: each "tolerated" test becomes a "refused" one; `cargo test -p minixrs-fbcheck`                                                                                                             |
+| The screen check still passes, and bites   | both full boots give `typed=yes` and `scrolled=yes`; 6.7's mutation 7 (a scroll that repaints nothing) re-run and still failing; a new mutation dropping one echoed letter fails where it used to pass |
+| Stub endpoints follow `com.rs`             | the default boot's stub A–D markers pass; deleting one `-D` fails the build                                                                                                                            |
+| Nothing else moved                         | the reboot passes `check-boot-log.sh reboot`; every run-locally gate of [`ci.md`](../../conventions/ci.md)                                                                                             |
 
 The mutations of `testing-and-markers.md` that the byte's removal touches are the screen ones (6.7's
 1–8, 6.8's typed-row ones). Mutation 7 and the lost-letter one are re-run; the rest are judged by
@@ -174,7 +175,7 @@ The mutations of `testing-and-markers.md` that the byte's removal touches are th
 - `book/src/build.md` and `book/src/drivers/overview.md`: every tick-byte passage (some fifteen),
   re-read end to end.
 - Script headers and marker-file comments that cite tick bytes.
-- `phase-6-virtio.md`: the five debts struck with this chunk's name; `phase-7-prep.md` and
+- `phase-6-virtio.md`: the debts struck or annotated with this chunk's name; `phase-7-prep.md` and
   `docs/plan.md`: chunk 4's box, and a short record (the family count, the mutations, the rulings).
 
 ## 5. Rulings to check
@@ -192,3 +193,25 @@ The mutations of `testing-and-markers.md` that the byte's removal touches are th
 
 Moving any marker out of `init` (chunk 6); reading CI's logs (chunk 5); making `check-boot-log.sh`
 tolerant of anything; the screen check's remaining blind spots; x86_64.
+
+## 7. Corrections found in implementation
+
+- **29 families, not 27** (§1). The sweep behind §1's table matched bare text, so PM's `grant.test
+  FAIL` counted as covered by `[diag vfs] grant.test FAIL` — the M2 collision, in this document's
+  own count. PM's row is 6 of 6. The script also reports `[diag tty] virtio FAIL`: `driver-rt`'s
+  `adopt` lines attributed to TTY, which links the crate and calls none of `adopt`. It is forbidden
+  all the same, so the script can report nothing. And the script reads all four forbidden files, the
+  reboot's included, not the three a full boot reads.
+- **No family needed a per-backend file** (M2). All 29 are common.
+- **The "every byte belongs to a line" check was not built** (§3). It would have been `fbcheck`'s
+  placement rule written a second time. The proof is the dot-run count — 382 letters in 45 s with
+  `tick-trace`, none without, none in either full boot — plus `Uart::putc` having no caller outside
+  `write_str`, plus both screen checks passing with no allowance.
+- **6.7's debt 7 is paid in part, not in full.** Lost letters now fail; its other entries stand, and
+  `fbcheck` gained one stated limit: a stray byte directly after the `fb ok` line on a full,
+  unscrolled screen reads as `scrolled=yes`.
+- **6.9's debt 10 is paid for the line it names, not for the INTID.** `[dma] vnet` carries `va=` and
+  `pages=`; since 6.10 a devio driver's INTID is printed nowhere, so a wrong one is still caught
+  only by `rx ok` going missing.
+- **`--was-typed` is an operand-count usage error**, not a named refusal (M5), and the library's
+  `typed` parameters went with it.

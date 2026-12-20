@@ -2623,8 +2623,8 @@ this chapter; the rest is in [the build chapter](../build.md#the-screen-check):
   serviced once per 50 ms round, and a device that drops what finds no buffer. A key every 49 ms
   lost nothing on the machine measured, every 38 ms lost keys, and a QEMU starved of host CPU loses
   them at slower paces still. A lost key shows as a missing `kbd ok`, never as a `FAIL`. Slower
-  costs only time: TTY's echo is all a slow typist adds to the console's bytes in the serial log,
-  and the row is placed there like any other.
+  costs only time, while the fourteen keys still fit init's quiet stretch: TTY's echo is all a slow
+  typist adds to the console's bytes in the serial log, and the row is placed there like any other.
 - **Which boot.** One with the demo stubs on. Stub-free, init's prologue is over before the feeder
   has finished and the console is never quiet again, so there is no moment at which a typed row can
   be shown: the script fails against such a boot, though the three serial lines above still print.

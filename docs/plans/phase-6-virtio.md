@@ -2381,7 +2381,10 @@ costs if it was wrong.
     for `vnet` would surface only as a failed bring-up or a silent card.~~ **Paid by pre-Phase-7
     chunk 4** (2026-12-19), for what 6.10 left of it: `[dma] vnet va=0xc0000000 pages=16` is in the
     common expected file, and a kernel that suppressed the line for `vnet` was reported `MISSING`.
-    (`[devmap] vnet` has been forbidden, not required, since 6.10 moved the card to devio.)
+    (`[devmap] vnet` has been forbidden, not required, since 6.10 moved the card to devio.) **Not
+    paid:** the INTID. The `[dma]` line carries `va=` and `pages=` only, and since 6.10 no line
+    prints a devio driver's INTID, so a wrong one for `vnet` still shows only as `rx ok` going
+    missing.
 
 ### Slice 6.10: `virtio-gpu` — closes Phase 6
 
@@ -2563,17 +2566,20 @@ branch; the tracker records no reading of any of them, so they are listed as sti
   `tools/derive-fail-markers.sh` and forbidden, each with its speaker's prefix.
 - ~~**6.9 debt 10** — `[dma] vnet` is printed and not required. Owner: the next marker-file pass.~~
   **Paid by pre-Phase-7 chunk 4** (2026-12-19): required of every full boot.
+- **6.9 debt 10, what is left** — no line prints a devio driver's INTID (`vnet`'s, `vgpu`'s), so a
+  wrong one shows only as a silent device. Owner: none named.
 - **6.8 debt 11** — two markers pin QEMU's behaviour (the keyboard's name, `key ok code=42`). Owner:
   the first QEMU upgrade that moves one.
 - **6.6 debt 15 / 6.8 debt 19** — no marker polices `vcon < vfs` or `vinput < vfs`. Owner: none
   unless the probes move.
-- ~~**6.7 debt 7** — what the screen check does not see (paid for the typed row by 6.8). **6.8 debt
-  12** — the typed row is placed in the log by order alone. **6.7 debt 12 / 6.8 debt 20** — tick
-  bytes inside console lines break `grep -F` markers and can split the feeder's gate. Owner of all
-  four: whoever takes the per-tick byte off the serial line.~~ **Paid by pre-Phase-7 chunk 4**
-  (2026-12-19), which put the byte behind the kernel's `tick-trace` feature (off by default) and
-  removed `fbcheck`'s allowance for it: 6.8 debt 12, 6.7 debt 12 and 6.8 debt 20 in full as
-  recorded, 6.7 debt 7 in part.
+- **6.7 debt 7** — what the screen check does not see (paid for the typed row by 6.8). **Paid in
+  part by pre-Phase-7 chunk 4** (2026-12-19): letters lost from a row now fail; the next bullet has
+  what is left.
+- ~~**6.8 debt 12** — the typed row is placed in the log by order alone. **6.7 debt 12 / 6.8 debt
+  20** — tick bytes inside console lines break `grep -F` markers and can split the feeder's gate.
+  Owner of all three: whoever takes the per-tick byte off the serial line.~~ **Paid by pre-Phase-7
+  chunk 4** (2026-12-19), which put the byte behind the kernel's `tick-trace` feature (off by
+  default) and removed `fbcheck`'s allowance for it: all three in full as recorded.
 - **6.7 debt 7, what is left** — the screen check still does not see the end of the last non-blank
   row, the head of a scrolled screen's top row (nor that a full screen with a byte before the
   console's first line reads as scrolled), or a frozen screen, and still falsely refuses console

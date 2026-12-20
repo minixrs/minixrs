@@ -495,7 +495,12 @@ mutations and 6.8's typed-row ones were not re-booted; `fbcheck`'s 154 host test
 **Left open.** A kernel trace line can still begin inside a console line, so a `minix.rs …` marker
 can still be split; existing short markers were not lengthened (chunk 6 rewrites them). A stray byte
 directly after the `fb ok` line on a full, unscrolled screen reads as `scrolled=yes`. The derivation
-script misses a `FAIL` that comes out of a format field or a helper in another file.
+script misses a `FAIL` that comes out of a format field or a helper in another file. `[dma] vnet`
+does not carry the card's INTID, which no line prints. The spec's planned "every byte belongs to a
+line" log check was not built — the dot-run count and the screen check stand in for it — and the two
+remainders this chunk left in
+[`phase-6-virtio.md`](phase-6-virtio.md#open-debts-at-phase-6s-close)'s debt list name no owner. The
+plan's ledger has all seven rulings made past the spec.
 
 ## Chunk 5: Read the CI runner
 

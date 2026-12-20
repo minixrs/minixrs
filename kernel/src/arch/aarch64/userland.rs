@@ -1085,8 +1085,9 @@ fn populate_stub_slot(
     heap_window: HeapWindow,
     frozen: bool,
 ) {
-    // Name: `id` followed by "-stub\0..." padding. Lets the clock tick
-    // handler print `name[0]` to identify which stub is running.
+    // Name: `id` followed by "-stub\0..." padding. `name[0]` is what the
+    // kernel's traces print for the stub, and what the clock tick handler
+    // prints per tick in a `tick-trace` build.
     p.name = [0; 16];
     p.name[0] = id;
     p.name[1] = b'-';

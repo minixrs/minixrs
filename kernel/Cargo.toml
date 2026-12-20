@@ -42,7 +42,8 @@ boot-stubs = []
 # the default boot reaches the empty queue on its own.
 idle-probe = []
 # `tick-trace` (off by default) makes `clock::tick` write the running process's
-# first name byte to the UART on every tick: a visible trace of preemption, for
+# first name byte to the UART on every tick that finds one running (none while
+# the kernel idles): a visible trace of preemption, for
 # a hand-run debugging boot. Until pre-Phase-7 chunk 4 the byte was printed
 # unconditionally; it landed inside console lines, broke `grep -F` markers and
 # would have been interleaved with every character of a shell session. No

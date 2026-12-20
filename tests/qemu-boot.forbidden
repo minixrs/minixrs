@@ -381,7 +381,8 @@ skip=no-module for=vgpu
 # reports every `FAIL` family no forbidden file covers and must report nothing
 # after an edit here; docs/conventions/testing-and-markers.md has the recipe.
 # Each is the failure arm of a check whose `ok` line the expected file already
-# requires (one exception, below), so each was already caught -- by an absence.
+# requires (two exceptions, below: PM's `exec.vm` and TTY's `virtio`), so each
+# was already caught -- by an absence.
 # Forbidding the line makes the log say which check failed, and keeps the catch
 # when the `ok` line's own first occurrence is somebody else's.
 #

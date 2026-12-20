@@ -221,11 +221,11 @@ full boot and one for the reboot:
   of init's, and `[diag tty] virtio FAIL`); all 29 are in the common forbidden file now, each under
   a comment naming its source. Four rules go with it:
   - **Re-derive after any edit to a forbidden file, and after adding a `FAIL` line to code: run
-    `tools/derive-fail-markers.sh`; it must print nothing and exit 0.** Exit 1 is something
-    uncovered or underivable. `--all` prints every variant at every print site with its verdict and
-    the files that cover it; `--self-test` builds a fixture tree and pins the exact output;
-    `--root <dir>` reads another tree. It is a tool, not a gate — nothing in CI runs it, so a new
-    unforbidden line lands unnoticed until somebody does.
+    `tools/derive-fail-markers.sh`; it must print nothing on stdout and exit 0.** Its one-line count
+    goes to stderr. Exit 1 is something uncovered or underivable. `--all` prints every variant at
+    every print site with its verdict and the files that cover it; `--self-test` builds a fixture
+    tree and pins the exact output; `--root <dir>` reads another tree. It is a tool, not a gate —
+    nothing in CI runs it, so a new unforbidden line lands unnoticed until somebody does.
   - **Write the line with its full prefix** — `[diag mfs] mount FAIL`, never `mount FAIL`. The bare
     text is a substring of `[diag vfs] fs.mount FAIL` as well, so it would fire on the other
     server's failure and the file would no longer say which server it forbids. The same collision

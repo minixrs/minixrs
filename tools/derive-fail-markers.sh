@@ -82,7 +82,18 @@
 # WHAT IT DOES NOT SEE: whether a literal is ever printed (a `const`, a
 # `Display` arm and a dead function all count, as whole lines); a line whose
 # `FAIL` comes out of a format field; a helper called from another file; a
-# `mod tests;` kept in its own file outside `tests/`; a library's library.
+# `mod tests;` kept in its own file outside `tests/`; a library's library; a
+# library outside the trees walked (server-rt, minixrs-ipc, kernel-shared: no
+# `FAIL` literal today); a `FAIL` spelled across the pieces of a `concat!`
+# (`concat!("FA", "IL")` -- a piece that holds the whole word is seen).
+#
+# AND ONE THING IT DROPS: test code is skipped from its `#[cfg(test)]` to the
+# end of the ITEM that follows, the next `;` or `{...}`. On anything that is
+# not an item -- a struct field, a match arm, a parameter -- that reaches into
+# the live code behind it, and a `FAIL` literal there is neither reported nor
+# listed as underived. Every `#[cfg(test)]` in the trees walked sits on a
+# `mod`, `fn`, `const` or `pub` item today (pre-Phase-7 chunk 4's review);
+# keep it so, or teach the skip to stop at a depth-0 `,`.
 #
 # COVERED. A variant is covered when some marker line of some
 # tests/qemu-boot*.forbidden file (blank and `#` lines skipped, as
@@ -115,7 +126,8 @@
 # that is only partially covered is reported but does not fail); 1 otherwise;
 # 64 on a usage error; 66 when --root is not a directory.
 #
-# Needs bash 3.2 and POSIX awk/grep/find/sort -- no gawk.
+# Needs bash 3.2, POSIX awk/find/sort (no gawk), mktemp, and a grep with -m
+# (GNU and BSD both). Without --root it reads the repository this script is in.
 
 set -euo pipefail
 export LC_ALL=C
@@ -1105,7 +1117,7 @@ if [[ "$SELF" -eq 1 ]]; then
     exit 0
 fi
 
-if [[ -z "$ROOT" ]]; then ROOT="$(git rev-parse --show-toplevel)"; fi
+if [[ -z "$ROOT" ]]; then ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; fi
 if [[ ! -d "$ROOT" ]]; then
     echo "error: not a directory: $ROOT" >&2
     exit 66

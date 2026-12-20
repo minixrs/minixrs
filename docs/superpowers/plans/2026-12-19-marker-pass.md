@@ -38,7 +38,8 @@ approved 2026-12-19; its decisions are `M1`–`M7`. This file is the plan and th
 ## Tasks
 
 1. **The derivation script** (M1). `tools/derive-fail-markers.sh` with `--self-test`. Proof: the
-   self-test; a run on the tree reports the 27 families of the spec's table and no false hit.
+   self-test; a run on the tree reports the uncovered families (29, not the spec's 27 — ledger) and
+   no false hit.
 2. **The marker files** (M2, M3). The reported families into the forbidden files; `[dma] vnet` into
    the common expected file. Proof: the script reports nothing; one mutation per speaker (`memory`,
    MFS, VFS, PM, `init`) observed failing `check-boot-log.sh` on its new line; a mutation
@@ -86,15 +87,30 @@ approved 2026-12-19; its decisions are `M1`–`M7`. This file is the plan and th
   those boots were executing. No fed line went missing in either boot; noted because it was luck of
   the editor's write, not design. Two remainder bullets were added to `phase-6-virtio.md`'s
   open-debt list with no owner named. Ruling 6.
+- **Review round.** Two fresh reviewers had the branch diff, the spec and the Review focus: one the
+  code and marker files, one the documentation. No blocker from either. Fixed: the spec had not been
+  corrected (27 families, an unbuilt log check, 6.7's debt 7 as paid in full) and now has a §7;
+  6.9's debt 10 was struck though the `[dma]` line does not carry the INTID the debt names — the
+  remainder is recorded; the consolidated debt bullet struck the part-paid 6.7 debt 7; the script's
+  header did not list three things it misses (a `#[cfg(test)]` on a non-item swallows the live code
+  behind it; a `FAIL` split across `concat!` pieces; libraries outside the walked trees), and its
+  default root was the caller's repository, now the script's own. Left as found: four bare
+  `is_err()` asserts in `fbcheck`'s flipped tests, each beside an `is_ok()` control (ruling 7); the
+  `#error` naming `ENDPOINT_A` and `ENDPOINT_PM`, which no instruction uses — the spec says five,
+  and the `.equ`s were as unused. The reviewer's own pass over both saved full-boot logs found,
+  after `fb ok`, only printable bytes and line ends in the console stream, and 1,636 unrecognised
+  lines in the `tick-trace` log; it also assembled `user_stub.S` both ways and found the four stubs'
+  sections byte-identical.
 
 ## Rulings
 
-| # | Ruling                                                                                | By        | If wrong                                                                                         |
-| - | ------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
-| — | M1–M7, the spec's table                                                               | user      | as the spec says                                                                                 |
-| 1 | `[diag tty] virtio FAIL` is forbidden though TTY cannot print it                      | this plan | One marker line to delete, and the script's library rule to narrow                               |
-| 2 | The script follows helper-assembled fragments and skips test-only code                | subagent  | A fragment shape it does not know is silently a miss; its header lists the shapes                |
-| 3 | "No stray byte" is proved by the dot-run count and the screen check, not a log parser | this plan | A stray byte that never lands in a dot run or on a checked screen row goes unseen                |
-| 4 | `--was-typed` and the lib's `typed` parameters are removed, not kept as no-ops        | subagent  | An outside caller breaks at once; none exists in the repo                                        |
-| 5 | The stray-byte-before-the-banner reading (`scrolled=yes`) is pinned, not fixed        | subagent  | A false `scrolled=yes` from a log with junk right after `fb ok`; the fix is anchoring the stream |
-| 6 | Two residual debts are recorded with no owner                                         | subagent  | They are read by nobody until someone names one; a line each                                     |
+| # | Ruling                                                                                       | By        | If wrong                                                                                         |
+| - | -------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| — | M1–M7, the spec's table                                                                      | user      | as the spec says                                                                                 |
+| 1 | `[diag tty] virtio FAIL` is forbidden though TTY cannot print it                             | this plan | One marker line to delete, and the script's library rule to narrow                               |
+| 2 | The script follows helper-assembled fragments and skips test-only code                       | subagent  | A fragment shape it does not know is silently a miss; its header lists the shapes                |
+| 3 | "No stray byte" is proved by the dot-run count and the screen check, not a log parser        | this plan | A stray byte that never lands in a dot run or on a checked screen row goes unseen                |
+| 4 | `--was-typed` and the lib's `typed` parameters are removed, not kept as no-ops               | subagent  | An outside caller breaks at once; none exists in the repo                                        |
+| 5 | The stray-byte-before-the-banner reading (`scrolled=yes`) is pinned, not fixed               | subagent  | A false `scrolled=yes` from a log with junk right after `fb ok`; the fix is anchoring the stream |
+| 6 | Two residual debts are recorded with no owner                                                | subagent  | They are read by nobody until someone names one; a line each                                     |
+| 7 | The script's `#[cfg(test)]` skip is documented, not fixed; four test asserts stay `is_err()` | this plan | A `FAIL` behind a test-gated field or arm is missed silently until the skip is taught to stop    |
