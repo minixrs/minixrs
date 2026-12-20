@@ -211,9 +211,9 @@ whole-project picture.
   (read 2026-12-20, [The runner, read](../plans/phase-6-virtio.md#the-runner-read)) the guard passes
   and `filter-dump` writes the same classic, link-type-1 capture as on macOS — but **the capture
   holds four frames there, not two**: Debian's edk2 brings IPv6 up on the card and sends an MLD
-  report and a neighbour solicitation from its MAC, four to five seconds before the driver's ARP
-  request. The checker passes over them by design. A check that counts every frame from the card's
-  MAC would pass locally and fail on CI
+  report and a neighbour solicitation from its MAC, 3.8 to 5.4 s before the driver's ARP request.
+  The checker passes over them: it counts boot frames and the replies addressed to the card. A check
+  that counts every frame from the card's MAC would pass locally and fail on CI
 - **`qemu-smoke` builds `tools/fbcheck` in a step of its own before the first boot** — the tool that
   checks each dump and, since slice 6.8, types at each full boot's keyboard — for `mkimage`'s reason
   below and one more: handed to the script through `MINIXRS_FBCHECK`, the pre-built binary means
@@ -294,8 +294,8 @@ whole-project picture.
   to the `romfile` of `virtio-net-pci`, the default NIC `-M virt` added while the runner named no
   network. QEMU adds that NIC only when no network option is given (`info network`, same QEMU), and
   since 6.9 every boot gives one — the `-netdev user` behind its `virtio-net-device` — so the
-  default NIC is gone too. The run made without it on purpose is chunk 5's own PR; its result is
-  recorded against 6.9's debt 6 in
+  default NIC is gone too. The run made without it on purpose is chunk 5's own PR, and 6.9's debt 6
+  holds its result once it has finished, in
   [`phase-6-virtio.md`](../plans/phase-6-virtio.md#slice-69-virtio-net-packet-io-only--milestone)
 - **A slice can break the boot-timing budget, and "it passes locally" is not the check.** The budget
   was 45 s until slice 5.9, 120 s until 5.10a, and 240 s until 5.10b; **every raise has had the same
@@ -348,13 +348,17 @@ whole-project picture.
   6.3's 66.8% / 48.1% predate this discovery and their flavour could not be re-checked, so do not
   compare a new reading against them without re-taking the merge base. **The runner's own TCG factor
   was read on 2026-12-20, and the boot is not slower there.** Nothing of 6.4 had run on CI when 1200
-  s was chosen. On four merged runs the disk boot's last required marker sits at 23.85 to 24.44 % of
-  its 1200 s log — about 300 s by the clock, a factor of **4.0** — the ramdisk boot's at 14.5 %
-  (about 184 s, **6.5x**) and the reboot's `persist gen=1` at about 28 s of 180 (**6x**). The 6.10
-  branch read about 331 s and 258 s on the dev machine, so the boot reaches its markers *sooner* on
-  the runner — though the runner's IPC counter runs slower, so it is not simply a faster host — and
-  it is far steadier: 0.6 points across four runs, against ten between two local boots of one tree.
-  No timeout moved. **A budget comparison can therefore be taken from two runs' `qemu-boot-log`
+  s was chosen. There are **two readings, and they are not interchangeable**. By the prescribed byte
+  fraction, on four merged runs the disk boot's last required marker sits at 23.85 to 24.44 % of its
+  1200 s log (286 to 293 s), the ramdisk boot's at 14.5 % (174 s) and the reboot's `persist gen=1`
+  at 12 % of 180 s (22 s) — compare a new fraction with these. By the clock — `screendump.sh`'s wall
+  time at `fs.hole ok`, carried forward by the IPC counter — the same markers are at about 300 s,
+  about 184 s and (carrying a full boot's offset over to the reboot, which has no clock of its own)
+  about 29 s; the factors are taken from these: **4.0x**, **6.5x** and about **6x**. The 6.10 branch
+  read about 331 s and 258 s on the dev machine, so the boot reaches its markers *sooner* on the
+  runner — though the runner's IPC counter runs slower, so it is not simply a faster host — and it
+  is far steadier: 0.6 points across four runs, against ten between two local boots of one tree. No
+  timeout moved. **A budget comparison can therefore be taken from two runs' `qemu-boot-log`
   artifacts**, which is a better instrument than two local boots; the local rules below still apply
   to a reading taken before the push
   ([The runner, read](../plans/phase-6-virtio.md#the-runner-read)). The reboot's 180 s comes from a

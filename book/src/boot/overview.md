@@ -576,9 +576,11 @@ NIC-less machine to keep working. Three arguments make it:
 The capture is `target/net.pcap`; `MINIXRS_NETDUMP=<file>` moves it, so that two boots run at once
 do not share one. The runner removes an earlier boot's capture just before QEMU starts, so a capture
 never holds two boots' frames, and refuses to start if something other than a regular file is at the
-path. A healthy boot's capture holds exactly two frames, the request and the reply, tens of
-microseconds apart. The firmware does nothing with the card: no network boot attempt, no frame on
-the wire, and the rest of the boot unchanged by its presence.
+path. A healthy boot's capture holds the request and the reply, tens of microseconds apart. Under
+Homebrew's edk2 those two frames are all of it: the firmware does nothing with the card. Under
+Debian's edk2, which CI uses, two IPv6 frames from the card's MAC come first — a multicast listener
+report and a neighbour solicitation, seconds before the request — and the capture holds four.
+Neither firmware attempts a network boot, and the checker passes both.
 
 ### The root backend
 

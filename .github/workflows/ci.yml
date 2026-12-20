@@ -645,7 +645,7 @@ jobs:
           # in docs/plans/phase-6-virtio.md, "The runner, read"): the boot is
           # not slower here than on the dev machine. The disk boot's last
           # required marker arrives about 300 s in (4.0x), the ramdisk boot's
-          # about 184 s (6.5x), the reboot's line about 28 s into its 180
+          # about 184 s (6.5x), the reboot's line about 29 s into its 180
           # (6x). No number moved on that. If the disk boot ever ends here
           # with its markers missing from some point to the end of the boot,
           # suspect the budget before a regression, and raise the two full
