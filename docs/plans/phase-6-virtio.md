@@ -1693,8 +1693,10 @@ arrives later. On the host, `tools/fbcheck` gained `type` — one QMP `send-key`
 so **the typed look needs a stubs-on boot**. **The pace is slow on purpose** — 100 ms down, 400 ms
 apart — because its only real bound is a lower one. And **the row named as typed is exempt from the
 checker's 120-stray cap**, on the typed look (`--typed`) and on every look after it while the row is
-still on the screen (`--was-typed`). It follows that the three keyboard markers depend on the
-dumper, not on the feeder: a boot checked against the marker files needs both scripts beside it.
+still on the screen (`--was-typed`). (Phase 7 prep's chunk 4 has since deleted the cap, the
+exemption and `--was-typed`: every row is now placed byte for byte — debt 12 below.) It follows that
+the three keyboard markers depend on the dumper, not on the feeder: a boot checked against the
+marker files needs both scripts beside it.
 
 No `Message` layout, call number, endpoint or errno value moved (K16): `CDEV_MINOR_KBD`, `KeyEvent`
 and the evdev constants are Rust-only, and the generated C headers were diffed against `origin/main`
@@ -2456,7 +2458,8 @@ bannered. 6.2's debt 10 restates the kernel-call mask.
   `SYS_SETGRANT` as stubs, nor grants as planned; and the drivers chapter's sentence on who holds
   `SYS_SAFECOPY` is corrected. The rest of the debt's list stands.
 - **6.9's debt 10, changed shape.** `[devmap] vnet` is no longer printed on the default machine and
-  is forbidden; `[dma] vnet` is still printed and not required.
+  is forbidden; `[dma] vnet` was still printed and not required. (Phase 7 prep's chunk 4 has since
+  required it; see the debt list below.)
 - **6.7's debt 2 grew.** The carve was never executed by a boot; since 6.10 no CI boot reaches the
   firmware framebuffer path at all (below).
 
