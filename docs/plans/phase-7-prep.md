@@ -33,7 +33,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 1** — close-out truth pass: trackers, `plan.md`, conventions, the book
 - [x] **Chunk 2** — dependency and toolchain refresh
 - [x] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
-- [ ] **Chunk 4** — marker-file pass, and the per-tick byte off the console
+- [x] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [ ] **Chunk 5** — read the CI runner: the measurements every slice left owed
 - [ ] **Chunk 6** — the proof battery out of `init`; the default boot idles
 - [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
@@ -433,6 +433,74 @@ sample per server, not all thirty); the three CI boots stay green; a boot log co
 letter inside a console line. Re-run the mutations of
 [`testing-and-markers.md`](../conventions/testing-and-markers.md) that the tick byte's removal
 touches.
+
+**Done** (2026-12-19). Spec:
+[`2026-12-19-marker-pass-design.md`](../superpowers/specs/2026-12-19-marker-pass-design.md)
+(decisions `M1`–`M7`); plan and ledger:
+[`2026-12-19-marker-pass.md`](../superpowers/plans/2026-12-19-marker-pass.md). The working rules are
+in [`testing-and-markers.md`](../conventions/testing-and-markers.md).
+
+- **The forbidden lines are derived, and there were 29, not "about thirty" by hand.**
+  `tools/derive-fail-markers.sh` reads every `FAIL` literal out of the source, gives it its
+  speaker's prefix and reports the families no forbidden file covers: `memory` 1, MFS 6, PM 6, VFS
+  9, `init` 6, and `[diag tty] virtio FAIL`. All 29 went into the common forbidden file with their
+  full prefix; none is legitimate on either backend; the script now reports nothing. It differs from
+  the list in this chunk's scope above: `fs.indirect` and `fs.selfcheck` are MFS's, not VFS's; PM's
+  `magic` and `grant.test` and VFS's `cdev.ds` and `mem.ds` were not on it. PM's `grant.test FAIL`
+  had looked covered because the same words, without a prefix, are in VFS's line. `[diag tty] virtio
+  FAIL` cannot print today — TTY links `driver-rt` and calls none of `adopt` — and is forbidden
+  because the script attributes a library's lines to every crate that links it. The script is a
+  tool, not a CI gate, and was run on macOS only.
+- **`[dma] vnet va=0xc0000000 pages=16` is required** of every full boot.
+- **The per-tick byte is behind a kernel feature, `tick-trace`, off by default.** This chunk's scope
+  says the trace samplers read the byte. Nothing did: its only consumers were `fbcheck`'s tolerance
+  and comments. No replacement evidence was added.
+- **`fbcheck` allows no stray byte.** The 120-byte cap, the typed-row exemption, `--was-typed` and
+  the verdict's `stray=` / `worst=` fields are deleted; a row is placed byte for byte. Letters lost
+  from a row — the first entry of 6.7's debt 7 — now fail.
+- **`user_stub.S` takes its five endpoints from `com.rs`**, as `-D` defines `kernel/build.rs`
+  computes; the file refuses to assemble without them.
+- **Marker totals**, counted from the files: 148 expected and 110 forbidden in the common pair, 8
+  and 5 per backend, so **271** for each full boot (241 before), and still 7 for the reboot.
+
+**Observed.** Musl flavour, fed and typed, 600 s each, 2026-12-19:
+
+| Boot    | Marker files | Screen check                              | Capture                 | Reached        |
+| ------- | ------------ | ----------------------------------------- | ----------------------- | -------------- |
+| disk    | 271 of 271   | `typed=yes` look 1, `scrolled=yes` look 9 | `netdump: ok tx=1 rx=1` | `[ipc 57.0 M]` |
+| ramdisk | 271 of 271   | `typed=yes` and `scrolled=yes`            | `netdump: ok tx=1 rx=1` | `[ipc 56.3 M]` |
+| reboot  | 7 of 7       | —                                         | —                       | —              |
+
+`diff-backends.sh` is clean across the pair. The disk boot's last required marker (`[diag vfs]
+pm-exit reset closed=1`) sits 55.3 % into its 600 s log. Neither full log has a letter inside one of
+`bigprog`'s dot runs; a 45 s stub-free boot built with `tick-trace` has 382.
+
+| # | Mutation                                          | Boot              | Observed                                                                                                         |
+| - | ------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 1 | `memory`: the `GET_RAMDISK` result check inverted | stub-free         | `FORBIDDEN [diag memory] ramdisk FAIL`                                                                           |
+| 2 | MFS: the `/etc/motd` comparison inverted          | stub-free         | `FORBIDDEN [diag mfs] fs.selfcheck FAIL`                                                                         |
+| 3 | VFS: the banner write's length check inverted     | stub-free         | `FORBIDDEN [diag vfs] cdev.write FAIL`                                                                           |
+| 4 | PM: the raw `sys_copy` result check inverted      | stub-free         | `FORBIDDEN [diag pm] copy FAIL`                                                                                  |
+| 5 | `init`: the reused descriptor expected to be 5    | stub-free         | `FORBIDDEN minix.rs init: fs.fd FAIL`                                                                            |
+| 6 | the kernel's `[dma]` line not printed for `vnet`  | stub-free         | `MISSING [dma] vnet va=0xc0000000 pages=16`                                                                      |
+| 7 | one `-D` define renamed in `build.rs`             | build             | `error: "user_stub.S needs its five ENDPOINT_* defines from kernel/build.rs"`                                    |
+| 8 | TTY: a scroll repaints nothing (6.7's mutation 7) | default, fed disk | `typed=yes`, then ten looks `FAIL screen row 36 is not in the serial log's console text`                         |
+| 9 | TTY: the screen is not given any `o`              | default, fed disk | three typed looks `FAIL screen row 0 is not in the serial log's console text: "minix.rs cnsle: tty nline (EL0)"` |
+
+Mutation 9's dump and log, given to the checker as it stood before this chunk (`b1c30dc`), answer
+`fbcheck: ok … stray=24 worst=4 scrolled=no`: a screen missing every `o` passed, with no tick byte
+in the log at all — the missing letters themselves were read as tick bytes. 6.7's other screen
+mutations and 6.8's typed-row ones were not re-booted; `fbcheck`'s 154 host tests are their record.
+
+**Left open.** A kernel trace line can still begin inside a console line, so a `minix.rs …` marker
+can still be split; existing short markers were not lengthened (chunk 6 rewrites them). A stray byte
+directly after the `fb ok` line on a full, unscrolled screen reads as `scrolled=yes`. The derivation
+script misses a `FAIL` that comes out of a format field or a helper in another file. `[dma] vnet`
+does not carry the card's INTID, which no line prints. The spec's planned "every byte belongs to a
+line" log check was not built — the dot-run count and the screen check stand in for it — and the two
+remainders this chunk left in
+[`phase-6-virtio.md`](phase-6-virtio.md#open-debts-at-phase-6s-close)'s debt list name no owner. The
+plan's ledger has all seven rulings made past the spec.
 
 ## Chunk 5: Read the CI runner
 

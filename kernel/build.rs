@@ -79,14 +79,13 @@ fn main() {
                     .unwrap()
                     .to_string_lossy();
                 let obj = out_dir.join(format!("{stem}.o"));
-                let status = clang_command("clang")
-                    .args([
-                        "--target=aarch64-unknown-none",
-                        "-ffreestanding",
-                        "-c",
-                        src,
-                        "-o",
-                    ])
+                let mut clang = clang_command("clang");
+                clang.args(["--target=aarch64-unknown-none", "-ffreestanding"]);
+                if stem == "user_stub" {
+                    clang.args(stub_endpoint_defines());
+                }
+                let status = clang
+                    .args(["-c", src, "-o"])
                     .arg(&obj)
                     .status()
                     .expect("failed to spawn clang");
@@ -132,6 +131,27 @@ enum HelloFlavor {
     /// No C toolchain: the `worker` ELF packed *under the names* `hello` and
     /// `fileio`.
     Worker,
+}
+
+/// The `-D` defines that give `user_stub.S` its five endpoints (pre-Phase-7
+/// chunk 4, spec M7). The stubs address A, B, PM, VM and `SYSTEM` by boot
+/// endpoint, and until this chunk the file carried the numbers as literals with
+/// nothing tying them to `kernel-shared/src/com.rs` — so a new boot slot, which
+/// moves the stubs' slots, had to be followed there by hand (slice 6.10 did).
+/// Computed here from the same constants the kernel uses, they cannot drift, and
+/// `user_stub.S` refuses to assemble without them rather than fall back.
+fn stub_endpoint_defines() -> [String; 5] {
+    use minixrs_kernel_shared::com::{
+        PM_PROC_NR, STUB_A_PROC_NR, STUB_B_PROC_NR, SYSTEM, VM_PROC_NR, boot_endpoint,
+    };
+    [
+        ("ENDPOINT_A", STUB_A_PROC_NR),
+        ("ENDPOINT_B", STUB_B_PROC_NR),
+        ("ENDPOINT_PM", PM_PROC_NR),
+        ("ENDPOINT_VM", VM_PROC_NR),
+        ("ENDPOINT_SYS", SYSTEM),
+    ]
+    .map(|(name, nr)| format!("-D{name}={:#x}", boot_endpoint(nr)))
 }
 
 /// A `clang` invocation with the host's C environment scrubbed.

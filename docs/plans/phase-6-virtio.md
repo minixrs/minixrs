@@ -140,9 +140,11 @@ overwritten the driver slots' privileges at boot. 6.2 moved the stub priv ids ab
 (`N_IMAGE`, then 20) to `USER_PRIV_ID + 1..=4`, and two compile-time asserts pin the order. The
 collision is invisible stub-free and shows as a hang, not a `FAIL`, on the default boot. Any later
 image row moves `USER_PRIV_ID` and is caught by the asserts — as 6.10's `vgpu` row did (priv id 20;
-`USER_PRIV_ID` 21; stubs 22–25). One thing the asserts do not cover: `user_stub.S` hard-codes the
-stubs' endpoints, and nothing ties them to `com.rs`, so 6.10 moved them by hand (a debt in the
-[open-debt list](#open-debts-at-phase-6s-close)).
+`USER_PRIV_ID` 21; stubs 22–25). One thing the asserts do not cover is the stubs' own endpoints in
+`user_stub.S`. Through 6.10 they were literals in the file with nothing tying them to `com.rs`, and
+6.10 moved them by hand; since pre-Phase-7 chunk 4 `kernel/build.rs` computes them from `com.rs` and
+passes them to the assembler as `-D` defines, and the file refuses to assemble without them (the
+debt is struck in the [open-debt list](#open-debts-at-phase-6s-close)).
 
 *Rejected:* a slot per slice (four rounds of marker churn); RS-started drivers (MINIX-authentic, but
 needs RS fork/exec, dynamic `SYS_PRIVCTL` allow-lists and VM-mediated device mapping before the
@@ -836,11 +838,16 @@ listed.
 5. **Two gaps in the GPT parser** (owner: a slice that mounts a second partition). It does not
    require `FirstUsableLBA` to lie past the entry array, and it does not detect overlapping
    partitions.
-6. **Several `FAIL` lines are not forbidden** (owner: the next marker-file pass). Under mutation 4
+6. ~~**Several `FAIL` lines are not forbidden** (owner: the next marker-file pass). Under mutation 4
    `mount FAIL`, `bdev.tail FAIL`, `bdev.deny FAIL`, `[diag vfs] fs.mount FAIL`, `fs.read FAIL`,
    `exec.stage FAIL`, `fs.deny FAIL` and `exec.deny FAIL` all printed and none is in the common
    forbidden file. The mutation is still caught several times over, by missing `ok` lines and by
-   other forbidden hits.
+   other forbidden hits.~~ **Paid by pre-Phase-7 chunk 4** (2026-12-19):
+   `tools/derive-fail-markers.sh` derives every `FAIL` family code can print and reports those no
+   forbidden file covers. It found 29 — these eight among them — and all 29 are in the common
+   forbidden file, each with its speaker's full prefix; the script now reports nothing. It is a tool
+   and not a CI gate, so the next unforbidden line is found when somebody runs it
+   ([`testing-and-markers.md`](../conventions/testing-and-markers.md#markers)).
 7. **CI's firmware has not been measured** (owner: the first CI run of this branch, which is the
    measurement). Debian's `QEMU_EFI.fd` booting from a version-2 virtio-mmio disk and reading
    `mkimage`'s FAT32 and GPT, the 1200 s / 180 s budgets against the runner's TCG, whether the
@@ -1568,7 +1575,14 @@ beside the boot, and reverted.
    own string, cell for cell, from the pixels alone, so a letter lost from *that* row fails the
    check. Everything else in this list stands, the kernel still prints its tick bytes, and the
    payment has a price of its own: the typed row is placed in the log with no cap on the tick bytes
-   inside it (6.8's debt 12).
+   inside it (6.8's debt 12). **Paid in part by pre-Phase-7 chunk 4** (2026-12-19), for every row:
+   the per-tick byte is behind the kernel's `tick-trace` feature, off by default, and `fbcheck`
+   passes over no byte, so a letter lost from any row — inside it, at its start or at its end —
+   fails the check, and the false failure of a line ending in a blank with tick bytes after it is
+   gone with the bytes. *Still owed*, unchanged: the end of the last non-blank row; the head of a
+   scrolled screen's top row and a wrapped line that begins there (to which the checker's list now
+   adds that a full screen with a byte before the console's first line reads as scrolled); a frozen
+   screen; and the false failures on `[word]`, a tab, an unprintable byte and a bare `\r`.
 8. **CI's `finish_screen` decides by `kill -0` on a pid** (owner: whoever next edits that step). A
    script that has just exited and whose pid has been reused would be signalled, or its real status
    lost. One runner, one job, seconds between the two — but it is a pid, not a handle.
@@ -1578,16 +1592,22 @@ beside the boot, and reverted.
 10. **CI's QEMU and firmware are unmeasured** (owner: this branch's first CI run). Whether Limine
     reports a framebuffer under `qemu-efi-aarch64`, in what mode — another default moves three
     expected markers together — and how large `worst=` gets on a slower host against the cap of 120.
+    **The last question was closed unmeasured by pre-Phase-7 chunk 4** (2026-12-19): the cap and the
+    `worst=` field are deleted with the tick byte they counted. The firmware questions stand.
 11. **The renderer's host tests under Miri are untimed** (owner: this branch's first CI run).
     `minixrs-tty` was already on the advisory Miri job's list, and several new tests paint whole
     800×600 images. **Measured in 6.8: they did not finish.** With the keymap's sweeps bounded the
     rest of the library half passes Miri; these tests ran for more than 2300 s locally without
     ending, and CI's advisory job was cancelled at six hours on `main`. **Paid in 6.8 (`e2ea66e`);
     see its debt 17.**
-12. **Tick bytes inside console lines can break `grep -F` markers** (pre-existing; owner: whoever
+12. ~~**Tick bytes inside console lines can break `grep -F` markers** (pre-existing; owner: whoever
     takes the per-tick byte off the serial line or makes the checker tolerant). Measured here for
     the first time: a tick byte lands inside 0.13% of console lines with no painting and 0.09% with
-    the changed-cells repaint. `check-boot-log.sh` allows for none.
+    the changed-cells repaint. `check-boot-log.sh` allows for none.~~ **Paid by pre-Phase-7 chunk
+    4** (2026-12-19): `clock::tick`'s byte is compiled only under the kernel's `tick-trace` feature,
+    which no checked boot sets, so a default boot's log holds none. The checker is no more tolerant
+    than it was, and one exposure of the same shape is left and was never this debt's: a kernel
+    trace line can still begin in the middle of a console line and split a console-line marker.
 13. **The `MAX_REGIONS` panic message is wrong when the carve caused the split** (owner: with debt
     2). It says Limine reported too many usable regions; a framebuffer in the middle of the
     sixteenth would be the real cause.
@@ -1673,8 +1693,10 @@ arrives later. On the host, `tools/fbcheck` gained `type` — one QMP `send-key`
 so **the typed look needs a stubs-on boot**. **The pace is slow on purpose** — 100 ms down, 400 ms
 apart — because its only real bound is a lower one. And **the row named as typed is exempt from the
 checker's 120-stray cap**, on the typed look (`--typed`) and on every look after it while the row is
-still on the screen (`--was-typed`). It follows that the three keyboard markers depend on the
-dumper, not on the feeder: a boot checked against the marker files needs both scripts beside it.
+still on the screen (`--was-typed`). (Phase 7 prep's chunk 4 has since deleted the cap, the
+exemption and `--was-typed`: every row is now placed byte for byte — debt 12 below.) It follows that
+the three keyboard markers depend on the dumper, not on the feeder: a boot checked against the
+marker files needs both scripts beside it.
 
 No `Message` layout, call number, endpoint or errno value moved (K16): `CDEV_MINOR_KBD`, `KeyEvent`
 and the evdev constants are Rust-only, and the generated C headers were diffed against `origin/main`
@@ -1994,11 +2016,14 @@ each with what it costs if it was wrong.
 11. **Two markers pin QEMU's behaviour** (owner: the first QEMU upgrade that moves one). `virtio ok
     … name=QEMU_Virtio_Keyboard` moves if QEMU renames the device, and `key ok code=42` if
     `send-key` stops pressing the modifier before the letter.
-12. **The typed row is placed in the log by order alone** (owner: with 6.7's debts 7 and 12 —
+12. ~~**The typed row is placed in the log by order alone** (owner: with 6.7's debts 7 and 12 —
     whoever takes the per-tick byte off the serial line). `--typed` and `--was-typed` lift the cap
     on tick bytes for a row that is exactly the named text. A wrong placement of that row needs its
     exact letters, in order, elsewhere in the console stream with nothing but letters and `?`
-    between them; and `--was-typed` requires nothing of the screen at all.
+    between them; and `--was-typed` requires nothing of the screen at all.~~ **Paid by pre-Phase-7
+    chunk 4** (2026-12-19): with no tick byte there is no cap to lift. The exemption and
+    `--was-typed` are deleted (the flag is now a usage error), and the typed row is placed in the
+    log like every other row, byte for byte.
 13. **TTY's refusal to answer `vinput` has no boot behind it, and its pull has no cap** (owner: with
     6.5's debt 9, and whoever hardens a driver against a hostile host). No message that is not a
     notification is ever sent, so the drop is held by reading — mutation 10 moved nothing (debt 21);
@@ -2053,13 +2078,17 @@ each with what it costs if it was wrong.
 19. **No marker polices `vinput < vfs`** (owner: none unless the probe moves; 6.6's debt 15 is the
     same for `vcon`). Packed after VFS, the driver would only keep VFS waiting in its probe until it
     reached its receive loop.
-20. **A tick byte can split the feeder's gate, and the boot then loses `stdin ok`** (pre-existing,
+20. ~~**A tick byte can split the feeder's gate, and the boot then loses `stdin ok`** (pre-existing,
     since 6.6; owner: with 6.7's debt 12 — whoever takes the per-tick byte off the serial line or
     makes the host scripts tolerant of it). `tools/feed-console.sh` waits for `minix.rs init: hvc0
     ok` with `grep -F`. One stub-free fed boot logged `minix.trs init: hvc0 ok n=17`; the feeder
     never matched, never wrote the serial probe, and the boot lost `stdin ok` and, since 6.8, the
     keyboard's three lines behind it. About one boot in fourteen during Task 9. The boot is healthy
-    and `check-boot-log.sh` fails it; run it again.
+    and `check-boot-log.sh` fails it; run it again.~~ **Paid by pre-Phase-7 chunk 4** (2026-12-19),
+    for the cause recorded: the byte that split the line is no longer printed by a default boot. The
+    host scripts were not made tolerant — the feeder's gate is still a `grep -F` of a console line —
+    so a kernel trace line beginning inside that line would lose the same four lines; that has not
+    been observed.
 21. **Two orderings have no mutation that moves anything** (mutations 10 and 12; owner: with debt 13
     and 6.5's debt 9 for the first, and whoever gives `driver-rt` a device model that can raise an
     interrupt mid-walk for the second). TTY answering a non-notification from `vinput` changes
@@ -2349,9 +2378,15 @@ costs if it was wrong.
    frame). `frames.rs`'s test checks `boot_frame` against `BOOT_TX_QEMU_MAC`, and `check-netdump.py`
    checks the capture against `BOOT_FRAME_QEMU_MAC`; no test holds the two equal, so changing one
    fails nothing on the other's side.
-10. **`[devmap] vnet` and `[dma] vnet` are printed and not required** (Task 2's ruling; owner: the
+10. ~~**`[devmap] vnet` and `[dma] vnet` are printed and not required** (Task 2's ruling; owner: the
     next marker-file pass). `vblk`'s, `vcon`'s and `vinput`'s are required; a wrong page or INTID
-    for `vnet` would surface only as a failed bring-up or a silent card.
+    for `vnet` would surface only as a failed bring-up or a silent card.~~ **Paid by pre-Phase-7
+    chunk 4** (2026-12-19), for what 6.10 left of it: `[dma] vnet va=0xc0000000 pages=16` is in the
+    common expected file, and a kernel that suppressed the line for `vnet` was reported `MISSING`.
+    (`[devmap] vnet` has been forbidden, not required, since 6.10 moved the card to devio.) **Not
+    paid:** the INTID. The `[dma]` line carries `va=` and `pages=` only, and since 6.10 no line
+    prints a devio driver's INTID, so a wrong one for `vnet` still shows only as `rx ok` going
+    missing.
 
 ### Slice 6.10: `virtio-gpu` — closes Phase 6
 
@@ -2423,7 +2458,8 @@ bannered. 6.2's debt 10 restates the kernel-call mask.
   `SYS_SETGRANT` as stubs, nor grants as planned; and the drivers chapter's sentence on who holds
   `SYS_SAFECOPY` is corrected. The rest of the debt's list stands.
 - **6.9's debt 10, changed shape.** `[devmap] vnet` is no longer printed on the default machine and
-  is forbidden; `[dma] vnet` is still printed and not required.
+  is forbidden; `[dma] vnet` was still printed and not required. (Phase 7 prep's chunk 4 has since
+  required it; see the debt list below.)
 - **6.7's debt 2 grew.** The carve was never executed by a boot; since 6.10 no CI boot reaches the
   firmware framebuffer path at all (below).
 
@@ -2528,16 +2564,34 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 
 **Marker files and the screen check.**
 
-- **6.4 debt 6** — several `FAIL` lines are not forbidden. Owner: the next marker-file pass.
-- **6.9 debt 10** — `[dma] vnet` is printed and not required. Owner: the next marker-file pass.
+- ~~**6.4 debt 6** — several `FAIL` lines are not forbidden. Owner: the next marker-file pass.~~
+  **Paid by pre-Phase-7 chunk 4** (2026-12-19): 29 families derived from source by
+  `tools/derive-fail-markers.sh` and forbidden, each with its speaker's prefix.
+- ~~**6.9 debt 10** — `[dma] vnet` is printed and not required. Owner: the next marker-file pass.~~
+  **Paid by pre-Phase-7 chunk 4** (2026-12-19): required of every full boot.
+- **6.9 debt 10, what is left** — no line prints a devio driver's INTID (`vnet`'s, `vgpu`'s), so a
+  wrong one shows only as a silent device. Owner: none named.
 - **6.8 debt 11** — two markers pin QEMU's behaviour (the keyboard's name, `key ok code=42`). Owner:
   the first QEMU upgrade that moves one.
 - **6.6 debt 15 / 6.8 debt 19** — no marker polices `vcon < vfs` or `vinput < vfs`. Owner: none
   unless the probes move.
-- **6.7 debt 7** — what the screen check does not see (paid for the typed row by 6.8). **6.8 debt
-  12** — the typed row is placed in the log by order alone. **6.7 debt 12 / 6.8 debt 20** — tick
-  bytes inside console lines break `grep -F` markers and can split the feeder's gate. Owner of all
-  four: whoever takes the per-tick byte off the serial line.
+- **6.7 debt 7** — what the screen check does not see (paid for the typed row by 6.8). **Paid in
+  part by pre-Phase-7 chunk 4** (2026-12-19): letters lost from a row now fail; the next bullet has
+  what is left.
+- ~~**6.8 debt 12** — the typed row is placed in the log by order alone. **6.7 debt 12 / 6.8 debt
+  20** — tick bytes inside console lines break `grep -F` markers and can split the feeder's gate.
+  Owner of all three: whoever takes the per-tick byte off the serial line.~~ **Paid by pre-Phase-7
+  chunk 4** (2026-12-19), which put the byte behind the kernel's `tick-trace` feature (off by
+  default) and removed `fbcheck`'s allowance for it: all three in full as recorded.
+- **6.7 debt 7, what is left** — the screen check still does not see the end of the last non-blank
+  row, the head of a scrolled screen's top row (nor that a full screen with a byte before the
+  console's first line reads as scrolled), or a frozen screen, and still falsely refuses console
+  text holding `[word]`, a tab, an unprintable byte or a bare `\r`. Owner: none named since chunk 4
+  — both of the debt's named owners have been and gone.
+- **What is left beside 6.7 debt 12 / 6.8 debt 20** — a kernel trace line can still begin inside a
+  console line, so a console-line marker and the feeder's `grep -F` gate can still be split by one;
+  neither script was made tolerant, and no such split has been observed. Owner: none named; the
+  existing console-line markers were left short for this reason.
 - **6.7 debt 1** — a red/blue swap is invisible on the grey console (since 6.10 `vgpu`'s `fmt=`
   names the format it gave the device, which is the GPU half). Owner: whoever adds colour.
 - **6.7 debt 8** — CI's `finish_screen` decides by `kill -0` on a pid. **6.7 debt 9** — a second
@@ -2563,9 +2617,11 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 
 **6.10's own.**
 
-- **`user_stub.S` hard-codes the stubs' endpoints**, and nothing ties them to `com.rs`; a future
+- ~~**`user_stub.S` hard-codes the stubs' endpoints**, and nothing ties them to `com.rs`; a future
   boot slot that forgets them fails only at boot. Owner: the next slice that adds a boot slot or
-  touches the stubs.
+  touches the stubs.~~ **Paid by pre-Phase-7 chunk 4** (2026-12-19): `kernel/build.rs` computes the
+  five endpoints from `com.rs` and passes them as `-D` defines, the `.equ` literals are gone, and a
+  missing define stops the build at an `#error`. The call numbers in the file stay literal (D8).
 - **DS's margin is three keys**: `CAP` 16, 13 in use (12 publishers and DS's own), with `vgpu`
   deliberately out of it. Owner: the next slice that adds a publisher, which grows `CAP` or rules
   again.

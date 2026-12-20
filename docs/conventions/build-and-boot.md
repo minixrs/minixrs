@@ -18,9 +18,13 @@ cargo kernel-aarch64
 
 # Boot in QEMU (cargo runner wires tools/qemu-run.sh). The kernel runs
 # indefinitely once EL0 starts (slice 2.4+), so `timeout` is mandatory.
-# Redirect to a file when you need to grep tick output -- live tail loses lines.
-# The log interleaves raw single-char tick bytes; grep it with `grep -a`
-# (force text) or matches read as "Binary file matches".
+# Redirect to a file when you need to grep the output -- live tail loses lines.
+# Grep the log with `grep -a` (force text), as every script here does: a boot
+# log is not sure to be text (the firmware's escape sequences come before the
+# kernel's banner, and a guest program can write any byte), and grep reports a
+# match in a file it takes for binary only as "Binary file matches". The
+# kernel's own raw byte per tick is no longer in a default boot's log (the
+# `tick-trace` feature, under "Feature toggles" below).
 # Budget ~6 s of every run for the cargo rebuild, the disk image build (below)
 # and UEFI firmware startup before the kernel's first byte: `timeout 8` yields a
 # log with NO kernel output at all (check-boot-log.sh then fails all markers).
@@ -736,6 +740,18 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   unification**, which would make it impossible to turn off — so `NR_STUB_PROCS` stays a constant
   `4`, and `FORK_POOL_BASE` (= 20 since slice 6.10's `vgpu` slot) is therefore stable: disabling
   stubs leaves slots 16–19 **unoccupied**, it does **not** renumber the fork pool.
+- The kernel's per-tick trace byte is gated behind a **`tick-trace` cargo feature, off by default**
+  (pre-Phase-7 chunk 4). With it `clock::tick` writes the running process's first name byte (or `?`)
+  to the UART on every tick that finds a process running — a visible trace of preemption for a
+  hand-run debugging boot, and until that chunk an unconditional part of every boot. Add `--features
+  tick-trace` to the build or `cargo run` command (stubs on), or `--no-default-features --features
+  tick-trace` for a stub-free boot; the two 45 s stub-free boots that proved the gate held 382
+  letters inside `bigprog`'s runs of dots with the feature and none without. **No marker file,
+  script or CI job sets it, and nothing expects its output:** the bytes land inside console lines,
+  so a `tick-trace` log can miss `grep -F` console-line markers and **fails the screen check by
+  design** — `fbcheck` passes over no byte
+  ([`testing-and-markers.md`](./testing-and-markers.md#how-the-screen-is-placed-in-the-log)). Never
+  verify anything against the marker files on such a boot.
 - When a `--no-default-features` build doesn't actually drop a feature, suspect cargo **feature
   unification** — diagnose with `cargo tree -p <crate> --no-default-features -e features -i
   <shared-crate>` (the inverted tree shows *who* still activates it) or `cargo tree -p <crate> -f

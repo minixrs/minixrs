@@ -304,9 +304,10 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
   would never wake
   ([I11](../superpowers/specs/2026-09-29-sys-irqctl-design.md#i11--the-kernel-needs-an-idle-path))
 - **`tick` does only timekeeping while idling.** The idling flag (not the `IDLE` slot) makes
-  `clock::tick` advance uptime and fire due alarms and nothing else: no `putc`, no quantum
-  accounting, no `reschedule`; `reschedule`'s first line checks the flag too. Keep both: either
-  alone prevents re-entry (defence in depth), and 6.1 observed re-entry only with both removed (I11)
+  `clock::tick` advance uptime and fire due alarms and nothing else: no trace byte (the `tick-trace`
+  one, below), no quantum accounting, no `reschedule`; `reschedule`'s first line checks the flag
+  too. Keep both: either alone prevents re-entry (defence in depth), and 6.1 observed re-entry only
+  with both removed (I11)
 - **Release on exit/exec.** `SYS_EXIT` and `SYS_EXEC` call `irq_hooks::release_owner`, which masks
   each of the owner's lines before freeing its hook, so a stale endpoint is never notified
   ([I8](../superpowers/specs/2026-09-29-sys-irqctl-design.md#i8--a-dead-or-execd-owner-releases-its-lines))
@@ -337,11 +338,21 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
 
 - Adding a demo stub is discouraged: `NR_STUB_PROCS` feeds `FORK_POOL_BASE`, so a fifth stub shifts
   init's forked children 20 → 21 and breaks checked-in markers. (The stubs are 16–19 and the pool
-  starts at 20 since slice 6.10's `vgpu` slot; a new boot slot moves both by one, the same way.)
-  `user_stub.S` hard-codes the endpoints it sends to, and nothing ties them to `com.rs`: a slot
-  added below the stubs must move them by hand, and a forgotten one fails only at boot Put new probe
-  behavior in an existing stub's prologue instead (slice 5.1 — see
+  starts at 20 since slice 6.10's `vgpu` slot; a new boot slot moves both by one, the same way.) Put
+  new probe behavior in an existing stub's prologue instead (slice 5.1 — see
   [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
+- **A new boot slot needs no `user_stub.S` edit.** The file defines none of the five endpoints it
+  sends to (`ENDPOINT_A`, `ENDPOINT_B`, `ENDPOINT_PM`, `ENDPOINT_VM`, `ENDPOINT_SYS`):
+  `kernel/build.rs` computes each as `boot_endpoint` of its `com.rs` constant
+  (`stub_endpoint_defines`) and passes it to clang as a `-D` define, for that file only, and the
+  file `#error`s without all five rather than fall back to a number. Until pre-Phase-7 chunk 4 they
+  were `.equ` literals that a slot added below the stubs had to move by hand (slice 6.10 did). The
+  call numbers in the file (`PM_FORK`, `VM_BRK`, …) stay literal: D8 freezes them
+- **The per-tick trace byte is behind `tick-trace`, off by default.** `clock::tick` writes the
+  running process's first name byte to the UART only in a kernel built with that feature; the serial
+  line is the console's, and a byte per tick lands in the middle of its lines. The build command and
+  what such a log fails are in
+  [`build-and-boot.md`](./build-and-boot.md#feature-toggles-and-dependency-claims)
 
 ## Grants — the governed cross-address-space copy
 

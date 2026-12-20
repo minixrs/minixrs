@@ -5,8 +5,9 @@
 # which is checked against tests/qemu-boot.reboot.{expected,forbidden} alone --
 # that file says why.)
 # One literal substring per line; blank lines and '#' comments are ignored.
-# Checked by tools/check-boot-log.sh via `grep -aF` (the log interleaves raw
-# single-char tick bytes, so it must be forced to text). Substrings stop just
+# Checked by tools/check-boot-log.sh via `grep -aF` (a boot log is not sure to
+# be text -- firmware escapes, whatever a guest program writes -- so it is
+# forced to text). Substrings stop just
 # before the first run-variable field (ttbr0_pa / child_e / entry / freed / at);
 # nr= values are fixed boot-table slots (kernel-shared/src/com.rs).
 
@@ -251,9 +252,12 @@ minix.rs console: tty online (EL0)
 # channel: `write()` is its only way to speak, and a regression takes the evidence
 # with it rather than reporting on itself.
 #
-# Asserted substrings are kept short on purpose. The log interleaves raw kernel
-# tick bytes, and TTY's EL0 stores can be preempted mid-line, so a whole-line match
-# is not reliable -- the same rule the [as]/[ksys] markers follow.
+# Asserted substrings are kept short on purpose. TTY's EL0 stores can be
+# preempted mid-line, and a kernel trace line written then lands in the middle
+# of the console line, so a whole-line match is not reliable -- the same rule the
+# [as]/[ksys] markers follow. (The kernel's per-tick byte, which used to land
+# there too, has been behind its `tick-trace` feature since pre-Phase-7 chunk 4;
+# the existing markers were deliberately left short in that chunk.)
 
 # The milestone: a user process put bytes on the console under its own POSIX call.
 # VFS resolved fd 1, issued a MAGIC grant naming init's buffer with TTY as grantee,
@@ -1486,8 +1490,9 @@ minix.rs init: persist gen=0
 #
 # What this line does NOT say is that anything was echoed. TTY writes each
 # keyboard byte it accepts to the console on its way to the ring (spec K10),
-# but the echo reaches the serial line a character at a time with the
-# kernel's tick bytes in between, so there is no line for this file to hold.
+# but the echo reaches the serial line a character at a time, a scheduling
+# round apart, and a kernel line can land between any two of them, so there
+# is no line this file can be sure to find.
 # That half is the screen check's: tools/screendump.sh requires a dump with
 # the row `Minix.rs kbd!` on it, exactly, and says `typed=yes`.
 minix.rs init: kbd ok n=14
@@ -1516,6 +1521,13 @@ minix.rs init: kbd ok n=14
 # kernel call through driver-rt's DevioTransport -- and every vnet line below
 # is the same driver's, above the Transport trait, re-proved over the kernel.
 [virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
+
+# The card's DMA window: the same 16 pages at the same VA every other virtio
+# driver is given. Printed since slice 6.9 and required since pre-Phase-7
+# chunk 4 -- it was the one driver's `[dma]` line no file asked for (6.9's
+# debt 10). The substring stops before `pa=`, which follows the firmware's
+# memory map.
+[dma] vnet va=0xc0000000 pages=16
 
 # Slot 25: the GPU (slice 6.10, G12), DeviceID 16, in vnet's page at PA
 # 0xa003200 (measured, 6.10 Task 0), assigned to vgpu (proc slot 15, G1) --

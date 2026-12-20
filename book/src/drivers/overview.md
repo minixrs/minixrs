@@ -524,10 +524,10 @@ boot, so both full boots print all of these (the hand-run `nodisk` boot puts the
 ```
 
 The drivers' virtual addresses are the same numbers because each has its own address space; `pa=`
-and `intid=` are what tell the lines apart. All of them are required markers of both full boots but
-`[dma] vnet` — slice 6.9 required its probe line and its driver's verdict instead and left the
-card's mapping lines out, and since 6.10 there is no `[devmap] vnet` to require: it is forbidden,
-like the refusal line, because printing it would mean the shared page had been mapped.
+and `intid=` are what tell the lines apart. All of them are required markers of both full boots.
+There is no `[devmap] vnet` to require: since slice 6.10 the card's page is shared and never mapped,
+and the line is forbidden, like the refusal line, because printing it would mean the shared page had
+been mapped.
 
 The driver learns what it was given through two more `SYS_GETINFO` selectors,
 [`GET_VIRTIO_MMIO` (65) and `GET_DMA` (66)](../reference/syscalls.md#sys_getinfo-selectors). Both
@@ -1677,8 +1677,8 @@ Every boot, fed or not and with the stubs on or off, prints:
 [diag vnet] tx ok len=42
 ```
 
-All but the `[dma]` line are required markers of both full boots. There is no `[devmap] vnet` line
-on the default machine — nothing is mapped — and the line is forbidden there.
+All six are required markers of both full boots. There is no `[devmap] vnet` line on the default
+machine — nothing is mapped — and the line is forbidden there.
 
 `getinfo.deny ok n=2` is two gates in the kernel, not in the driver. `GET_FRAMEBUFFER` is TTY's
 alone — the kernel maps the screen into one address space — and, since slice 6.10, `GET_SCANOUT` is
@@ -2560,9 +2560,9 @@ exactly these; a boot nobody feeds loses all six, since the script types nothing
 `stdin ok`.
 
 None of the three says anything was **echoed**. The echo reaches the serial line a character at a
-time, a scheduling round apart, with the kernel's tick bytes between the characters, so no line of
-the log holds the typed text and no marker can ask for it. The screen is the only place the row
-exists whole, and that half of the proof is taken from the screen (below).
+time, a scheduling round apart, and a kernel trace line can land between any two characters, so no
+line of the log is sure to hold the typed text and no marker can ask for it. The screen is the only
+place the row is sure to exist whole, and that half of the proof is taken from the screen (below).
 
 What the log does *not* prove is worth stating, because the code looks more tested than it is.
 Nothing shows that acknowledging before draining is the right order — under QEMU the reverse order
@@ -2608,11 +2608,10 @@ path.
 
 `typed=yes` (slice 6.8) is the echo. Straight after init's `kbd ok` the script takes a dump in which
 one row must be `Minix.rs kbd!` **exactly** — from column 0, character for character, read from the
-pixels alone, with none of the allowance for tick bytes that placing a row in the log makes. That
-row is on the screen only because TTY echoed what was typed, so it is the one proof that echo
-happened, and the one row of any screen whose letters are checked against something other than the
-log. Four things about how it is obtained belong to the drivers in this chapter; the rest is in
-[the build chapter](../build.md#the-screen-check):
+pixels alone, never from the log. That row is on the screen only because TTY echoed what was typed,
+so it is the one proof that echo happened, and the one row of any screen whose letters are checked
+against something other than the log. Three things about how it is obtained belong to the drivers in
+this chapter; the rest is in [the build chapter](../build.md#the-screen-check):
 
 - **When it types.** Not at `stdin ok`, which arrives on the feeder's wall clock while init's
   prologue runs on the guest's: on a slower host init's next lines would land in the middle of the
@@ -2623,14 +2622,9 @@ log. Four things about how it is obtained belong to the drivers in this chapter;
   a lower one and it is [`virtio-input`'s](#from-an-event-to-a-record): eight event buffers,
   serviced once per 50 ms round, and a device that drops what finds no buffer. A key every 49 ms
   lost nothing on the machine measured, every 38 ms lost keys, and a QEMU starved of host CPU loses
-  them at slower paces still. A lost key shows as a missing `kbd ok`, never as a `FAIL`.
-- **Why slow typing is allowed.** A row typed slowly gathers tick bytes in the serial log between
-  its letters — 415 in this row at this pace — far past the 120 the check forgives inside a row. The
-  row the caller names as typed is therefore exempt from that cap: its content has just been
-  compared exactly with a string the caller supplied, so all the log still has to say is that the
-  row lies in the console stream, in order, where its neighbours put it. The later, scrolled looks
-  pass the same row as `--was-typed`, which is the exemption without the requirement, for as long as
-  the row is still on its way up the screen. Every other row keeps the cap.
+  them at slower paces still. A lost key shows as a missing `kbd ok`, never as a `FAIL`. Slower
+  costs only time, while the fourteen keys still fit init's quiet stretch: TTY's echo is all a slow
+  typist adds to the console's bytes in the serial log, and the row is placed there like any other.
 - **Which boot.** One with the demo stubs on. Stub-free, init's prologue is over before the feeder
   has finished and the console is never quiet again, so there is no moment at which a typed row can
   be shown: the script fails against such a boot, though the three serial lines above still print.

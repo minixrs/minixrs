@@ -142,6 +142,37 @@ default feature is force-enabled by other dependents (`minixrs-ipc`, `server-rt`
 (= 20) are constant regardless of the feature — disabling stubs merely leaves proc slots 16–19
 unoccupied; it does not renumber the fork pool.
 
+The stubs address five processes by boot endpoint — A, B, PM, VM and the `SYSTEM` task — and
+`user_stub.S` defines none of those numbers. `build.rs` computes each as `boot_endpoint` of the
+process's constant in `kernel-shared/src/com.rs` and passes it to `clang` as a `-D` define
+(`ENDPOINT_A`, `ENDPOINT_B`, `ENDPOINT_PM`, `ENDPOINT_VM`, `ENDPOINT_SYS`), for that file only; the
+file is preprocessed, and an `#error` at its head refuses to assemble it without all five. So a boot
+slot added below the stubs, which moves their slots, moves their endpoints with no edit to the
+assembly. The call numbers the stubs send (`PM_FORK`, `VM_BRK` and the rest) are literals in the
+file: they are part of the frozen ABI and do not move.
+
+### The tick trace (`tick-trace` feature)
+
+Another kernel feature, **`tick-trace`, is off by default**. A kernel built with it writes one byte
+to the UART on every timer tick that finds a process running — the first byte of that process's
+name, or `?` — which makes preemption visible as it happens:
+
+```sh
+# stubs on
+timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release --features tick-trace
+# stub-free
+timeout 30 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
+  --no-default-features --features tick-trace
+```
+
+It is a debugging aid for a boot run by hand and nothing else. The bytes go out on the same serial
+line as the console and the kernel's trace lines, wherever the tick happens to fall, so they land in
+the middle of console lines. No marker file, script or CI job sets the feature, and a log made with
+it is not one to check: a console-line marker can be split by a tick byte, and
+[the screen check](#the-screen-check) fails on such a log by design, since it passes over no byte.
+Until pre-Phase-7 chunk 4 the byte was printed by every kernel, and the checks carried allowances
+for it; a default build now prints none.
+
 ## The kernel is not host-buildable
 
 `minixrs-kernel` compiles for `target_os = "none"` and nothing else: the ELF-only `link_section`
@@ -309,9 +340,16 @@ User-space servers run at EL0 with no console — they cannot print. All server 
 through kernel-side traces (`[as]`, `[ipc]`, `[ksys]`, `[pf]`, `[alarm]`). Reading those logs has
 some sharp edges worth knowing:
 
-- **`grep -a`.** The serial log interleaves raw single-character tick bytes, so tools treat it as
-  binary ("Binary file matches"). Force text mode with `grep -a` (or `grep -aF`). Redirect the run
-  to a file and grep that — a live tail loses lines.
+- **`grep -a`.** A boot log is not sure to be text: the firmware's escape sequences come before the
+  kernel's banner, and a guest program can write any byte. `grep` reports a match in a file it takes
+  for binary only as "Binary file matches", so force text mode with `grep -a` (or `grep -aF`), as
+  every script in `tools/` does. Redirect the run to a file and grep that — a live tail loses lines.
+- **Kernel lines begin mid-line.** The serial line has two writers, TTY with the console's bytes and
+  the kernel with whole trace lines, and a kernel line can begin in the middle of a console line,
+  which carries on after it. A kernel-printed line is therefore always found whole; a console line
+  (`minix.rs init: …`) can be split, which is why the marker files assert short substrings of those.
+  (A kernel built with [`tick-trace`](#the-tick-trace-tick-trace-feature) adds a third writer, a
+  byte per tick.)
 - **TCG time skew.** QEMU under TCG advances *guest* time slower than wall clock, so a `timeout N`
   run reaches far fewer than `N × 100` ticks. For time-based behavior (alarms, quanta) read
   uptime-stamped traces (e.g. `[alarm … at=N]`) as the real clock, and run 20–25 s to observe
@@ -490,21 +528,22 @@ failure being the answer:
    the console's two colours, and every pixel outside the grid is background. The decoded text is
    then painted again with the same library and must reproduce the dump exactly.
 3. **The text is the boot's, and it is where the boot put it.** At least eight rows are non-blank,
-   and the screen, read top to bottom, is one unbroken stretch of what the console wrote: each row
-   where the row above leaves off, a line ending where a row stops short of the last column, a line
-   wrapping where it does not.
+   and the screen, read top to bottom, is one unbroken stretch of what the console wrote, byte for
+   byte: each row where the row above leaves off, a line ending where a row stops short of the last
+   column, a line wrapping where it does not.
 
 Step 3 is what makes this more than the renderer agreeing with itself: the serial log was written by
 TTY's UART sink, which shares nothing with the renderer but the bytes. It is also not a plain
-substring search, because the serial line has two other writers. The kernel writes whole trace lines
-— which can begin in the middle of a console line — and one byte per 10 ms of guest time, the first
-letter of the running process's name, singly or in runs. So the check cuts the log at TTY's `fb ok`
-line, removes every kernel line from the rest (a `[`, a lower-case name, then a space or `]`,
-through the end of the line), and walks the screen's rows through what is left. Between the bytes of
-a row only tick bytes are forgiven — ASCII letters or `?` — at most 120 in a row of text (with one
-exception, [the row that was typed](#typing-and-the-typed-look)); between rows there may be any
-number. A row cut short, shifted, repeated, out of order or left over from before a scroll breaks
-the stretch and is refused.
+substring search, because the serial line has a second writer: the kernel writes whole trace lines,
+which can begin in the middle of a console line. So the check cuts the log at TTY's `fb ok` line,
+removes every kernel line from the rest (a `[`, a lower-case name, then a space or `]`, through the
+end of the line), and walks the screen's rows through what is left — the console's bytes and nothing
+else. A row's text must be there byte for byte, followed by at most the blanks a screen cannot show
+and then a line end, or by nothing where the row reached the last column and the line wrapped. No
+byte is passed over, a letter no more than any other. A row cut short, shifted, repeated, out of
+order, left over from before a scroll, or one character off breaks the stretch and is refused. Two
+rows are read more loosely: the last non-blank row needs only its text to be there, since it may be
+a line still being written, and a scrolled screen's top row may begin anywhere in a line.
 
 **A pass also needs a screen that has scrolled.** Until it has, nothing has exercised the scroll
 path — the text grid shifting up and the screen being repainted from it. The check can tell from the
@@ -512,18 +551,21 @@ dump and the log alone: a screen that has not scrolled begins with the first thi
 (TTY's banner); one that has begins later in the stream and is written down to its last rows. A
 screen that is right but has not scrolled is reported as *early*, not as a pass.
 
-The price of forgiving tick bytes is that a row which *lost* letters still passes; the repository's
-`docs/conventions/testing-and-markers.md` lists that and the other things the check does not see.
+The check can be exact because the kernel writes to the serial line a whole line at a time: its
+per-tick byte exists only in a [`tick-trace`](#the-tick-trace-tick-trace-feature) build, and a log
+from one fails here. What the check still does not see — the end of the last row, the head of a
+scrolled screen's top row, a screen that stopped being drawn — is listed in the repository's
+`docs/conventions/testing-and-markers.md`.
 
 ### Typing, and the typed look
 
 Since slice 6.8 the check also *types*. A key pressed on the machine's keyboard is supposed to
 become a byte from `read(0)` and a character on the screen, because TTY echoes keyboard input. The
 serial log can show the first — init's `kbd ok` — and cannot show the second: the echo reaches the
-UART a character at a time, a scheduling round apart, with the kernel's tick bytes between the
-characters, so no `grep` finds the line. The screen is the only place the typed line exists whole.
-So `minixrs-fbcheck` has a fourth command, `type`, which sends a string to the guest's keyboard over
-the same QMP socket, and the checks take a row to look for:
+UART a character at a time, a scheduling round apart, and a kernel line can land between any two of
+them, so no `grep` is sure to find the line. The screen is the only place the typed line is sure to
+exist whole. So `minixrs-fbcheck` has a fourth command, `type`, which sends a string to the guest's
+keyboard over the same QMP socket, and the checks take a row to look for:
 
 - **`type <socket> <text>`** sends each character as one QMP `send-key`: a press and release of the
   key a US keyboard has for it, with `shift` held where it needs it. Every printable ASCII character
@@ -533,25 +575,15 @@ the same QMP socket, and the checks take a row to look for:
   the next sent `--gap-ms` after its release (default 400). The guest is not stopped.
 - **`--typed <row>`**, on `check` and `dump-and-check`, asks for one row of the screen to be `<row>`
   **exactly**: from column 0, character for character, with only blanks after it. It is read from
-  the decoded cells alone, with none of step 3's allowance for tick bytes — a row one letter short
-  is not the row. A screen that is right and shows it ends its verdict line ` typed=yes`; one that
-  is right and does not is `FAIL typed row not on screen`.
-- **`--was-typed <row>`** requires nothing. It tells a later check which row was typed, for the
-  reason in the next paragraph. One check takes `--typed` or `--was-typed`, not both.
+  the decoded cells alone, never from the log — a row one letter short is not the row. A screen that
+  is right and shows it ends its verdict line ` typed=yes`; one that is right and does not is `FAIL
+  typed row not on screen`.
 
-**The typed row is exempt from the cap of 120.** A program writes a line in one call; a typed line
-is echoed a character at a time, and between two keys the kernel goes on printing tick bytes. So the
-serial log holds the row with a run of tick bytes after every character, as long as the typist was
-slow: 415 in the thirteen-character row at the default pace, more than three times the cap. A row of
-the screen that is exactly the text named by `--typed` or `--was-typed` is therefore placed in the
-log with **no limit** on the tick bytes inside it. Nothing else about its placement changes — it
-must still lie in the console stream in order, where the rows around it put it, with nothing but
-tick bytes passed over — and every other row keeps the cap. The exemption is safe for the reason the
-cap exists: the cap stops a row's *content* being read into the log by calling its missing letters
-tick bytes, and this row's content was just compared, cell for cell, with a string the caller
-supplied. `--was-typed` exists because the typed row is still on the screen when it first scrolls:
-without the flag every later look would hold that row to 120 and refuse the screen until the row had
-gone off the top.
+**In the log the typed row is a row like any other.** `--typed` adds a requirement on the screen and
+changes nothing about step 3. The row's bytes reach the log differently from a program's line — TTY
+echoes a character each time it is scheduled after a key arrives, so kernel lines can stand between
+any two characters — but kernel lines are removed as they are everywhere, and what is left is the
+row, byte for byte, however slowly it was typed.
 
 `tools/screendump.sh <qemu-log> <out.ppm>` wraps all of it for a boot in progress. It runs
 **beside** a fed boot with the demo stubs on (the default build), as a background job pointed at the
@@ -606,11 +638,13 @@ seven stages, one sequence on the one socket:
    yet) typed=yes`, which settles this stage; `ok … scrolled=yes typed=yes` settles stage 7 as well.
    The dump is copied to `<out>.typed.ppm`, since later looks overwrite `<out.ppm>`. Anything else
    uses up one of three tries, a second apart.
-7. **Look until the screen has scrolled**, every ten seconds, with `dump-and-check --scrolled
-   --was-typed 'Minix.rs kbd!'`. A scrolled screen that passes ends the script. An *early* screen
-   costs nothing: the script looks again. A failed look uses up one of ten tries — a dump can catch
-   a glyph half painted or a scroll half repainted, and the next look is of a different instant —
-   and when they are gone the script exits 1. A screen that is actually wrong fails every try.
+7. **Look until the screen has scrolled**, every ten seconds, with `dump-and-check --scrolled` — no
+   `--typed` now: the typed row is on its way off the top and no longer required, and while it is
+   still on the screen it is a row like any other. A scrolled screen that passes ends the script. An
+   *early* screen costs nothing: the script looks again. A failed look uses up one of ten tries — a
+   dump can catch a glyph half painted or a scroll half repainted, and the next look is of a
+   different instant — and when they are gone the script exits 1. A screen that is actually wrong
+   fails every try.
 
 Every look, stage 6's included, stops the guest over QMP, has QEMU write the screen to `<out.ppm>`,
 lets the guest run again — always, whatever the dump did — and only then reads the log and checks.
@@ -627,11 +661,9 @@ more than eight buffers' worth of key edges. On the machine this was measured on
 lost nothing in 90 keys and a key every 38 ms lost keys. That floor moves with the host: the round
 is guest time but QEMU delivers keys on the host's clock, so a QEMU starved of host CPU fits more
 keys into one round. A key every half second is ten times the slowest period that lost nothing.
-There is no upper bound from the check, because of the exemption above — before it, the pace had a
-wall on each side (keys lost below, the 120 cap above) about 1.6 times away in either direction on
-one machine, which is not something to gate CI on. The only other limit is the quiet stretch: seven
-seconds of typing inside at least fifty-nine. A lost key shows as a missing `kbd ok`, never as a
-`FAIL` line.
+There is no upper bound from the check: slow typing puts nothing into the serial log but the echo
+itself. The only other limit is the quiet stretch: seven seconds of typing inside at least
+fifty-nine. A lost key shows as a missing `kbd ok`, never as a `FAIL` line.
 
 **It needs the stubs on.** In a stub-free boot (`--no-default-features`) init's whole prologue is
 over in a fraction of a second, well before the feeder has finished, and from then on the rotation's
@@ -686,12 +718,9 @@ scrolled=no`, exit 0; with it, that screen is `early`, exit 2 — look again lat
 `FAIL` either way. With `--typed`, the `ok` and `early` lines end ` typed=yes`; without it they are
 exactly as in the table.
 
-`<fields>` is `<w>x<h> <cols>x<rows> rows=<n> wraps=<n> stray=<n> worst=<n>`: the screen's size in
-pixels and in cells (`800x600 100x37` under QEMU), then four counts. `rows` is the non-blank rows.
-`wraps` is the rows that reached the last column and whose line carried straight on in the row below
-— wrapped lines. `stray` is the rows that matched only by allowing tick bytes inside them, and
-`worst` the most tick bytes any one row *held to the cap* needed, to be read against the limit of
-120: a row named with `--typed` or `--was-typed` counts in `stray` and never in `worst`.
+`<fields>` is `<w>x<h> <cols>x<rows> rows=<n> wraps=<n>`: the screen's size in pixels and in cells
+(`800x600 100x37` under QEMU), then two counts. `rows` is the non-blank rows. `wraps` is the rows
+that reached the last column and whose line carried straight on in the row below — wrapped lines.
 
 ## Debugging with GDB
 

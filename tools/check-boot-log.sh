@@ -37,8 +37,12 @@
 # `reboot` kind is why -- it leans on one three-line file and nothing else, so
 # that file emptied, or reduced to comments, would otherwise read as PASS.
 #
-# grep needs -a (the log interleaves raw single-char tick bytes, so it reads
-# as binary) and -F (the marker files hold literal substrings, not regexes).
+# grep needs -a (a boot log is not sure to be text: it can hold the firmware's
+# escape sequences before the kernel's banner, and whatever bytes a guest
+# program writes -- and grep says only "Binary file matches" of a file it
+# takes for binary) and -F (the marker files hold literal substrings, not
+# regexes). Until pre-Phase-7 chunk 4 the kernel also wrote a raw byte per
+# tick into the log; that byte is now behind its `tick-trace` feature.
 
 set -euo pipefail
 

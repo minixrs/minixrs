@@ -33,21 +33,25 @@
  * we never sub more than 104 so the stack top remains usable). The stack
  * pages are 4 KiB so we have headroom.
  *
- * Endpoint constants below are the boot endpoints of slots 16 and 17 (stubs A
- * and B) and the SYSTEM kernel task (-2). make_endpoint(0, p) = p & 0x7FFF, so
- * SYSTEM at gen 0 = (-2 & 0x7FFF) = 0x7FFE. ANY's encoding is
- * `(1 << 14) - 1 = 0x3FFF` (ENDPOINT_SLOT_TOP at generation 0).
+ * The five endpoints -- ENDPOINT_A, ENDPOINT_B, ENDPOINT_PM, ENDPOINT_VM and
+ * ENDPOINT_SYS -- are NOT defined in this file. `kernel/build.rs` computes
+ * each as `boot_endpoint(<its proc number in kernel-shared/src/com.rs>)` and
+ * passes it to the assembler as a `-D` define (`stub_endpoint_defines`), so a
+ * boot slot added below the stubs moves them here without an edit. The check
+ * below turns a missing define into one message instead of an undefined
+ * symbol. ANY's encoding is `(1 << 14) - 1 = 0x3FFF` (ENDPOINT_SLOT_TOP at
+ * generation 0), a sentinel no boot slot moves.
  */
+
+#if !defined(ENDPOINT_A) || !defined(ENDPOINT_B) || !defined(ENDPOINT_PM) || \
+    !defined(ENDPOINT_VM) || !defined(ENDPOINT_SYS)
+#error "user_stub.S needs its five ENDPOINT_* defines from kernel/build.rs"
+#endif
 
     .equ SEND,         1
     .equ RECEIVE,      2
     .equ SENDREC,      3
     .equ ANY,          0x3FFF
-    .equ ENDPOINT_A,   16                  // boot_endpoint(STUB_A_PROC_NR = 16)
-    .equ ENDPOINT_B,   17                  // boot_endpoint(STUB_B_PROC_NR = 17)
-    .equ ENDPOINT_PM,  0                   // boot_endpoint(PM_PROC_NR = 0)
-    .equ ENDPOINT_VM,  7                   // boot_endpoint(VM_PROC_NR = 7)
-    .equ ENDPOINT_SYS, 0x7FFE              // boot_endpoint(SYSTEM)
     .equ SYS_GETINFO,  0x600               // KERNEL_CALL + 0
     .equ GET_WHOAMI,   12
     .equ PM_GETPID,    0x700               // PM_RQ_BASE + 0

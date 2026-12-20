@@ -4,9 +4,10 @@
 //!
 //! Slice 2.4 surface: a monotonic uptime counter and a `tick()` entry point
 //! that the arch IRQ dispatcher calls on every timer interrupt. Each tick
-//! prints the running process's identifying character to the early-console
-//! UART (visible proof of preemption), decrements `quantum_left`, and
-//! triggers a reschedule when the quantum hits zero.
+//! decrements `quantum_left` and triggers a reschedule when the quantum hits
+//! zero. Built with the `tick-trace` feature it also prints the running
+//! process's identifying character to the early-console UART — a visible
+//! trace of preemption that the default boot does not print.
 //!
 //! Slice 2.5+ will grow this into the MINIX 3 `kernel/clock.c` surface:
 //! `clock_timers`, `tmrs_exptimers`, virtual timers (`MF_VIRT_TIMER` /
@@ -17,7 +18,6 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::proc::flags::RTS_NO_QUANTUM;
 use crate::proc::sched;
-use crate::uart::Uart;
 
 /// Wall-clock tick counter. Slice 2.4 ticks at `TICK_HZ` (100 Hz default),
 /// so 1 second of uptime = 100 ticks.
@@ -102,10 +102,15 @@ pub unsafe fn tick() {
         return;
     };
 
-    // Print one identifying byte per tick. Falls back to '?' if name[0] is
-    // NUL (shouldn't happen for boot-image / userland_bootstrap procs).
-    let id = if cur.name[0] != 0 { cur.name[0] } else { b'?' };
-    Uart::new().putc(id);
+    // With `tick-trace`, print one identifying byte per tick: name[0], or '?'
+    // if it is NUL (shouldn't happen for boot-image / userland_bootstrap
+    // procs). Off by default — the serial line is the console's, and a byte
+    // per tick lands in the middle of its lines.
+    #[cfg(feature = "tick-trace")]
+    {
+        let id = if cur.name[0] != 0 { cur.name[0] } else { b'?' };
+        crate::uart::Uart::new().putc(id);
+    }
 
     if cur.quantum_left > 0 {
         cur.quantum_left -= 1;
