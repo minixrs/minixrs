@@ -94,7 +94,7 @@ const _: () = assert!(NR_SYS_PROCS >= NR_BOOT_PROCS);
 // demo — was retired in slice 4.8 when init (PID 1) took over that exercise as a
 // real process; A–D remain as the live regression battery for the IPC
 // primitives, SCHED delegation, and the VM page-fault / SIGSEGV paths, none of
-// which init + worker exercise.
+// which the battery and its children exercise.
 //
 // Slots 16..=19 are reserved for the stubs regardless of the kernel/PM
 // `boot-stubs` feature: with the feature on they are installed and seeded, off

@@ -64,7 +64,9 @@
 # once, and nothing else may use the socket while this script runs. The
 # price: a boot checked against the marker files now needs this script beside
 # it as well as the feeder, or it loses the three lines only a key can cause
-# (tests/qemu-boot.expected), and a typing fault fails the screen step.
+# and, since pre-Phase-7 chunk 6, `minix.rs init: battery ok` -- the battery
+# cannot finish until its read(0) child has read the typed line
+# (tests/qemu-boot.expected) -- and a typing fault fails the screen step.
 #
 # It runs BESIDE a boot, as a background job pointed at the log the same boot
 # is writing, and is waited for after the boot's timeout:
@@ -248,12 +250,31 @@
 #          minixrs-fbcheck dump-and-check --scrolled <qmp-sock> <out.ppm> <qemu-log>
 #
 #      Not `--typed` now: that verdict has been given, and the row is placed
-#      like any other for as long as it is on the screen. In a boot whose
-#      battery has finished nothing more is written, so a screen that had
-#      not scrolled by stage 6 never will, and this stage runs to the
-#      ceiling and fails: fewer console rows before the gate than the screen
-#      holds means the scroll path went unexercised, which is the failure
-#      this script exists to report.
+#      like any other for as long as it is on the screen.
+#
+#      This stage is short, because the boot is about to come to REST. The
+#      keys were typed only after `kbd wait`, which the battery prints only
+#      when every child of its rotation has been reaped, so once the read(0)
+#      child has said `kbd ok` and exited the battery exits too, and init
+#      prints
+#
+#          minix.rs init: battery ok
+#
+#      and parks in read(0). After that line nothing writes to the console
+#      -- the demo stubs, when a boot has them, never do -- so a screen that
+#      has not scrolled by then never will. The stage therefore waits for
+#      that line (at most one SCREENDUMP_GAP before each look) and, once it
+#      is in the log, a screen that is right but unscrolled on TWO looks a
+#      second apart FAILS AT ONCE, exit 1: fewer console rows were written
+#      before the gate than the screen holds, the scroll path went
+#      unexercised, and that is the failure this script exists to report.
+#      (Two looks, because TTY writes a line to the UART before it draws it:
+#      the first look can fall between init's line reaching the log and its
+#      row reaching the screen.) Only a boot whose init never prints the
+#      line -- a battery that did not exit, or exited with another status --
+#      keeps this stage looking every SCREENDUMP_GAP seconds until the
+#      ceiling. A host test in userland/init holds the copy of the line kept
+#      below to init's own.
 #
 #      Each look, over QMP, stops the guest, has QEMU write the screen to
 #      <out.ppm> as a PPM, lets the guest run again -- always, whatever the
@@ -304,8 +325,8 @@
 #
 # It also gives up: SCREENDUMP_CEILING seconds after it started, whichever
 # stage it is in, it exits 1 -- in stage 2 or 3 because the line never came,
-# in stage 7 because the screen never scrolled (or never stopped failing) --
-# so a boot that never gets that far, or never starts, cannot leave a poller
+# in stage 7 because init never said `battery ok` and the screen never
+# scrolled (or never stopped failing) -- so a boot that never gets that far, or never starts, cannot leave a poller
 # behind for good. The ceiling is looked at between looks, so the script can
 # outlast it by one look and one gap.
 #
@@ -315,7 +336,8 @@
 # Environment (optional):
 #   SCREENDUMP_TRIES=<n>          FAILed looks allowed in stage 7 (default 10)
 #   SCREENDUMP_TYPED_TRIES=<n>    FAILed looks allowed in stage 6 (default 3)
-#   SCREENDUMP_GAP=<seconds>      between stage 7's looks (default 10; may be
+#   SCREENDUMP_GAP=<seconds>      between stage 7's looks while the boot has
+#                                 not come to rest (default 10; may be
 #                                 fractional)
 #   SCREENDUMP_KEY_HOLD_MS=<ms>   how long each key is held (default 100)
 #   SCREENDUMP_KEY_GAP_MS=<ms>    from a key's release to the next key
@@ -332,8 +354,8 @@
 #
 # Exit status: 0 the typed row was seen and a dump of a scrolled screen
 # passed; 1 a look's tries were used up, the typing failed or was not read
-# back, the ceiling passed, or the checker could not be built or run; 64
-# usage.
+# back, the boot came to rest with its screen unscrolled, the ceiling passed,
+# or the checker could not be built or run; 64 usage.
 
 set -euo pipefail
 
@@ -356,6 +378,11 @@ KBD_PROBE='Minix.rs kbd!\n'
 KBD_OK='minix.rs battery: kbd ok'
 KBD_FAIL='minix.rs battery: kbd FAIL'
 
+# The line after which nothing writes to the console again, whole: init's
+# verdict on a battery that ran to its end (userland/init/src/main.rs, whose
+# host test parses THIS LINE: keep it one line, single-quoted).
+RESTED='minix.rs init: battery ok'
+
 # The row stage 6 asks the screen for: the probe less the `\n` escape that
 # ends it (two characters here, a backslash and an `n`).
 KBD_ROW=${KBD_PROBE%\\n}
@@ -370,7 +397,8 @@ printf -v KBD_TEXT '%b' "$KBD_PROBE"
 # between two of them.
 POLL=0.2
 
-# Seconds between stage 6's looks.
+# Seconds between stage 6's looks, and between stage 7's once the boot has
+# come to rest.
 TYPED_GAP=1
 
 # The checker's exit status for a screen that is right but has not scrolled.
@@ -581,12 +609,27 @@ last_early="$typed_verdict"
 if [[ "$typed_verdict" =~ rows=([0-9]+) ]]; then
     last_rows="${BASH_REMATCH[1]}"
 fi
+# Polls of the log that make up one SCREENDUMP_GAP (at least one).
+gap_polls="$(awk -v g="$GAP" -v p="$POLL" 'BEGIN { n = int(g / p + 0.5); print (n < 1 ? 1 : n) }')"
+rested=0     # whether init's `battery ok` was in the log BEFORE the last look
+rest_early=0 # unscrolled looks taken at rest, of the 2 that end the script
 while :; do
     if ((SECONDS >= CEILING)); then
-        echo "screendump: FAIL gave up after ${CEILING}s and $looks looks ($failed failed) without a scrolled screen that passed (the typed row was seen at look $typed_look); last early result: $last_early; $(kept)" >&2
+        echo "screendump: FAIL gave up after ${CEILING}s and $looks looks ($failed failed) without a scrolled screen that passed (the typed row was seen at look $typed_look); '$RESTED' never appeared; last early result: $last_early; $(kept)" >&2
         exit 1
     fi
-    sleep "$GAP"
+    if ((rested)); then
+        sleep "$TYPED_GAP"
+    else
+        # One gap, cut short the moment the boot comes to rest.
+        for ((i = 0; i < gap_polls; i++)); do
+            if has_line "$RESTED" "$LOG"; then
+                rested=1
+                break
+            fi
+            sleep "$POLL"
+        done
+    fi
     looks=$((looks + 1))
     # One line either way: `ok` and `early` on stdout, `FAIL` on stderr.
     status=0
@@ -608,6 +651,13 @@ while :; do
         if [[ "$rows" != "$last_rows" ]]; then
             echo "screendump: look $looks after ${SECONDS}s: $verdict" >&2
             last_rows="$rows"
+        fi
+        if ((rested)); then
+            rest_early=$((rest_early + 1))
+            if ((rest_early >= 2)); then
+                echo "screendump: FAIL the screen had not scrolled by the gate and never will: $LOG shows '$RESTED', after which nothing writes to the console, and looks $((looks - 1)) and $looks both found it unscrolled (the typed row was seen at look $typed_look); last result: $verdict; $(kept)" >&2
+                exit 1
+            fi
         fi
     else
         failed=$((failed + 1))

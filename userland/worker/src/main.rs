@@ -11,7 +11,8 @@
 //! Since EL0 has no console, the worker proves it ran through observable IPC: a
 //! few `PM_GETPID` round-trips (visible as `[ipc] caller=<child nr> target=0x0`,
 //! returning the child's preserved pid) followed by `PM_EXIT`, which tears it
-//! down so the parent's `wait()` reaps it and the fork loop recycles the slot.
+//! down so the parent's `wait()` reaps it and the
+//! rotation's next round recycles the slot.
 //!
 //! ## The exec ABI probe (slice 5.5)
 //!
@@ -23,8 +24,10 @@
 //! `x0` from the kernel would prove nothing about `SP_EL0`.
 //!
 //! The verdict travels out as the **exit status**, not as a console line: the
-//! worker runs once per init fork cycle, so an unconditional success line would
-//! flood the console. `init` reaps the first child and reports that one status.
+//! worker runs once per round of the battery's fork rotation
+//! (`userland/battery`), and a status is something its parent can check where
+//! a line is only printed. The battery checks every worker's status and
+//! reports the first one's as the `exec stack` line.
 //! A failure additionally writes to fd 2 directly — belt and braces, since the
 //! status path could itself be what broke.
 //!
@@ -63,7 +66,7 @@ const STDERR: i32 = 2;
 /// checks the exact bytes it wrote, which is the point of the probe.
 ///
 /// Three entries, not one, and the others are not hypothetical. Since slice 5.6
-/// the exec target is named by the caller (`init`'s `EXEC_TARGETS`), and when
+/// the exec target is named by the caller (the battery's `ROTATION`), and when
 /// the musl sysroot is absent `kernel/build.rs` packs **this** ELF under the
 /// names of the C programs, `hello` and (since pre-Phase-6 chunk 5) `fileio`, as
 /// its fallback — so the same binary really does run under any of the three.
@@ -146,7 +149,8 @@ extern "C" fn main(sp: u64) -> ! {
     // number of the first failing check. A *positive* pass value on purpose —
     // dying before this point leaves the zombie's status at 0, which must not be
     // readable as success. PM encodes it as `W_EXITCODE` and hands it to whoever
-    // `wait()`s — init, which reports the first one it reaps. PM tears us down
+    // `wait()`s — the battery, which checks each and reports the first worker's.
+    // PM tears us down
     // via SYS_EXIT rather than replying, so this SENDREC never returns.
     let status = if verdict == 0 {
         EXEC_STACK_PROBE_PASS

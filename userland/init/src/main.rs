@@ -80,8 +80,10 @@ const BATTERY: &[u8] = b"battery";
 const _: () = assert!(!BATTERY.is_empty() && BATTERY.len() < PM_EXEC_PATH_MAX);
 
 /// The exit status of the forked child when its `PM_EXEC` of [`BATTERY`] was
-/// refused. The child has already printed `battery FAIL exec rc=-N` itself, so
-/// [`verdict_line`] gives the parent nothing to add for this status.
+/// refused. The child has already printed `battery FAIL exec rc=-N` itself,
+/// and the parent then prints `battery FAIL status=0x4500` under it
+/// ([`verdict_line`]): two lines for the one failure, the errno in the first
+/// and the reap in the second.
 ///
 /// Positive, like every status here that means something: 0 is what a child
 /// PM's kill path took leaves behind.
@@ -167,7 +169,17 @@ fn main() -> ! {
 /// battery. Every child that is not the battery is reaped and ignored.
 ///
 /// Blocks for as long as the battery runs — for the whole boot when nobody
-/// feeds the consoles.
+/// feeds the consoles. **And for good if the battery is killed while `init`
+/// is blocked here**: PM's kill path makes the zombie and does not wake a
+/// parent that is already waiting (only an exit does), so no status comes
+/// back and no verdict line is printed — the `ok` line simply never appears.
+/// That is PM's gap, owned by pre-Phase-7 chunk 8 ("a kill wakes a parent
+/// already blocked in `wait`"); until then a kill reaches this function's
+/// caller as `status=0x0` only when it lands *before* the `PM_WAIT` does.
+///
+/// `Err` carries PM's answer where a pid was due: `ECHILD` — which cannot
+/// happen while the battery is unreaped — or 0, a pid PM never allocates,
+/// which the caller would print as `battery FAIL wait rc=-0`.
 #[cfg_attr(test, allow(dead_code))]
 fn reap(pm: Endpoint, pid: i32) -> Result<i32, i32> {
     loop {
@@ -177,8 +189,7 @@ fn reap(pm: Endpoint, pid: i32) -> Result<i32, i32> {
             return Err(trap_rc);
         }
         if w.m_type <= 0 {
-            // `ECHILD`, which cannot happen while the battery is unreaped — or
-            // a pid of 0, which PM never allocates.
+            // `ECHILD` or a pid of 0: neither can happen (see above).
             return Err(w.m_type);
         }
         if w.m_type == pid {
@@ -220,17 +231,16 @@ fn exited_with(status: i32, code: i32) -> bool {
 /// `line`, and return its length:
 ///
 /// - `minix.rs init: battery ok` — the status is [`BATTERY_PASS`]'s;
-/// - nothing (length 0) — it is [`EXEC_REFUSED`]'s: the battery never
-///   started, and the child that failed to exec it has said so;
 /// - `minix.rs init: battery FAIL status=0x<hex>` — anything else, with the
-///   whole status in hex. `status=0x0` above all: a battery that was killed,
-///   or one that exited 0, did not run to its end.
+///   whole status in hex. `status=0x4500` is [`EXEC_REFUSED`]: the battery
+///   never started, and the line stands under the child's own `battery FAIL
+///   exec rc=-N`. `status=0x0` is a battery that exited 0, or one killed
+///   before `init` reached its `PM_WAIT`: neither ran to its end. (A battery
+///   killed *while* `init` waits gives no status at all — [`reap`] says why —
+///   so that case is silence, not this line.)
 fn verdict_line(line: &mut [u8], status: i32) -> usize {
     if exited_with(status, BATTERY_PASS) {
         return append(line, 0, b"minix.rs init: battery ok\n");
-    }
-    if exited_with(status, EXEC_REFUSED) {
-        return 0;
     }
     let mut n = append(line, 0, b"minix.rs init: battery FAIL status=0x");
     n = append_hex(line, n, status as u32);
@@ -373,6 +383,27 @@ mod tests {
         line[..n].to_vec()
     }
 
+    /// `tools/screendump.sh` holds a copy of the pass line: once it is in the
+    /// log the boot is at rest, and the script stops waiting for a scroll.
+    const DUMPER: &str = include_str!("../../../tools/screendump.sh");
+
+    #[test]
+    fn the_dumper_knows_the_line_the_boot_rests_at() {
+        let mut lines = DUMPER.lines().filter(|l| l.starts_with("RESTED='"));
+        let line = lines
+            .next()
+            .expect("screendump.sh has no RESTED='...' line");
+        assert!(lines.next().is_none(), "RESTED is assigned more than once");
+        let copy = line["RESTED='".len()..]
+            .strip_suffix('\'')
+            .expect("the RESTED line does not end at its closing quote");
+        assert!(!copy.contains('\\'), "the copy holds no escapes");
+        // The whole line but its newline, so `battery FAIL` cannot match it.
+        let mut pass = verdict(BATTERY_PASS << 8);
+        assert_eq!(pass.pop(), Some(b'\n'));
+        assert_eq!(copy.as_bytes(), pass);
+    }
+
     #[test]
     fn only_the_sentinel_is_a_pass() {
         assert_eq!(verdict(BATTERY_PASS << 8), b"minix.rs init: battery ok\n");
@@ -389,7 +420,8 @@ mod tests {
 
     #[test]
     fn status_zero_is_a_failure() {
-        // What PM's kill path leaves, and what `exit(0)` leaves.
+        // What `exit(0)` leaves, and what PM's kill path leaves when the kill
+        // lands before the wait.
         assert_eq!(verdict(0), b"minix.rs init: battery FAIL status=0x0\n");
     }
 
@@ -406,8 +438,12 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_exec_gets_no_second_line() {
-        assert_eq!(verdict(EXEC_REFUSED << 8), b"");
+    fn a_refused_exec_is_a_failure_like_any_other() {
+        // Under the child's own `battery FAIL exec rc=-N`.
+        assert_eq!(
+            verdict(EXEC_REFUSED << 8),
+            b"minix.rs init: battery FAIL status=0x4500\n"
+        );
     }
 
     #[test]

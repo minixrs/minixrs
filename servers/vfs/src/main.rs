@@ -1218,7 +1218,7 @@ fn retry_parked(
 /// ones before it:
 ///
 /// 1. **The caller is PM.** Nothing else has any business asking VFS to stage an
-///    image, and this is the one guard whose only exercise is a probe (init sends
+///    image, and this is the one guard whose only exercise is a probe (the battery sends
 ///    the request directly, from `exec_denials`). PM never exits, so its boot
 ///    endpoint is stable — the same assumption RS already makes about `CLOCK`.
 /// 2. The path parses ([`stage::parse_path`]): absolute, terminated, non-empty.
@@ -1635,7 +1635,7 @@ fn fs_lookup_raw(mfs: Endpoint, field: &[u8; FS_PATH_MAX]) -> i32 {
 ///
 /// Slice 5.1's lesson again: a check no marker exercises is a check that can
 /// regress silently. Each probe is well-formed in every respect but one, and none
-/// of them is reachable from init's `open`/`read` — VFS refuses most of these
+/// of them is reachable from the battery's `open`/`read` — VFS refuses most of these
 /// before the wire, which is exactly why they have to be sent from here.
 ///
 ///   - `no-such` — a path that does not exist. `ENOENT`, from MFS's directory
@@ -1857,7 +1857,7 @@ const FS_DENIAL_PROBES: usize = 14;
 /// 45-second budget at risk.
 ///
 /// Staging `hello` itself is not lost: the live `/bin/hello` exec does exactly
-/// that, every other fork cycle, and its `src=grant` trace plus the five C
+/// that, once in every round of the battery's rotation, and its `src=grant` trace plus the five C
 /// markers are the proof.
 ///
 /// Best-effort throughout: a failure here must not stop VFS from serving.

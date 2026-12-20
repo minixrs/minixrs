@@ -817,7 +817,7 @@ mod tests {
         assert_ne!(bytes, 0);
     }
 
-    /// What init's probe types, as a keyboard would send it: Shift held around
+    /// What the battery's keyboard probe types, as a keyboard would send it: Shift held around
     /// the capital and the `!`, every key pressed and released.
     #[test]
     fn typing_the_probe_yields_its_fourteen_bytes() {

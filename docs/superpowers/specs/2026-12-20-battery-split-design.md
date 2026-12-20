@@ -108,7 +108,15 @@ other zombies (stub D, on a stubs-on boot) are reaped and ignored. Then one line
   ([Exit-status probes](../../conventions/testing-and-markers.md#exit-status-probes): encode the
   pass);
 - `minix.rs init: battery FAIL status=<hex>` otherwise, and `battery FAIL fork rc=` / `exec rc=` for
-  the two ways of never starting. Forbidden.
+  the two ways of never starting (a refused exec is reaped as well, so it prints `status=0x4500`
+  under the child's `exec rc=` line). Forbidden.
+
+A battery that is **killed while `init` is already blocked in `PM_WAIT`** gets neither line: PM's
+kill path makes the zombie without waking a waiting parent, so the wait never returns and the `ok`
+line simply never prints. That is PM's gap and
+[chunk 8](../../plans/phase-7-prep.md#chunk-8-processes-from-c)'s to close ("a kill wakes a parent
+already blocked in `wait`"); until then `status=0x0` is reached only by an `exit(0)` or by a kill
+that lands before the wait.
 
 The sentinel means *ran to its end*, not *every probe passed*: a failed probe still prints its own
 forbidden line and the battery carries on, as today. Threading a failure count through 2,900 lines

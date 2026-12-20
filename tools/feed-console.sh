@@ -95,8 +95,10 @@
 # seen both. `minix.rs battery: kbd ok` is caused by the dumper's typing, not
 # by anything written here. So a boot that never prints `stdin ok` -- unfed,
 # or fed by a feeder whose stage 3 gate never matched -- loses the keyboard's
-# three required lines as well: the dumper waits out its ceiling at its gate
-# and never types.
+# three required lines as well, and `minix.rs init: battery ok` with them: the
+# dumper waits out its ceiling at its gate and never types, so the battery
+# never finishes. (An unfed boot never prints `kbd wait` either: both proof
+# children stay parked.)
 #
 # Why the serial probe waits for `cons.beside ok`, and not for a delay:
 #

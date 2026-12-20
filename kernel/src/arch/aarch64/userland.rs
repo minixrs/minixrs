@@ -12,7 +12,8 @@
 //!     [`build_stub`] from raw blobs in `user_stub.S` — one code page, one
 //!     stack page. They are the standing regression battery for the IPC
 //!     primitives, SCHED delegation, VM page faults, and (as of slice 5.1)
-//!     the fault-safe user copy; init and worker exercise none of that.
+//!     the fault-safe user copy; the battery and its children exercise none
+//!     of that.
 //!
 //! Either way the proc gets its own [`AddrSpace`], frames come from
 //! [`crate::mm`], contents are written through the HHDM
@@ -437,7 +438,8 @@ unsafe fn install_boot_stubs() {
     unsafe { install_stub_privs() };
 
     // 5. Enqueue the runnable stubs A–D. (The fork-loop stub E was retired in
-    //    slice 4.8; init (PID 1) drives fork/exec/wait as a real boot process.)
+    //    slice 4.8, when `init` took over fork/exec/wait as a real boot process;
+    //    since pre-Phase-7 chunk 6 the battery `init` starts drives them.)
     // SAFETY: single-threaded boot; no other PROC_TABLE / RUNQ borrows
     // live at this point.
     unsafe {
@@ -507,7 +509,7 @@ pub(crate) struct ExecImage {
 /// runtime outcome, so the three cases are now told apart —
 /// `Map(OutOfMemory)` → `ENOMEM` (the machine is out of frames), `Source` →
 /// `EFAULT` (the granted buffer could not be read), everything else → `ENOEXEC`
-/// (POSIX's answer, and what makes init's "stage `/etc/motd` and refuse it"
+/// (POSIX's answer, and what makes the battery's "stage `/etc/motd` and refuse it"
 /// probe mean something).
 ///
 /// The stack VA is shared by every image because each gets its own TTBR0, so the

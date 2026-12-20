@@ -363,8 +363,8 @@ fn main() -> ! {
     // and must fail — see [`exec_denials`].
     exec_denials(pm, vfs);
 
-    rotation(pm, vfs, &mut proofs);
-    finish(pm, vfs, &mut proofs)
+    let abandoned = rotation(pm, vfs, &mut proofs);
+    finish(pm, vfs, &mut proofs, abandoned)
 }
 
 /// The pids of the two proof children that are still alive, 0 for one that
@@ -433,6 +433,35 @@ impl Round {
     }
 }
 
+/// Whose exit status is slice 5.5's exec-stack verdict: the rotation's first
+/// `worker`, by pid, and whether that verdict has been given.
+///
+/// By pid because a `wait()` can return any child; 0 is "not forked yet".
+struct ExecStackProbe {
+    pid: i32,
+    reported: bool,
+}
+
+impl ExecStackProbe {
+    /// Make `pid` the probe if there is none yet. The rotation offers every
+    /// `worker` it forks; only the first sticks.
+    fn offer(&mut self, pid: i32) {
+        if self.pid == 0 {
+            self.pid = pid;
+        }
+    }
+
+    /// Whether `pid`, just reaped, is the probe and its verdict is still to
+    /// be given — true once, for that pid alone, and never for pid 0.
+    fn take(&mut self, pid: i32) -> bool {
+        if pid == 0 || pid != self.pid || self.reported {
+            return false;
+        }
+        self.reported = true;
+        true
+    }
+}
+
 /// The `W_EXITCODE` PM encodes for a normal exit with `code`: the code in
 /// bits 8..16 and nothing else set.
 const fn wexit(code: i32) -> i32 {
@@ -497,7 +526,10 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
 ///
 /// **Every status is checked** against what the program exits with
 /// ([`exit_is_expected`]). The first `worker`'s also gives slice 5.5's
-/// exec-stack verdict, keyed on that child's pid ([`report_exec_stack`]).
+/// exec-stack verdict, keyed on that child's pid ([`ExecStackProbe`],
+/// [`report_exec_stack`]) and asked for before anything else is decided about
+/// a reaped child, so that worker gets its verdict even when it comes back
+/// after its round was abandoned.
 ///
 /// On fd 1, once, after the last round, if every fork worked and every status
 /// was right:
@@ -510,26 +542,38 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
 /// it happens:
 ///
 /// - `minix.rs battery: rotation FAIL round=<r> pid=<p> status=0x<hex>` — a
-///   child reaped with the wrong status (`0x0` is a child that was killed, or
-///   that exited 0 where a sentinel was due; `0x4500` one whose exec was
-///   refused, which that child has also said itself: `rotation FAIL round=<r>
-///   exec rc=-<N>`), or a child that was nobody's;
+///   child reaped with the wrong status (`0x0` is a child that exited 0
+///   where a sentinel was due, or one killed before the battery reached the
+///   `wait()` that reaped it; `0x4500` one whose exec was refused, which that
+///   child has also said itself: `rotation FAIL round=<r> exec rc=-<N>`), or
+///   a child that was not the round's — one left over from an abandoned
+///   round, reaped during a later one and reported under the later round's
+///   number;
 /// - `minix.rs battery: rotation FAIL round=<r> fork rc=-<N>` — a refused
 ///   fork;
 /// - `minix.rs battery: rotation FAIL round=<r> wait rc=-<N>` — a `wait()`
 ///   that failed with children of the round outstanding; the round is
-///   abandoned.
+///   abandoned, its children left to whichever later `wait()` returns them.
 ///
-/// A failure does not stop the rotation: the remaining rounds run.
+/// **A child killed while the battery is already blocked in `wait()` gives
+/// none of these lines.** PM's kill path makes the zombie without waking a
+/// parent that is already waiting — only an exit does — so the `wait()` never
+/// returns for it: the round stays where it is, and `rotation ok` simply
+/// never prints. Silence, not a `FAIL` line, until pre-Phase-7 chunk 8 fixes
+/// PM ("a kill wakes a parent already blocked in `wait`").
+///
+/// A failure does not stop the rotation: the remaining rounds run. Returns
+/// whether any round was abandoned — whether a rotation child may still be
+/// alive, and able to write to the console, after this returns.
 #[cfg_attr(test, allow(dead_code))]
-fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) {
-    // The exec-stack verdict is the first `worker`'s, and it is given once.
-    // Keyed on the pid: a `wait()` can return any child. 0 is "not forked
-    // yet".
-    let mut probe_pid = 0;
-    let mut reported = false;
+fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bool {
+    let mut probe = ExecStackProbe {
+        pid: 0,
+        reported: false,
+    };
     let mut reaped = 0usize;
     let mut failed = false;
+    let mut abandoned = false;
 
     let mut round_nr = 1usize;
     while round_nr <= ROTATION_ROUNDS {
@@ -550,8 +594,8 @@ fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) {
                 }
                 pid if pid > 0 => {
                     round.pids[slot] = pid;
-                    if probe_pid == 0 && slot == 0 {
-                        probe_pid = pid;
+                    if slot == 0 {
+                        probe.offer(pid);
                     }
                 }
                 rc => {
@@ -566,6 +610,7 @@ fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) {
                 Ok(child) => child,
                 Err(rc) => {
                     failed = true;
+                    abandoned = true;
                     report_round_rc(vfs, round_nr, b"wait", rc);
                     break;
                 }
@@ -575,17 +620,19 @@ fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) {
                 report_proof_reap(vfs, marker, status);
                 continue;
             }
+            // Before the round is asked: the first `worker` may be a child of
+            // a round that was abandoned, and its verdict is still its own.
+            if probe.take(pid) {
+                report_exec_stack(vfs, status);
+            }
             let Some(slot) = round.take(pid) else {
-                // Nobody's. The battery has no other children.
+                // Not this round's, and not a proof child: left over from an
+                // abandoned round. The battery has no other children.
                 failed = true;
                 report_rotation_fail(vfs, round_nr, pid, status);
                 continue;
             };
             reaped = reaped.saturating_add(1);
-            if !reported && pid == probe_pid {
-                reported = true;
-                report_exec_stack(vfs, status);
-            }
             if !exit_is_expected(&ROTATION[slot], status) {
                 failed = true;
                 report_rotation_fail(vfs, round_nr, pid, status);
@@ -599,6 +646,7 @@ fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) {
         let n = rotation_ok_line(&mut line, ROTATION_ROUNDS, reaped);
         let _ = vfs_write(vfs, STDOUT, &line[..n]);
     }
+    abandoned
 }
 
 /// Write `minix.rs battery: rotation ok rounds=<rounds> n=<n>` and a newline
@@ -675,6 +723,14 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 /// child is reaped first, or neither proof child is alive when the rotation
 /// ends, the line is not printed.
 ///
+/// **Nor is it printed when the rotation abandoned a round** (`abandoned`,
+/// [`may_say_kbd_wait`]). The line promises a silent console, and a round's
+/// children that were never reaped may be alive and still printing; nothing
+/// here can tell when the last of them is gone, since a `wait()` that failed
+/// once cannot be trusted to count them. Without the line the dumper never
+/// types, the `read(0)` child stays parked and the battery never exits — on
+/// top of the `rotation FAIL … wait` line that has already failed the boot.
+///
 /// **On a boot that is not fed and typed at this never returns and never
 /// exits**: the battery stays blocked in `wait()` behind a child that is
 /// parked for good. Nothing is runnable then, so the boot is at rest; `init`
@@ -688,14 +744,18 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 /// `minix.rs battery: end FAIL wait rc=-<N>` and exits with [`ENDED_EARLY`]. A
 /// child that is neither proof child is reaped and ignored: it can only be
 /// left over from a round the rotation abandoned, which has already said so.
+///
+/// A proof child killed while the battery is blocked here is not reaped at
+/// all — PM does not wake a parent already in `wait()` for a kill (see
+/// [`rotation`]) — so that too is a battery that never exits, and no line.
 #[cfg_attr(test, allow(dead_code))]
-fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> ! {
+fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren, abandoned: bool) -> ! {
     let mut said = false;
     loop {
         if proofs.none_left() {
             exit_request(pm, BATTERY_PASS)
         }
-        if proofs.only_stdin_left() && !said {
+        if may_say_kbd_wait(proofs, abandoned) && !said {
             said = true;
             let _ = vfs_write(vfs, STDOUT, KBD_WAIT_LINE);
         }
@@ -711,6 +771,13 @@ fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> ! {
             }
         }
     }
+}
+
+/// Whether [`KBD_WAIT_LINE`] is true to print: the `read(0)` child is the only
+/// proof child left **and** no rotation child can still be alive, which is
+/// known only when no round was abandoned.
+fn may_say_kbd_wait(proofs: &ProofChildren, abandoned: bool) -> bool {
+    !abandoned && proofs.only_stdin_left()
 }
 
 // ----- Slice 6.5: the console read proof ------------------------------------
@@ -1171,9 +1238,10 @@ fn hvc0_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
     // Closed on every path, pass or fail, and before the verdict is printed.
     // A process that exits with a descriptor open makes VFS print `[diag vfs]
     // pm-exit reset closed=1` — the line `fileio` earns by leaking one on
-    // purpose, late in the boot. This child exiting with its descriptor open
-    // would print that line minutes early and leave fileio's proof vacuous
-    // (seen: the marker moved from ~63% of a fed disk log to 3.6%).
+    // purpose, during the rotation. This child exiting with its descriptor
+    // open would print that line first and leave fileio's proof vacuous
+    // (seen in slice 6.6, when the rotation ran for the whole boot: the
+    // marker moved from ~63% of a fed disk log to 3.6%, minutes early).
     let closed = vfs_close(vfs, fd);
     if let Err((step, n, why)) = verdict {
         hvc0_fail(pm, vfs, step, n, why)
@@ -2792,28 +2860,53 @@ fn report_fail(vfs: Endpoint, name: &str) {
 /// process a zombie without setting `exit_status`, so a worker that faulted on a
 /// malformed frame — which VM turns into a SIGSEGV, not the unhandled EL0 abort
 /// the forbidden list watches for — would otherwise be reaped as a pass. That
-/// case gets its own `no-verdict` spelling so the log names it.
+/// case gets its own `no-verdict` spelling so the log names it. (It is reaped
+/// at all only if the kill came before the battery's `wait()`: see
+/// [`rotation`].)
+///
+/// A first `worker` that never ran — its `PM_EXEC` was refused, so the forked
+/// copy of the battery exited with [`EXEC_REFUSED`] — is `no-exec`, not a
+/// `code=69` that would read as `worker`'s 69th check failing. The lines:
+/// `exec stack ok`, or `exec stack FAIL no-verdict` / `no-exec` / `code=<N>`
+/// ([`exec_stack_line`]).
 #[cfg_attr(test, allow(dead_code))]
 fn report_exec_stack(vfs: Endpoint, status: i32) {
-    let code = (status >> 8) & 0xff;
-    if code == EXEC_STACK_PROBE_PASS {
-        let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: exec stack ok\n");
-        return;
-    }
-
     let mut line = [0u8; 64];
-    let mut n = append(&mut line, 0, b"minix.rs battery: exec stack FAIL ");
-    if code == 0 {
-        n = append(&mut line, n, b"no-verdict\n");
+    let n = exec_stack_line(&mut line, status);
+    // The pass on fd 1; a failure on fd 2, like the battery's other failure
+    // reports and worker's own — it keeps that descriptor exercised on the
+    // path that matters.
+    let fd = if exec_stack_passed(status) {
+        STDOUT
     } else {
-        n = append(&mut line, n, b"code=");
-        n = append_dec(&mut line, n, code as u64);
-        n = append(&mut line, n, b"\n");
+        STDERR
+    };
+    let _ = vfs_write(vfs, fd, &line[..n]);
+}
+
+/// Whether `status` carries `worker`'s pass sentinel in its exit-code byte.
+fn exec_stack_passed(status: i32) -> bool {
+    (status >> 8) & 0xff == EXEC_STACK_PROBE_PASS
+}
+
+/// Write [`report_exec_stack`]'s line for `status`, with its newline, to the
+/// front of `line`, and return the length.
+fn exec_stack_line(line: &mut [u8], status: i32) -> usize {
+    if exec_stack_passed(status) {
+        return append(line, 0, b"minix.rs battery: exec stack ok\n");
     }
-    // fd 2, like the battery's other failure reports and worker's own — failures
-    // go to stderr, and it keeps that descriptor exercised on the path that
-    // matters.
-    let _ = vfs_write(vfs, STDERR, &line[..n]);
+    let code = (status >> 8) & 0xff;
+    let mut n = append(line, 0, b"minix.rs battery: exec stack FAIL ");
+    if code == 0 {
+        n = append(line, n, b"no-verdict\n");
+    } else if code == EXEC_REFUSED {
+        n = append(line, n, b"no-exec\n");
+    } else {
+        n = append(line, n, b"code=");
+        n = append_dec(line, n, code as u64);
+        n = append(line, n, b"\n");
+    }
+    n
 }
 
 /// Append `src` to `line[..n]`, dropping any overflow, and return the new length.
@@ -3144,6 +3237,71 @@ mod tests {
         assert_eq!(round.take(11), Some(0));
         assert_eq!(round.take(14), Some(3));
         assert_eq!(round.live(), 0);
+    }
+
+    #[test]
+    fn the_first_worker_gets_its_verdict_once_whoever_reaps_it() {
+        let mut probe = ExecStackProbe {
+            pid: 0,
+            reported: false,
+        };
+        // Nothing forked yet: no pid is the probe's, pid 0 least of all.
+        assert!(!probe.take(0));
+        assert!(!probe.take(23));
+        // The first worker sticks; a later round's does not replace it.
+        probe.offer(23);
+        probe.offer(27);
+        assert!(!probe.take(27));
+        // A round abandoned before it reaped the worker: the pid is no
+        // longer on any round's books, and the verdict is still given.
+        let mut later = Round {
+            pids: [27, 28, 29, 30],
+        };
+        assert!(probe.take(23));
+        assert_eq!(later.take(23), None);
+        // Once.
+        assert!(!probe.take(23));
+    }
+
+    #[test]
+    fn an_abandoned_round_silences_kbd_wait() {
+        let proofs = ProofChildren { stdin: 7, hvc0: 0 };
+        assert!(proofs.only_stdin_left());
+        assert!(may_say_kbd_wait(&proofs, false));
+        // A rotation child may still be alive and printing.
+        assert!(!may_say_kbd_wait(&proofs, true));
+        // And never with the hvc0 child still out, abandoned or not.
+        let proofs = ProofChildren { stdin: 7, hvc0: 8 };
+        assert!(!may_say_kbd_wait(&proofs, false));
+        assert!(!may_say_kbd_wait(&proofs, true));
+    }
+
+    #[test]
+    fn the_exec_stack_lines() {
+        let line_for = |status: i32| {
+            let mut line = [0u8; 64];
+            let n = exec_stack_line(&mut line, status);
+            line[..n].to_vec()
+        };
+        let pass = wexit(EXEC_STACK_PROBE_PASS);
+        assert!(exec_stack_passed(pass));
+        assert_eq!(line_for(pass), b"minix.rs battery: exec stack ok\n");
+        // 0: reaped without a verdict.
+        assert!(!exec_stack_passed(0));
+        assert_eq!(
+            line_for(0),
+            b"minix.rs battery: exec stack FAIL no-verdict\n"
+        );
+        // The worker never ran: not `code=69`.
+        assert_eq!(
+            line_for(wexit(EXEC_REFUSED)),
+            b"minix.rs battery: exec stack FAIL no-exec\n"
+        );
+        // A check that failed, by its number.
+        assert_eq!(
+            line_for(wexit(7)),
+            b"minix.rs battery: exec stack FAIL code=7\n"
+        );
     }
 
     #[test]
