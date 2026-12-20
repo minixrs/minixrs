@@ -7,7 +7,10 @@ publish = false
 
 [[bin]]
 name = "minixrs-init"
-path = "src/main.rs"
+# The source lives in `userland/battery` for the length of one commit: the file
+# is moved there unchanged first, so that its history follows it, and the
+# battery crate and the new `init` come in the commit after.
+path = "../battery/src/main.rs"
 
 [features]
 # `idle-probe` (off by default) ends the fork rotation after one pass over
