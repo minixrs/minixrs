@@ -297,6 +297,11 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
   only the owner's `IRQ_ENABLE` — sent after it has quiesced the device — unmasks it. The line is
   level-triggered; an EOI on an unmasked line re-enters at once
   ([I7](../superpowers/specs/2026-09-29-sys-irqctl-design.md#i7--delivery-and-masking-while-a-notify-is-in-flight))
+- **Every default boot idles, and says so once.** The first time `schedule_next` finds the run queue
+  empty, waits, and picks a process after the interrupt, the kernel prints `[idle] wake ok` — a
+  required marker of every full boot since pre-Phase-7 chunk 6, which deleted the hand-run
+  `idle-probe` feature that used to be the only way to reach the loop. What the line does and does
+  not prove is under [Markers](./testing-and-markers.md#markers)
 - **The idle loop never returns towards EL0 without a picked process.** When `pick_proc` is `None`,
   `schedule_next` loops in place: `wfi`, `irq_dispatch` polled on the kernel stack with `DAIF.I`
   still set, `pick_proc` again. `el1h_irq` stays the fatal vector. The loop `assert!`s
@@ -336,11 +341,19 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
 
 ## Demo stubs
 
-- Adding a demo stub is discouraged: `NR_STUB_PROCS` feeds `FORK_POOL_BASE`, so a fifth stub shifts
-  init's forked children 20 → 21 and breaks checked-in markers. (The stubs are 16–19 and the pool
-  starts at 20 since slice 6.10's `vgpu` slot; a new boot slot moves both by one, the same way.) Put
-  new probe behavior in an existing stub's prologue instead (slice 5.1 — see
-  [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
+- **The stubs are off by default** (pre-Phase-7 chunk 6): `--features boot-stubs` installs them, and
+  a default boot leaves their four slots reserved and empty. Stubs A, B and C never block, so a boot
+  that has them never empties the run queue and never prints `[idle] wake ok`, which every default
+  full boot must. They are kept because they are still the only exercise of the raw IPC primitives
+  from a process with no runtime, of the kernel's `EFAULT` answers to a bad message pointer, and of
+  a refused page fault ending in SIGSEGV; one short CI boot runs them ([`ci.md`](./ci.md)). The
+  feature's plumbing is in
+  [`build-and-boot.md`](./build-and-boot.md#feature-toggles-and-dependency-claims)
+- Adding a demo stub is discouraged: `NR_STUB_PROCS` feeds `FORK_POOL_BASE` whether or not the stubs
+  are installed, so a fifth stub shifts every forked child by one — the battery 20 → 21 — and breaks
+  checked-in markers. (The stubs are 16–19 and the pool starts at 20 since slice 6.10's `vgpu` slot;
+  a new boot slot moves both by one, the same way.) Put new probe behavior in an existing stub's
+  prologue instead (slice 5.1 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
 - **A new boot slot needs no `user_stub.S` edit.** The file defines none of the five endpoints it
   sends to (`ENDPOINT_A`, `ENDPOINT_B`, `ENDPOINT_PM`, `ENDPOINT_VM`, `ENDPOINT_SYS`):
   `kernel/build.rs` computes each as `boot_endpoint` of its `com.rs` constant
@@ -431,9 +444,9 @@ follows is the engine and the policy.
 - `teardown_addrspace` is `pub(crate)` (and `system::do_exit` a `pub(crate) mod`) returning `(freed,
   devs)` — hence `devs=` on `[ksys SYS_EXIT]` — for `userland::device_teardown_selftest`, which is
   **load-bearing, not decoration**: TTY never exits, so the device arm would otherwise be dead code
-  on a live landmine whose failure is a *kernel panic*. It runs unconditionally at boot (so
-  `--no-default-features` covers it) and asserts **both** counts, `[devmap] selftest ok freed=0
-  devs=1` — a guard skipping every leaf gives `devs=0`. Keep it unconditional
+  on a live landmine whose failure is a *kernel panic*. It runs unconditionally at boot (with the
+  demo stubs or without) and asserts **both** counts, `[devmap] selftest ok freed=0 devs=1` — a
+  guard skipping every leaf gives `devs=0`. Keep it unconditional
 - The device VA map lives in `kernel-shared/src/uspace.rs`: `USER_DEVICE_WINDOW_BASE = 0x4000_0000`
   (one whole L1 slot), `USER_DEVICE_WINDOW_SIZE = 16 MiB`, `TTY_UART_VA` = page 0. For what kind of
   ABI that module is, see [`abi.md`](./abi.md)

@@ -59,20 +59,27 @@ child.
 
 ## Markers
 
-`tools/check-boot-log.sh <disk|ramdisk|reboot> <log>` greps a captured boot log against the marker
-files (see [`build-and-boot.md`](./build-and-boot.md) for how to produce the log, which backend a
-boot ran with, and how long to budget). Update those marker files in the same PR when trace formats
-or the boot roster change, or the `qemu-smoke` CI job goes red.
+`tools/check-boot-log.sh <disk|ramdisk|reboot|stubs> <log>` greps a captured boot log against the
+marker files (see [`build-and-boot.md`](./build-and-boot.md) for how to produce the log, which
+backend a boot ran with, and how long to budget). Update those marker files in the same PR when
+trace formats or the boot roster change, or the `qemu-smoke` CI job goes red.
 
-There are four pairs of files — eight files since slice 6.4 — and the checker reads two pairs for a
-full boot and one for the reboot:
+There are five pairs of files — ten files since pre-Phase-7 chunk 6, eight from slice 6.4 until then
+— and the checker reads two pairs for a full boot, one for the reboot, and one pair and the common
+forbidden file for the stubs boot:
 
-| Pair                                      | Checked for      | Holds                                                                                    |
-| ----------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
-| `tests/qemu-boot.expected` / `.forbidden` | every full boot  | everything that must hold whichever driver serves the root                               |
-| `tests/qemu-boot.disk.*`                  | a `disk` boot    | the device's bring-up, `root ok`, the flush, `name=vblk`; forbids the fallback           |
-| `tests/qemu-boot.ramdisk.*`               | a `ramdisk` boot | the same bring-up, `root FAIL no root partition`, the fallback line, `name=memory`       |
-| `tests/qemu-boot.reboot.*`                | the reboot only  | `persist gen=1` and the two lines saying the root is the disk's; forbids `persist gen=0` |
+| Pair                                      | Checked for                                           | Holds                                                                                    |
+| ----------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `tests/qemu-boot.expected` / `.forbidden` | every full boot; the `.forbidden` half, the stubs too | everything that must hold whichever driver serves the root                               |
+| `tests/qemu-boot.disk.*`                  | a `disk` boot                                         | the device's bring-up, `root ok`, the flush, `name=vblk`; forbids the fallback           |
+| `tests/qemu-boot.ramdisk.*`               | a `ramdisk` boot                                      | the same bring-up, `root FAIL no root partition`, the fallback line, `name=memory`       |
+| `tests/qemu-boot.reboot.*`                | the reboot only                                       | `persist gen=1` and the two lines saying the root is the disk's; forbids `persist gen=0` |
+| `tests/qemu-boot.stubs.*`                 | the stubs boot only                                   | the eleven lines only the demo stubs cause; forbids `[idle] wake ok`                     |
+
+A **full boot** is the default build — the demo stubs off — fed and typed at. `init` (PID 1) prints
+two of its lines, `minix.rs init: hello via VFS write` and `minix.rs init: battery ok`; every other
+proof an ordinary user process makes is the battery's (`userland/battery`, which `init` forks and
+execs) and begins `minix.rs battery: `.
 
 - **Both full boots attach the boot disk.** Since slice 6.4 the machine boots from its disk, so the
   `ramdisk` boot is the **no-root fallback** boot: the same image without the root partition, which
@@ -90,53 +97,98 @@ full boot and one for the reboot:
   name=vblk`, `[diag vblk] root ok`, `[diag vblk] no device`, `[diag vblk] flush ok` and `bdev.minor
   ok`. Each requires a line the other forbids, so each boot fails the other backend's set.
 - **The reboot is checked against its own pair and nothing else** — not the common pair, not the
-  disk pair. It is the second boot of the image a disk boot wrote, and init's write battery was
+  disk pair. It is the second boot of the image a disk boot wrote, and the write battery was
   designed against a fresh image: it creates files that must not exist, fills a file that ships
   empty, grows a directory that ships exactly full. What it does on its own leftovers is not
   defined, so a full check of a used image would judge behaviour nobody specified. The persistence
   probe therefore runs *before* the battery and the reboot is stopped soon after its line. Two
   consequences: `persist gen=0` is required of every full boot and forbidden on a reboot, so neither
   log can pass as the other; and the common forbidden list is not applied to a reboot, so a panic
-  there is caught only by `persist gen=1` never appearing.
-- **The full boots are fed and typed at, and exactly six required lines need the host's help — three
-  the feeder's, three the dumper's.** Slice 6.5 put five console lines in the common expected file —
-  `[diag tty] rx on`, `[diag vfs] cons.notify ok`, `[diag vfs] cons.park`, `[diag vfs] cons.beside
-  ok` and `minix.rs init: stdin ok n=15` — and slice 6.6 added two for the second console, `[diag
-  vfs] cons.other ok` and `minix.rs init: hvc0 ok n=17`. The last of 6.5's and both of 6.6's print
-  only when `tools/feed-console.sh` fed the boot. Slice 6.8 added three that print only when a key
-  was pressed on the virtio keyboard — `[diag vinput] key ok code=42`, `[diag tty] kbd ok n=` and
-  `minix.rs init: kbd ok n=14` — and **those depend on the dumper, not the feeder**:
-  `tools/screendump.sh` types the keys, over QMP, in the same sequence in which it takes its dumps
-  (the command forms, and what each script waits for, are under
-  [Fed boots](./build-and-boot.md#fed-boots)). The other four of 6.5's and 6.6's depend on no input
-  and every boot prints them: the receive masks were set, TTY's notify probe arrived at VFS, a read
-  was parked, a file read was served beside it. So read the missing set before anything else:
-  - **all six missing and nothing else** is a missing feeder — an unfed boot loses the dumper's
-    three with the feeder's, because the dumper types nothing until it has seen `stdin ok`;
-  - **the keyboard's three missing and nothing else** is a missing dumper — the `read(0)` child
-    printed `stdin ok` and stayed parked in its second read.
+  there is caught only by `persist gen=1` never appearing. ("The battery" in that sentence is the
+  handful of write probes; the program that runs them and every other proof is `userland/battery`,
+  and making *it* safe to run on its own leftovers was looked at in pre-Phase-7 chunk 6 and not done
+  — 6.4's debt 4 in [`phase-6-virtio.md`](../plans/phase-6-virtio.md#open-debts-at-phase-6s-close).)
+- **The stubs boot is checked against its own expected file, and against the common forbidden file
+  with its own** (pre-Phase-7 chunk 6). It is the short boot of a kernel built with `--features
+  boot-stubs`: disk root, unfed, untyped, not screen-checked. `tests/qemu-boot.stubs.expected` is
+  the whole of what it must print — eleven lines: the four `[as] stub A`–`D` lines, stub D's `[pf]`,
+  `SYS_KILL … sig=11` and `SYS_EXIT`, and stub A's four `[efault]` / `[efault deliver]` lines — and
+  **the list was derived, not chosen**: it is exactly the lines of the old common expected file that
+  a default boot does not print and a stubs-on boot does, moved, so none of them is in the common
+  file any more. All eleven are printed while the servers are still in their prologues, which is why
+  the boot can be short and why nothing in that file may depend on the battery. The common
+  *expected* file is not applied: a short unfed boot never reaches most of it, and a stubs-on boot
+  can never print `[idle] wake ok`, which `stubs.forbidden` forbids there — so a default boot's log
+  fails `stubs` on eleven missing lines and one forbidden one, and a stubs log fails `disk`. The
+  common *forbidden* file is applied whole: no panic and no `FAIL` line is more legitimate with the
+  stubs on. **What it does not prove is anything the full boots prove** — a stubs-on boot that
+  printed its eleven lines and then hung in `init` would pass; what a stubs-on *full* boot is still
+  owed for is under [Prologue ordering](./servers-and-drivers.md#prologue-ordering).
+- **`[idle] wake ok` is required of every full boot, and proves the idle path, not that the boot
+  comes to rest** (pre-Phase-7 chunk 6; until then it was printed only by a hand-run `idle-probe`
+  build, a feature that chunk deleted). The kernel prints it the first time the scheduler finds the
+  run queue empty, waits in `wfi`, and picks a process after the interrupt — and that happens
+  *early*, at the boot's first wait for a device interrupt with nothing else runnable: in the logs
+  read for the marker file, during the servers' prologues on a disk boot and just after the battery
+  forked its proof children on a ramdisk one. It needs no host help; an unfed boot and the reboot
+  print it too. A boot that spun for ever from some later point would still pass. That the boot
+  *ends* at rest is an observation recorded by hand — the IPC counter's rate after `minix.rs init:
+  battery ok` — and no gate.
+- **The full boots are fed and typed at, and exactly eight required lines need the host's help —
+  four the feeder's, four the dumper's.** Slice 6.5 put five console lines in the common expected
+  file — `[diag tty] rx on`, `[diag vfs] cons.notify ok`, `[diag vfs] cons.park`, `[diag vfs]
+  cons.beside ok` and `minix.rs battery: stdin ok n=15` — and slice 6.6 added two for the second
+  console, `[diag vfs] cons.other ok` and `minix.rs battery: hvc0 ok n=17`. The last of 6.5's and
+  both of 6.6's print only when `tools/feed-console.sh` fed the boot, and so does pre-Phase-7 chunk
+  6's `minix.rs battery: kbd wait`, which the battery prints once its `/dev/hvc0` child has been
+  reaped and the `read(0)` child is the only child it has left. Slice 6.8 added three that print
+  only when a key was pressed on the virtio keyboard — `[diag vinput] key ok code=42`, `[diag tty]
+  kbd ok n=` and `minix.rs battery: kbd ok n=14` — and **those depend on the dumper, not the
+  feeder**: `tools/screendump.sh` types the keys, over QMP, in the same sequence in which it takes
+  its dumps (the command forms, and what each script waits for, are under
+  [Fed boots](./build-and-boot.md#fed-boots)). Chunk 6 made `minix.rs init: battery ok` the dumper's
+  fourth: the battery exits only after the `read(0)` child has read the typed line and been reaped.
+  The other four of 6.5's and 6.6's depend on no input and every boot prints them: the receive masks
+  were set, TTY's notify probe arrived at VFS, a read was parked, a file read was served beside it.
+  (The battery's lines began `minix.rs init: ` until chunk 6 renamed them.) So read the missing set
+  before anything else:
+  - **all eight missing and nothing else** is a missing feeder — an unfed boot loses the dumper's
+    four with the feeder's, because the dumper types nothing until it has seen `stdin ok` and `kbd
+    wait`;
+  - **the dumper's four missing and nothing else** is a missing dumper — the `read(0)` child printed
+    `stdin ok` and stayed parked in its second read, and the battery behind it never exited.
 
   Neither is a regression, and each is the first thing to rule out. The same goes for the forbidden
   `stdin FAIL`, `hvc0 FAIL` and `kbd FAIL`: they describe a fed, typed boot, and a boot somebody
-  typed at by hand prints one of them correctly. The **reboot is neither fed nor typed at** and
-  loses nothing by it — it is checked against its own pair only, which holds none of the ten.
-- **The six come in a fixed order — `cons.other ok`, `hvc0 ok n=17`, `stdin ok n=15`, then `[diag
-  vinput] key ok`, `[diag tty] kbd ok`, `minix.rs init: kbd ok n=14`** — and the first missing one
-  names the cause. For the keyboard's three: `key ok` absent with the two after it is a key QEMU
-  never delivered (no socket, no event buffer posted) or a broken interrupt path in `vinput`; `key
-  ok` present and `[diag tty] kbd ok` absent is the driver's `NOTIFY` never sent or dropped by TTY
-  (an unseeded waiter gives exactly this); both present and init's line absent is a key lost on the
-  way or a TTY that stopped pulling before `EAGAIN` or did not wake VFS — the child is parked one
-  byte short and **no `FAIL` line is printed**. For the feeder's three: the feeder feeds the second
-  console first. Its first chunk makes `vcon` notify VFS, whose walk passes over the parked serial
-  reader and gets an answer for the `/dev/hvc0` reader behind it — the `EFAULT` for that child's
-  read into an unmapped buffer — and that is when VFS prints `cons.other ok`, a whole feeder gap
-  ahead of the child's verdict. (The 6.6 spec and plan had `hvc0 ok` first; three fed stub-free
-  boots and a fed full one all showed this order.) The serial console is fed only after `hvc0 ok` is
-  in the log, so **a boot whose `vcon` is broken loses `stdin ok` as well** — a coupling the feeder
-  states rather than hides. A missing `stdin ok` with `hvc0 ok` present is the serial path; all
-  three missing is an unfed boot or the second console, and `cons.other ok` present with `hvc0 ok`
-  missing points past the first chunk's walk — at the bytes the child then has to collect.
+  typed at by hand prints one of them correctly. The **reboot and the stubs boot are neither fed nor
+  typed at** and lose nothing by it — each is checked against its own expected file, which holds
+  none of the twelve.
+- **The eight come in a fixed order but for one pair — `cons.other ok`, `hvc0 ok n=17`, then `kbd
+  wait` and `stdin ok n=15` in either order, then `[diag vinput] key ok`, `[diag tty] kbd ok`,
+  `minix.rs battery: kbd ok n=14` and `minix.rs init: battery ok`** — and the first missing one
+  names the cause. `kbd wait` and `stdin ok` are the feeder's clock against the guest's: where the
+  rotation is over before the feeder has fed either console, `kbd wait` follows `hvc0 ok` at once
+  and `stdin ok` comes seconds later (the disk boot read for the marker file); where the feeder is
+  ahead, `stdin ok` is first. `kbd wait` missing with `hvc0 ok` and `stdin ok` both present is the
+  battery still in its rotation, or a rotation that abandoned a round (it then withholds the line
+  and has already printed `rotation FAIL … wait`). For the keyboard's three: `key ok` absent with
+  the two after it is a key QEMU never delivered (no socket, no event buffer posted) or a broken
+  interrupt path in `vinput`; `key ok` present and `[diag tty] kbd ok` absent is the driver's
+  `NOTIFY` never sent or dropped by TTY (an unseeded waiter gives exactly this); both present and
+  the battery's line absent is a key lost on the way or a TTY that stopped pulling before `EAGAIN`
+  or did not wake VFS — the child is parked one byte short and **no `FAIL` line is printed**. `init:
+  battery ok` missing with `kbd ok n=14` present and no `battery FAIL` line is a battery that did
+  not exit — a `wait()` that never returned — or an `init` that was not woken for it. For the
+  feeder's lines: the feeder feeds the second console first. Its first chunk makes `vcon` notify
+  VFS, whose walk passes over the parked serial reader and gets an answer for the `/dev/hvc0` reader
+  behind it — the `EFAULT` for that child's read into an unmapped buffer — and that is when VFS
+  prints `cons.other ok`, a whole feeder gap ahead of the child's verdict. (The 6.6 spec and plan
+  had `hvc0 ok` first; three fed stub-free boots and a fed full one all showed this order.) The
+  serial console is fed only after `hvc0 ok` is in the log, so **a boot whose `vcon` is broken loses
+  `stdin ok` as well** — a coupling the feeder states rather than hides. A missing `stdin ok` with
+  `hvc0 ok` present is the serial path; all three missing is an unfed boot or the second console,
+  and `cons.other ok` present with `hvc0 ok` missing points past the first chunk's walk — at the
+  bytes the child then has to collect.
 - **`hvc0 ok` proves the second console in both directions, and the order of a copy and a consume.**
   It cannot print unless the feeder's bytes arrived, and the feeder sends them only after reading
   the guest's own line off the host side of the chardev. The child's first read is into an unmapped
@@ -198,7 +250,7 @@ full boot and one for the reboot:
   4 added it; like the other four drivers' it is asserted as a prefix that stops before the
   firmware-dependent `pa=`, and with the kernel's line suppressed for `vnet` the checker reported it
   `MISSING`. Nothing feeds or types the seven: the driver sends its one frame and slirp answers, on
-  a stub-free boot as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply zero-padded to 64
+  an unfed boot as on a full one. `rx ok`'s `len=64` is slirp's 42-byte reply zero-padded to 64
   bytes by slirp — a measurement of the backend, as the framebuffer's geometry is of the firmware.
   In every recorded boot `rx ok` prints **before** `tx ok`; the files test first occurrences, not
   order, so either order passes. The serial lines say what the driver saw; that the frames crossed
@@ -281,33 +333,51 @@ A few properties of the checker matter when you're reading its output rather tha
   and five forbidden, so 224 and still 7; 6.10 added seven expected and ten forbidden across three
   commits — 227 after `vnet` moved to devio (one expected, two forbidden), 233 after the `vgpu` slot
   and the surface (three and three), and 241 after the driver (three and five), still 7; pre-Phase-7
-  chunk 4 added one expected line, `[dma] vnet`, and the 29 derived forbidden ones, so **271** and
-  still 7 — counted from the files as committed: 148 + 110 common, 8 + 5 per backend, 3 + 4 for the
-  reboot); count the marker files rather than quoting a number from a plan.
-- **The fork-cycle markers name slots, and a long-lived child of init moves them.** PM's fork pool
-  starts at 20 (since slice 6.10's `vgpu` slot) and init's first forks are its two proof children,
-  so the `read(0)` child holds slot 20, the `/dev/hvc0` child slot 21, and the rotation's first
-  `worker` runs in **slot 22** — three `SYS_FORK … child_nr=` lines (20, 21, 22), of which the file
-  asserts the worker's, then `SYS_EXEC target=22 name=worker` and `SYS_EXIT … nr=22`. That holds
-  with the stubs and without them (their slots, 16–19, lie below the pool), and fed or unfed: an
-  unfed child stays parked in its slot, and a fed one that has already exited is still a zombie
-  holding it when the rotation first forks, because init's first `wait()` comes after that fork.
-  Later turns recycle whichever slots are free, so only the *first* worker's slot is fixed — which
-  is all a first-occurrence check needs — and no marker names the slot of the first `hello` (23 with
-  stubs, 22 without). **Recompute these lines from the fork order when a slice adds or removes a
-  child that outlives the first rotation turn, or a boot slot; do not edit the digit.** 6.5 moved
-  the worker 19 → 20, 6.6 moved it 20 → 21, and 6.10's boot slot moved the pool and so the worker 21
-  → 22 (and the stubs' own lines, `[as] stub A nr=16` … and the `[efault]` and `SYS_KILL` lines that
-  name them, by one).
-- **A proof child closes every descriptor it opened before it exits.** VFS prints `[diag vfs]
-  pm-exit reset closed=1` for any process that exits with one descriptor open, and that line is
-  `fileio`'s to earn, late in the boot, by leaking one on purpose. 6.6's `/dev/hvc0` child first
-  exited with its descriptor open: the line printed at 3.6% of a fed disk log instead of about 63%,
-  every check still passed, and `fileio`'s proof had become vacuous — satisfied minutes early by a
-  different process. The child now closes the node on every path, pass or fail, before it prints its
-  verdict, and a failed close is its own `hvc0 FAIL step=close`. The general form: **a
-  first-occurrence marker is owned by the first process that can print it**, so a new process that
-  can print an existing marker's text has to be kept from doing so.
+  chunk 4 added one expected line, `[dma] vnet`, and the 29 derived forbidden ones, so 271 and still
+  7; pre-Phase-7 chunk 6 moved the eleven stub lines out of the common expected file into a pair of
+  their own, turned five fork-cycle lines into seven, and added four expected lines — `[idle] wake
+  ok`, `rotation ok rounds=3 n=12`, `kbd wait`, `init: battery ok` — and three forbidden ones —
+  `minix.rs init: battery FAIL`, `minix.rs battery: rotation FAIL`, `minix.rs battery: end FAIL` —
+  so **269** for each full boot, still 7 for the reboot, and **125** for the new stubs kind, which
+  counts the common forbidden file — counted from the files as committed: 143 + 113 common, 8 + 5
+  per backend, 3 + 4 for the reboot, 11 + 1 for the stubs); count the marker files rather than
+  quoting a number from a plan.
+- **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
+  PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
+  and that child execs the battery; the battery's first forks are its two proof children, the
+  `read(0)` child into slot 21 and the `/dev/hvc0` child into slot 22; and its rotation's first
+  `worker` runs in **slot 23**. The common expected file asserts all seven lines of that order:
+  `SYS_FORK parent=i nr=10 child_nr=20`, `SYS_EXEC target=20 name=battery`, three `SYS_FORK parent=b
+  nr=20 child_nr=` lines (21, 22, 23), then `SYS_EXEC target=23 name=worker` and `SYS_EXIT … nr=23`.
+  That holds with the stubs and without them (their slots, 16–19, lie below the pool), and fed or
+  unfed: an unfed child stays parked in its slot, and a fed one that has already exited is still a
+  zombie holding it when the rotation first forks, because the battery's first `wait()` comes after
+  the first round's four forks. Later rounds reuse slots 23–26, so only the *first* worker's slot is
+  fixed — which is all a first-occurrence check needs — and no marker names the slots of the first
+  `hello` (24), `bigprog` (25) or `fileio` (26). **Each of the seven has to be inside its trace's
+  six-call head** (`FORK_TRACE_HEAD`, `EXEC_TRACE_HEAD`, `EXIT_TRACE_HEAD`; past the head only every
+  100th call is traced), and seven forks now happen before the first round is reaped: the four
+  asserted forks are the first four, the two execs the first two successful ones, and the worker's
+  exit the second of the boot in every log read — the fourth at worst, behind stub D's on a stubs-on
+  boot and the `/dev/hvc0` child's on a host slow enough for the feeder to beat the rotation.
+  **Recompute these lines from the fork order when a slice adds or removes a child that is forked
+  before the first round or outlives it, or a boot slot; do not edit the digit, and check the head
+  again.** 6.5 moved the worker 19 → 20, 6.6 moved it 20 → 21, 6.10's boot slot moved the pool and
+  so the worker 21 → 22 (and the stubs' own lines, `[as] stub A nr=16` … and the `[efault]` and
+  `SYS_KILL` lines that name them, by one), and pre-Phase-7 chunk 6 moved it 22 → 23 by putting the
+  battery between `init` and everything else.
+- **A proof child closes every descriptor it opened before it exits, and so does the battery.** VFS
+  prints `[diag vfs] pm-exit reset closed=1` for any process that exits with one descriptor open,
+  and that line is `fileio`'s to earn by leaking one on purpose. 6.6's `/dev/hvc0` child first
+  exited with its descriptor open: the line printed at 3.6% of a fed disk log instead of about 63%
+  (positions in the stubs-on boot of that slice, whose rotation never ended), every check still
+  passed, and `fileio`'s proof had become vacuous — satisfied minutes early by a different process.
+  The child now closes the node on every path, pass or fail, before it prints its verdict, and a
+  failed close is its own `hvc0 FAIL step=close`. Since pre-Phase-7 chunk 6 the battery itself
+  exits, so the rule binds it too: each of its probes closes what it opens, and VFS's exit reset
+  finds nothing of the battery's. The general form: **a first-occurrence marker is owned by the
+  first process that can print it**, so a new process that can print an existing marker's text has
+  to be kept from doing so.
 - **Never copy a count into a marker from a plan** — recompute it from the constant. 5.8's plan said
   `n=30` for what was actually a 31-byte `ROOTFS_MOTD`.
 - **A marker must be able to fail on the thing it proves.** The script matches with `grep -F`, so a
@@ -329,7 +399,7 @@ A few properties of the checker matter when you're reading its output rather tha
   host) depending on how many key edges were queued when TTY got round to asking, so the marker file
   asserts the line **as a prefix, up to `n=`**. That is safe here only because the failure has
   another spelling (`[diag tty] kbd FAIL`, forbidden); the whole-line rule above still holds
-  wherever every field is deterministic, as it is for init's `kbd ok n=14`.
+  wherever every field is deterministic, as it is for the battery's `kbd ok n=14`.
 
 ## The screen check
 
@@ -348,7 +418,7 @@ script exits 0 only with both. CI runs it beside both full boots and it blocks (
 the reboot is not screen-checked. Run it locally beside both full boots for any slice that touches
 what TTY draws or echoes, the keyboard path, the kernel's framebuffer path, or the runner's display
 or keyboard arguments — and for any slice at all that wants its full boots to pass the marker files,
-since three required lines are the script's doing ([Markers](#markers)). The command form is in the
+since four required lines are the script's doing ([Markers](#markers)). The command form is in the
 script's header, and the rule in full is the module documentation of `tools/fbcheck/src/check.rs`,
 which this section follows and does not replace.
 
@@ -420,12 +490,16 @@ one above it; one that begins later and is not full is refused, because that is 
 cleared the screen instead of moving it looks like. The not-scrolled reading is tried first.
 
 **Only a scrolled screen proves the scroll path**, and a pass that does not require one proves less
-than it appears to. In the default boot the script's gate line appears with 22 of the screen's 37
-rows written. Slice 6.7's first script took the first dump that passed, so CI never looked at a
-scrolled screen, and a TTY whose scroll repainted *nothing* passed the check
+than it appears to. In the boot slice 6.7 was built on, the script's gate line appeared with 22 of
+the screen's 37 rows written. Its first script took the first dump that passed, so CI never looked
+at a scrolled screen, and a TTY whose scroll repainted *nothing* passed the check
 ([mutation 7](../plans/phase-6-virtio.md#slice-67-framebuffer-console)). `fbcheck --scrolled`
 therefore reports a right-but-unscrolled screen as `early` — neither pass nor failure — and
-`screendump.sh` always asks for it.
+`screendump.sh` always asks for it. Since pre-Phase-7 chunk 6 the screen has normally scrolled long
+before the script's first look — the battery's prologue and its three rounds write some eight
+hundred console rows ahead of the gate (measured on a musl disk boot, 2026-12-20) — and the
+requirement stands all the same: a boot that wrote fewer rows than the screen holds before the gate
+fails the check ([The script](#the-script-seven-stages-early-tries-and-the-ceiling)).
 
 ### What a pass does not prove
 
@@ -465,69 +539,89 @@ stretch, wherever in the row it is — except in the two places the first two en
 
 Slice 6.8 gave the machine a keyboard, and a key pressed on it is supposed to become a byte from
 `read(0)` **and** a character on the screen, because TTY echoes keyboard input. The serial log shows
-the first half (init's `kbd ok n=14`) and cannot show the second: the echo reaches the UART a
+the first half (the battery's `kbd ok n=14`) and cannot show the second: the echo reaches the UART a
 character at a time, a scheduling round apart, and a kernel line can land between any two of them,
 so no `grep` is sure to find the line. The screen is the only place it is sure to exist whole. So
-`screendump.sh` types init's keyboard probe — `Minix.rs kbd!` and return, fourteen keys, one QMP
-`send-key` each through `minixrs-fbcheck type` — and then asks for one dump with `--typed 'Minix.rs
-kbd!'`.
+`screendump.sh` types the battery's keyboard probe — `Minix.rs kbd!` and return, fourteen keys, one
+QMP `send-key` each through `minixrs-fbcheck type` — and then asks for one dump with `--typed
+'Minix.rs kbd!'`.
 
 **What `typed=yes` proves.** Some row of the dump is that text **exactly**: from column 0, character
 for character, with only blanks after it — read from the decoded cells alone, never from the log. A
 row one letter short, one letter long, or at a column offset is not the row (`FAIL typed row not on
 screen`). Since the dump must also pass the three steps above, the row is on the boot's own console,
-in order, where its neighbours put it. Together with init's `kbd ok` — the same fourteen keys
+in order, where its neighbours put it. Together with the battery's `kbd ok` — the same fourteen keys
 arrived as the right fourteen bytes — that is the echo, end to end: device, driver, TTY's pull, the
 keymap's Shift (the `M` and the `!`), the echo rule and the renderer.
 
 **What it does not prove.** That the row was *echoed* rather than written by somebody else — only
-its place after `fs.hole ok`, and the fact that no process prints that text, say so. Anything about
-control keys, Backspace, Caps Lock or Ctrl: the probe is letters, a period, a space, two shifted
-characters and Enter, and the rest of the keymap is held by host tests. That echo *stops* when it
-should (a byte the full ring dropped is not echoed) — no checked boot fills the ring. And nothing
-about a window: `send-key` enters QEMU at the same input layer a window's key events do, and the
-window boot itself is a hand check.
+its place in the stream, after the gate at which every process that could write is blocked, and the
+fact that no process prints that text, say so. Anything about control keys, Backspace, Caps Lock or
+Ctrl: the probe is letters, a period, a space, two shifted characters and Enter, and the rest of the
+keymap is held by host tests. That echo *stops* when it should (a byte the full ring dropped is not
+echoed) — no checked boot fills the ring. And nothing about a window: `send-key` enters QEMU at the
+same input layer a window's key events do, and the window boot itself is a hand check.
 
 **In the log the typed row is placed like any other.** Naming it with `--typed` asks one thing more
 of the screen and changes nothing about placement: the row's bytes must be in the console stream
 where the rows around it say, byte for byte. They get there differently — TTY echoes a typed line a
 character each time it is scheduled after a key arrives, so kernel lines can stand between any two
 of its characters — but kernel lines are taken out as they are everywhere, and what is left is the
-row. So the looks after the typed one need no flag for it: the row is still on the screen when it
-first scrolls, ten rows from the bottom at `fs.hole ok`, and is a row like any other until it has
-gone off the top. (It was not always so; the last paragraph of this section has what the row used to
-need.)
+row. So a look after the typed one needs no flag for it. Two more rows follow it — the child's `kbd
+ok` and `init`'s `battery ok` — and then the boot is at rest, so the typed row stays on the screen
+for as long as the boot lives. (It was not always so; the last paragraph of this section has what
+the row used to need.)
 
-**When it types: in init's quiet stretch, and on a line the guest prints.** The row is clean only if
-the cursor is at column 0 when the first key lands and nothing else writes to the console until the
-dump. The script waits for `minix.rs init: stdin ok` (before it, a key would land in the read that
-is waiting for the serial probe and print `stdin FAIL`) and then for **`minix.rs init: fs.hole ok`**
-— the last line init prints before its leak battery, which ends a row and begins 59 to 76 s of
-silence in the measured disk and ramdisk boots, in which init is the console's only writer. The
-typing takes 7 s of it. Three consequences:
+**When it types: at a point the guest stays at until the keys arrive.** The row is clean only if the
+cursor is at column 0 when the first key lands and nothing else writes to the console until the
+dump. The script waits for two lines, **`minix.rs battery: stdin ok` and `minix.rs battery: kbd
+wait`, in either order**, and types when it has seen both:
 
-- **The typed look needs a stubs-on boot.** Without stub C's kernel-call flood init's prologue is
-  over in a fraction of a second and the rotation's programs then write to the console without a
-  pause; the script types at once, init prints `kbd ok`, and the typed look fails. **`screendump.sh`
-  fails against a stub-free boot, by measurement, at its typed stage** — so a screen mutation cannot
-  be judged by running the script beside a stub-free boot ([Mutation testing](#mutation-testing)
-  says what to do instead).
-- **The gate ties the check to init's prologue order.** A console line added between `fs.hole ok`
-  and `fs.leak ok`, or a much shorter leak battery, breaks the typed row; move the gate with it. A
-  host test in `userland/init` holds the script's copies of the gate, the probe and the verdict text
-  to init's.
+- `stdin ok` says the `read(0)` child has read the serial probe and is in its second read, the
+  keyboard's. Before it, a key would land in the read that is waiting for the serial probe and print
+  `stdin FAIL`.
+- `kbd wait` says the battery's rotation is over, every child of it reaped, and the `read(0)` child
+  is the only child the battery has left. The battery prints it and blocks in `wait()`.
+
+From the later of the two onwards the battery is blocked in `wait()`, the child in `read(0)` and
+`init` in its own `wait()` for the battery: **no process can write to the console until the child
+has read a whole line from the keyboard** — that is, until the script has typed it. The later line
+ended a row, so the cursor is at column 0. Either line alone is not enough: `kbd wait` says who is
+left, not what that child is doing, and `stdin ok` says nothing about a rotation that may still be
+writing. Which comes first is the feeder's clock against the guest's ([Markers](#markers) has the
+two orders). Three consequences:
+
+- **The silence is structural, not a stretch that has to be long enough.** It lasts until the keys
+  arrive, on any host, at any speed, with the demo stubs on or off. So `screendump.sh` passes beside
+  a default boot, where until pre-Phase-7 chunk 6 it failed.
+- **A boot the script is not run beside stays at the gate.** Its keyboard line never completes, the
+  battery never exits, and `init` never prints `battery ok`: the same is true of a boot whose `kbd
+  wait` is withheld (the `read(0)` child reaped first, or a rotation that abandoned a round), where
+  the script waits out its ceiling without typing.
 - **There is no prompt**, and there cannot be one: nothing written at `stdin ok` stays adjacent to
   an echo that arrives later (the next rule).
 
+A host test in `userland/battery` holds the script's copies of the two gate lines, the probe and the
+verdict text to the battery's, and one in `userland/init` holds its copy of `init`'s `battery ok`.
+
 **A host script's wall clock and the guest's progress are different clocks.** Never gate a host
 action on one guest line and expect the guest's *next* line to wait for it. The first design typed
-when `stdin ok` appeared, behind a prompt init printed there. But `stdin ok` arrives on the
-*feeder's* clock — its settles and gaps are wall-clock seconds — and init's prologue runs on the
+when `stdin ok` appeared, behind a prompt the proof child printed there. But `stdin ok` arrives on
+the *feeder's* clock — its settles and gaps are wall-clock seconds — and the prologue runs on the
 *guest's*: on the machine it was measured on `stdin ok` came 2.6 s after `persist gen=0` with 40 s
 of silence behind it, and slowed tenfold it came *before* `fs.fd ok`, `open.deny ok` and the three
 `dev.*` lines, which then printed through the typing (slice 6.8, K15.5). A gate has to be a line the
 guest prints itself, at a point the guest then stays at for longer than the host action takes on any
 host.
+
+**And a gate that is only long enough on one configuration is a debt.** Slice 6.8's second design
+met that rule by measurement: it typed after `fs.hole ok`, the last line before the leak battery,
+which began 59 to 76 s of silence — but only under stub C's kernel-call flood. Without the stubs the
+prologue was over in a fraction of a second, the rotation's programs wrote straight through the
+typing, and the script failed at its typed stage; and a console line added between `fs.hole ok` and
+`fs.leak ok` would have broken the row with the stubs on. That was 6.8's debt 7, paid in pre-Phase-7
+chunk 6 by the gate above: prefer a point at which the guest is *blocked on the host's action* to
+one where it is merely busy for a measured while.
 
 **The pace: 100 ms held, 400 ms apart — a key every half second — with one bound, a lower one.**
 `vinput` posts eight event buffers, a key edge takes two (four with Shift), and QEMU drops,
@@ -537,10 +631,15 @@ lost nothing in 90 keys, every 38 ms lost keys — and the floor moves with the 
 is guest time and QEMU delivers keys on the host's clock: on a QEMU throttled tenfold even a key
 every 200 ms (100/100) lost some. Half a second is ten times the slowest period that lost nothing
 locally. **A pace that is too fast does not print a `FAIL`**: the proof child comes up short and
-stays parked, `minix.rs init: kbd ok` never appears, and the script gives up `SCREENDUMP_KBD_WAIT`
-(60) seconds after it typed. A missing `kbd ok` with `key ok` and `[diag tty] kbd ok` present, on a
-slow or loaded host, is this before it is a bug. Slower is safe while fourteen keys still fit the
-quiet stretch (a key every 1.7 s, 24 s in all, still passed).
+stays parked, `minix.rs battery: kbd ok` never appears, and the script gives up
+`SCREENDUMP_KBD_WAIT` (60) seconds after it typed. A missing `kbd ok` with `key ok` and `[diag tty]
+kbd ok` present, on a slow or loaded host, is this before it is a bug. Slower is safe, and since
+pre-Phase-7 chunk 6 without a limit from the console: nothing else can write between the first key
+and the child's `kbd ok` however long the keys take, so a slower pace is bounded only by the
+script's ceiling. (Until then fourteen keys had to fit the quiet stretch; a key every 1.7 s, 24 s in
+all, still passed.) Those figures are the stubs-on boot's, where the driver waits a whole scheduling
+round; the script's header records no measurement of the floor on a default boot, and the pace was
+left where the stubs-on one put it.
 
 **A proof that passes only inside a two-sided timing window measured on one machine is not a CI
 gate: remove a bound rather than tune between two.** This is history now, kept for the rule. As
@@ -562,21 +661,29 @@ and the only bound on the pace is the lower one above.
 outline.
 
 1. **Builds the checker** (`MINIXRS_FBCHECK=<binary>` skips it; CI prebuilds).
-2. **Waits for `minix.rs init: stdin ok`** — the last line the feeder causes, so that nothing the
+2. **Waits for `minix.rs battery: stdin ok`** — the last line the feeder causes, so that nothing the
    script does to the guest can disturb the feeder's timed exchanges — seen on two consecutive polls
    for the feeder's stale-log reason.
-3. **Waits for `minix.rs init: fs.hole ok`**, the start of the quiet stretch.
+3. **Waits for `minix.rs battery: kbd wait`**, the line after which the guest waits for the keys
+   ([The typed look](#the-typed-look)). One look is enough here and in stage 5: stage 2 has already
+   seen this boot's own `stdin ok` twice.
 4. **Types the probe, once**, with `minixrs-fbcheck type --hold-ms 100 --gap-ms 400`. A `type` that
    fails is fatal; there is no second attempt, since half a line typed twice is not the probe.
-5. **Waits for `minix.rs init: kbd ok`**, at most `SCREENDUMP_KBD_WAIT` (60) seconds; `kbd FAIL`
+5. **Waits for `minix.rs battery: kbd ok`**, at most `SCREENDUMP_KBD_WAIT` (60) seconds; `kbd FAIL`
    instead is fatal at once.
-6. **The typed look, at once**: `dump-and-check --scrolled --typed 'Minix.rs kbd!'`. A default boot
-   answers `fbcheck: early … (not scrolled yet) typed=yes` — the screen has 27 of its 37 rows
-   written at `fs.hole ok` — and that is the `typed=yes` verdict; the dump is kept as
-   `<out>.typed.ppm`. Anything else uses up one of `SCREENDUMP_TYPED_TRIES` (3), a second apart.
-7. **Looks every 10 seconds** (`SCREENDUMP_GAP`) with `dump-and-check --scrolled` — no `--typed`
-   now, the typed row being a row like any other on its way off the top — until a scrolled screen
-   passes.
+6. **The typed look, at once**: `dump-and-check --scrolled --typed 'Minix.rs kbd!'`. Normally it
+   answers `fbcheck: ok … scrolled=yes typed=yes` — the screen scrolled long before the gate, so one
+   dump carries both verdicts and **the script exits 0 here, without a stage 7**. `fbcheck: early …
+   (not scrolled yet) typed=yes` is the typed verdict alone, and stage 7 then has to find a scrolled
+   screen. Either way the dump is kept as `<out>.typed.ppm`. Anything else uses up one of
+   `SCREENDUMP_TYPED_TRIES` (3), a second apart.
+7. **Only if stage 6's screen had not scrolled: looks** with `dump-and-check --scrolled` — no
+   `--typed` now — until a scrolled screen passes or the boot comes to rest. It waits for `minix.rs
+   init: battery ok` (at most one `SCREENDUMP_GAP`, 10 s, before each look); once that line is in
+   the log nothing writes to the console again, so **a screen found right but unscrolled on two
+   looks a second apart fails at once**: fewer rows were written before the gate than the screen
+   holds, and the scroll path went unexercised. Only a boot whose `init` never prints the line keeps
+   this stage looking, every `SCREENDUMP_GAP`, until the ceiling.
 
 **Every look pauses the guest**: `stop`, `screendump`, `cont` — `cont` always — and the log is read
 only *after* the dump, since TTY writes the UART before it draws. The guest is not stopped while the
@@ -588,22 +695,24 @@ script types. In stage 7 three things can come back:
 | `fbcheck: early <fields> (not scrolled yet)` |    2 | looks again; **does not use up a try**                             |
 | `fbcheck: FAIL <reason>`                     |    1 | uses up one of `SCREENDUMP_TRIES` (10); exits 1 when they are gone |
 
-An `early` line is printed once per change in the number of rows on the screen, not once per look,
-so a verdict file normally holds the typed look's `early … typed=yes`, a few more `early` lines and
-then the `ok … scrolled=yes`; the script's last line names both verdicts. The tries exist because a
-dump can catch a glyph half-painted or a scroll half-repainted — the guest is stopped between two
-pixel stores — and the next look is of a different instant. The consequence to keep in mind: **a
-defect that shows on only some dumps is forgiven by design**, up to nine times in stage 7 and twice
-in stage 6. A screen that is wrong fails every try, each with its reason on stderr, so read all of
+An `early` line is printed once per change in the number of rows on the screen, not once per look. A
+verdict file normally holds one look — `ok … scrolled=yes typed=yes` — and the script's last line,
+`screendump: PASS …`, which names both verdicts; a boot whose screen had not scrolled at the gate
+holds the typed look's `early … typed=yes` and then stage 7's lines. The tries exist because a dump
+can catch a glyph half-painted or a scroll half-repainted — the guest is stopped between two pixel
+stores — and the next look is of a different instant. Few are needed in stage 6: after the typed row
+only `kbd ok` and `battery ok` are still to be painted. The consequence to keep in mind: **a defect
+that shows on only some dumps is forgiven by design**, up to nine times in stage 7 and twice in
+stage 6. A screen that is wrong fails every try, each with its reason on stderr, so read all of
 them.
 
 `SCREENDUMP_CEILING` (1300 s) covers **the whole script**, from its start: it exits 1 in stage 2 or
-3 because the line never came, or in stage 7 because the screen never scrolled or never stopped
-failing. It is looked at between looks, so the script can outlast it by one look and one gap.
-Because its gates are a fed line and a stubs-on silence, **the script is for fed, stubs-on boots
-only**. Used by hand, `fbcheck`'s own exit statuses are 0 (passed, dumped, or typed), 1 (failed), 2
-(`early`, with `--scrolled` only) and 64 (usage); without `--scrolled` an unscrolled screen that is
-right is `ok … scrolled=no`, exit 0.
+3 because the line never came, or in stage 7 because `init` never said `battery ok` and the screen
+never scrolled or never stopped failing. It is looked at between looks, so the script can outlast it
+by one look and one gap. Because both its gates are fed lines, **the script is for fed boots only**
+— stubs on or off. Used by hand, `fbcheck`'s own exit statuses are 0 (passed, dumped, or typed), 1
+(failed), 2 (`early`, with `--scrolled` only) and 64 (usage); without `--scrolled` an unscrolled
+screen that is right is `ok … scrolled=no`, exit 0.
 
 ### Reading the verdict
 
@@ -636,9 +745,12 @@ its `.ppm`) is the typed look's.
 
 ### What the serial log really is
 
-Measured on fed boots in slice 6.7 — 54 MB of log for a default disk boot, of which some 60 KB is
-the console's — and worth knowing for anything that reads console lines out of a serial log, not
-only for this check:
+Measured on fed boots in slice 6.7, when the demo stubs were on in every boot — 54 MB of log for a
+600 s disk boot, of which some 60 KB is the console's — and worth knowing for anything that reads
+console lines out of a serial log, not only for this check. (A default boot's log is far smaller
+since pre-Phase-7 chunk 6 — 917 lines in the disk boot read for the marker file — because nothing
+floods the kernel-call trace and the boot comes to rest; the two writers and how they interleave are
+unchanged.)
 
 - **The serial line has two writers**: TTY, writing the console's bytes, and the kernel, writing
   whole lines.
@@ -707,7 +819,7 @@ exactly one boot frame — the driver sends it once and never again (N5), so a s
 - **It does not compare its frame with the driver's.** The script's hand-written frame and the one
   `frames.rs`'s host test checks `boot_frame` against are two copies, and no test holds them equal;
   changing one fails nothing on the other's side.
-- **The reboot's capture is not checked**, and nothing requires the 180 s reboot's driver to have
+- **The reboot's capture is not checked**, and nothing requires the short reboot's driver to have
   run — though the reboots' captures recorded in 6.9 held the same two frames, and CI's hold the
   same four as its full boots ([`ci.md`](./ci.md)).
 
@@ -737,16 +849,27 @@ grep -ao '\[ipc [0-9]*' <log> | tail -1     # final IPC counter, the throughput 
 uptime; ps -eo pcpu,comm -r | head -5       # what was competing for the machine
 ```
 
-A clean 300 s run on this branch reaches **~18.8 M**; a passing 1200 s run reached **114 M**. (Slice
-6.3's baseline, two 300 s boots of its merge base, reached 32.3 M and 31.9 M — the floor below is
-deliberately far under any clean run.) **Under ~10 M at the timeout means the run was starved, not
-broken.** Re-run before believing any marker failure, and never change code on the strength of a
-starved boot — a "fix" that passes on the re-run has proved nothing about the code.
+**The counter is a throughput proxy only for a boot that never rests, which since pre-Phase-7 chunk
+6 means a stubs-on boot.** There stub C's kernel-call flood runs for the whole budget, so the final
+counter measures how much guest time the host gave: a clean 300 s stubs-on run of the user-VA-map
+branch reached **~18.8 M**, a passing 1200 s run **114 M** (slice 6.3's baseline, two 300 s boots of
+its merge base, reached 32.3 M and 31.9 M — the floor below is deliberately far under any clean
+run), and **under ~10 M at the timeout means the run was starved, not broken.** A default boot does
+its work and stops: its counter stands still once `init` has parked, at a figure that says how far
+the boot got and nothing about the host, so **none of those thresholds applies to it**. For a
+default boot use the clock instead — the feeder's and the dumper's own `after <n>s` lines say when
+each stage was reached, against about 25 s to `minix.rs init: battery ok` on a quiet dev machine
+([`ci.md`](./ci.md)) — and the shape below. Either way, re-run before believing any marker failure,
+and never change code on the strength of a starved boot — a "fix" that passes on the re-run has
+proved nothing about the code.
 
-**The shape of the missing set is the better tell, and the threshold alone will fool you.** One run
-reached 10.59 M — over the floor — and was plainly starved. Read the whole `MISSING` list:
+**The shape of the missing set is the better tell, and the threshold alone will fool you.** One
+stubs-on run reached 10.59 M — over the floor — and was plainly starved. Read the whole `MISSING`
+list:
 
-- **Contiguous from some point to the end of the boot** → the run stopped early. Starvation.
+- **Contiguous from some point to the end of the boot** → the run stopped early. Starvation — or,
+  when the missing set is exactly the eight or the four host-helped lines of [Markers](#markers), a
+  missing feeder or dumper.
 - **A specific subsystem's markers gone while later ones still land** → a real regression.
 
 The first shape is unmistakable once seen: a starved run loses `SYS_FORK`, then every exec, then
@@ -783,36 +906,44 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   panics on the nested server build, the log holds no kernel output at all, and `check-boot-log.sh`
   reports every marker MISSING. Before recording any observation, run `grep -a 'error\[E' <log>` or
   confirm unrelated markers still PASS — slice 5.4 nearly recorded a false result this way.
-- **Iterate and mutation-test in the stub-free config** (`--no-default-features`): 5.10b measured
-  the `fs.*` markers landing at ~0.14% of a 60 s stub-free log, so `timeout 30` sufficed for nine
-  boots that would each have cost 240 s otherwise. Judge such a run by grepping the specific marker,
-  since `check-boot-log.sh` FAILs the stub A–D markers there by design. A mutation whose marker
-  depends on console input needs the boot [fed](./build-and-boot.md#fed-boots) like any other; an
-  unfed one never prints `cons.other ok`, `hvc0 ok` or `stdin ok` whatever the code does. A mutation
-  whose marker depends on a *key* — `key ok`, `[diag tty] kbd ok`, init's `kbd ok` — needs the keys
-  typed as well: run `tools/screendump.sh` beside the fed stub-free boot for its typing and **ignore
-  its exit status**, which is a failure there by design ([The typed look](#the-typed-look)); the
-  three serial lines are still the boot's to print. **And a stub-free pass is not a verification of
+- **Iterate and mutation-test on the default boot: it is the fast one now, and the checked one.**
+  Since pre-Phase-7 chunk 6 the default build has no demo stubs, a fed and typed boot is over in
+  about 25 s, and `check-boot-log.sh disk` judges it whole — so a mutation is booted exactly as a
+  verification is ([Fed boots](./build-and-boot.md#fed-boots)), and the script's own `MISSING` /
+  `FORBIDDEN` lines are the observation. (Until then the default boot had the stubs and took
+  minutes; mutations were booted stub-free with `--no-default-features` and judged by grepping one
+  marker, because the checker failed the stubs' own lines there.) A mutation whose marker depends on
+  console input needs the boot fed like any other: an unfed one never prints `cons.other ok`, `hvc0
+  ok`, `stdin ok` or `kbd wait` whatever the code does. A mutation whose marker depends on a *key* —
+  `key ok`, `[diag tty] kbd ok`, the battery's `kbd ok`, `init: battery ok` — needs
+  `tools/screendump.sh` beside the fed boot as well. **And a default pass is not a verification of
   anything the stubs can disturb** — a change to a server's prologue or to when it first blocks
-  needs a default boot through `check-boot-log.sh` (the rule and the defect that paid for it are
-  under [Prologue ordering](./servers-and-drivers.md#prologue-ordering)).
+  still owes a stubs-on boot (the rule, the boot and the defect that paid for it are under
+  [Prologue ordering](./servers-and-drivers.md#prologue-ordering)). A stubs-on boot is for that, and
+  for a mutation of what only the stubs exercise — the eleven lines of
+  `tests/qemu-boot.stubs.expected`, judged by `check-boot-log.sh stubs` on the short stubs boot.
+- **A mutation that makes a child die by a signal can show as silence, not as a `FAIL` line.** PM's
+  kill path makes the zombie without waking a parent that is already blocked in `wait()`, so a
+  rotation child or proof child killed while the battery waits is never reaped: `rotation ok`, `kbd
+  wait` or `init: battery ok` simply goes missing, and the same holds for a battery killed while
+  `init` waits. Read a missing line there as a possible death before reading it as a hang
+  (pre-Phase-7 chunk 8 owns the gap, in
+  [`phase-7-prep.md`](../plans/phase-7-prep.md#chunk-8-processes-from-c)).
 - **A mutation of what TTY draws or echoes is judged by the screen check, with every look's message
-  read — and since slice 6.8 that means a fed boot with the stubs on, or the checker by hand.** No
-  serial marker moves when a pixel is wrong, or when the echo is off: init's `kbd ok` prints either
-  way. `tools/screendump.sh` passes only beside a fed **default** boot, so a screen mutation costs a
-  full stubs-on boot; record the checker's reason (the cell that did not decode, the row and how it
-  broke the stretch, `typed row not on screen`) rather than "the check failed". Beside a stub-free
-  boot the script fails at its typed stage whatever the code does, so there judge the screen by hand
-  — `minixrs-fbcheck dump-and-check --scrolled <qmp-sock> <out.ppm> <log>` — and that says nothing
-  about the typed row. (6.7's eight mutations were booted stub-free with the script beside them;
-  that recipe ended with the typed stage.) 6.7's two examples: `console_write` skipping the
-  framebuffer moved **only** the screen check (`only 0 non-blank rows`), and a store at `x + 1` in
-  the binary's `Surface` moved only the screen check too (a cell that is not a glyph) — the same
-  edit made in the library's `paint_cell` instead fails 21 `paint` host tests, the call-site and
-  helper forms being two rows as always.
+  read.** No serial marker moves when a pixel is wrong, or when the echo is off: the battery's `kbd
+  ok` prints either way. Run `tools/screendump.sh` beside the fed default boot, as for any checked
+  boot, and record the checker's reason (the cell that did not decode, the row and how it broke the
+  stretch, `typed row not on screen`) rather than "the check failed". (From slice 6.8 until
+  pre-Phase-7 chunk 6 the script passed only beside a stubs-on boot, so a screen mutation cost a
+  full one or the checker by hand, `minixrs-fbcheck dump-and-check --scrolled <qmp-sock> <out.ppm>
+  <log>`; the hand form still exists and says nothing about the typed row.) 6.7's two examples:
+  `console_write` skipping the framebuffer moved **only** the screen check (`only 0 non-blank
+  rows`), and a store at `x + 1` in the binary's `Surface` moved only the screen check too (a cell
+  that is not a glyph) — the same edit made in the library's `paint_cell` instead fails 21 `paint`
+  host tests, the call-site and helper forms being two rows as always.
 - **A check that accepts the first passing sample has to be shown a sample of the state the mutation
   breaks.** 6.7's mutation 7 — a scroll that repaints nothing — **passed** the screen check as first
-  built, on the default boot: the script's gate line appears with 22 of 37 rows drawn, the first
+  built, on that slice's boot: the script's gate line appeared with 22 of 37 rows drawn, the first
   passing dump won, and so no dump the check ever judged had scrolled. Nothing in the verdict said
   so. The check now requires `scrolled=yes` and anchors each row to the one above, and the same
   mutation fails on a scrolled screen (`screen row 36 is not in the serial log's console text…`).
@@ -886,8 +1017,9 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   real directories, so what actually moved was the deny-probe's FAIL line instead.
 - **Mutate a guard only once something exercises it.** 6.2's stub/driver priv-id collision moved no
   marker when its task landed, because no driver ran in the colliding slots yet; with virtio-blk
-  live the same mutation hung the default boot with 47 markers missing. A "nothing moves" row
-  recorded before the consumer exists is not a result — re-run the mutation when the consumer lands.
+  live the same mutation hung the stubs-on boot (the default then) with 47 markers missing. A
+  "nothing moves" row recorded before the consumer exists is not a result — re-run the mutation when
+  the consumer lands.
 - **QEMU is more permissive than the specification, so observe which check fires rather than
   predicting it.** 6.2 predicted that a wrong register page would fail the virtio magic check; an
   empty virtio-mmio slot still reads the magic, and the DeviceID check caught it instead. It also

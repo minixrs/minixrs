@@ -126,14 +126,20 @@ are actually carried out.
    - each behaviour in the spec's Verification section has a host test or boot marker that was
      observed to pass, and each new guard has a mutation observed to move its marker, or an honest
      "nothing moves" row (see [Mutation testing](./testing-and-markers.md#mutation-testing));
-   - every gate [`ci.md`](./ci.md) lists as run-locally passes, and **both** full boots pass
-     `check-boot-log.sh` with their backend — the default `disk` boot and a `MINIXRS_ROOT=ramdisk`
-     one — with `tools/diff-backends.sh` clean across the pair, and the reboot of the disk boot's
-     image passes `check-boot-log.sh reboot` (see [Markers](./testing-and-markers.md#markers));
+   - every gate [`ci.md`](./ci.md) lists as run-locally passes, and the **four boots** CI runs pass
+     locally: **both** full boots pass `check-boot-log.sh` with their backend — the default `disk`
+     boot and a `MINIXRS_ROOT=ramdisk` one, each fed and typed — with `tools/diff-backends.sh` clean
+     across the pair; the reboot of the disk boot's image passes `check-boot-log.sh reboot`; and the
+     short `--features boot-stubs` boot passes `check-boot-log.sh stubs` (see
+     [Markers](./testing-and-markers.md#markers); the commands and their order are in
+     [`build-and-boot.md`](./build-and-boot.md));
    - both full boots pass the screen check with **both** verdicts, `typed=yes` and `scrolled=yes`
-     (`tools/screendump.sh` beside the boot, which since slice 6.8 also types the keyboard lines the
-     marker files require; see [The screen check](./testing-and-markers.md#the-screen-check) and
+     (`tools/screendump.sh` beside each boot, which also types the keyboard line the battery — and
+     so `init`'s `battery ok` — waits for; see
+     [The screen check](./testing-and-markers.md#the-screen-check) and
      [The typed look](./testing-and-markers.md#the-typed-look));
+   - a slice that changes a server's prologue, its lookups, or when it first blocks has also run the
+     hand-run stubs-on full boot of [Prologue ordering](./servers-and-drivers.md#prologue-ordering);
    - the stale-claim sweep and the `book/` sweep from [Documentation](#documentation) are done;
    - the slice's box is checked in `docs/plan.md` and its phase file, as
      [`git-and-prs.md`](./git-and-prs.md) requires.

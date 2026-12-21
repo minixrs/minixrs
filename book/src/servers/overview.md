@@ -8,8 +8,9 @@ and the kernel enforces who may talk to whom via per-process privilege bitmaps.
 
 This chapter describes the servers as they run today: a common runtime (SEF), a name registry (DS),
 a user-space scheduler (SCHED), a monitor (RS), the process manager (PM), the file-system switch
-(VFS), the file system behind it (MFS), and `init` (PID 1) — the first real user process, which
-drives the whole fork/exec/wait lifecycle through PM.
+(VFS), the file system behind it (MFS), `init` (PID 1) — the first real user process — and the
+battery, the program `init` starts, which proves the rest from user space and drives the whole
+fork/exec/wait lifecycle through PM.
 
 ## Where servers live
 
@@ -110,9 +111,9 @@ a kernel-originated `NOTIFY` from `CLOCK`, which RS distinguishes from its own S
 
 **PM** (`servers/pm/`) owns the POSIX process lifecycle. Its `mproc` table
 (`servers/pm/src/mproc.rs`, host-tested) records one entry per process — pid, parent, a
-generation-aware endpoint, and flags. Boot servers and the demo stubs are seeded at init; forked
-children are allocated from a pool (`[FORK_POOL_BASE, NR_MPROCS)`) where a slot's index is also the
-child's kernel proc number.
+generation-aware endpoint, and flags. Boot servers — and the demo stubs, in a build that has them —
+are seeded at init; forked children are allocated from a pool (`[FORK_POOL_BASE, NR_MPROCS)`) where
+a slot's index is also the child's kernel proc number.
 
 User processes drive their whole lifecycle through PM — the POSIX shape, *user → server, never user
 → kernel* (the shared user privilege opens `ipc_to` edges to PM, VFS and VM, and nothing else; the
@@ -199,8 +200,8 @@ Three properties hold that path together:
 `servers/vfs/src/fd.rs` holds one row of descriptors per process, indexed by kernel proc number and
 sized from the shared `NR_SERVED_PROCS` ceiling that PM's `mproc` and VM's `ClientRegions` also
 derive from. Every row *starts* identical — fds 0, 1, and 2 name the console, everything else is
-`EBADF` — which is POSIX's inheritance convention and is what lets init write before any filesystem
-exists.
+`EBADF` — which is POSIX's inheritance convention and is what lets a process write before any
+filesystem exists.
 
 Since slice 5.11 a character-device entry names its **driver** as well as its minor (`Fd::CharDev {
 dev: CharDriver, minor }`, with `CharDriver` an enum because the default row is a `const` and a
@@ -426,8 +427,8 @@ Four things are worth stating:
   already holds the path inline in the `PM_EXEC` it is serving, so passing it by value costs no
   `SYS_COPY` — and it deletes the confused-deputy question outright, because there is no source
   process for a caller to misname.
-- **Only PM may ask.** Any other `m_source` is `EPERM`, and init's denial battery is the only thing
-  that exercises that guard.
+- **Only PM may ask.** Any other `m_source` is `EPERM`, and the battery's denial probes are the only
+  thing that exercises that guard.
 - **A short stream is `EIO`, not a short stage.** Everywhere else in VFS a partial transfer is a
   legitimate answer; here it is not, because an ELF cannot be loaded in pieces by a loader with no
   filesystem.
@@ -523,7 +524,7 @@ Three things characterise the server itself:
 - **Degraded, never fatal.** Past `sef_startup` nothing panics and nothing spins: a failed mount
   answers `ENODEV` to every request, and every device-derived loop bound has a cap, because a
   corrupt inode claiming `size = i32::MAX` would otherwise spin MFS — which would block VFS, which
-  would block init.
+  would block every user process.
 
 Two error-relay rules sit side by side and read as contradictory. A failed `BDEV_READ` becomes
 `EIO`, because MFS's client addressed a *file* and the device beneath it is an implementation
@@ -691,31 +692,112 @@ that shadowed the original entry with a second one.
 
 ## init: PID 1
 
-**init** (`userland/init/`) is the first real user process and the live exercise for everything
-above. Unlike the demo stubs it replaced, it is a genuine boot module: `build.rs` packs it into the
-MXBI archive with its true proc number (`INIT_PROC_NR = 10`), and the ordinary boot loop loads it
-and makes it runnable — PM does not hand-release it. It runs at user grade, sharing the
-`USER_PRIV_ID` privilege (SENDREC to PM, VFS and VM, no kernel calls) with every forked child.
+**init** (`userland/init/`) is the first real user process. Unlike the demo stubs it replaced, it is
+a genuine boot module: `build.rs` packs it into the MXBI archive with its true proc number
+(`INIT_PROC_NR = 10`), and the ordinary boot loop loads it and makes it runnable — PM does not
+hand-release it. It runs at user grade, sharing the `USER_PRIV_ID` privilege (SENDREC to PM, VFS and
+VM, no kernel calls) with every forked child, and it is a plain `minixrs-ipc` program — no SEF,
+because it is not a server.
 
-Since slice 5.4 it also speaks. Before the respawn loop it writes to fd 1 and fd 2 through VFS,
+It is small, and it does four things in order:
+
+1. **It says hello.** One `write` to fd 1 — `minix.rs init: hello via VFS write` — through VFS and
+   the TTY driver: PID 1's own first write, from a process with no kernel calls, no grant table and
+   no debug channel.
+2. **It starts the battery.** It forks, and the child issues `PM_EXEC` naming the boot module
+   `battery` ([below](#the-battery)). On success the child *is* the battery from then on.
+3. **It reaps it.** The parent calls `PM_WAIT` until the pid that comes back is the battery's, and
+   prints one verdict line.
+4. **It parks**, reading fd 0 for ever and throwing away what arrives.
+
+Until pre-Phase-7 chunk 6 init was the boot's whole test suite — some three thousand lines of proofs
+ending in a fork loop that never stopped. Those proofs now live in the battery, and init is what
+Phase 7 will replace with a real one: a PID 1 that starts a program and reaps it.
+
+**The verdict is the battery's exit status, and only one status is a pass.** The battery exits with
+a positive sentinel, `BATTERY_PASS` (`0x42`), after its last child has been reaped; init prints
+
+```text
+minix.rs init: battery ok
+```
+
+for exactly that status and `minix.rs init: battery FAIL status=0x<hex>` for any other — status 0
+included. Zero is deliberately a failure: it is what a plain `exit(0)` leaves and also what PM's
+kill path leaves behind a signalled process, so a pass has to be something a dead battery cannot
+produce by accident. A battery that never started prints differently: `battery FAIL fork rc=-N` if
+PM refused the fork, or the child's own `battery FAIL exec rc=-N` followed by the parent's
+`status=0x4500` for the child that then gave up.
+
+`battery ok` says the battery **ran to its end** — a forked child that itself forked, waited and
+exited was reaped by PID 1 with its status intact, which is the chain a shell will lean on. It does
+not say every proof passed: a failed proof prints its own `FAIL` line and the battery carries on to
+the same exit. The two are read together.
+
+**The wait is keyed on the pid, not on the first child to come back.** In a boot with the demo stubs
+on, PM makes the stubs init's children, and stub D dies of its own designed fault early in the boot;
+its zombie is what the first `PM_WAIT` returns. init reaps and ignores every child that is not the
+battery.
+
+**A battery that is killed while init is already waiting gives no line at all.** PM's kill path
+makes the zombie without waking a parent that is already blocked in `wait` — only an exit does — so
+init's `PM_WAIT` never returns and the verdict simply never appears. That is a gap in PM, to be
+closed before Phase 7; until then silence at the end of a boot can mean a death as well as a hang.
+
+**The park is a console read because nothing else rests.** A PID 1 with no children cannot park in
+`PM_WAIT`: PM answers `ECHILD` at once, and a loop on that spins. A `read` of an empty console is
+[parked inside VFS](#parking-a-console-read), so init is not runnable and costs the machine nothing
+— the boot is at rest. The side effect is that once the battery is done, whatever is typed at the
+console is read by init and discarded, until Phase 7 puts something better there.
+
+**The verdict needs help from the host.** The battery finishes only on a boot that is
+[fed](../build.md#feeding-the-console) and [typed at](../build.md#typing-and-the-typed-look),
+because two of its children wait for console input. On any other boot it never exits, init stays in
+step 3, and no verdict is printed — with nothing runnable, which is a boot at rest all the same.
+
+## The battery
+
+**The battery** (`userland/battery/`) is the live exercise for everything above: every proof an
+ordinary user process makes of the system at boot. It is a boot module like `worker` — packed into
+the MXBI archive under the name `battery`, with no proc number of its own, reachable only by `exec`
+and not on the root filesystem — and it runs at the same user grade as init. It is a forked and
+exec'd process that itself forks, waits and exits, which is exactly what a shell does and what
+nothing did before it: until this program existed only init, a boot process, ever called `fork`.
+
+It has no debug channel, so it reports **through the path under test**: `write()` is its only way to
+say anything, and a regression takes the evidence with it. Every line it prints begins `minix.rs
+battery: `. What it does, in order:
+
+1. the console write proofs;
+2. two proof children that wait for console input;
+3. the filesystem, device and persistence proofs, and the exec denials;
+4. the rotation — three rounds of four programs;
+5. the end — it waits for the proof children and exits.
+
+The order is deliberate throughout: each proof runs after the ones it depends on, and a battery of
+malformed requests runs after the proofs it could take down with it, so a hang points at the newest
+thing rather than blacking out everything before it.
+
+### The write proofs
+
+Since slice 5.4 an ordinary process can speak. The battery writes to fd 1 and fd 2 through VFS,
 which is the whole POSIX write path exercised from the one place that proves it matters: a process
-with no kernel calls, no grant table, and no debug channel of any kind. That last part is deliberate
-— `write()` is init's *only* way to say anything, so it reports on the path under test through the
-path under test, and a regression takes the evidence with it. It prints a banner, a line longer than
-one `CDEV_WRITE` can carry (whose tail marker only appears if VFS looped, and whose returned count
-init checks against what it asked for), and four probes that must each be refused: a closed
-descriptor (`EBADF`), an unknown request number (`ENOSYS` — and the *reply* is the assertion, since
-a dropped request would hang init and the boot with it), an unmapped buffer (`EFAULT`, from the
-kernel's page-table walk, which costs init no page fault because the copy engine walks rather than
-dereferences), and a negative length (`EINVAL`).
+with no kernel calls and no grant table. It prints a line longer than one `CDEV_WRITE` can carry
+(whose tail marker only appears if VFS looped, and whose returned count it checks against what it
+asked for), and four probes that must each be refused: a closed descriptor (`EBADF`), an unknown
+request number (`ENOSYS` — and the *reply* is the assertion, since a dropped request would hang the
+battery and the boot with it), an unmapped buffer (`EFAULT`, from the kernel's page-table walk,
+which costs no page fault because the copy engine walks rather than dereferences), and a negative
+length (`EINVAL`).
 
-Since slice 6.5 init also proves the console can be *read*. Straight after its banner, and before
-its first file read, it forks one child that calls `read(0, buf, 64)` — fd 0 is the console in every
-process — and init carries on without waiting for it. The child's read finds the console empty and
-is [parked inside VFS](#parking-a-console-read); it stays there until
+### The proof children
+
+Since slice 6.5 the battery also proves the console can be *read*. Straight after the write proofs,
+and before its first file read, it forks one child that calls `read(0, buf, 64)` — fd 0 is the
+console in every process — and carries on without waiting for it. The child's read finds the console
+empty and is [parked inside VFS](#parking-a-console-read); it stays there until
 [the boot is fed](../build.md#feeding-the-console) the fixed line `minix.rs stdin`, loops until it
 holds all fifteen bytes (they may arrive across several interrupts), compares them with the constant
-it expects, and prints its own verdict on fd 1: `minix.rs init: stdin ok n=15`, or a `stdin FAIL`
+it expects, and prints its own verdict on fd 1: `minix.rs battery: stdin ok n=15`, or a `stdin FAIL`
 line saying how many bytes came and what the first was. It asks for more than the probe holds, so
 trailing input in the same batch is a failure rather than something left unread behind an `ok`.
 After `stdin FAIL` it exits. On a boot nobody feeds, the child simply stays parked for the whole run
@@ -732,8 +814,8 @@ virtio keyboard over QMP, a key at a time. Each key is an interrupt in the keybo
 console and TTY's `NOTIFY` to VFS, so the reads return a byte or two at a time and the loop goes
 round about as often as the probe is long. Then a second line on fd 1:
 
-- `minix.rs init: kbd ok n=14` — the bytes read are the probe;
-- `minix.rs init: kbd FAIL n=<count> first=<hex|none>`, with `stdin FAIL`'s tail — the count was
+- `minix.rs battery: kbd ok n=14` — the bytes read are the probe;
+- `minix.rs battery: kbd FAIL n=<count> first=<hex|none>`, with `stdin FAIL`'s tail — the count was
   right and the bytes were not. A keymap that ignored Shift would give `first=6d`, an `m`.
 
 A key that was **lost** prints neither: the child comes up one byte short and stays parked, and the
@@ -745,17 +827,15 @@ the echoed newline ends that row — `kbd ok` starts on a fresh one. The screen 
 `Minix.rs kbd!` exactly, from column 0, so the cursor has to be at the start of a row when the
 typing begins and nothing else may write until it ends. A prompt cannot provide that: the child does
 not know when the typing will come, and whatever another process printed in between would carry on
-along the prompt's row. (The slice's first design had one; with the demo stubs on, init's own
-prologue prints between `stdin ok` and the typing on any host slower than the one it was measured
-on.) The script picks the moment instead — it types when init's `fs.hole ok` has just ended a row
-and the leak battery behind it keeps init silent for a minute.
+along the prompt's row. The script picks the moment instead, and the battery tells it when
+([The end](#the-end-and-the-keyboards-gate)).
 
 The child's exit status is its last verdict: one positive sentinel after `kbd ok`, another after
-`stdin FAIL` or `kbd FAIL`, each of which it printed itself. init — which reaps the child by pid
-whenever it happens to come back — prints `stdin FAIL no-verdict` if it died with neither; that line
-names the child, not the phase, and a `stdin ok` above it in the log says the keyboard read is where
-it died. So there are three boots. **Unfed**, the child never gets past its first read. **Fed but
-not typed at** — the feeder without the screen check beside it — it prints `stdin ok` and stays
+`stdin FAIL` or `kbd FAIL`, each of which it printed itself. The battery — which reaps the child by
+pid whenever it happens to come back — prints `stdin FAIL no-verdict` if it died with neither; that
+line names the child, not the phase, and a `stdin ok` above it in the log says the keyboard read is
+where it died. So there are three boots. **Unfed**, the child never gets past its first read. **Fed
+but not typed at** — the feeder without the screen check beside it — it prints `stdin ok` and stays
 parked on the second read instead. **Fed and typed at**, it prints both lines and exits.
 
 Since slice 6.6 a second child, forked straight after the first, does the same for the virtio
@@ -774,59 +854,119 @@ Through one descriptor it:
 5. **compares** them with `minix.rs hvc0 in` and a newline;
 6. **closes** the descriptor.
 
-Then it prints one line on fd 1, the serial console: `minix.rs init: hvc0 ok n=17`, or `hvc0 FAIL
+Then it prints one line on fd 1, the serial console: `minix.rs battery: hvc0 ok n=17`, or `hvc0 FAIL
 step=<step> …` naming the first step that did not do what it should. A driver that *loses* bytes
 prints neither: the child comes up short and stays parked in step 4, and the failure is the missing
 `ok`. The close is not tidiness. VFS prints `[diag vfs] pm-exit reset closed=1` for a process that
-exits with a descriptor open, and that line is `fileio`'s to earn much later in the boot; a proof
-child that exited with `/dev/hvc0` open would print it minutes early and leave that proof vacuous.
+exits with a descriptor open, and that line is `fileio`'s to earn; a proof child that exited with
+`/dev/hvc0` open could print it first and leave that proof vacuous. The battery itself exits with
+nothing open for the same reason.
 
 The order of the two forks is load-bearing. The `read(0)` child has nothing to do before its read
 and parks at once; the second child opens and writes first. So the serial reader is the older entry
 in VFS's park table when the virtio console's notification arrives, and the retry walk has to
 [pass over it](#parking-a-console-read) to answer the other — which is what `[diag vfs] cons.other
-ok` reports. Both children hold a fork-pool slot for as long as they live (20 and 21 since slice
-6.10's boot slot moved the pool, so the rotation's first `worker` runs in slot 22), and init's
-`wait()` loop recognises either by pid and waits again whenever it reaped one of them instead of a
-rotation child.
+ok` reports. Both children hold a fork-pool slot for as long as they live. The pool begins at slot
+20, which the battery itself holds; the `read(0)` child is in 21, the `/dev/hvc0` child in 22, and
+the rotation's first `worker` runs in 23 — the fork order the boot trace's `SYS_FORK` lines record.
+Either child can come back whenever its console happens to be fed, so every `wait()` in the battery
+recognises both by pid, and a round of the rotation that reaped one of them waits again for a child
+of its own.
 
-The probe it replaced asserted the opposite. Until 6.5 init called `read()` on fd 1 and expected
-`ENOSYS`, because TTY had no receive side; with one, that read would park init itself for the rest
-of the boot. It was deleted rather than re-aimed — the console is not write-only any more, so there
-is no refusal left to assert — and the count in `open.deny ok n=11` dropped by one with it.
+The probe the first child replaced asserted the opposite. Until 6.5 there was a `read()` on fd 1
+that expected `ENOSYS`, because TTY had no receive side; with one, that read would park the caller
+for the rest of the boot. It was deleted rather than re-aimed — the console is not write-only any
+more, so there is no refusal left to assert — and the count in `open.deny ok n=11` dropped by one
+with it.
 
-init is a plain `minixrs-ipc` program — no SEF, because it is not a server. The rest of its body is
-a respawn loop: `PM_FORK`; the child (`m_type == 0`) issues `PM_EXEC` naming the binary it wants to
-become; the parent (`m_type > 0`) issues `PM_WAIT` to reap the zombie, then loops. Each cycle
-recycles a fork-pool slot with a fresh endpoint generation — observable in the boot trace as
-repeating `SYS_FORK` → `SYS_EXEC` → `SYS_EXIT` triples, the proof that fork, exec, teardown, and
-reap all compose.
+### The rotation
 
-Since slice 5.6 the exec target is the *caller's* choice — `PM_EXEC` carries a name, rather than PM
-hardcoding one — and init **alternates** between two binaries, so the trace shows `name=worker` and
-`name=hello` on successive cycles:
+After its own proofs the battery runs other programs. `PM_FORK`; the child (`m_type == 0`) issues
+`PM_EXEC` naming what it wants to become; the parent (`m_type > 0`) issues `PM_WAIT` to reap it.
+Since slice 5.6 the exec target is the *caller's* choice — `PM_EXEC` carries a name or a path rather
+than PM hardcoding one — and the rotation uses four:
 
-- **`worker`** is slice 5.5's exec-ABI probe. It validates the SysV initial stack against its own
-  `sp` and reports the verdict as its exit status, which init prints once (keyed on the child's
-  *pid*, because PM parents the demo stubs to init and stub D's deliberate SIGSEGV would otherwise
-  be the first thing reaped).
-- **`hello`** is slice 5.6's C milestone, linked against the musl fork.
+- **`worker`** is slice 5.5's exec-ABI probe, a boot module named by its module name. It validates
+  the SysV initial stack against its own `sp` and reports the verdict as its exit status, which the
+  battery prints once as `exec stack ok` — keyed on the *pid* of the first `worker` it forked,
+  because a `wait()` can return any child.
+- **`/bin/hello`** is slice 5.6's C milestone, linked against the musl fork and, since slice 5.9,
+  exec'd by absolute path off the root filesystem.
+- **`bigprog`** is a module whose 2 MiB `.bss` crosses where the user stack used to sit — the user
+  address map's regression fixture.
+- **`/bin/fileio`** is the C file-I/O proof, by path like `hello`. See
+  [C Library & musl Port](../libc/overview.md).
 
-Alternating rather than switching is deliberate: retiring `worker` to make room for `hello` would
-have taken the exec-ABI proof down with it. See [C Library & musl Port](../libc/overview.md).
+**A round forks all four and then reaps all four, and there are three rounds.** Forking the four
+together makes them run side by side by construction — `hello` and `fileio` above all, two musl
+programs whose overlap is what proves each process has its own thread pointer. Reaping the whole
+round before the next begins means at most one `fileio` is ever alive, which matters because it
+truncates and rewrites one file. And each round's children are gone before the next round's are
+forked, so the same fork-pool slots are recycled with an advancing endpoint generation — visible in
+the boot trace as `SYS_FORK` → `SYS_EXEC` → `SYS_EXIT` triples, the proof that fork, exec, teardown
+and reap all compose. Three rounds, each for a reason: the first is every program's first exec; the
+second runs each slot again after a teardown; the third reuses a slot that has already been reused
+once, so the second round's own teardown is exercised too.
 
-The demo stubs A–D remain installed alongside init as a live regression battery: A↔B exercise the
-raw SEND/RECEIVE/SENDREC primitives, C exercises the kernel→SCHED quantum-delegation round-trip, and
-D exercises the page-fault→VM path and the out-of-region SIGSEGV kill — coverage that init and
-worker, which only fork/exec/wait/getpid, do not provide.
+Every child's exit status is checked against what its program exits with — `worker`'s positive
+sentinel, 0 for the other three. If every fork worked, every status was right and twelve children
+were reaped, the battery prints
+
+```text
+minix.rs battery: rotation ok rounds=3 n=12
+```
+
+and otherwise a `rotation FAIL round=<r> …` line for each thing that went wrong, as it happens — a
+wrong status, a refused fork or exec, a failed wait — and no `ok` line. For the three programs that
+exit 0 the check can catch a wrong exit code but not a death, since a killed process is reaped with
+status 0 too; their own console lines are what prove they ran. A child killed while the battery is
+already blocked in `wait()` gives no line at all, for the reason init's verdict can go missing.
+
+Until pre-Phase-7 chunk 6 the rotation never ended: init forked one program after another for as
+long as the boot ran. A boot that never stops forking can never be at rest.
+
+### The end, and the keyboard's gate
+
+After the last round the battery waits for its two proof children. When the `/dev/hvc0` child has
+been reaped and the `read(0)` child is the only child left, it prints
+
+```text
+minix.rs battery: kbd wait
+```
+
+and waits again. That line, together with the child's `stdin ok`, is what
+[the typing script](../build.md#typing-and-the-typed-look) waits for: once both are in the log the
+battery is blocked in `wait()`, the child in `read(0)`, and init in its own `wait()` for the battery
+— so nothing can write to the console until a whole line has been typed, however long that takes.
+The line says who is left, not what that child is doing, which is why the script needs both. It is
+not printed if the `read(0)` child came back first, or if a round of the rotation was abandoned and
+its children might still be writing.
+
+When the `read(0)` child has printed `kbd ok` and been reaped, the battery exits with
+`BATTERY_PASS`, and [init](#init-pid-1) says `battery ok`.
+
+On a boot that is not fed, both children stay parked, the battery stays in `wait()`, and none of
+this happens: no `kbd wait`, no exit, no verdict. Nothing is runnable, so the boot is at rest there
+instead.
+
+### The demo stubs
+
+The demo stubs A–D are a second, older regression battery, hand-written in assembly: A↔B exercise
+the raw SEND/RECEIVE/SENDREC primitives from a process with no runtime at all, A's bad-pointer
+probes exercise the kernel's `EFAULT` answers, C exercises the kernel→SCHED quantum-delegation
+round-trip, and D exercises the page-fault→VM path and the out-of-region SIGSEGV kill — coverage the
+battery and its programs do not provide. Since pre-Phase-7 chunk 6 they are **off by default**: A, B
+and C never block, so a boot that has them is never at rest. A kernel built with `--features
+boot-stubs` installs them, and CI boots one briefly to keep their lines checked (see
+[Boot stubs](../build.md#boot-stubs-boot-stubs-feature)).
 
 ### The persistence probe
 
 The root image ships `/etc/boots`, one byte holding the ASCII digit `0`. After the read path and the
-device probes, and **before** any of its write probes, init reads the file, prints
+device probes, and **before** any of its write probes, the battery reads the file, prints
 
 ```text
-minix.rs init: persist gen=<n>
+minix.rs battery: persist gen=<n>
 ```
 
 and then rewrites it with the next digit: `open(O_RDWR | O_TRUNC)`, one `write`, `close` — requests
@@ -842,13 +982,13 @@ boot of [the same disk image](../boot/overview.md#booting-the-same-image-twice) 
 which nothing can print unless the first boot's truncate and write went through VFS, MFS and
 `virtio-blk` into the root partition and were still there after the machine was gone.
 
-A failing step prints `minix.rs init: persist FAIL <step>` and ends the probe: `open`, `read`,
+A failing step prints `minix.rs battery: persist FAIL <step>` and ends the probe: `open`, `read`,
 `value`, `close`, then the rewrite's `reopen`, `write`, `short` and `close2`, with `rc=` where the
 step answered an errno. A counter that could not be read is never rewritten.
 
-The probe runs ahead of the write battery for two reasons. A reboot of a used image is judged by
-this line alone and stopped soon after it, because the battery — which creates files that must not
-exist and fills files that ship empty — was designed against a fresh image and what it does on its
+The probe runs ahead of the write probes for two reasons. A reboot of a used image is judged by this
+line alone and stopped soon after it, because the write probes — which create files that must not
+exist and fill files that ship empty — were designed against a fresh image and what they do on their
 own leftovers is not defined. And the generation is then read before this boot has written a single
 block. The price is that the rewrite is the first filesystem write of every boot, ahead of
 `fs.write`: a broken write path shows as `persist FAIL` first.

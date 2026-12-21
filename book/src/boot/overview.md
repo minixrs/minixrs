@@ -43,7 +43,7 @@ kmain()  (kernel/src/main.rs)
   │     around the framebuffer; then print [fb] ok or [fb] FAIL, if Limine reported one
   │  6. gic::init() + enable the virtual-timer PPI + timer::init(100 Hz)
   │  7. arch::userland_bootstrap() — probe virtio-mmio; with no framebuffer accepted, allocate the
-  │     GPU surface ([fb] gpu) or print [fb] none; load the boot image, install the demo stubs
+  │     GPU surface ([fb] gpu) or print [fb] none; load the boot image (and, with boot-stubs, install the demo stubs)
   │  8. proc::sched::run() — first ERET into EL0
   ▼
 User processes run  (scheduler picks the highest-priority runnable proc)
@@ -238,6 +238,7 @@ lost.
 | `rs`      |       2 | yes                      |
 | `pm`      |       0 | yes                      |
 | `init`    |      10 | yes — becomes PID 1      |
+| `battery` |      −1 | no — exec-only target    |
 | `worker`  |      −1 | no — exec-only target    |
 | `bigprog` |      −1 | no — exec-only target    |
 | `rootfs`  |      −1 | no — not an ELF          |
@@ -249,12 +250,16 @@ module arrives. Kernel tasks (`ASYNCM`, `IDLE`, `CLOCK`, `SYSTEM`, `HARDWARE`) o
 proc numbers and are internal to the kernel — they have no ELF binary. `NR_BOOT_PROCS` is 16: slots
 `0..=15`.
 
-Alongside the boot modules, `userland_bootstrap` hand-installs four demo stubs (A–D) at proc numbers
-16–19, just past the boot image; PM's fork pool starts at 20. They are not part of the archive; they
-are small EL0 programs kept as a live regression battery for the IPC primitives, SCHED delegation,
-and the page-fault / SIGSEGV paths that `init` and `worker` do not exercise. So the boot trace shows
-nineteen address-space (`[as]`) lines — fourteen servers and drivers, `init`, and the four stubs —
-but neither exec-only module, which is never loaded until an `exec` names it.
+Proc numbers 16–19, just past the boot image, are reserved for four demo stubs (A–D); PM's fork pool
+starts at 20 either way. The stubs are not part of the archive: they are small EL0 programs kept as
+a regression battery for the IPC primitives, SCHED delegation, and the page-fault / SIGSEGV paths
+that the user programs do not exercise, and `userland_bootstrap` hand-installs them only in a kernel
+built with [`--features boot-stubs`](../build.md#boot-stubs-boot-stubs-feature) — off by default
+since pre-Phase-7 chunk 6, because three of them never block and a boot that has them never comes to
+rest. So the default boot trace shows fifteen address-space (`[as]`) lines at start-up — fourteen
+servers and drivers, and `init` — and a stubs boot nineteen, but none of the exec-only modules,
+which are never loaded until an `exec` names them. The first to be named is `battery`, which `init`
+[forks and execs](../servers/overview.md#init-pid-1) as its first act.
 
 ### The virtio probe
 
@@ -622,13 +627,13 @@ Two further variables apply to a `disk` boot only (the other two values reject t
 ### Booting the same image twice
 
 A write to the disk root survives the machine, which the ramdisk could never show. The root image
-ships `/etc/boots` holding the digit `0`; `init` prints what it reads there as `minix.rs init:
-persist gen=<n>` and stores the next digit
+ships `/etc/boots` holding the digit `0`; the battery prints what it reads there as `minix.rs
+battery: persist gen=<n>` and stores the next digit
 ([the persistence probe](../servers/overview.md#the-persistence-probe)). A fresh image prints
 `gen=0`. Booting the image a `disk` boot just wrote, with no rebuild, prints `gen=1`:
 
 ```sh
-timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release > disk.log 2>&1
+timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release > disk.log 2>&1
 MINIXRS_VBLK_IMAGE=target/disk.img timeout 60 \
     cargo run -p minixrs-kernel --target aarch64-unknown-none --release > reboot.log 2>&1
 tools/check-boot-log.sh reboot reboot.log
@@ -637,11 +642,11 @@ tools/check-boot-log.sh reboot reboot.log
 The second command must run before anything rebuilds `target/disk.img`, which every plain `disk`
 boot does. Run it once per disk boot: every boot of the image stores the next digit, so a second
 reboot of the same image prints `gen=2` and fails the reboot set by design; take a fresh disk boot
-first. The reboot is checked against its own marker pair and nothing else, because `init`'s write
-battery was designed against a fresh image; it needs only the probe's line, so it is a short boot.
-What it shows is that writes **reach the device**. It shows nothing about the flush: QEMU serves a
-raw image through the host's page cache, so the first boot's writes are in the file whether or not
-the guest flushed them.
+first. The reboot is checked against its own marker pair and nothing else, because the battery's
+write probes were designed against a fresh image; it needs only the probe's line, so it is a short
+boot. What it shows is that writes **reach the device**. It shows nothing about the flush: QEMU
+serves a raw image through the host's page cache, so the first boot's writes are in the file whether
+or not the guest flushed them.
 
 ### The firmware writes to the disk too
 

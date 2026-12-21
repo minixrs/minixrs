@@ -215,8 +215,8 @@ moves what is "above the image". The five virtio driver rows take priv ids 16–
 above the user slot, so `install_stub_privs` can never overwrite an image row's privileges. Two
 compile-time asserts pin it (`USER_PRIV_ID >= N_IMAGE`; the lowest stub priv id above
 `USER_PRIV_ID`); the next row added to the image fails the build instead of colliding. With the
-stubs on, a collision does not show as a `FAIL` line: it hangs the boot, and `--no-default-features`
-cannot see it at all.
+stubs on, a collision does not show as a `FAIL` line: it hangs the boot, and a default boot — which
+installs no stub — cannot see it at all.
 
 The shared user priv slot is the same shape: `populate_user_priv`'s `USER_IPC_TO` widens
 `USER_PRIV_ID` (slot 21), and **every entry costs a pair of bits**, because the slot is above
@@ -324,29 +324,86 @@ into the MXBI archive like any server and the ordinary `userland.rs` load loop l
 **It carries user-grade privilege, which is the point.** Its `BootEntry.trap_mask` is `USR_T`, not
 `SRV_T`, and it is pointed at the shared user priv slot rather than a dedicated server-grade one
 (the `init_boot_image` special-case is in [kernel.md](./kernel.md)). So init SENDRECs its servers
-and **makes no kernel calls at all** — exactly the forked-child profile, which is what makes it a
-usable proof of the user-facing paths. `USR_T` admits **SENDREC only**: a user-grade `ipc_receive`
-fails `ETRAPDENIED`. To block a user-grade process, SENDREC to a server that never replies (6.1's
-`idle_park`).
+and **makes no kernel calls at all** — exactly the forked-child profile. `USR_T` admits **SENDREC
+only**: a user-grade `ipc_receive` fails `ETRAPDENIED`. To block a user-grade process, SENDREC a
+request its server holds: init parks in a console read, which VFS parks until input arrives.
 
-**init's two proof children are not forked under `idle-probe`** (slices 6.5, 6.6 and 6.8). The first
-blocks in `read(0)` — twice since slice 6.8, below — and the second in a read of `/dev/hvc0`, each
-until its console is fed, which on an unfed boot is never, and `idle_park` waits for `ECHILD` — so
-the wait would never return and `idle.park` would never print. The forks and their reaps are
-`cfg(not(feature = "idle-probe"))`, which means that hand-run configuration does not exercise
-receive at all. Drop the `cfg` when the idle debt is paid and `idle-probe` goes.
+**init does four things and proves nothing itself** (pre-Phase-7 chunk 6; until then init *was* the
+boot's test suite, and the proofs are now [the battery](#the-battery)'s):
+
+1. **Says hello** — `minix.rs init: hello via VFS write`, PID 1's own first write, through VFS and
+   TTY.
+2. **Starts the battery.** It forks, and the child `PM_EXEC`s the boot module `battery` — a module
+   name, not a path. A refused fork prints `minix.rs init: battery FAIL fork rc=-N`; a refused exec
+   is printed by the child (`battery FAIL exec rc=-N`), which then exits with its own positive
+   status so the parent's reap prints `battery FAIL status=0x4500` under it.
+3. **Reaps it, by pid.** `PM_WAIT` in a loop until the pid that comes back is the battery's; any
+   other child is reaped and ignored. That is not hypothetical: with `boot-stubs` on PM parents the
+   demo stubs to init, and stub D's zombie is what the first `wait()` returns. Then one verdict
+   line: **`minix.rs init: battery ok`** when the status is exactly a normal exit with
+   `execstack::BATTERY_PASS` (`0x42`), **`minix.rs init: battery FAIL status=0x<hex>`** (forbidden)
+   for anything else — status 0 included, which is what `exit(0)` and PM's kill path both leave
+   ([Exit-status probes](./testing-and-markers.md#exit-status-probes)).
+4. **Parks** in a `read(0)` loop, discarding what it reads.
+
+**`battery ok` means the battery ran to its end, not that every proof passed.** A failed proof
+prints its own forbidden line and the battery carries on to the same exit, so read the line with the
+forbidden list, never instead of it.
+
+**The verdict needs a fed and typed boot.** The battery exits only after both its proof children
+have, and they wait for the feeder and the dumper. On any other boot init stays blocked in step 3
+for good and prints no verdict — a boot at rest all the same, since nothing is runnable.
+
+**A battery killed while init is already blocked in `PM_WAIT` is silence, not a `FAIL` line.** PM's
+kill path makes the zombie without waking a parent that is already waiting — only an exit does — so
+the wait never returns. That is PM's gap, owned by
+[pre-Phase-7 chunk 8](../plans/phase-7-prep.md#chunk-8-processes-from-c); until it closes,
+`status=0x0` reaches init only from an `exit(0)` or a kill that lands before the wait.
+
+**The park is a console read, never `PM_WAIT`.** With no child left PM answers `ECHILD` at once, and
+a loop on that spins — the boot would never rest. A read of an empty console is parked inside VFS,
+so init is not runnable and costs nothing. The side effect is that **init eats console input once
+the battery is done**: whatever is typed after `battery ok` is read and thrown away, which also
+means keyboard echo no longer stops at 256 unread bytes on such a boot. Phase 7 replaces the loop
+with whatever PID 1 respawns.
+
+`MF_PRIV_PROC` stays set on init's `mproc` seed (unkillable PID 1). That flag gates only the kill
+path — not fork, wait or getpid — so PM still serves init as an ordinary client.
+
+The `userland/init` crate is **freestanding, like `worker` and not like a server**: dependencies are
+`minixrs-ipc`, `kernel-shared` and the brand's `minixrs-abi-note` only, with **no `server-rt` and no
+SEF**, its `_start` shim and panic handler are `not(test)`-gated, and its `user.ld` is `worker`'s
+verbatim (slice 4.8 — see [phase-4-servers.md](../plans/phase-4-servers.md)). A host test holds
+`tools/screendump.sh`'s copy of the `battery ok` line to init's.
+
+## The battery
+
+`userland/battery` (package `minixrs-battery`, pre-Phase-7 chunk 6) holds **every proof an ordinary
+user process makes of the system at boot**. It is the file that was init's `main.rs`, moved with its
+history; init forks and execs it. It is packed into the MXBI archive as an **exec-only module**
+named `battery`, like `worker` and `bigprog` — not a boot process, and not on the root filesystem —
+and is freestanding in the same way init is, with its own copy of init's `user.ld` (its `EFAULT`
+probe's unmapped address depends on that link layout). Every line it prints begins `minix.rs
+battery: `. It is user-grade — SENDREC to PM, VFS and VM, no kernel calls — and it is the first
+*forked* process that itself forks, waits and exits, which is the profile a shell has.
+
+**Its order is fixed, and each step is where it is for a reason** (the reasons are comments in
+`main`; do not reorder it): the console write proofs; the two proof children; the read path, the
+device nodes, the persistence probe, then the write battery and the probes after it, with the leak
+probe last among the filesystem probes; the exec denials; the rotation; the end. The standing rule
+is the one under [Prologue ordering](#prologue-ordering): a hang must localize to the newest probe,
+and a battery of malformed requests goes after the proofs it could take down.
 
 **The proof children are forked in a fixed order, hold a fork slot each, and are reaped by pid.**
-The `read(0)` child is init's first fork and the `/dev/hvc0` child its second, both through one
-`fork_proof_child`. The order is load-bearing: the serial reader has to be the *older* entry in
+The `read(0)` child is the battery's first fork and the `/dev/hvc0` child its second, both through
+one `fork_proof_child`. The order is load-bearing: the serial reader has to be the *older* entry in
 VFS's park table for the per-driver walk to have something to pass over (see
 [Parking a console read](#parking-a-console-read)). Neither is one of the rotation's children, and
-each comes back whenever its console happens to be fed, so the rotation's `wait()` checks every
-reaped pid against both and **waits again** — in a loop, since the second wait can return the other
-proof child — whenever it reaped one of them: that turn has not yet reaped a child of its own, and
-without the extra wait the rotation runs one child deeper for the rest of the boot. What the slots
-do to the fork-cycle markers, and why a proof child closes its descriptor before it exits, are in
-[`testing-and-markers.md`](./testing-and-markers.md#markers).
+each comes back whenever its console happens to be fed — in the middle of the rotation or after it,
+by the feeder's clock — so **every `wait()` in the battery checks the reaped pid against both
+first**: one reaped during a round is absorbed and does not count towards the round, which waits
+again. What the slots do to the fork-cycle markers, and why a proof child closes its descriptor
+before it exits, are in [`testing-and-markers.md`](./testing-and-markers.md#markers).
 
 **The `read(0)` child reads two lines, and the keyboard's is the second** (slice 6.8, K12). Having
 printed `stdin ok` for the serial probe it reads fd 0 again — the same descriptor and the same input
@@ -355,19 +412,55 @@ types over QMP, and prints `kbd ok n=14` or one `kbd FAIL …` line. After `stdi
 without a keyboard line. It writes **no prompt**: the echo of what was typed is TTY's, not the
 child's, and what makes the typed row clean is when the host types
 ([The typed look](./testing-and-markers.md#the-typed-look)). The child's exit status is the last
-verdict it gave. Extending the first child rather than forking a third keeps the fork order above —
-and the slots the fork-cycle markers name — where they were; the price is that the two proofs share
-one reap. A fed boot nobody types at leaves the child parked in its second read for the rest of the
-boot, exactly as an unfed one leaves it in its first, and after the proof **nothing reads the
-console** until Phase 7's shell.
+verdict it gave. Extending the first child rather than forking a third keeps the fork order above;
+the price is that the two proofs share one reap. A fed boot nobody types at leaves the child parked
+in its second read for the rest of the boot, exactly as an unfed one leaves it in its first.
 
-`MF_PRIV_PROC` stays set on init's `mproc` seed (unkillable PID 1). That flag gates only the kill
-path — not fork, wait or getpid — so PM still serves init as an ordinary client.
+**The rotation is three rounds of four, forked together and reaped together** (`ROTATION_ROUNDS`,
+`ROTATION`). A round forks `worker`, `/bin/hello`, `bigprog` and `/bin/fileio` — two module names
+and two paths, so both exec forms run — and then reaps all four before the next round forks
+anything. Three things follow, each by construction:
 
-The `userland/init` crate is **freestanding, like `worker` and not like a server**: dependencies are
-`minixrs-ipc` and `kernel-shared` only, with **no `server-rt` and no SEF**, its `_start` shim and
-panic handler are `not(test)`-gated, and its `user.ld` is `worker`'s verbatim (slice 4.8 — see
-[phase-4-servers.md](../plans/phase-4-servers.md)).
+- **The four overlap.** `hello` and `fileio` running side by side is what proves per-process
+  `TPIDR_EL0`; until this chunk that overlap existed only because stub D's zombie left the endless
+  rotation one child deep.
+- **At most one `fileio` is alive**, which matters because it truncates and rewrites the one
+  `/etc/seekhole` ([Writing probes and denial batteries](#writing-probes-and-denial-batteries)).
+- **Each round reuses the fork slots of the one before** under an advanced endpoint generation. The
+  first round is every program's first exec, which their own markers need; the second is the
+  exec-teardown proof one pass cannot give; the third reuses a slot that has already been reused
+  once, so the second round's own teardown is exercised too — a probe proves as many events as it
+  causes.
+
+**`worker` must stay first in `ROTATION`**: slice 5.5's `exec stack ok` is keyed on the pid of the
+first child forked from slot 0, so reordering the array silently retires that marker.
+
+**Every child's exit status is checked**, not only the first `worker`'s: `worker` exits with
+`EXEC_STACK_PROBE_PASS`, the other three with 0 (a C program replaced by the `worker` fallback may
+exit with `worker`'s code). After the last round, if every fork worked, every status was right and
+the children reaped number rounds × 4, the battery prints **`minix.rs battery: rotation ok rounds=3
+n=12`**, both numbers formatted from the constant and the count. Anything else is a forbidden
+`rotation FAIL round=<r> …` line as it happens — a wrong status, a refused fork or exec, a failed
+`wait` — and no `ok` line; a failure does not stop the remaining rounds. For the three programs that
+exit 0 the status check catches a wrong exit code and cannot catch a death, since PM's kill path
+leaves 0 too: their console lines are what prove they ran. And a child killed while the battery is
+already blocked in `wait()` gives no line at all — the same PM gap as init's.
+
+**The end is a line and an exit.** After the rotation the battery waits for its proof children. When
+the `/dev/hvc0` child has been reaped and the `read(0)` child is the only child left, it prints
+**`minix.rs battery: kbd wait`** once and waits again; when that child is reaped it exits with
+`BATTERY_PASS`. The line says who is left, not what that child is doing — it can come before `stdin
+ok` — and it is withheld when the `read(0)` child is reaped first, and when the rotation abandoned a
+round, since a round's unreaped children may still be writing and the line promises a silent
+console. It is the typed look's gate ([The typed look](./testing-and-markers.md#the-typed-look)). A
+failed `wait` here prints `end FAIL wait rc=-N` (forbidden) and exits with another status, which
+init reports.
+
+**Without a feeder and a dumper the battery never exits.** Unfed, both proof children stay parked
+and the battery stays in `wait()` behind them, holding three fork slots — its own and theirs — for
+the whole boot; fed but not typed at, it prints `kbd wait` and waits for keys that never come. A
+host test in the crate holds `tools/feed-console.sh`'s and `tools/screendump.sh`'s copies of its
+probe and verdict text to its own.
 
 ## The grant pool: the client side
 
@@ -1055,8 +1148,8 @@ system. So (slice 6.5, R1):
 - **Peek, copy, then consume.** A copy the kernel refuses (`EPERM`, `EFAULT`, relayed verbatim)
   consumes nothing: the bytes are still owed to whoever asks next. TTY's ring has `peek` and
   `consume` as two calls for exactly this, and `virtio-console`'s `Rx` has `peek` and `advance`.
-  **In `virtio-console` the order is proved on every fed boot**: init's second proof child reads
-  `/dev/hvc0` into an unmapped address, hears `EFAULT`, and must then read the whole probe — a
+  **In `virtio-console` the order is proved on every fed boot**: the battery's second proof child
+  reads `/dev/hvc0` into an unmapped address, hears `EFAULT`, and must then read the whole probe — a
   driver that advanced before its copy returned comes up short and `hvc0 ok` is absent. **In TTY's
   `do_read` it is still not proved by anything** — no host test calls it and no boot refuses a
   console copy with bytes buffered — so it is a line to check by reading whenever that function
@@ -1370,11 +1463,11 @@ see [Fed boots](./build-and-boot.md#fed-boots). `cons.other ok` is a **fed** boo
 proves that a pass-over happened at *some* `vcon` walk, not which child parked first: were the
 `/dev/hvc0` reader the older of the two, the first walk would answer it with nothing passed over,
 its next read would park behind the `read(0)` reader, and the second chunk's walk would print the
-line anyway. init's fork order makes the first walk the one that does it, and the feeder keeps a
-serial reader parked throughout by not feeding the serial console until `hvc0 ok` is in the log. An
-`EBADF` step or a grant errno behind the pass-over does not earn the line — it is about the notifier
-being *asked*. The pass-over's flag (`retry::Walk`) is made fresh for each notification, so the
-claim is about one walk.
+line anyway. The battery's fork order makes the first walk the one that does it, and the feeder
+keeps a serial reader parked throughout by not feeding the serial console until `hvc0 ok` is in the
+log. An `EBADF` step or a grant errno behind the pass-over does not earn the line — it is about the
+notifier being *asked*. The pass-over's flag (`retry::Walk`) is made fresh for each notification, so
+the claim is about one walk.
 
 ### Grants on the write path
 
@@ -1489,14 +1582,31 @@ fourth DS lookup ahead of `grant_test` and lost the race on 3 stubs-on boots of 
 - This is an ordering fix, not a retry: a stub that faulted before VFS's first instruction after
   `sef_startup` would still win. The forbidden line is what would say so.
 
-**Anything verified only on stub-free boots has not been verified.** Tasks 2 to 4 of slice 6.6 —
-VFS's node and walk, the driver's pure half, and the driver itself — were verified stub-free, and
-the defect above, which Task 2 introduced, stayed in the tree through all three: no stub, no early
-death, no race. Task 5's first stubs-on boot found it. The stub-free config is for iterating and for
-mutations judged by one marker
-([`testing-and-markers.md`](./testing-and-markers.md#mutation-testing)); a change to a server's
-prologue, to its lookups, or to anything that shifts when a server first blocks is not verified
-until a **default (stubs-on) boot has passed `check-boot-log.sh`**.
+**A change to a server's prologue has not been verified until a stubs-on full boot has passed.**
+Tasks 2 to 4 of slice 6.6 — VFS's node and walk, the driver's pure half, and the driver itself —
+were verified stub-free, and the defect above, which Task 2 introduced, stayed in the tree through
+all three: no stub, no early death, no race. Task 5's first stubs-on boot found it. Since
+pre-Phase-7 chunk 6 the stub-free boot is the default one and the only kind CI runs in full, so this
+check is **run by hand, and owed by any change to a server's prologue, to its lookups, or to
+anything that shifts when a server first blocks**:
+
+- Build and boot with `--features boot-stubs`, **fed and typed** like any full boot (the form is
+  under [Fed boots](./build-and-boot.md#fed-boots), with the feature added to the build and to
+  `cargo run`), and give it time: stub C's kernel-call flood shares the CPU with every server, so
+  the boot is many times slower than the default one — budget `timeout 600`.
+- It must pass `check-boot-log.sh disk` **but for one line**: `MISSING [idle] wake ok`, which a
+  stubs-on boot can never print. Any other `MISSING` or any `FORBIDDEN` is a finding. The same log
+  must pass `check-boot-log.sh stubs` whole.
+- Record the boot in the slice's phase-file record; nothing in CI will.
+
+**What CI's stubs boot covers, and what it does not.** `qemu-smoke`'s fourth boot is stubs-on, but
+short, unfed and checked against `tests/qemu-boot.stubs.expected` and the forbidden files only
+([`ci.md`](./ci.md)). It proves the stubs still run and still fault as designed, and that no
+forbidden line — a `grant.test FAIL send` among them — is printed in the part of the boot it
+reaches: the servers' prologues, which is where the race above lives. It does **not** prove that any
+*required* line of the common file survives stub pressure, because it is not held to that file: a
+prologue change that silences one of PM's four grant lines without printing a `FAIL` passes it. That
+is the hand-run boot's to catch.
 
 ## MFS
 
@@ -1507,10 +1617,10 @@ from every CI job (clippy `--all-targets`, miri, llvm-cov — none passes the fe
 with a decision in it is in the lib** (`proto.rs` wire codec, `walk.rs` traversal and read policy,
 the `Vec`-free rewrite of `mkfs-mfs`'s `verify.rs`). See [ci.md](./ci.md) for the extra `cargo
 clippy -p minixrs-mfs --features server` step; `kernel/build.rs` threads `--features server` through
-the nested build the way it threads PM's `--no-default-features`.
+the nested build the way it threads PM's `--features boot-stubs`.
 
 `proto.rs` re-derives its own `rd_i32`/`rd_u64` because `server-rt` is an *optional* dependency —
-the trade `userland/init` already makes.
+the trade `userland/battery` already makes.
 
 The crate is `no_std`, `#![forbid(unsafe_code)]` and has **one dependency** — keep all three: an
 `unsafe`-free filesystem with a single dep is what lets its decisions be host-tested and
@@ -1529,8 +1639,8 @@ to everything, the `memory` driver's `blocks = 0` precedent.
 
 **Every device-derived loop bound has a cap** — `walk::dir_size`'s `MAX_DIR_BYTES`, `size < 0 →
 EIO`, `zone_ok` before every read. A corrupt `size = i32::MAX` would otherwise spin MFS, blocking
-VFS, blocking init. VFS's probes cannot reach that class, which is why it needs unit tests (slice
-5.8 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
+VFS, blocking every user process. VFS's probes cannot reach that class, which is why it needs unit
+tests (slice 5.8 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
 
 ### The root device is chosen by an answer
 
@@ -1653,9 +1763,12 @@ A server's probe battery is how these rules stay proved. The rules for writing o
   diff rather than a deletion nobody reviews.
 - **A C probe sets `errno = 0` before every errno-checked call.** mallocng's ignored `MAP_FIXED`
   guard `mmap` leaves `ENOSYS` behind after the first `malloc`/`fopen` (chunk 5).
-- **With the boot stubs on, two copies of one C program can run at once.** A probe that mutates
-  filesystem state must be serialised (init skips the `fileio` slot while a `fileio` pid lives) or
-  keep its state per pid.
+- **A probe that mutates filesystem state must be serialised, or keep its state per pid.** `fileio`
+  truncates and rewrites the one `/etc/seekhole`, and two copies side by side flake `seek-hole FAIL`
+  — which the endless rotation produced with the boot stubs on. The battery's rotation now forks one
+  `fileio` per round and reaps the whole round before the next ([The battery](#the-battery)), so at
+  most one is alive by construction; anything else that runs a C program twice at once owes the same
+  care.
 - **A probe of a device path must first put the device's hidden state where a skipped step would
   show.** Slice 6.3's mutation that removed the read from `virtio-blk`'s partial write moved no
   marker and no host test: the filesystem never issues a partial write, and a probe that only wrote
@@ -1688,6 +1801,6 @@ Report through the path under test where that is what is being proved: a client'
 be written **through** the descriptor under test (e.g. `/dev/console`, never fd 1), because the
 descriptor is the only thing that proves the table row points where it claims (slices 5.8, 5.10a,
 5.10b and 5.11 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)). The verdict goes the other
-way when the path under test is a *second* console: init's `/dev/hvc0` child writes its line through
-that descriptor — the host reads it off the second chardev — and prints `hvc0 ok` on fd 1, the
-serial console, because the marker files are checked against the serial log (slice 6.6).
+way when the path under test is a *second* console: the battery's `/dev/hvc0` child writes its line
+through that descriptor — the host reads it off the second chardev — and prints `hvc0 ok` on fd 1,
+the serial console, because the marker files are checked against the serial log (slice 6.6).

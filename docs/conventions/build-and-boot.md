@@ -25,41 +25,47 @@ cargo kernel-aarch64
 # match in a file it takes for binary only as "Binary file matches". The
 # kernel's own raw byte per tick is no longer in a default boot's log (the
 # `tick-trace` feature, under "Feature toggles" below).
-# Budget ~6 s of every run for the cargo rebuild, the disk image build (below)
+# Budget ~8 s of every run for the cargo rebuild, the disk image build (below)
 # and UEFI firmware startup before the kernel's first byte: `timeout 8` yields a
 # log with NO kernel output at all (check-boot-log.sh then fails all markers).
 #
-# HOW LONG: **600 s, in the MUSL flavour** (`MINIXRS_SDK=/nonexistent`, as on
+# HOW LONG: **60 s, in the MUSL flavour** (`MINIXRS_SDK=/nonexistent`, as on
 # the command below) for anything you mean to verify against the marker files
-# (qemu-smoke itself gives each full boot 1200 s as of slice 6.4). Musl because
-# that is what CI builds and what the marker files and the timeouts are sized
-# for: an installed SDK is used even with MINIXRS_SDK unset, and its smaller
-# `hello` makes a different, faster boot; if you build in a separate command,
-# set the variable there too. The number is NOT a constant, it tracks how far
-# into the boot the LAST required marker sits. It was 25 s through slice 5.8,
-# 120 s through 5.10a and 300 s through 6.3, and it is stale advice the moment a
-# slice makes the boot longer. Slice 6.4 raised it because a musl disk boot now
-# reaches its last required marker ~396 s in: 600 s is 1.5x that, the factor
-# 300 s had at 6.3. Every measurement, the factors, and which flavour each
-# reading was taken on are in ./ci.md (the bullet "A slice can break the
-# boot-timing budget") and are not restated here. An SDK-flavour boot (drop the
-# variable) gets there in ~248 s and is fine for ITERATION, but it is neither
-# the budget measurement nor a marker-file verification.
-# Re-measure rather than trusting this paragraph: `grep -abo <marker> log | head -1`
-# divided by `wc -c log`, and raise the budget when the fraction climbs. The three
-# things that move it most are the `hello` flavour (~47 KB with the SDK vs ~236 KB
-# with in-tree musl, all of it read through MFS and VFS), the root backend (below:
-# a disk boot completes every block request by a real interrupt instead of a
-# memcpy, and since 6.4 follows every write with a flush, a second interrupt
-# round trip) and whether the demo stubs
-# are on -- `--no-default-features` reaches the same markers **dramatically**
-# faster, because stub C's kernel-call flood dominates a default boot: 5.10b
-# measured the `fs.*` markers landing at ~0.14% of a 60 s stub-free log, and 6.4
-# measured every one of its markers inside the first 0.33% of a 60-75 s one, so
-# `timeout 30` after a separate build is ample there. That is the configuration
-# to iterate and mutation-test in; just remember `check-boot-log.sh` reports FAIL
-# on the stub A-D markers there by design, so judge a stub-free run by grepping
-# the specific marker rather than by the script's overall verdict.
+# (qemu-smoke itself gives each full boot 180 s as of pre-Phase-7 chunk 6). Musl
+# because that is what CI builds and what the marker files and the timeouts are
+# sized for: an installed SDK is used even with MINIXRS_SDK unset, and its
+# smaller `hello` makes a different boot; if you build in a separate command,
+# set the variable there too. The number is NOT a constant, it tracks how long
+# the boot takes to reach its LAST required marker. It was 25 s through slice
+# 5.8, 120 s through 5.10a, 300 s through 6.3 and 600 s from 6.4 until
+# pre-Phase-7 chunk 6, and it is stale advice the moment a slice makes the boot
+# longer. Chunk 6 brought it down: the demo stubs are off by default and the
+# battery's rotation ends, so a fed, typed musl boot prints its last required
+# line, `minix.rs init: battery ok`, about 25 s after `cargo run` starts
+# (everything pre-built) and is then AT REST, printing nothing more. Most of
+# those seconds are the HOST'S clock, not the guest's: about 8 s of cargo,
+# mkimage, QEMU, the firmware and Limine before the kernel's banner, then the
+# feeder's settles and gaps and the 7 s the dumper takes to type; the guest's
+# own work from the banner to `rotation ok` is about half a second. Every
+# measurement, the factors, and which flavour each reading was taken on are in
+# ./ci.md (the bullet "A slice can break the boot-timing budget") and are not
+# restated here. An SDK-flavour boot (drop the variable) is fine for ITERATION,
+# but it is neither the budget measurement nor a marker-file verification.
+# Re-measure rather than trusting this paragraph, and IN WALL-CLOCK SECONDS: a
+# boot that comes to rest stops writing its log, so its last required marker
+# sits near the end of the bytes whatever the timeout was, and the byte
+# fraction earlier slices measured (`grep -abo <marker> log` over `wc -c log`)
+# no longer tells the time. ./ci.md has the method.
+#
+# A boot WITH the demo stubs (`--features boot-stubs`, below) is the slow one,
+# and none of the above describes it: stub C's kernel-call flood shares the CPU
+# with every server, so the same markers arrive many times later (a fed, typed
+# stubs-on disk boot was hand-run under `timeout 600` on 2026-12-20 and reached
+# `minix.rs init: battery ok` about 362 s in), and what moved a boot's length
+# before chunk 6 moves that one still -- the `hello` flavour (~47 KB with the
+# SDK vs ~236 KB with in-tree musl, all of it read through MFS and VFS) and the
+# root backend (a disk boot completes every block request by a real interrupt
+# instead of a memcpy, and follows every write with a flush).
 #
 # QEMU under TCG also advances *guest* time slower than wall-clock, so a
 # `timeout N` run reaches far fewer than N x 100 ticks. For time-based features
@@ -71,12 +77,13 @@ cargo kernel-aarch64
 # exactly this form -- `< <(tools/feed-console.sh <log>) > <log> 2>&1`. And it is
 # a TYPED boot (slice 6.8): tools/screendump.sh runs beside it as a background
 # job on the same log, types a line at the virtio keyboard over QMP, and is
-# waited for after the boot's timeout. Without the feeder the boot loses six
-# required lines, without the dumper three; with the stubs off the dumper fails.
+# waited for after the boot's timeout. Without the feeder the boot loses eight
+# required lines, without the dumper four -- `minix.rs init: battery ok` among
+# them, since the battery cannot finish until its keyboard line has been typed.
 # What each script does, why the feeder is a process substitution, and what an
 # unfed or untyped boot prints are under "Fed boots" below.
 tools/screendump.sh disk.log disk.ppm & dumper=$!
-MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
+MINIXRS_SDK=/nonexistent timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh disk.log) > disk.log 2>&1
 wait "$dumper"   # 0 only with a typed=yes and a scrolled=yes verdict
 
@@ -108,7 +115,7 @@ wait "$dumper"   # 0 only with a typed=yes and a scrolled=yes verdict
 # (H7). Keep the logs apart; the checker and tools/diff-backends.sh each want to
 # be told which is which.
 tools/screendump.sh ramdisk.log ramdisk.ppm & dumper=$!
-MINIXRS_SDK=/nonexistent MINIXRS_ROOT=ramdisk timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
+MINIXRS_SDK=/nonexistent MINIXRS_ROOT=ramdisk timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh ramdisk.log) > ramdisk.log 2>&1
 wait "$dumper"
 
@@ -141,14 +148,15 @@ wait "$dumper"
 #
 # THE REBOOT (the persistence proof): boot the image a disk boot just wrote,
 # as-is, and check it against the reboot marker pair. It must print
-# `minix.rs init: persist gen=1`. THE REBOOT-ORDERING RULE: it MUST run before
-# anything rebuilds target/disk.img -- every plain disk boot does -- so it comes
-# immediately after the disk boot whose image it reads. And RUN IT ONCE PER DISK
-# BOOT: each boot of the image stores the next digit, so a second reboot of the
-# same image prints gen=2 and fails the reboot set by design; take a fresh disk
-# boot first. It needs only that one line (~34 s in locally); CI gives it 180 s.
-# The reboot is NOT fed and NOT typed at: nothing in its marker pair depends on
-# console input, and it is not screen-checked.
+# `minix.rs battery: persist gen=1`. THE REBOOT-ORDERING RULE: it MUST run
+# before anything rebuilds target/disk.img -- every plain disk boot does, the
+# stubs boot below included -- so it comes immediately after the disk boot whose
+# image it reads. And RUN IT ONCE PER DISK BOOT: each boot of the image stores
+# the next digit, so a second reboot of the same image prints gen=2 and fails
+# the reboot set by design; take a fresh disk boot first. It needs only that one
+# line (8 s in locally, 2026-12-20); CI gives it 90 s. The reboot is NOT fed and
+# NOT typed at: nothing in its marker pair depends on console input, and it is
+# not screen-checked.
 MINIXRS_VBLK_IMAGE=target/disk.img timeout 60 cargo run -p minixrs-kernel \
   --target aarch64-unknown-none --release > reboot.log 2>&1
 tools/check-boot-log.sh reboot reboot.log
@@ -214,19 +222,26 @@ tools/check-boot-log.sh reboot reboot.log
 # disk edk2 repairs a damaged primary GPT from the backup before the kernel runs
 # (see ./testing-and-markers.md#mutation-testing) -- add `readonly=on`.
 
-# Clean, stub-free boot for debugging (servers + init/worker only, no demo
-# stubs A-D): add --no-default-features to disable the `boot-stubs` feature.
-timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release --no-default-features
-
-# Prove the kernel idle loop (slice 6.1, spec I14): the opt-in `idle-probe` feature builds init so
-# its rotation ends and it parks, letting the run queue empty. Only meaningful stub-free --
-# `build.rs` refuses it together with the default-on `boot-stubs` (the stubs spin forever, so the
-# queue could never empty) with a message naming `--no-default-features`. Expect `[idle] wake ok`
-# and `[diag tty] irq ok` in the log. CI does not build this configuration. It does not exercise
-# console input either: init forks neither proof child under this feature (the rule is under
-# "init: PID 1" in ./servers-and-drivers.md), so feeding it proves nothing.
-timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
-  --no-default-features --features idle-probe
+# THE STUBS BOOT: a boot WITH the demo stubs A-D, which are off by default
+# since pre-Phase-7 chunk 6 -- add `--features boot-stubs` to the build AND to
+# the boot (the feature rebuilds the kernel and PM; build first, or the rebuild
+# comes out of the boot's timeout). Short, NOT fed, NOT typed at, not
+# screen-checked, and checked against its own marker pair plus the common
+# forbidden file: eleven lines only the stubs cause, all printed while the
+# servers are still starting (the last, stub D's `SYS_EXIT`, about 8.5 s after
+# `cargo run` starts locally; CI gives the boot 90 s). It is a disk boot, so it
+# REBUILDS target/disk.img: run it after the reboot, never between a disk boot
+# and its reboot. A stubs-on kernel never prints `[idle] wake ok` -- stubs A, B
+# and C never block -- so its log fails `disk`, and a default boot's log fails
+# `stubs`. (`--no-default-features` is still accepted and now changes nothing:
+# the default feature list is empty.) What a stubs-on boot is still owed for is
+# under "Prologue ordering" in ./servers-and-drivers.md.
+MINIXRS_SDK=/nonexistent cargo kernel-aarch64 --features boot-stubs
+MINIXRS_SDK=/nonexistent timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
+  --features boot-stubs > stubs.log 2>&1
+tools/check-boot-log.sh stubs stubs.log
+# The default build is stale after that: the next plain `cargo run` rebuilds the
+# kernel and PM without the feature, inside its `timeout` unless you build first.
 
 # Inspect a built user ELF's segments (macOS ships no `readelf`; the pinned
 # toolchain ships llvm-readobj, and --elf-output-style=GNU matches readelf's
@@ -307,10 +322,12 @@ timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
 #   tools/check-boot-log.sh disk    <log>   (a default boot)
 #   tools/check-boot-log.sh ramdisk <log>   (a MINIXRS_ROOT=ramdisk boot)
 #   tools/check-boot-log.sh reboot  <log>   (the reboot above)
+#   tools/check-boot-log.sh stubs   <log>   (the `--features boot-stubs` boot above)
 # `disk` and `ramdisk` each check tests/qemu-boot.expected/.forbidden plus that
 # backend's own tests/qemu-boot.<backend>.expected/.forbidden; `reboot` checks
-# tests/qemu-boot.reboot.expected/.forbidden and nothing else. Then, with one
-# full-boot log of each backend:
+# tests/qemu-boot.reboot.expected/.forbidden and nothing else; `stubs` checks
+# tests/qemu-boot.stubs.expected, and tests/qemu-boot.stubs.forbidden with the
+# common forbidden file. Then, with one full-boot log of each backend:
 #   tools/diff-backends.sh <disk-log> <ramdisk-log>
 # Update the marker files in the same PR when trace formats or the boot roster
 # change, or the qemu-smoke CI job goes red. For the marker-file contract itself
@@ -385,7 +402,7 @@ files has to be given its input on **both** — by `tools/feed-console.sh`, neve
 ```sh
 tools/screendump.sh <log> <out.ppm> &
 dumper=$!
-MINIXRS_SDK=/nonexistent timeout 600 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
+MINIXRS_SDK=/nonexistent timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh <log>) > <log> 2>&1
 wait "$dumper"
 ```
@@ -396,21 +413,21 @@ wait "$dumper"
   for a healthy boot). Process substitution is bash and zsh, not POSIX `sh`.
 - **What the feeder does: four stages, the second console first** (slice 6.6, C12; before it the
   feeder had stages 3 and 4 only, and stage 3 waited for one line).
-  1. It reads `<base>.out` until the guest's own line, `minix.rs hvc0 out`, has come out of it —
-     init's second proof child writes that through `/dev/hvc0`, so seeing it is the guest-to-host
+  1. It reads `<base>.out` until the guest's own line, `minix.rs hvc0 out`, has come out of it — the
+     battery's second proof child writes that through `/dev/hvc0`, so seeing it is the guest-to-host
      direction observed on the host.
   2. It waits `SETTLE` (3) seconds, then writes `minix.rs hvc0 in` and a newline — 17 bytes, one
      time only — to `<base>.in`, in two chunks.
-  3. It polls the log for **both** `[diag vfs] cons.beside ok` and `minix.rs init: hvc0 ok`.
+  3. It polls the log for **both** `[diag vfs] cons.beside ok` and `minix.rs battery: hvc0 ok`.
   4. It writes the serial probe — `minix.rs stdin` and a newline, 15 bytes, one time only — to its
-     stdout, in two chunks, and exits 0. init's first proof child is blocked in `read(0)` for
-     exactly those bytes and prints `minix.rs init: stdin ok n=15`.
+     stdout, in two chunks, and exits 0. The battery's first proof child is blocked in `read(0)` for
+     exactly those bytes and prints `minix.rs battery: stdin ok n=15`.
 
-  The script's `PROBE`, `HVC0_OUT`, `HVC0_IN` and `HVC0_OK` and init's `CONSOLE_PROBE`, `HVC0_OUT`,
-  `HVC0_IN` and `HVC0_OK_LINE` are copies of each other; a host test in `userland/init` reads the
-  script and fails if any differs, so keep each assignment on one single-quoted line. stdout carries
-  the serial probe and nothing else: the second console is written through its own descriptor, and
-  every diagnostic goes to stderr, one line per stage.
+  The script's `PROBE`, `HVC0_OUT`, `HVC0_IN` and `HVC0_OK` and the battery's `CONSOLE_PROBE`,
+  `HVC0_OUT`, `HVC0_IN` and `HVC0_OK_LINE` are copies of each other; a host test in
+  `userland/battery` reads the script and fails if any differs, so keep each assignment on one
+  single-quoted line. stdout carries the serial probe and nothing else: the second console is
+  written through its own descriptor, and every diagnostic goes to stderr, one line per stage.
 - **The second console's host side is a FIFO pair, `target/hvc0.in` and `target/hvc0.out`.**
   `tools/qemu-run.sh` attaches `-chardev pipe,id=hvc0,path=<base>` to a `virtio-serial-device` on
   `virtio-mmio-bus.8` with one `virtconsole` port, on every boot, and makes both FIFOs with `mkfifo`
@@ -452,8 +469,9 @@ wait "$dumper"
 - **The coupling: a boot whose `vcon` is broken loses `stdin ok` as well as `hvc0 ok`.** Stage 4
   waits for stage 3, deliberately: keeping the serial reader parked for the whole of the `hvc0`
   exchange is what lets VFS be seen passing over it (`[diag vfs] cons.other ok`). And since slice
-  6.8 the keyboard's three lines go with them, because the dumper types nothing until it has seen
-  `stdin ok`. Read the first missing line; the order of all six is in
+  6.8 the keyboard's three lines go with them, and since pre-Phase-7 chunk 6 `kbd wait` and `init:
+  battery ok` too, because the dumper types nothing until it has seen `stdin ok` and `kbd wait`.
+  Read the first missing line; the order of all eight is in
   [`testing-and-markers.md`](./testing-and-markers.md#markers).
 - **Each probe is written in two chunks, and the gap between them is load-bearing.** The feeder
   writes the first `SPLIT` (9) bytes, sleeps `GAP` (3) seconds, and writes the rest — to `.in` in
@@ -480,19 +498,24 @@ wait "$dumper"
   up and exits 1 — whichever stage it is in, with nothing written anywhere in stage 1 and nothing
   written to stdout in stage 3 — so a boot that never gets that far cannot leave a poller behind for
   good. There is no stall detection — it is a ceiling and nothing else. Set it a little over the
-  boot's `timeout`; CI uses 1300 against 1200 (see [`ci.md`](./ci.md)).
-- **The gate is ordered, not synchronised.** init forks the reading child before its first file
-  read, and `fileio` reads `/etc/motd` again on every fourth turn of the rotation for as long as the
-  boot runs, so a file read after the park is never long in coming — but nothing makes init wait for
-  the child to park first. A `cons.beside ok` that came late would only delay the feeder.
-- **The reboot is not fed**, and neither is a boot nobody is going to check. An unfed boot — stdin
-  at EOF, or a terminal nobody types at, and nobody on the FIFOs — prints `cons.park` and
-  `cons.beside ok`, never `cons.other ok`, `hvc0 ok` or `stdin ok`, and never the keyboard's three
-  either (below: the dumper types nothing until it has seen `stdin ok`), and so **fails
-  `check-boot-log.sh` on those six lines by design**; both reading children stay parked for the
-  whole boot, which costs the boot nothing but two fork slots. Type at a hand-run boot's serial
-  terminal and the first input lands in the first child's read and prints `stdin FAIL`, which is
-  correct there. Which marker lines hold for which boot is in
+  boot's `timeout`; CI uses 280 against 180 (see [`ci.md`](./ci.md)).
+- **The gate is ordered, not synchronised.** The battery forks the reading child before its first
+  file read, and then reads files for the whole of its prologue, with `fileio` reading `/etc/motd`
+  again in each of the rotation's three rounds, so a file read after the park is never long in
+  coming — but nothing makes the battery wait for the child to park first. A `cons.beside ok` that
+  came late would only delay the feeder. (Until pre-Phase-7 chunk 6 the rotation never ended and
+  there was always another file read to come; a finite rotation took that away, and an unfed boot
+  still prints both lines.)
+- **The reboot and the stubs boot are not fed**, and neither is a boot nobody is going to check. An
+  unfed boot — stdin at EOF, or a terminal nobody types at, and nobody on the FIFOs — prints
+  `cons.park` and `cons.beside ok`, never `cons.other ok`, `hvc0 ok`, `stdin ok` or `kbd wait`, and
+  never the dumper's four either (below: the dumper types nothing until it has seen `stdin ok` and
+  `kbd wait`), and so **fails `check-boot-log.sh disk` on those eight lines by design**. Both
+  reading children stay parked for the whole boot and the battery stays blocked in `wait()` behind
+  them, so `init` never prints its verdict; nothing is runnable, which is a boot at rest all the
+  same, and it costs three fork slots — the battery's and the two children's. Type at a hand-run
+  boot's serial terminal and the first input lands in the first child's read and prints `stdin
+  FAIL`, which is correct there. Which marker lines hold for which boot is in
   [`testing-and-markers.md`](./testing-and-markers.md#markers).
 - **Keyboard input is echoed; serial input is not** (slice 6.8, K10). TTY writes back each byte that
   came from the virtio keyboard, that its input ring accepted, and that is printable ASCII or a
@@ -508,23 +531,24 @@ wait "$dumper"
 ### A checked boot needs the dumper too
 
 Since slice 6.8 `tools/screendump.sh` is no longer only an observer. QMP serves one client at a
-time, so the script that takes the screen dumps is also the one that types — and three required
+time, so the script that takes the screen dumps is also the one that types — and four required
 marker lines exist only because it did.
 
 - **The form is the one above**: the dumper started in the background an instant before the boot,
   pointed at the same log, and `wait`ed for after the boot's `timeout`. It exits 0 only with both
   verdicts, `typed=yes` and `scrolled=yes`; what they prove, the script's stages and its knobs are
   under [The screen check](./testing-and-markers.md#the-screen-check).
-- **A fed boot without the dumper loses exactly three lines** — `[diag vinput] key ok`, `[diag tty]
-  kbd ok` and `minix.rs init: kbd ok n=14` — and nothing else: the `read(0)` child prints `stdin ok`
-  and stays parked in its second read. That is a missing dumper, not a regression.
-- **The dumper needs the feeder.** Its first gate is `stdin ok`, a fed line, so beside an unfed boot
-  it waits out its ceiling and fails.
-- **The dumper needs the demo stubs on.** The typed row is clean only in the quiet stretch of a
-  default boot; against a `--no-default-features` boot the script types, init prints `kbd ok`, and
-  the typed look then fails ([The typed look](./testing-and-markers.md#the-typed-look)). A stub-free
-  fed boot still proves the six serial lines if the script is run beside it and its exit status
-  ignored.
+- **A fed boot without the dumper loses exactly four lines** — `[diag vinput] key ok`, `[diag tty]
+  kbd ok`, `minix.rs battery: kbd ok n=14` and `minix.rs init: battery ok` — and nothing else: the
+  `read(0)` child prints `stdin ok` and stays parked in its second read, the battery prints `kbd
+  wait` and stays blocked in `wait()` for that child, and so `init` never has a battery to reap.
+  That is a missing dumper, not a regression.
+- **The dumper needs the feeder.** Both its gates, `stdin ok` and `kbd wait`, are fed lines, so
+  beside an unfed boot it waits out its ceiling and fails.
+- **The dumper does not need the demo stubs.** Until pre-Phase-7 chunk 6 it did: the typing had to
+  fit a quiet stretch that only stub C's flood made long. It now types at a point the guest stays at
+  until the keys arrive ([The typed look](./testing-and-markers.md#the-typed-look)), so it passes
+  beside a default boot — which is every checked full boot — and beside a fed stubs-on one.
 - **One dumper per QMP socket**, and nothing else on that socket while it runs. Two boots at once
   each need their own `MINIXRS_QMP`.
 - **Do not type at a boot that is being checked.** A key pressed in a window before the dumper has
@@ -651,13 +675,16 @@ and CI runs the driver a window boot uses.
   aarch64-unknown-none --release` opens the console on the GPU's display; click into the window and
   type. Each key is echoed on the screen (and on the serial terminal behind it) and delivered to
   `read(0)`. Three things to expect. The first fourteen bytes typed after the serial probe has been
-  fed go to init's proof child, which will print `kbd FAIL` unless they are its probe — correct on a
-  hand-run boot; on an unfed one that child is still waiting for the serial probe, and typing prints
-  `stdin FAIL`. **Echo stops after 256 unread bytes**: once the proof child has exited nothing reads
-  the console until Phase 7's shell, TTY echoes only what its input ring accepted, and the ring
-  holds 256. And the layout is US QWERTY with no auto-repeat, arrows or function keys. The window
-  boot is proved by hand only — `send-key` enters at the same input layer a window's key events do,
-  and that is as far as CI reaches.
+  fed go to the battery's proof child, which will print `kbd FAIL` unless they are its probe —
+  correct on a hand-run boot; on an unfed one that child is still waiting for the serial probe, and
+  typing prints `stdin FAIL`. **On a boot whose battery does not finish, echo stops after 256 unread
+  bytes**: TTY echoes only what its input ring accepted, the ring holds 256, and once the proof
+  child has exited nothing reads the console — `init` reads it (and throws away what it reads) only
+  after it has reaped the battery, and an unfed boot's battery never exits, because its `/dev/hvc0`
+  child is never answered. On a fed and typed boot the battery finishes, `init` parks in `read(0)`,
+  and echo carries on for as long as the boot runs. And the layout is US QWERTY with no auto-repeat,
+  arrows or function keys. The window boot is proved by hand only — `send-key` enters at the same
+  input layer a window's key events do, and that is as far as CI reaches.
 
 ## The network card
 
@@ -733,30 +760,38 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
 
 ## Feature toggles and dependency claims
 
-- The demo stubs A–D are gated behind a **`boot-stubs` cargo feature (default-on)**. The feature
-  lives on **two** crates — the kernel (gates `arch::aarch64::userland`'s stub code) and PM (gates
-  `mproc::seed`'s stub loop) — because those are the only two that install/seed stubs.
-  `kernel/build.rs` reads `CARGO_FEATURE_BOOT_STUBS` to drop `user_stub.S` from the assembly
-  `sources` and to pass `--no-default-features` through to the *nested* PM build (the nested build
-  has its own feature resolution, so the flag must be threaded through explicitly), keeping kernel
-  and PM in lockstep. The feature is deliberately **not** on `kernel-shared`: a shared-crate default
-  feature gets force-enabled by other dependents (`minixrs-ipc`, `server-rt`) via cargo **feature
-  unification**, which would make it impossible to turn off — so `NR_STUB_PROCS` stays a constant
-  `4`, and `FORK_POOL_BASE` (= 20 since slice 6.10's `vgpu` slot) is therefore stable: disabling
-  stubs leaves slots 16–19 **unoccupied**, it does **not** renumber the fork pool.
+- The demo stubs A–D are gated behind a **`boot-stubs` cargo feature, off by default** since
+  pre-Phase-7 chunk 6 (it was default-on until then): stubs A, B and C never block, so a boot that
+  has them never reaches the idle loop, and the default boot is required to (`[idle] wake ok`).
+  `--features boot-stubs` turns them on; `--no-default-features` is still accepted and changes
+  nothing, both default lists being empty. The feature lives on **two** crates — the kernel (gates
+  `arch::aarch64::userland`'s stub code) and PM (decides whether `mproc::seed` seeds the stubs'
+  slots) — because those are the only two that install/seed stubs. `kernel/build.rs` reads
+  `CARGO_FEATURE_BOOT_STUBS` to add `user_stub.S` to the assembly `sources` and to pass `--features
+  boot-stubs` through to the *nested* PM build (the nested build has its own feature resolution, so
+  the flag must be threaded through explicitly), keeping kernel and PM in lockstep. In PM the
+  feature is read in one place — `seed` calls `seed_in(t, cfg!(feature = "boot-stubs"))` — so the
+  seeding itself takes a runtime flag and PM's host tests cover both configurations whatever the
+  crate was built with. The feature is deliberately **not** on `kernel-shared`: a shared-crate
+  feature is enabled for every dependent (`minixrs-ipc`, `server-rt`) once any one asks for it —
+  cargo **feature unification** — so it could not be kept off there. `NR_STUB_PROCS` therefore stays
+  a constant `4`, and `FORK_POOL_BASE` (= 20 since slice 6.10's `vgpu` slot) is stable: a default
+  boot leaves slots 16–19 **reserved and empty**, it does **not** renumber the fork pool, which is
+  12 slots (20–31) either way.
 - The kernel's per-tick trace byte is gated behind a **`tick-trace` cargo feature, off by default**
   (pre-Phase-7 chunk 4). With it `clock::tick` writes the running process's first name byte (or `?`)
   to the UART on every tick that finds a process running — a visible trace of preemption for a
   hand-run debugging boot, and until that chunk an unconditional part of every boot. Add `--features
-  tick-trace` to the build or `cargo run` command (stubs on), or `--no-default-features --features
-  tick-trace` for a stub-free boot; the two 45 s stub-free boots that proved the gate held 382
-  letters inside `bigprog`'s runs of dots with the feature and none without. **No marker file,
-  script or CI job sets it, and nothing expects its output:** the bytes land inside console lines,
-  so a `tick-trace` log can miss `grep -F` console-line markers and **fails the screen check by
-  design** — `fbcheck` passes over no byte
+  tick-trace` to the build or `cargo run` command, or `--features boot-stubs,tick-trace` for a boot
+  with the stubs on; the two 45 s stub-free boots that proved the gate held 382 letters inside
+  `bigprog`'s runs of dots with the feature and none without. **No marker file, script or CI job
+  sets it, and nothing expects its output:** the bytes land inside console lines, so a `tick-trace`
+  log can miss `grep -F` console-line markers and **fails the screen check by design** — `fbcheck`
+  passes over no byte
   ([`testing-and-markers.md`](./testing-and-markers.md#how-the-screen-is-placed-in-the-log)). Never
   verify anything against the marker files on such a boot.
-- When a `--no-default-features` build doesn't actually drop a feature, suspect cargo **feature
+- When a build without a feature still has it — a `--no-default-features` build that doesn't drop
+  one, a shared crate's feature that is on though this crate never asked — suspect cargo **feature
   unification** — diagnose with `cargo tree -p <crate> --no-default-features -e features -i
   <shared-crate>` (the inverted tree shows *who* still activates it) or `cargo tree -p <crate> -f
   "{p} {f}"` (feature set per crate).

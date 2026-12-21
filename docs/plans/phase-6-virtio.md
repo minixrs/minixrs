@@ -2538,21 +2538,32 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 
 **Phase 7 — userland.**
 
-- **6.1** — `[idle] wake ok` is proved only under `idle-probe`; once the default boot idles (at the
-  latest Phase 7's shell), make it required and delete the feature. With it **6.5 debt 2 / 6.6 debt
-  9**: neither proof child runs under `idle-probe`.
+- ~~**6.1** — `[idle] wake ok` is proved only under `idle-probe`; once the default boot idles (at
+  the latest Phase 7's shell), make it required and delete the feature. With it **6.5 debt 2 / 6.6
+  debt 9**: neither proof child runs under `idle-probe`.~~ **Paid by pre-Phase-7 chunk 6**
+  (2026-12-20): the demo stubs are off by default and the proofs' rotation ends, so the default boot
+  idles; `[idle] wake ok` is required of both full boots, `idle-probe` is deleted, and both proof
+  children run in the boot that idles. The line proves the idle path, not that the boot comes to
+  rest
+  ([the chunk's record](phase-7-prep.md#chunk-6-the-proof-battery-out-of-init-the-default-boot-idles)).
 - **6.4 debt 2** — the no-device state has no standing boot. Owner: Phase 7, with H7's ramdisk
   question.
 - **6.5 debt 5** — no line discipline (canonical mode). Owner: Phase 7. (The echo half was paid by
   6.8; serial echo is in 6.8 debt 1.)
 - **6.8 debt 2** — nothing reads the console after the proof; echo stops at 256 unread bytes. Owner:
-  Phase 7's shell.
+  Phase 7's shell. **Paid in part by pre-Phase-7 chunk 6** (2026-12-20): `init` reads and discards
+  the console once the battery has exited, so the echo no longer stops — on a boot whose battery
+  finishes, which takes the feeder and the dumper. On any other boot the debt is as written, and
+  nothing yet *uses* what is typed.
 - **6.8 debt 3** — a US layout, the main block only, no auto-repeat. Owner: Phase 7, with the line
   discipline.
 - **6.8 debt 5** — `vinput` says nothing when its ring drops a record. Owner: Phase 7's shell, or
   whoever first sees a stuck modifier.
-- **6.8 debt 7** — the typed look is tied to init's prologue order and needs the stubs on. Owner:
-  whoever next edits init's write battery or the stubs; Phase 7's prompt can replace the gate.
+- ~~**6.8 debt 7** — the typed look is tied to init's prologue order and needs the stubs on. Owner:
+  whoever next edits init's write battery or the stubs; Phase 7's prompt can replace the gate.~~
+  **Paid by pre-Phase-7 chunk 6** (2026-12-20): the dumper types once the battery's `kbd wait` and
+  `stdin ok` are both in the log, a point the guest cannot leave until the keys arrive; it passes
+  beside the default, stub-free boot.
 - **6.8 debt 23** — a keyboard byte dropped first suppresses `[diag tty] rx overflow`. Owner: Phase
   7's shell, or the next slice to edit TTY's input path.
 
@@ -2707,10 +2718,13 @@ step and its `qemu-smoke` (run 50653810681) passed without it.
 - **6.2 debt 9** — a wrong register page and a missing `VERSION_1` are caught only indirectly
   (recorded by 6.4, not paid; no owner since).
 - **6.3 debt 3** — `fs.trunc ok n=0` cannot see a dropped truncate. Owner: the next slice that
-  touches init's write battery.
+  touches the battery's write probes (`userland/battery` since pre-Phase-7 chunk 6, which moved them
+  unchanged).
 - **6.4 debt 1** — the flush is evidenced by one line. Owner: the first device whose flush can fail.
-- **6.4 debt 4** — the reboot is checked against 7 lines. Owner: a slice that makes init's write
-  battery idempotent on a used image.
+- **6.4 debt 4** — the reboot is checked against 7 lines. Owner: a slice that makes the battery's
+  write probes idempotent on a used image. Looked at by pre-Phase-7 chunk 6 (2026-12-20) and **not
+  paid**: with no `unlink` the battery cannot restore the image, and probes that accept their own
+  leftovers prove less. It waits on Phase 7's namespace writes.
 - **6.4 debt 5** — two gaps in the GPT parser. Owner: a slice that mounts a second partition.
 - **6.4 debt 9 / 6.8 debt 15** — the read-only gate and `vinput`'s kind check are held by hand-run
   boots. Owner: a slice that gives CI a boot with device or drive options, or `find_root` a seam.
@@ -2722,7 +2736,8 @@ step and its `qemu-smoke` (run 50653810681) passed without it.
   next touches TTY's `do_read`.
 - **6.5 debt 12** — `do_pm_exit`'s free of a parked read. Owner: the slice that first kills a
   process blocked in VFS.
-- **6.5 debt 13** — init's wait-again is guarded by a hand-measured budget.
+- **6.5 debt 13** — the wait-again (the battery's, in its rotation and at its end, since pre-Phase-7
+  chunk 6) is guarded by a hand-measured budget.
 - **6.5 debt 14** — `MF_REPLY_PEND`'s clears off the delivery path. Owner: the slice that first
   starts a server by fork and exec.
 - **6.5 debt 16** — `rx FAIL storm` is host-tested only. **6.5 debt 7** — its threshold is a guess.
