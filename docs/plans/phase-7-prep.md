@@ -693,9 +693,10 @@ Disk and ramdisk, fed and typed, 60 s: 272 of 272 each, `typed=yes` and `scrolle
 `netdump: ok tx=1 rx=1`, `diff-backends.sh` clean; the reboot 7 of 7; the stubs boot 125 of 125.
 `[idle] wake ok` is line 204 of the disk log and 247 of the ramdisk one.
 
-- **At rest.** After `init: battery ok` the IPC counter advances about 17 calls a second (22,900 to
-  23,400 in 35.5 s on disk) — RS, SCHED and the servers they call — and the log gains one sampled
-  line every six seconds and nothing else. An unfed boot rests at the same rate after `rotation ok`.
+- **At rest.** After `init: battery ok` the IPC counter advances some 14 to 20 calls a second (the
+  samples run 22,900 to 23,400 in 35.5 s on disk, so 500 to 700 calls) — RS, SCHED and the servers
+  they call — and the log gains one sampled line every six or seven seconds and nothing else. An
+  unfed boot rests at the same rate after `rotation ok`.
 - **A stubs-on full boot** (`--features boot-stubs`, fed, typed, 600 s) passes the `disk` checks but
   for `MISSING [idle] wake ok` and passes `stubs` whole; `init: battery ok` at 364.6 s; it never
   rests (about 97,000 calls a second, stub C's).
@@ -743,7 +744,7 @@ host-helped lines.
 | 4  | each child reaped before the next is forked                    | default, fed, typed      | **nothing moved** — 269 of 269 as the files then stood. Three lines were added for it (below); against them the same log is `MISSING` all three               |
 | 5a | `schedule_next` returns on an empty queue (I14)                | default, fed, typed      | 74 `MISSING`, `[idle] wake ok` among them; the boot stops after VFS's `cdev.deny ok` with the counter at 18 M — a blocked process re-issuing `RECEIVE`        |
 | 5b | `clock::tick` acts on current while idling (I14)               | default, fed, typed      | `[idle] wake ok` **still prints**; 6 `MISSING`; the boot freezes after `hvc0 ok` and the log stops growing                                                    |
-| 6  | `init` parks in a `PM_WAIT` loop                               | default, fed, typed      | **no check fails**; about 100,800 calls a second after `battery ok` where the tree makes 17, a 1.89 MB log where it writes 48.8 kB                            |
+| 6  | `init` parks in a `PM_WAIT` loop                               | default, fed, typed      | **no check fails**; about 100,800 calls a second after `battery ok` where the tree makes under 20, a 1.89 MB log where it writes 48.8 kB                      |
 | 7a | TTY: a scroll repaints nothing (6.7's mutation 7)              | default, fed, typed      | serial checks pass; three looks `FAIL screen row 36 is not in the serial log's console text`                                                                  |
 | 7b | TTY: the screen is not given any `o` (chunk 4's mutation 9)    | default, fed, typed      | serial checks pass; three looks `FAIL screen row 0 is not in the serial log's console text: "minix.rs filei: mallc k"`                                        |
 | 8a | one `-D` define renamed in `build.rs`                          | build                    | `--features boot-stubs` fails with `user_stub.S`'s own message; **the default build succeeds** — it never assembles the file                                  |

@@ -4,7 +4,9 @@
 # tests/qemu-boot.reboot.expected by tools/check-boot-log.sh reboot <log>, and
 # with nothing else -- the common forbidden set is NOT applied, for the reason
 # that file's header gives. So a kernel panic in a reboot is not caught by this
-# pair as such; it is caught by `persist gen=1` never being printed.
+# pair as such. One BEFORE `persist gen=1` is caught by that line never being
+# printed; one AFTER the three required lines -- or any common-forbidden FAIL
+# there -- is outside what this pair checks, and the log passes.
 
 # The counter did not move: the image was booted, written, booted again, and
 # still holds the `0` it shipped with. Either the first boot's rewrite never

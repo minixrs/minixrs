@@ -721,8 +721,9 @@ jobs:
           #     guest's own work, from the kernel's banner to `rotation ok`,
           #     is about half a second. The rest is waiting: about 8 s of
           #     cargo, mkimage, QEMU's start, the firmware and Limine before
-          #     the banner, then the feeder (which settles 3 s before each of
-          #     its writes and splits the probe across a 3 s gap) and the 7 s
+          #     the banner, then the feeder (which settles 3 s before its hvc0
+          #     write and splits each of its two probes across a 3 s gap) and
+          #     the 7 s
           #     it takes to type fourteen keys half a second apart.
           #
           # Measured on the **musl** flavour (dev machine, QEMU 11.0.3,
@@ -743,11 +744,13 @@ jobs:
           # the 4.0x the runner was last read at, for 6.4's reason on the
           # reboot: what is left of the boot is fixed cost and host-clock
           # waiting, which do not scale the way guest work does, and NONE OF
-          # THIS HAS RUN ON THE RUNNER YET. What is known of the runner bounds
-          # it loosely: its reboot printed its line about 29 s in when that
-          # boot still had the stubs spinning, so the firmware and everything
-          # before the kernel cost less than that there. 90 s for the reboot
-          # and the stubs boot is 11x their 8 s and three times that 29 s.
+          # THIS HAS RUN ON THE RUNNER YET. What is known of the runner is thin:
+          # its reboot's line sat at 12% of a 180 s log (22 s by the byte
+          # fraction; the 29 s above adds an offset carried over from another
+          # boot, an inference and not a time the runner printed), when that
+          # boot still had the stubs spinning. Neither figure times this
+          # boot. 90 s for the reboot and the stubs boot is 11x their local
+          # 8 s, and that is all it rests on.
           # Each timeout is burned whole, so the four cost 540 s where three
           # cost 2580.
           #

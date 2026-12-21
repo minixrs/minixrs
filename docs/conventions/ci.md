@@ -405,9 +405,9 @@ whole-project picture.
   start of `cargo run`**, everything pre-built, by sampling the log's size a few times a second and
   noting when it first holds the marker. And **most of a full boot is the host's clock, not the
   guest's**: about 8 s of cargo, `mkimage`, QEMU's start, the firmware and Limine before the
-  kernel's banner; then the feeder, which settles 3 s before each of its writes and splits each
-  probe across a 3 s gap, and the 7 s it takes to type fourteen keys half a second apart. The
-  guest's own work from the banner to `rotation ok` is about half a second. The readings
+  kernel's banner; then the feeder, which settles 3 s before its `/dev/hvc0` write and splits each
+  of its two probes across a 3 s gap, and the 7 s it takes to type fourteen keys half a second
+  apart. The guest's own work from the banner to `rotation ok` is about half a second. The readings
   (2026-12-20, dev machine, QEMU 11.0.3, musl flavour with `MINIXRS_SDK=/nonexistent`, load average
   1.3–2.6, each boot read twice): the full boots' last required marker, `minix.rs init: battery ok`,
   at **24.5 and 24.7 s** into the disk boot and **24.2 and 24.4 s** into the ramdisk boot, the
@@ -420,9 +420,11 @@ whole-project picture.
   24.7 s, deliberately above the 4.0x the runner was last read at, for 6.4's reason on the reboot —
   what is left of the boot is fixed cost and host-clock waiting, which do not scale the way guest
   work does — and 90 s is about **11x** the reboot's and the stubs boot's 8 s. **None of this has
-  run on the runner.** What is known bounds it loosely: the runner's reboot printed its line about
-  29 s in while that boot still had the stubs spinning, so everything before the kernel costs less
-  than that there. The runner's reading is owed after the branch's first runs, and it is taken from
+  run on the runner.** What is known of the runner is thin: its reboot's `persist gen=1` sat at 12 %
+  of a 180 s log, 22 s by the byte fraction, and the 29 s above is that fraction plus an offset
+  carried over from another boot — an inference, not a time the runner printed — taken while that
+  boot still had the stubs spinning. Neither figure times this boot; the timeouts stand on the local
+  readings alone. The runner's reading is owed after the branch's first runs, and it is taken from
   the artifact's logs together with the feeder's and the dumper's own `after <n>s` lines in the
   step's output and in `fb-*.verdict`, since the byte fraction no longer tells the time. **The
   signature of a timeout that is too tight**: a full boot whose markers are missing from some point

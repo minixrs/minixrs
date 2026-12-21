@@ -621,9 +621,10 @@ fi
 gap_polls="$(awk -v g="$GAP" -v p="$POLL" 'BEGIN { n = int(g / p + 0.5); print (n < 1 ? 1 : n) }')"
 rested=0     # whether init's `battery ok` was in the log BEFORE the last look
 rest_early=0 # unscrolled looks taken at rest, of the 2 that end the script
+rest_look=0  # the look number of the previous such look
 while :; do
     if ((SECONDS >= CEILING)); then
-        echo "screendump: FAIL gave up after ${CEILING}s and $looks looks ($failed failed) without a scrolled screen that passed (the typed row was seen at look $typed_look); '$RESTED' never appeared; last early result: $last_early; $(kept)" >&2
+        echo "screendump: FAIL gave up after ${CEILING}s and $looks looks ($failed failed) without a scrolled screen that passed (the typed row was seen at look $typed_look); $(if ((rested)); then echo "'$RESTED' had appeared"; else echo "'$RESTED' never appeared"; fi); last early result: $last_early; $(kept)" >&2
         exit 1
     fi
     if ((rested)); then
@@ -663,9 +664,10 @@ while :; do
         if ((rested)); then
             rest_early=$((rest_early + 1))
             if ((rest_early >= 2)); then
-                echo "screendump: FAIL the screen had not scrolled by the gate and never will: $LOG shows '$RESTED', after which no process writes to the console, and looks $((looks - 1)) and $looks both found it unscrolled (the typed row was seen at look $typed_look); last result: $verdict; $(kept)" >&2
+                echo "screendump: FAIL the screen had not scrolled by the gate and never will: $LOG shows '$RESTED', after which no process writes to the console, and looks $rest_look and $looks both found it unscrolled (the typed row was seen at look $typed_look); last result: $verdict; $(kept)" >&2
                 exit 1
             fi
+            rest_look=$looks
         fi
     else
         failed=$((failed + 1))

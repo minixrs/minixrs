@@ -126,6 +126,14 @@ approved 2026-12-20; its decisions are `B1`–`B12`. This file is the plan and t
     256 of 272 — the sixteen C lines `ci.md` predicts and nothing else, every line this chunk added
     still printed, no forbidden line. No defect; ruling 3 is what makes the third row pass. The
     table is in the tracker.
+- **A third, outside read** (Grok, read-only, at `99e4210`): no defect in the battery, `init`, PM's
+  seeding or the feature plumbing; six wording findings, each checked against the source and fixed.
+  The budget text called chunk 5's inferred 29 s a time the runner printed (it is a 22 s byte
+  fraction plus an offset from another boot); the at-rest rate was written 17 calls a second where
+  the samples give 14 to 20; the feeder settles once, not before each write; two of
+  `screendump.sh`'s failure messages named the wrong look or said the rest line never appeared when
+  it had; the reboot pair's header claimed a panic is always caught, where one after `persist gen=1`
+  passes; and ruling 18's cost left out the un-resized script ceilings.
 
 ## Rulings
 
@@ -188,4 +196,7 @@ these.
     shorten it to a pointer.
 18. **The tool scripts' headers and `ci.yml`'s comments still quote "about 25 s" and the timeouts.**
     They are the scripts' own records of why their defaults are what they are; only the conventions
-    were deduplicated. *If wrong:* five more places to edit when the budget moves.
+    were deduplicated. *If wrong:* five more places to edit when the budget moves. The ceilings are
+    code too, and were not re-sized: `SCREENDUMP_CEILING` defaults to 1300 s and
+    `FEED_CONSOLE_CEILING` to 1800 s, so a hand run whose guest never prints the awaited line waits
+    21 or 30 minutes (CI's `timeout` ends both sooner).
