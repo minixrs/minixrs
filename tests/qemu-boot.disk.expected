@@ -31,7 +31,7 @@
 [devmap] vblk va=0x40001000 pa=0xa000000 intid=48
 
 # The 16-page DMA run at DMA_VA. va= and pages= are asserted; pa= follows them and
-# is not. pa= read 0x40000000 in every local boot, stub-free and default -- the
+# is not. pa= read 0x40000000 in every local boot, stubs on or off -- the
 # probe's reservation is the first bump from the first usable region -- but that
 # region's base comes from the firmware's memory map, which CI's edk2 build may
 # draw differently (the reason ttbr0_pa is never asserted either). pages= is

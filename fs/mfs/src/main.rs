@@ -7,10 +7,10 @@
 //! to bytes. It sits between VFS and a block driver:
 //!
 //! ```text
-//!   init ──VFS_OPEN/READ──► VFS ──FS_LOOKUP/READ──► MFS ──BDEV_READ──► vblk | memory
+//! battery ─VFS_OPEN/READ──► VFS ──FS_LOOKUP/READ──► MFS ──BDEV_READ──► vblk | memory
 //!                            │                       │                    │
 //!                            │                       └── grant: block buf ─┘
-//!                            └── magic grant: init's buffer ───────────────┘
+//!                            └── magic grant: user's buffer ───────────────┘
 //! ```
 //!
 //! The block driver is whichever one the boot prologue selected (slice 6.3):
@@ -79,7 +79,7 @@
 //! every FS request answers `ENODEV`, the `memory` driver's `blocks = 0`
 //! precedent. A `vblk` that is present but refuses the root is not a failure at
 //! all: it is reported on one line and the ramdisk is mounted instead. A
-//! spinning or panicking MFS would block VFS, which would block init, which
+//! spinning or panicking MFS would block VFS, which would block the battery, which
 //! would take every slice-5.4-to-5.6 marker with it.
 
 // Freestanding for the real (bare-metal) build, but a normal host binary under
@@ -663,7 +663,7 @@ fn do_read(
 /// corruption the allocation ordering exists to prevent. Staging first removes
 /// the question rather than answering it three times.
 ///
-/// `init`'s `fs.leak` boot marker is the proof: 256 failing writes, then one that
+/// The battery's `fs.leak` boot marker is the proof: 256 failing writes, then one that
 /// must succeed. Before this change the failures leaked more zones than the image
 /// has free and the final write answered `ENOSPC`.
 ///
@@ -961,7 +961,7 @@ fn create(blocks: &mut Blocks<'_>, mount: &Mount, path: &str) -> Result<(u32, In
 ///
 /// Bounded by [`walk::dir_size`] like [`find_component`], and for the same
 /// reason: a corrupt inode claiming `size = i32::MAX` would otherwise spin this
-/// server, and through it VFS and init.
+/// server, and through it VFS and its clients.
 #[cfg_attr(test, allow(dead_code))]
 fn find_free_slot(
     blocks: &mut Blocks<'_>,
@@ -1167,7 +1167,7 @@ fn place_zone(
 ///
 /// The scan is bounded by `layout.zmap_blocks` — every device-derived loop has a
 /// cap, because a corrupt superblock must not spin this server and, through it,
-/// VFS and init.
+/// VFS and its clients.
 #[cfg_attr(test, allow(dead_code))]
 fn alloc_zone(blocks: &mut Blocks<'_>, mount: &Mount) -> Result<u32, i32> {
     let bits_per_block = u32::try_from(mount.block_size.checked_mul(8).ok_or(EIO)?)

@@ -243,7 +243,8 @@ generation 0 so they can never collide with a real `(gen, proc)` endpoint:
 |      14 | `VNET` (virtio-net)     | yes — the network card; serves no requests |
 |      15 | `VGPU` (virtio-gpu)     | yes — the display; serves no requests      |
 
-Slots 16–19 hold the demo stubs and PM's fork pool starts at 20.
+Slots 16–19 are reserved for the demo stubs — installed only in a `--features boot-stubs` kernel —
+and PM's fork pool starts at 20 either way.
 
 Endpoints at generation 0 are *boot* endpoints; construct one from a task/server `ProcNr` with
 `boot_endpoint(p)`.

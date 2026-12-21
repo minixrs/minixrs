@@ -98,55 +98,67 @@ whole-project picture.
   whenever `boot-scope` did not *succeed*, so a broken classifier costs a boot rather than waving
   every PR through. Add a path to the skip list only if the kernel build provably never reads it,
   and add a self-test case with it
-- `qemu-smoke` runs on the free `ubuntu-24.04-arm` runner and boots the kernel **three times**
-  through the cargo runner, each boot asserting exit 124, the timeout status a healthy run must
-  produce:
+- `qemu-smoke` runs on the free `ubuntu-24.04-arm` runner and boots the kernel **four times**
+  through the cargo runner (three until pre-Phase-7 chunk 6), each boot asserting exit 124, the
+  timeout status a healthy run must produce:
 
-  | Boot    | Command prefix                                         | Timeout | Fed | Log                | Capture (checked)        |
-  | ------- | ------------------------------------------------------ | ------- | --- | ------------------ | ------------------------ |
-  | disk    | `MINIXRS_ROOT=disk`                                    | 1200 s  | yes | `qemu-disk.log`    | `net-disk.pcap` (yes)    |
-  | reboot  | `MINIXRS_ROOT=disk MINIXRS_VBLK_IMAGE=target/disk.img` | 180 s   | no  | `qemu-reboot.log`  | `net-reboot.pcap` (no)   |
-  | ramdisk | `MINIXRS_ROOT=ramdisk`                                 | 1200 s  | yes | `qemu-ramdisk.log` | `net-ramdisk.pcap` (yes) |
+  | Boot    | Command prefix                                         | Kernel                  | Timeout | Fed and typed | Log                | Capture (checked)        |
+  | ------- | ------------------------------------------------------ | ----------------------- | ------- | ------------- | ------------------ | ------------------------ |
+  | disk    | `MINIXRS_ROOT=disk`                                    | default                 | 180 s   | yes           | `qemu-disk.log`    | `net-disk.pcap` (yes)    |
+  | reboot  | `MINIXRS_ROOT=disk MINIXRS_VBLK_IMAGE=target/disk.img` | default                 | 90 s    | no            | `qemu-reboot.log`  | `net-reboot.pcap` (no)   |
+  | ramdisk | `MINIXRS_ROOT=ramdisk`                                 | default                 | 180 s   | yes           | `qemu-ramdisk.log` | `net-ramdisk.pcap` (yes) |
+  | stubs   | `MINIXRS_ROOT=disk`                                    | `--features boot-stubs` | 90 s    | no            | `qemu-stubs.log`   | `net-stubs.pcap` (no)    |
 
   The reboot attaches the image the disk boot just wrote, as-is, which is why the steps are in this
   order: the reboot-ordering rule, and the once-per-disk-boot rule beside it, are in
-  [`build-and-boot.md`](./build-and-boot.md) under "THE REBOOT", with what each boot attaches.
-  `tools/check-boot-log.sh <disk|reboot|ramdisk> <log>` then greps each log — the two full boots
-  against the common marker files plus their backend's own pair, the reboot against its own pair
-  only — and all three are checked even if an earlier one fails, so one run shows the whole story. A
-  third step runs `tools/diff-backends.sh --self-test` followed by the comparison of the two
-  full-boot logs, and a fourth checks the two full boots' network captures (the capture bullet
-  below). All three logs are uploaded in the `qemu-boot-log` artifact, with the screen check's files
-  and the three captures beside them (below). **Blocking** as of phase-5-prep chunk 7. The
-  marker-file contract itself — which file a marker belongs in, what the scripts match, and why
-  expectations must be first-occurrence-only — lives in
-  [`testing-and-markers.md`](./testing-and-markers.md#markers)
-- **The two full boots are fed their console input, on both consoles; the reboot is not** (slices
-  6.5 and 6.6). Each full boot's stdin is `< <(FEED_CONSOLE_CEILING=1300 tools/feed-console.sh <its
-  own log>)` — the form, the feeder, the second console's FIFO pair and the measurements behind them
-  are under [Fed boots](./build-and-boot.md#fed-boots), and which marker lines depend on it under
-  [Markers](./testing-and-markers.md#markers). The invocation did not change for the second console:
-  the same script feeds `/dev/hvc0` through `target/hvc0.{in,out}` first and the serial console
-  after. **Both full boots use the default FIFO pair, which is safe only because they run one after
-  the other** — a job that ever ran two boots at once would have to give each its own
-  `MINIXRS_HVC0`. Two more things are CI's own. The ceiling is **1300 s** against the boot's 1200 s
-  timeout, and the only thing it has to do is exceed that timeout: the build runs *inside* `timeout
-  1200 cargo run`, so nothing is in front of the boot for the ceiling to allow for, and the feeder's
-  clock starts with the boot's. The margin is so that the feeder never gives up on a boot that is
-  still running; the cap is so that a boot that never parks a read does not leave a poller behind
-  for long. Whoever changes a full boot's timeout changes its ceiling in the same edit. And the
-  redirection reads and writes one log file on one command line, which `actionlint`'s shellcheck
-  reports as an informational SC2094 — that is the design, not a finding. **On the runner it behaves
-  as on the dev machine** (read 2026-12-20 from four merged runs,
-  [The runner, read](../plans/phase-6-virtio.md#the-runner-read)): its bash, QEMU 8.2.2 and firmware
-  carry the bytes both ways over the `pipe` chardev's FIFOs, the feeder writes 22 to 31 s into a
-  boot, and by the IPC counter the `hvc0` probe's read is parked when its first chunk arrives and
-  the second comes seconds later — an inference; no line says it. Whether the *serial* probe's two
-  chunks are two drains, a log cannot show. `cons.other ok`, `hvc0 ok` and `stdin ok` all missing
-  there with `cons.beside ok` present is the feeder path or the FIFOs, not a driver, until shown
-  otherwise: the feeder's stderr says which stage it reached. The three keyboard lines go missing
-  with them, since the typing waits for `stdin ok`; those three missing **alone** is the dumper's
-  path, the next bullet's
+  [`build-and-boot.md`](./build-and-boot.md) under "THE REBOOT", with what each boot attaches. **The
+  stubs boot is last, for two reasons**: it is a disk boot and rebuilds `target/disk.img`, which the
+  reboot must find as the first disk boot left it; and its kernel is a second build of the kernel
+  and of PM in the same target directory — made by `cargo kernel-aarch64 --features boot-stubs` on
+  the line before its `timeout`, so the build is charged to no boot, where going back to the default
+  build afterwards would be charged to whichever default boot came next. Why there is a stubs boot
+  and what its marker pair proves are under [Markers](./testing-and-markers.md#markers) ("The stubs
+  boot is checked against its own expected file"), the local command is "THE STUBS BOOT" in
+  [`build-and-boot.md`](./build-and-boot.md), and what this short boot does **not** cover — with the
+  hand-run full boot owed instead — is under
+  [Prologue ordering](./servers-and-drivers.md#prologue-ordering). `tools/check-boot-log.sh
+  <disk|reboot|ramdisk|stubs> <log>` then greps each log — the two full boots against the common
+  marker files plus their backend's own pair, the reboot against its own pair only, the stubs boot
+  against its own expected file and the common forbidden file with its own — and all four are
+  checked even if an earlier one fails, so one run shows the whole story. A third step runs
+  `tools/diff-backends.sh --self-test` followed by the comparison of the two full-boot logs, and a
+  fourth checks the two full boots' network captures (the capture bullet below). All four logs are
+  uploaded in the `qemu-boot-log` artifact, with the screen check's files and the four captures
+  beside them (below). **Blocking** as of phase-5-prep chunk 7. The marker-file contract itself —
+  which file a marker belongs in, what the scripts match, and why expectations must be
+  first-occurrence-only — lives in [`testing-and-markers.md`](./testing-and-markers.md#markers)
+- **The two full boots are fed their console input, on both consoles; the reboot and the stubs boot
+  are not** (slices 6.5 and 6.6). Each full boot's stdin is `< <(FEED_CONSOLE_CEILING=280
+  tools/feed-console.sh <its own log>)` — the form, the feeder, the second console's FIFO pair and
+  the measurements behind them are under [Fed boots](./build-and-boot.md#fed-boots), and which
+  marker lines depend on it under [Markers](./testing-and-markers.md#markers). The invocation did
+  not change for the second console: the same script feeds `/dev/hvc0` through
+  `target/hvc0.{in,out}` first and the serial console after. **Both full boots use the default FIFO
+  pair, which is safe only because they run one after the other** — a job that ever ran two boots at
+  once would have to give each its own `MINIXRS_HVC0`. Two more things are CI's own. The ceiling is
+  **280 s** against the boot's 180 s timeout (1300 against 1200 until pre-Phase-7 chunk 6 — the
+  timeout plus 100 both times), and the only thing it has to do is exceed that timeout: the build
+  runs *inside* `timeout 180 cargo run`, so nothing is in front of the boot for the ceiling to allow
+  for, and the feeder's clock starts with the boot's. The margin is so that the feeder never gives
+  up on a boot that is still running; the cap is so that a boot that never parks a read does not
+  leave a poller behind for long. Whoever changes a full boot's timeout changes its ceiling in the
+  same edit. And the redirection reads and writes one log file on one command line, which
+  `actionlint`'s shellcheck reports as an informational SC2094 — that is the design, not a finding.
+  **On the runner it behaved as on the dev machine** (read 2026-12-20 from four merged runs of the
+  boot as it was before chunk 6, [The runner, read](../plans/phase-6-virtio.md#the-runner-read)):
+  its bash, QEMU 8.2.2 and firmware carry the bytes both ways over the `pipe` chardev's FIFOs, the
+  feeder writes 22 to 31 s into a boot, and by the IPC counter the `hvc0` probe's read is parked
+  when its first chunk arrives and the second comes seconds later — an inference; no line says it.
+  Whether the *serial* probe's two chunks are two drains, a log cannot show. The feeder's lines all
+  missing there with `cons.beside ok` present is the feeder path or the FIFOs, not a driver, until
+  shown otherwise: the feeder's stderr says which stage it reached. The dumper's lines missing
+  **alone** is the dumper's path, the next bullet's; which lines are whose is under
+  [Markers](./testing-and-markers.md#markers)
 - **Both full boots are typed at and screen-checked, by one script, and the check blocks** (slices
   6.7 and 6.8). It is steps inside `qemu-smoke`, not a job, so the gate count does not move. Before
   each full boot the boot step starts `MINIXRS_FBCHECK=target/release/minixrs-fbcheck
@@ -156,34 +168,39 @@ whole-project picture.
   boot's `timeout` has fired is killed and counted as failed** (`1` in the `.rc`, and a line saying
   so appended to the `.verdict`), because the script cannot see QEMU die and one that is still
   looking never saw a line it waits for or never got a scrolled dump to pass. Nothing fails there —
-  all three boots still run. **Since slice 6.8 the script drives the boot as well as watching it**:
-  it types init's keyboard probe over QMP, so it is the only source of the three keyboard lines the
-  marker files require, and a boot step that lost it would fail `check-boot-log.sh` as well as the
-  screen check. **A pass in CI is two verdicts, and the check step asks for each by name.** After
-  the three `check-boot-log.sh` calls, and whatever they said, it prints each `fb-<boot>.verdict`
-  and fails, with an `::error::` naming `fb-<boot>.ppm` and `fb-<boot>.typed.ppm`, unless all three
-  hold: the `.rc` is `0`; the verdict text matches `fbcheck: (ok|early) .* typed=yes` — the typed
-  row was on the screen, exactly, which is the proof that TTY echoed it; and it matches `fbcheck: ok
-  .* scrolled=yes` — a dump of a scrolled screen passed (the first cut of 6.7 took the first dump
-  that passed, which in the default boot is an unscrolled one, and let a TTY whose scroll painted
-  nothing through). The two greps are not the exit status said twice: they are what stops a script
-  that one day exits 0 without having typed from passing, and each pattern starts at the verdict
-  word because a `FAIL typed row not on screen` line holds the text `scrolled=yes` too. `typed=yes`
-  normally arrives on an `early` line, since the row is typed before the screen scrolls. **The
-  reboot is neither typed at nor screen-checked.** What the two verdicts prove, what the check
-  forgives and how to read its verdict line are under
-  [The screen check](./testing-and-markers.md#the-screen-check) and
+  all four boots still run. **Since slice 6.8 the script drives the boot as well as watching it**:
+  it types the battery's keyboard probe over QMP, so it is the only source of the three keyboard
+  lines the marker files require — and, since pre-Phase-7 chunk 6, of `minix.rs init: battery ok`,
+  which needs the battery's last child to have read them — and a boot step that lost it would fail
+  `check-boot-log.sh` as well as the screen check. **A pass in CI is two verdicts, and the check
+  step asks for each by name.** After the four `check-boot-log.sh` calls, and whatever they said, it
+  prints each `fb-<boot>.verdict` and fails, with an `::error::` naming `fb-<boot>.ppm` and
+  `fb-<boot>.typed.ppm`, unless all three hold: the `.rc` is `0`; the verdict text matches `fbcheck:
+  (ok|early) .* typed=yes` — the typed row was on the screen, exactly, which is the proof that TTY
+  echoed it; and it matches `fbcheck: ok .* scrolled=yes` — a dump of a scrolled screen passed (the
+  first cut of 6.7 took the first dump that passed, which in that slice's boot was an unscrolled
+  one, and let a TTY whose scroll painted nothing through). The two greps are not the exit status
+  said twice: they are what stops a script that one day exits 0 without having typed from passing,
+  and each pattern starts at the verdict word because a `FAIL typed row not on screen` line holds
+  the text `scrolled=yes` too. Since chunk 6 the typing comes at the end of the boot, with the
+  screen long scrolled, so both verdicts normally arrive on one `ok … scrolled=yes typed=yes` line
+  (locally; the runner is unread); the first pattern still accepts `early`, for a boot whose screen
+  had not scrolled at the gate. **The reboot and the stubs boot are neither typed at nor
+  screen-checked.** What the two verdicts prove, what the check forgives and how to read its verdict
+  line are under [The screen check](./testing-and-markers.md#the-screen-check) and
   [The typed look](./testing-and-markers.md#the-typed-look)
 - **The artifact carries the dumps.** `qemu-boot-log` uploads `fb-*.ppm`, `fb-*.verdict` and, since
-  slice 6.9, the three `net-*.pcap` captures with the three logs, on every run (`if: always()`),
-  pass or fail. The glob takes two pictures per full boot. `fb-<boot>.ppm` is the **last** dump its
-  script took — the passing scrolled one on a pass, the last one looked at otherwise.
-  `fb-<boot>.typed.ppm` is the script's copy of the typed look's dump (slice 6.8), kept because
-  every later look overwrites the first file; it is the screen with the typed row on it, and on a
-  `typed row not on screen` failure it is the evidence. Each `.verdict` holds the script's whole
-  stderr: the typed look's line, an `early … (not scrolled yet)` line per change in the number of
-  rows on the screen, every failed look's reason, and the final `ok … scrolled=yes`. `early` lines
-  in a passing verdict are normal. `fb-*.rc` is the step's own bookkeeping and is not uploaded. A
+  slice 6.9, the `net-*.pcap` captures — four since pre-Phase-7 chunk 6 — with the four logs, on
+  every run (`if: always()`), pass or fail. The glob takes two pictures per full boot.
+  `fb-<boot>.ppm` is the **last** dump its script took — the passing scrolled one on a pass, the
+  last one looked at otherwise. `fb-<boot>.typed.ppm` is the script's copy of the typed look's dump
+  (slice 6.8), kept because every later look overwrites the first file; it is the screen with the
+  typed row on it, and on a `typed row not on screen` failure it is the evidence. Each `.verdict`
+  holds the script's whole stderr: the typed look's line — normally the passing `ok … scrolled=yes
+  typed=yes` itself — and, for a boot whose screen had not scrolled at the gate, an `early … (not
+  scrolled yet)` line per change in the number of rows on the screen and the final `ok …
+  scrolled=yes`; every failed look's reason; and the script's `PASS` line. `early` lines in a
+  passing verdict are not a failure. `fb-*.rc` is the step's own bookkeeping and is not uploaded. A
   boot whose script never reached a dump (no gate line, no socket) has a `.verdict` and no `.ppm`;
   one that failed before or during the typing has no `.typed.ppm`
 - **Every boot attaches a NIC and leaves a packet capture; the two full boots' captures are checked,
@@ -191,29 +208,30 @@ whole-project picture.
   `filter-dump` writing every frame to the file `MINIXRS_NETDUMP` names, and removes that file just
   before QEMU starts so a capture never holds two boots' frames. That removal is why **each boot
   names its own capture** in the boot step — `net-disk.pcap`, `net-reboot.pcap`, `net-ramdisk.pcap`,
-  relative to the job's directory beside the logs: with one shared name each boot would delete the
-  one before it. A step of its own, **Check the network captures**, then runs `python3 -I
-  tools/check-netdump.py` on `net-disk.pcap` and `net-ramdisk.pcap`, checking both even if the first
-  fails, and fails with an `::error::` naming the capture unless each prints `netdump: ok tx=1
-  rx=<n>`: the driver's boot frame, byte for byte, and slirp's ARP reply after it. A missing or
-  unreadable capture is a `FAIL` (exit 1), not a skip. **The reboot's capture is uploaded but not
-  checked**: nothing requires the 180 s reboot's driver to have run. The step comes *after* the
-  backend comparison and carries `if: !cancelled() && steps.boot.outcome == 'success'`, so it runs
-  whenever the boots did — a failed log check or comparison does not skip it, and its own failure
-  skips neither of them. Like the screen check it is steps inside `qemu-smoke`, not a job, so the
-  gate count does not move. What the capture proves, beside the driver's own `tx ok` and `rx ok`
-  lines, is in the spec of slice 6.9 (decision N9). **The QEMU install step asks for slirp by
-  name**: `qemu-system-aarch64 -M none -netdev help | grep -qx user`, with an `::error::` naming the
-  missing `user` netdev backend. slirp is a QEMU build option, and a QEMU without it would refuse
-  the netdev only inside the boot's `timeout`, where it reads as an unexplained non-124 exit. The
-  `-M none` is not decoration: on QEMU 11.0.3 `-netdev help` alone exits 1 with "No machine
-  specified" and prints no list, so the plain form fails on a QEMU that has slirp. **On the runner**
-  (read 2026-12-20, [The runner, read](../plans/phase-6-virtio.md#the-runner-read)) the guard passes
-  and `filter-dump` writes the same classic, link-type-1 capture as on macOS — but **the capture
-  holds four frames there, not two**: Debian's edk2 brings IPv6 up on the card and sends an MLD
-  report and a neighbour solicitation from its MAC, 3.8 to 5.4 s before the driver's ARP request.
-  The checker passes over them: it counts boot frames and the replies addressed to the card. A check
-  that counts every frame from the card's MAC would pass locally and fail on CI
+  `net-stubs.pcap`, relative to the job's directory beside the logs: with one shared name each boot
+  would delete the one before it. A step of its own, **Check the network captures**, then runs
+  `python3 -I tools/check-netdump.py` on `net-disk.pcap` and `net-ramdisk.pcap`, checking both even
+  if the first fails, and fails with an `::error::` naming the capture unless each prints `netdump:
+  ok tx=1 rx=<n>`: the driver's boot frame, byte for byte, and slirp's ARP reply after it. A missing
+  or unreadable capture is a `FAIL` (exit 1), not a skip. **The reboot's and the stubs boot's
+  captures are uploaded but not checked**: nothing requires a boot cut short at 90 s to have run the
+  driver. The step comes *after* the backend comparison and carries `if: !cancelled() &&
+  steps.boot.outcome == 'success'`, so it runs whenever the boots did — a failed log check or
+  comparison does not skip it, and its own failure skips neither of them. Like the screen check it
+  is steps inside `qemu-smoke`, not a job, so the gate count does not move. What the capture proves,
+  beside the driver's own `tx ok` and `rx ok` lines, is in the spec of slice 6.9 (decision N9).
+  **The QEMU install step asks for slirp by name**: `qemu-system-aarch64 -M none -netdev help | grep
+  -qx user`, with an `::error::` naming the missing `user` netdev backend. slirp is a QEMU build
+  option, and a QEMU without it would refuse the netdev only inside the boot's `timeout`, where it
+  reads as an unexplained non-124 exit. The `-M none` is not decoration: on QEMU 11.0.3 `-netdev
+  help` alone exits 1 with "No machine specified" and prints no list, so the plain form fails on a
+  QEMU that has slirp. **On the runner** (read 2026-12-20,
+  [The runner, read](../plans/phase-6-virtio.md#the-runner-read)) the guard passes and `filter-dump`
+  writes the same classic, link-type-1 capture as on macOS — but **the capture holds four frames
+  there, not two**: Debian's edk2 brings IPv6 up on the card and sends an MLD report and a neighbour
+  solicitation from its MAC, 3.8 to 5.4 s before the driver's ARP request. The checker passes over
+  them: it counts boot frames and the replies addressed to the card. A check that counts every frame
+  from the card's MAC would pass locally and fail on CI
 - **`qemu-smoke` builds `tools/fbcheck` in a step of its own before the first boot** — the tool that
   checks each dump and, since slice 6.8, types at each full boot's keyboard — for `mkimage`'s reason
   below and one more: handed to the script through `MINIXRS_FBCHECK`, the pre-built binary means
@@ -239,14 +257,19 @@ whole-project picture.
   the probe (the device, or the runner's QEMU), not the driver
 - **The boots run in sequence in one job, not as a matrix.** A matrix would rename the required
   "QEMU boot smoke" check, which needs a branch-protection edit, and two QEMUs on one runner would
-  starve each other. The price is the job's `timeout-minutes`, **90** since slice 6.4 (50 before
-  6.3, 65 after it): every boot burns its full timeout, so the boots cost 1200 + 180 + 1200 s = 43
-  minutes, and 90 keeps the 45 minutes of build headroom the 65 had. Whoever changes any of the
-  three timeouts changes `timeout-minutes` in the same edit, by the sum of the differences
+  starve each other. The price is the job's `timeout-minutes`, **60** since pre-Phase-7 chunk 6 (50
+  before 6.3, 65 after it, 90 from 6.4): every boot burns its full timeout, so the boots cost 180 +
+  90 + 180 + 90 s = 540 s = 9 minutes, where 6.4's three cost 1200 + 180 + 1200 s = 2580 s = 43
+  minutes. By the rule that follows, 90 − 34 = 56 — the 45 minutes of build headroom the 65 had, the
+  2 of rounding the 90 carried, and the 9 of boots — rounded up to 60 for the stubs boot's second
+  build of the kernel and PM, which is made inside the boot step but outside any boot's `timeout`.
+  Whoever changes any of the four timeouts changes `timeout-minutes` in the same edit, by the sum of
+  the differences
 - **`qemu-smoke` builds `tools/mkimage` in a step of its own before the first boot.** The runner
   builds the disk image through a nested `cargo run --release -p minixrs-mkimage`, which happens
-  *inside* the boot's `timeout`; on a cold cache that compile would be charged to the first boot and
-  skew the fraction the budget is derived from. Pre-built, the nested cargo only runs it
+  *inside* the boot's `timeout`; on a cold cache that compile would be charged to the first boot —
+  seconds taken out of its timeout, and added to the wall-clock reading the budget is derived from
+  (a skewed byte fraction, when that was the method). Pre-built, the nested cargo only runs it
 - **`fbcheck`'s and the TTY renderer's host tests run in `coverage`**, like `mkimage`'s, since
   `coverage` runs every host test in the workspace. `minixrs-tty` was already on the advisory `miri`
   job's `-p` list, so the renderer's tests now run under Miri as well, although the library half is
@@ -285,18 +308,18 @@ whole-project picture.
 - **The runner is QEMU 8.2.2 and Debian's edk2 2024.02, not the dev machine's QEMU 11 and Homebrew's
   edk2 — and both things 6.4 left unvalidated hold there** (read 2026-12-20,
   [The runner, read](../plans/phase-6-virtio.md#the-runner-read)): Debian's `QEMU_EFI.fd` boots from
-  a modern (version 2) virtio-mmio disk and reads the FAT32 and GPT `tools/mkimage` writes, and 1200
-  s / 180 s clear the runner's TCG with room (the budget bullet below). Had the firmware failed, the
-  disk boot's log would hold no kernel banner and the checker would report every marker missing.
-  **The job no longer installs `ipxe-qemu`** (pre-Phase-7 chunk 5): since slice 6.9 no known reason
-  remained for it. The workflow's comment first attributed its `efi-virtio.rom` to the
-  virtio-blk-PCI ESP drive, which 6.4 removed; then — `info qtree` on a dev machine's QEMU 11.0.3 —
-  to the `romfile` of `virtio-net-pci`, the default NIC `-M virt` added while the runner named no
-  network. QEMU adds that NIC only when no network option is given (`info network`, same QEMU), and
-  since 6.9 every boot gives one — the `-netdev user` behind its `virtio-net-device` — so the
-  default NIC is gone too. The run made without it on purpose was chunk 5's own PR (run
-  50653810681): every boot and every check passed, so the package stays out. The record is 6.9's
-  debt 6, in
+  a modern (version 2) virtio-mmio disk and reads the FAT32 and GPT `tools/mkimage` writes, and the
+  1200 s / 180 s of that day cleared the runner's TCG with room (the budget bullet below, which also
+  has what replaced them). Had the firmware failed, the disk boot's log would hold no kernel banner
+  and the checker would report every marker missing. **The job no longer installs `ipxe-qemu`**
+  (pre-Phase-7 chunk 5): since slice 6.9 no known reason remained for it. The workflow's comment
+  first attributed its `efi-virtio.rom` to the virtio-blk-PCI ESP drive, which 6.4 removed; then —
+  `info qtree` on a dev machine's QEMU 11.0.3 — to the `romfile` of `virtio-net-pci`, the default
+  NIC `-M virt` added while the runner named no network. QEMU adds that NIC only when no network
+  option is given (`info network`, same QEMU), and since 6.9 every boot gives one — the `-netdev
+  user` behind its `virtio-net-device` — so the default NIC is gone too. The run made without it on
+  purpose was chunk 5's own PR (run 50653810681): every boot and every check passed, so the package
+  stays out. The record is 6.9's debt 6, in
   [`phase-6-virtio.md`](../plans/phase-6-virtio.md#slice-69-virtio-net-packet-io-only--milestone)
 - **A slice can break the boot-timing budget, and "it passes locally" is not the check.** The budget
   was 45 s until slice 5.9, 120 s until 5.10a, and 240 s until 5.10b; **every raise has had the same
@@ -305,100 +328,148 @@ whole-project picture.
   `FS_MAX_IO` round at a time. 5.10a: init writes 32 KiB to `/etc/scratch` and reads every byte
   back, ~130 more device round trips plus the zone-allocation and inode write-back traffic under
   them. 5.10b: init's leak battery issues 256 doomed writes before one good one, each a grant plus a
-  BDEV round trip. Measure a marker's *position as a fraction of a fixed-timeout log* (`grep -abo`
-  the marker, divide by `wc -c`) on the **musl** flavour — the one CI builds — and compare it
-  against the same number at the merge base. 5.9 moved the last C marker from ~27% to ~71% of a 45 s
-  run; 5.10a moved it from **27.98% to 56.20% of a 120 s run**, i.e. the boot roughly *doubled*,
-  which cut the safety factor over local from 3.6x to 1.8x and is why the budget went to 240 s;
-  5.10b moved it again, **26.90% to 61.61% of a 240 s run**, a 2.29x jump leaving a 1.62x factor,
-  and the budget went to 600 s. 6.3 is the first measurement that did **not** raise it, and the
-  first taken per backend: at a fixed 300 s the last required marker sits at **66.8%** of the disk
-  boot's log and **48.1%** of the ramdisk boot's, against 48.1% and 55.7% for two boots of the merge
-  base (the spread between two boots of one tree is that wide, so compare against both). The disk
-  boot is the slower one because every block request is completed by a real interrupt instead of a
-  memcpy; ~200 s local under a 600 s budget is a 3.0x factor, so the per-boot budget stayed and only
-  `timeout-minutes` grew. Measure **both** backends from now on and budget for the slower. 6.4
-  raised it again, **600 → 1200 s** for each full boot: the machine boots from one GPT disk, every
-  write to it is followed by a flush (a second interrupt round trip), and the ramdisk boot is no
-  longer device-free — it brings the rootless disk up and falls back. The measurement is two
-  musl-flavour disk boots of the final code (2026-11-22, same dev machine, QEMU 11.0.3,
-  `MINIXRS_SDK=/nonexistent` on the build and on the boot, `len=234280` in each log's `[ksys
-  SYS_EXEC] … name=hello` line), compared in *seconds* because the logs differ in length — a
-  fraction of a 450 s log is not comparable with a fraction of a 600 s one. The last required marker
-  (`[diag vfs] pm-exit reset closed=1`) sits at 88.03% of a 450 s log, **~396 s**, and at 65.57% of
-  a 600 s log (byte 41 876 691 of 63 868 433), **~393 s**; the host's load average fell from 11.6 to
-  2.7 during the second boot and the two still agree within 3 s. The ramdisk boot was read once:
-  57.87% of a 450 s log, **~260 s**. Under 600 s that is 1.5x for the disk boot, so the two full
-  boots went to 1200 s — **3.03x** for the disk boot (1200 / ~396), the factor that let 6.3 keep its
-  budget, and **4.6x** for the ramdisk boot. Each full boot burns its whole timeout, so the raise
-  costs every booting CI run 20 minutes over 6.3; if the runner turns out faster than feared, the
-  remedy is to lower the two numbers again. **The slice first set this budget from the wrong
-  flavour**, by the trap the end of this bullet describes: every boot before its review round ran
-  with the SDK installed and `MINIXRS_SDK` unset, so its `hello` was the SDK's 46 696 bytes
-  (`len=46696`), not the 234 280-byte in-tree-musl one CI builds. Those SDK-flavour boots put the
-  last required marker at 82.0–82.7% of a 300 s disk log across three boots of the final code
-  (82.00%, 82.71%, 82.68%: ~246–248 s) and 59.3% of the ramdisk log (~178 s), with a spread across
-  the slice's tasks of 68.4%–82.7% and 47.7%–59.3%; 900 s was chosen from them, read as 3.63x.
-  Against the musl readings 900 s is 2.27x — under the ~2.5x at which every earlier slice raised —
-  so it was corrected to 1200 s before the branch ever ran on CI. Up to `fs.leak` the two flavours'
-  logs agree to within a few seconds; the whole difference is the C programs' phase, where `hello`
-  and `fileio` are read through MFS and VFS a round at a time. The SDK figures remain true of an
-  SDK-flavour boot and are fine for knowing how long an iteration boot takes; they are not a budget
-  measurement. **Take the budget measurement in the musl flavour** — `MINIXRS_SDK=/nonexistent` on
-  the build *and* on the timed boot — and confirm it from the log's `len=` before using the number.
-  6.3's 66.8% / 48.1% predate this discovery and their flavour could not be re-checked, so do not
-  compare a new reading against them without re-taking the merge base. **The runner's own TCG factor
-  was read on 2026-12-20, and the boot is not slower there.** Nothing of 6.4 had run on CI when 1200
-  s was chosen. There are **two readings, and they are not interchangeable**. By the prescribed byte
-  fraction, on four merged runs the disk boot's last required marker sits at 23.85 to 24.44 % of its
-  1200 s log (286 to 293 s), the ramdisk boot's at 14.5 % (174 s) and the reboot's `persist gen=1`
-  at 12 % of 180 s (22 s) — compare a new fraction with these. By the clock — `screendump.sh`'s wall
-  time at `fs.hole ok`, carried forward by the IPC counter — the same markers are at about 300 s,
-  about 184 s and (carrying a full boot's offset over to the reboot, which has no clock of its own)
-  about 29 s; the factors are taken from these: **4.0x**, **6.5x** and about **6x**. The 6.10 branch
-  read about 331 s and 258 s on the dev machine, so the boot reaches its markers *sooner* on the
-  runner — though the runner's IPC counter runs slower, so it is not simply a faster host — and it
-  is far steadier: 0.6 points across four runs, against ten between two local boots of one tree. No
-  timeout moved. **A budget comparison can therefore be taken from two runs' `qemu-boot-log`
-  artifacts**, which is a better instrument than two local boots; the local rules below still apply
-  to a reading taken before the push
-  ([The runner, read](../plans/phase-6-virtio.md#the-runner-read)). The reboot's 180 s comes from a
-  different number: it needs one line, `persist gen=1`, which lands about 34 s of local wall clock
-  after `cargo run` starts. CI's TCG was assumed slower than local when this was written and has
+  BDEV round trip. (The battery makes those writes since pre-Phase-7 chunk 6; "init" in this history
+  is the program that held them then.) **The method, since chunk 6: wall-clock seconds from the
+  start of `cargo run` to the last required marker, on the musl flavour — the one CI builds — with
+  everything pre-built, compared with the same reading at the merge base; that chunk's paragraph
+  below has the how and the why.** Until then the measurement was a marker's *position as a fraction
+  of a fixed-timeout log* (`grep -abo` the marker, divide by `wc -c`), and every figure from here to
+  that paragraph is one. 5.9 moved the last C marker from ~27% to ~71% of a 45 s run; 5.10a moved it
+  from **27.98% to 56.20% of a 120 s run**, i.e. the boot roughly *doubled*, which cut the safety
+  factor over local from 3.6x to 1.8x and is why the budget went to 240 s; 5.10b moved it again,
+  **26.90% to 61.61% of a 240 s run**, a 2.29x jump leaving a 1.62x factor, and the budget went to
+  600 s. 6.3 is the first measurement that did **not** raise it, and the first taken per backend: at
+  a fixed 300 s the last required marker sits at **66.8%** of the disk boot's log and **48.1%** of
+  the ramdisk boot's, against 48.1% and 55.7% for two boots of the merge base (the spread between
+  two boots of one tree is that wide, so compare against both). The disk boot is the slower one
+  because every block request is completed by a real interrupt instead of a memcpy; ~200 s local
+  under a 600 s budget is a 3.0x factor, so the per-boot budget stayed and only `timeout-minutes`
+  grew. Measure **both** backends from now on and budget for the slower. 6.4 raised it again, **600
+  → 1200 s** for each full boot: the machine boots from one GPT disk, every write to it is followed
+  by a flush (a second interrupt round trip), and the ramdisk boot is no longer device-free — it
+  brings the rootless disk up and falls back. The measurement is two musl-flavour disk boots of the
+  final code (2026-11-22, same dev machine, QEMU 11.0.3, `MINIXRS_SDK=/nonexistent` on the build and
+  on the boot, `len=234280` in each log's `[ksys SYS_EXEC] … name=hello` line), compared in
+  *seconds* because the logs differ in length — a fraction of a 450 s log is not comparable with a
+  fraction of a 600 s one. The last required marker (`[diag vfs] pm-exit reset closed=1`) sits at
+  88.03% of a 450 s log, **~396 s**, and at 65.57% of a 600 s log (byte 41 876 691 of 63 868 433),
+  **~393 s**; the host's load average fell from 11.6 to 2.7 during the second boot and the two still
+  agree within 3 s. The ramdisk boot was read once: 57.87% of a 450 s log, **~260 s**. Under 600 s
+  that is 1.5x for the disk boot, so the two full boots went to 1200 s — **3.03x** for the disk boot
+  (1200 / ~396), the factor that let 6.3 keep its budget, and **4.6x** for the ramdisk boot. Each
+  full boot burns its whole timeout, so the raise costs every booting CI run 20 minutes over 6.3; if
+  the runner turns out faster than feared, the remedy is to lower the two numbers again. **The slice
+  first set this budget from the wrong flavour**, by the trap the end of this bullet describes:
+  every boot before its review round ran with the SDK installed and `MINIXRS_SDK` unset, so its
+  `hello` was the SDK's 46 696 bytes (`len=46696`), not the 234 280-byte in-tree-musl one CI builds.
+  Those SDK-flavour boots put the last required marker at 82.0–82.7% of a 300 s disk log across
+  three boots of the final code (82.00%, 82.71%, 82.68%: ~246–248 s) and 59.3% of the ramdisk log
+  (~178 s), with a spread across the slice's tasks of 68.4%–82.7% and 47.7%–59.3%; 900 s was chosen
+  from them, read as 3.63x. Against the musl readings 900 s is 2.27x — under the ~2.5x at which
+  every earlier slice raised — so it was corrected to 1200 s before the branch ever ran on CI. Up to
+  `fs.leak` the two flavours' logs agree to within a few seconds; the whole difference is the C
+  programs' phase, where `hello` and `fileio` are read through MFS and VFS a round at a time. The
+  SDK figures remain true of an SDK-flavour boot and are fine for knowing how long an iteration boot
+  takes; they are not a budget measurement. **Take the budget measurement in the musl flavour** —
+  `MINIXRS_SDK=/nonexistent` on the build *and* on the timed boot — and confirm it from the log's
+  `len=` before using the number. 6.3's 66.8% / 48.1% predate this discovery and their flavour could
+  not be re-checked, so do not compare a new reading against them without re-taking the merge base.
+  **The runner's own TCG factor was read on 2026-12-20, and the boot is not slower there.** Nothing
+  of 6.4 had run on CI when 1200 s was chosen. There are **two readings, and they are not
+  interchangeable**. By the prescribed byte fraction, on four merged runs the disk boot's last
+  required marker sits at 23.85 to 24.44 % of its 1200 s log (286 to 293 s), the ramdisk boot's at
+  14.5 % (174 s) and the reboot's `persist gen=1` at 12 % of 180 s (22 s) — figures of the boot as
+  it was before pre-Phase-7 chunk 6, so only a fraction of a stubs-on full boot still compares with
+  these (the method for a default boot is the wall-clock one, below). By the clock —
+  `screendump.sh`'s wall time at `fs.hole ok`, carried forward by the IPC counter — the same markers
+  are at about 300 s, about 184 s and (carrying a full boot's offset over to the reboot, which has
+  no clock of its own) about 29 s; the factors are taken from these: **4.0x**, **6.5x** and about
+  **6x**. The 6.10 branch read about 331 s and 258 s on the dev machine, so the boot reaches its
+  markers *sooner* on the runner — though the runner's IPC counter runs slower, so it is not simply
+  a faster host — and it is far steadier: 0.6 points across four runs, against ten between two local
+  boots of one tree. No timeout moved. **A budget comparison can therefore be taken from two runs'
+  `qemu-boot-log` artifacts**, which is a better instrument than two local boots; the local rules
+  below still apply to a reading taken before the push
+  ([The runner, read](../plans/phase-6-virtio.md#the-runner-read)). The reboot's 180 s came from a
+  different number: it needed one line, `persist gen=1`, which landed about 34 s of local wall clock
+  after `cargo run` started. CI's TCG was assumed slower than local when this was written and has
   since been read as no slower for this boot (above); still raise with real headroom rather than
-  trimming to what passes here — think in the *ratio*, not the wall-clock seconds, which are a
-  property of the dev machine. Two mechanical notes: `git stash` does **not** give you the "before"
-  once the slice is committed on a branch — detach to the merge base, and stash only the doc edits
-  so `target/` and `target/musl-sysroot` survive and the two boots differ in nothing but the code.
-  And build (`cargo build`) before the timed `cargo run`, or the rebuild lands inside the timeout
-  and skews the fraction. A third, which has already cost one silently-wrong measurement:
-  **`$MINIXRS_SDK` does not persist across separate shell invocations**, so setting it in one
-  command and booting in another measures the **SDK** flavour, not the musl one the number is
-  defined against. Confirm the flavour from the embedded `hello` size — ~236 KB musl, ~47 KB SDK,
-  ~15 KB fallback — rather than trusting the build warning. A boot-time selftest that reads a
-  **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in every
-  config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with the SDK, ~236 KB
-  with in-tree musl, and ~15 KB in the sysroot-absent fallback
-- **Check the host before believing a budget fraction.** The fraction is a byte position in a log
-  whose length follows host speed. Compare the run's final `[ipc N]` with an earlier run of the same
-  length: 6.7's second recorded run ended at 6.6 M against 54 M and read 74% where a quiet host read
-  65%.
+  trimming to what passes here — think in the *factor* of the timeout over the reading, not in the
+  reading's seconds alone, which are a property of the dev machine. **Pre-Phase-7 chunk 6 lowered
+  all of it — 1200 → 180 s for each full boot, 180 → 90 s for the reboot, a fourth boot at 90 s —
+  and changed the method.** The boot is a different boot: the demo stubs are off by default, so
+  nothing spins beside the servers, and the battery's rotation ends after three rounds, after which
+  the machine is at rest and prints nothing. Two things follow for anyone measuring. **A byte
+  fraction is no longer a time**: the log stops growing when the boot rests, so the last required
+  marker sits at 97–99 % of the log whatever the timeout was. Read **wall-clock seconds from the
+  start of `cargo run`**, everything pre-built, by sampling the log's size a few times a second and
+  noting when it first holds the marker. And **most of a full boot is the host's clock, not the
+  guest's**: about 8 s of cargo, `mkimage`, QEMU's start, the firmware and Limine before the
+  kernel's banner; then the feeder, which settles 3 s before its `/dev/hvc0` write and splits each
+  of its two probes across a 3 s gap, and the 7 s it takes to type fourteen keys half a second
+  apart. The guest's own work from the banner to `rotation ok` is about half a second. The readings
+  (2026-12-20, dev machine, QEMU 11.0.3, musl flavour with `MINIXRS_SDK=/nonexistent`, load average
+  1.3–2.6, each boot read twice): the full boots' last required marker, `minix.rs init: battery ok`,
+  at **24.5 and 24.7 s** into the disk boot and **24.2 and 24.4 s** into the ramdisk boot, the
+  screen check passed at its first look, 25 s in; the reboot's `minix.rs battery: persist gen=1` at
+  **8.0 s**, twice; the stubs boot's last required line, stub D's `SYS_EXIT`, at **8.3 and 8.5 s**,
+  a quarter of a second after the banner. The merge base, same machine, same hour, same way — one
+  fed, typed disk boot at 600 s, stubs on as it then was — put its last required marker (`[diag vfs]
+  pm-exit reset closed=1`) at 65.06 % of its log, **394 s**, which is the figure 6.4 measured, so
+  the two are comparable: the disk boot is sixteen times shorter. 180 s is **7.3x** the full boots'
+  24.7 s, deliberately above the 4.0x the runner was last read at, for 6.4's reason on the reboot —
+  what is left of the boot is fixed cost and host-clock waiting, which do not scale the way guest
+  work does — and 90 s is about **11x** the reboot's and the stubs boot's 8 s. **The first run on
+  the runner** (PR #88) passed all four, its full boots at rest after 25 s by the dumper's clock, as
+  locally; the two 90 s boots print no clock. What was known of the runner before was thin: its
+  reboot's `persist gen=1` sat at 12 % of a 180 s log, 22 s by the byte fraction, and the 29 s above
+  is that fraction plus an offset carried over from another boot — an inference, not a time the
+  runner printed — taken while that boot still had the stubs spinning. Neither figure times this
+  boot; the timeouts stand on the local readings alone. The runner's reading is owed after the
+  branch's first runs, and it is taken from the artifact's logs together with the feeder's and the
+  dumper's own `after <n>s` lines in the step's output and in `fb-*.verdict`, since the byte
+  fraction no longer tells the time. **The signature of a timeout that is too tight**: a full boot
+  whose markers are missing from some point to the end, with `minix.rs battery: kbd wait` present,
+  `minix.rs init: battery ok` missing, and the dumper "still running when the boot ended" — a boot
+  stopped in the middle of its typing. Suspect the budget before a regression, and raise the boot's
+  timeout, its `FEED_CONSOLE_CEILING` (the timeout plus 100) and `timeout-minutes` together. A
+  stubs-on *full* boot is no CI boot and keeps the old shape: it is the slow one, and the figures
+  before this paragraph are still what to compare it with. Two mechanical notes: `git stash` does
+  **not** give you the "before" once the slice is committed on a branch — detach to the merge base,
+  and stash only the doc edits so `target/` and `target/musl-sysroot` survive and the two boots
+  differ in nothing but the code. And build (`cargo build`) before the timed `cargo run`, or the
+  rebuild lands inside the timeout and is counted in the seconds read. A third, which has already
+  cost one silently-wrong measurement: **`$MINIXRS_SDK` does not persist across separate shell
+  invocations**, so setting it in one command and booting in another measures the **SDK** flavour,
+  not the musl one the number is defined against. Confirm the flavour from the embedded `hello` size
+  — ~236 KB musl, ~47 KB SDK, ~15 KB fallback — rather than trusting the build warning. A boot-time
+  selftest that reads a **configuration-dependent** file is the usual culprit: prefer `/etc/pattern`
+  (40 KiB in every config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with
+  the SDK, ~236 KB with in-tree musl, and ~15 KB in the sysroot-absent fallback
+- **Check the host before believing a budget reading.** A wall-clock reading moves with the host's
+  load directly, so note the load average beside it and read each boot twice. A byte fraction — the
+  method until pre-Phase-7 chunk 6, and still the one for a stubs-on full boot — is a position in a
+  log whose length follows host speed: compare the run's final `[ipc N]` with an earlier run of the
+  same length. 6.7's second recorded run ended at 6.6 M against 54 M and read 74% where a quiet host
+  read 65%.
 - Before pushing, the blocking gates must be green: `cargo fmt --all --check`, `cargo clippy
   --workspace --all-targets -- -D warnings` (locally this lints the kernel too), `cargo clippy -p
   minixrs-mfs --features server --all-targets -- -D warnings` (nothing else lints MFS's `[[bin]]`,
   whose `required-features = ["server"]` hides it from every other job), `cargo clippy -p
-  minixrs-kernel --target aarch64-unknown-none -- -D warnings` plus the same with
-  `--no-default-features`, and — after a change to any of the five published crates — the `clippy`
-  job's rustdoc step above. Run `cargo fmt --all` to fix formatting
+  minixrs-kernel --target aarch64-unknown-none -- -D warnings` plus the same with `--features
+  boot-stubs`, and — after a change to any of the five published crates — the `clippy` job's rustdoc
+  step above. Run `cargo fmt --all` to fix formatting
 - CI's `clippy` and `coverage` still pass `--exclude minixrs-kernel`, but for **runner cost, not
   correctness**: `forced-target` means they *could* build the kernel, at the price of clang
   cross-assembling the `.S` files plus one nested build per entry of `kernel/build.rs`'s `servers`
   array on an x86 blocking gate. So a local `cargo clippy --workspace --all-targets` does lint
   kernel code, while CI delegates that to the **blocking** `clippy-kernel` job (`ubuntu-24.04-arm`),
-  which runs twice — default features and `--no-default-features` (the stub-free config, whose two
-  `#[allow]`s live inside `cfg(feature = "boot-stubs")` code). No `--all-targets` there: the kernel
-  is `no_std`/`no_main`, so there is no test harness to build. It is **clean as of the chunk-5
-  bump** (former lints fixed or carrying a per-item `#[allow(clippy::…)]` + rationale: the
+  which runs twice — default features, which since pre-Phase-7 chunk 6 is the stub-free config, and
+  `--features boot-stubs`, which is the only thing that lints the stub installer and the `#[allow]`s
+  inside `cfg(feature = "boot-stubs")` code (until that chunk the second run was
+  `--no-default-features`, for the config that was then the unusual one). No `--all-targets` there:
+  the kernel is `no_std`/`no_main`, so there is no test harness to build. It is **clean as of the
+  chunk-5 bump** (former lints fixed or carrying a per-item `#[allow(clippy::…)]` + rationale: the
   `nomem`-asm pointer in `sched::set_tpidr_to` is a value-not-deref false positive, `Proc::EMPTY`
   must stay `const` for its array-repeat init, the two `mem::forget(aspace)` are defensively
   future-`Drop`-safe, and the many-arg boot helpers mirror the `elf.rs` precedent). Keep it clean
@@ -471,18 +542,24 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   recorded that as a passing fourth row.
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
   names `hello` and `fileio`, so the C programs' own markers cannot appear. Exactly sixteen expected
-  markers go missing and nothing else (on a [fed](./build-and-boot.md#fed-boots) boot with
-  `tools/screendump.sh` typing beside it — fed without the dumper, the three keyboard lines `key
-  ok`, `[diag tty] kbd ok` and `kbd ok n=14` make nineteen; unfed, `cons.other ok`, `hvc0 ok` and
-  `stdin ok` as well make twenty-two) — `hello`'s five (`hello: Hello from C!`, `hello: stderr
-  works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten (`fileio: read`,
-  `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk ok`, `stdio ok`,
-  `mmap ok`, `malloc ok`), and VFS's `[diag vfs] pm-exit reset closed=1`, since `worker` leaves no
-  descriptor open for the exit reset to close. The two exec-trace markers still match, because
-  `worker` is exec'd under those names. Any *other* missing marker is a real regression — and a
-  **full `PASS` on row 3 (every check of the common and backend sets, none missing) means the
-  fallback did not engage**, so what you measured was the musl row again. Rows 1 and 2 must be fully
-  clean.
+  markers go missing and nothing else — on a [fed](./build-and-boot.md#fed-boots), typed boot; one
+  that lacks its feeder or its dumper loses the host-helped lines of
+  [Markers](./testing-and-markers.md#markers) on top — `hello`'s five (`hello: Hello from C!`,
+  `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten
+  (`fileio: read`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk
+  ok`, `stdio ok`, `mmap ok`, `malloc ok`), and VFS's `[diag vfs] pm-exit reset closed=1`, since
+  `worker` leaves no descriptor open for the exit reset to close. The three exec-trace markers that
+  name the C programs still match — `name=hello src=grant entry=`, `name=fileio src=grant entry=`
+  and `[ksys SYS_EXEC] target=26 name=fileio` — because `worker` is exec'd under those names, off
+  the root filesystem. So does everything the battery says about its rotation and its end: `rotation
+  ok rounds=3 n=12` (the rotation accepts `worker`'s exit code from the two stand-ins, for exactly
+  this build), the two slot lines `child_nr=24` and `child_nr=25`, `exec stack ok`, `kbd wait` and
+  `init: battery ok`; no forbidden line fires, and the screen check still gives both verdicts, the
+  shorter console scrolling all the same. (Re-observed in pre-Phase-7 chunk 6, 2026-12-20: 256 of
+  272, the sixteen and no others, `len=14856` on both `name=` lines.) Any *other* missing marker is
+  a real regression — and a **full `PASS` on row 3 (every check of the common and backend sets, none
+  missing) means the fallback did not engage**, so what you measured was the musl row again. Rows 1
+  and 2 must be fully clean.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.
@@ -493,10 +570,14 @@ byte-identical across the SDK and musl flavours, so the log physically cannot te
 | `HelloFlavor::Musl`   | **none** — silent by design                                                         |
 | `HelloFlavor::Worker` | "no C toolchain for hello or fileio; packing worker under both names" (grep for it) |
 
-`Musl` is silent on purpose (`kernel/build.rs:321`): it is what every CI job builds, and warning on
-the norm is how people learn to ignore build-script warnings, which would cost us the two that mean
-something. **An empty flavour line is the musl result, not a failed grep** — do not go hunting for a
-warning that was never meant to exist.
+`Musl` is silent on purpose (the comment over the flavour `match` at the end of `kernel/build.rs`'s
+`build_boot_image`): it is what every CI job builds, and warning on the norm is how people learn to
+ignore build-script warnings, which would cost us the two that mean something. **An empty flavour
+line is the musl result, not a failed grep** — do not go hunting for a warning that was never meant
+to exist. One warning is **not** a flavour line and appears on rows 2 and 3 alike, because both
+force the selector with a prefix that does not exist: `MINIXRS_SDK is set to /nonexistent but
+/nonexistent/bin/clang is missing; falling back to the in-tree musl sysroot`. It says the SDK was
+passed over, not what was built; on row 3 the fallback warning follows it.
 
 Treat an image-base or stack move as a **mandatory** matrix run. `$MINIXRS_SDK` does not persist
 across separate shell invocations, which is how a matrix row silently measures the wrong flavour;

@@ -140,7 +140,7 @@ mod tests {
     fn the_leading_slash_is_the_only_discriminator() {
         // No second field, so nothing can disagree with this. A name that
         // *looks* like a path but is not absolute is a module name — and will
-        // simply not resolve, which is the honest answer and what init's
+        // simply not resolve, which is the honest answer and what the battery's
         // `relative` probe asserts (ENOENT, not EINVAL).
         assert_eq!(parse(&field(b"etc/motd")), Ok(Target::Module("etc/motd")));
     }

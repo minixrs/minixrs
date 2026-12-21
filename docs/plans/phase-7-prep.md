@@ -35,7 +35,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
 - [x] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [x] **Chunk 5** — read the CI runner: the measurements every slice left owed
-- [ ] **Chunk 6** — the proof battery out of `init`; the default boot idles
+- [x] **Chunk 6** — the proof battery out of `init`; the default boot idles
 - [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
 - [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
@@ -600,6 +600,189 @@ prescribed way against the merge base — a boot that ends its rotation is a dif
 
 **Out of scope:** `/etc/rc`, a shell, any new syscall. `init` stays raw-IPC Rust here.
 
+**Done** (2026-12-20). Spec:
+[`2026-12-20-battery-split-design.md`](../superpowers/specs/2026-12-20-battery-split-design.md)
+(decisions `B1`–`B12`); plan and ledger:
+[`2026-12-20-battery-split.md`](../superpowers/plans/2026-12-20-battery-split.md). The working rules
+are in [`servers-and-drivers.md`](../conventions/servers-and-drivers.md#init-pid-1),
+[`testing-and-markers.md`](../conventions/testing-and-markers.md) and
+[`build-and-boot.md`](../conventions/build-and-boot.md); how it works is in
+[the book](../../book/src/servers/overview.md#init-pid-1).
+
+- **`init` is a PID 1 and nothing else; the proofs are `userland/battery`.** `init` says hello,
+  forks, execs the boot module `battery`, reaps it by pid, prints `minix.rs init: battery ok` for
+  the one status that is a pass (`BATTERY_PASS`, a positive sentinel — 0 is what a kill leaves) or a
+  forbidden `battery FAIL`, and parks in `read(0)`. The battery is exec-only like `worker` and not
+  on the root filesystem, so `/etc/rc` cannot name it by path until chunk 7's manifest installs it.
+  It is the first forked process that itself forks, waits and exits.
+- **Every line moved once.** Twenty-one of the twenty-two required `minix.rs init:` lines are
+  `minix.rs battery:` now, with every forbidden `FAIL` line of the proofs and the reboot pair's
+  `persist` lines; `hello via VFS write` stays `init`'s. `dev.null ok n=35` became `n=33`, since the
+  probe wrote `init`'s hello line and now writes a 33-byte text of the battery's. The fork-slot
+  lines were recomputed from the logs: the battery is in slot 20, its `read(0)` child in 21, its
+  `/dev/hvc0` child in 22 and the rotation's first `worker` in 23 — seven asserted lines where there
+  were five, and ten with mutation 4's three (below). Each is inside its trace's six-call head, so
+  no head constant moved, but two of the three heads have no room left: the six asserted forks are
+  the whole `SYS_FORK` head, and the first worker's exit can be the sixth on a stubs-on boot. The
+  margins and the rule for whoever adds a fork are in
+  [`testing-and-markers.md`](../conventions/testing-and-markers.md#markers) (the fork-cycle bullet).
+- **The rotation ends: three rounds of four.** Each round forks `worker`, `/bin/hello`, `bigprog`
+  and `/bin/fileio` together and reaps all four, every exit status checked, and the battery prints
+  `rotation ok rounds=3 n=12`. The first round is every program's first exec, the second runs each
+  slot again after a teardown, the third reuses a slot already reused once. Forking the four
+  together is what keeps `hello` and `fileio` overlapping (M18's `TPIDR_EL0` proof): the old
+  rotation overlapped them only because its first reap took stub D's zombie.
+- **"Require `[idle] wake ok`" and "decide the stubs' default" were one decision.** Stubs A, B and C
+  never block, so a boot that has them cannot idle. The user's ruling (2026-12-20) was to flip the
+  default: `boot-stubs` is **off** on the kernel and PM, `--features boot-stubs` turns the stubs on,
+  and `--no-default-features` is accepted and means nothing. **Phase 7 counts 12 fork slots**, 20 to
+  31 — slots 16–19 stay reserved for the stubs, so the pool did not move and chunk 10's capacity
+  line stands. The eleven lines only the stubs cause left the common expected file for a pair of
+  their own, `tests/qemu-boot.stubs.*`, checked by `tools/check-boot-log.sh stubs` on a fourth,
+  short CI boot.
+- **A stub-free boot already idled.** Read before any code changed: `[idle] wake ok` at byte 12,996
+  of a 60 s stub-free log, ahead of `fs.hole ok` — the first time every process waits on the disk.
+  6.1's "the empty run queue is unreachable in today's boot" predated the virtio drivers. So the
+  line is required of both full boots, and what it proves is the idle path — `wfi`, an interrupt, a
+  process picked — **not** that the boot comes to rest. Rest is an observation (below), not a gate.
+  The `idle-probe` feature is deleted from the kernel and `init`, with `idle.park`; both proof
+  children now run in the boot that idles.
+- **The typed look no longer needs the stubs** (6.8 debt 7). The battery prints `kbd wait` when its
+  rotation is over and the `read(0)` child is the only child left; `tools/screendump.sh` types once
+  that line and `stdin ok` are both in the log. From the later of the two the battery and `init` are
+  in `wait()` and the child in `read(0)`, so the console is silent until the keys arrive — by
+  construction, where the old gate was a stretch of the boot that only stub C's flood made long
+  enough. The typed look normally answers `ok … scrolled=yes typed=yes` in one dump.
+- **6.4 debt 4 is not paid.** The battery was not made idempotent on a used image: with no `unlink`
+  it cannot put the image back, and teaching each probe to accept its own leftovers would change
+  what the probes prove. The reboot is still judged by `persist gen=1` and stopped. The debt keeps
+  its owner.
+- **A gap found in PM, and left to chunk 8.** A child killed while its parent is already blocked in
+  `wait` wakes nobody, so a battery killed under `init`'s wait, or a rotation child killed under the
+  battery's, is silence and not a `FAIL` line. Chunk 8's scope already names the fix.
+- **Marker totals**, counted from the files: 146 expected and 113 forbidden in the common pair, 8
+  and 5 per backend, so **272** for each full boot (271 before: eleven stub lines out, two fork
+  lines, three overlap lines, four new required lines and three new forbidden families in); 3 and 4,
+  still **7**, for the reboot; and 11 expected with the stubs' 1 and the common 113 forbidden,
+  **125**, for the stubs boot. There are ten marker files, five pairs.
+- **The budget, re-measured, and the timeouts.** A boot that comes to rest stops writing, so a byte
+  fraction of its log is no longer a time; the figures below are wall-clock seconds from `cargo run`
+  to the last required marker. Locally a full boot is given 60 s where it was given 600. CI's
+  `qemu-smoke` gives the full boots 180 s (1200 before), the reboot 90 (180), the new stubs boot 90,
+  `FEED_CONSOLE_CEILING` 280 (1300) and the job 60 minutes (90): 540 s of boots where there
+  were 2580.
+
+**Observed.** Musl flavour, dev machine, QEMU 11.0.3, 2026-12-20, two readings of each new boot:
+
+| Boot                            | Last required marker                | Reached at     | CI timeout |
+| ------------------------------- | ----------------------------------- | -------------- | ---------: |
+| disk, fed and typed             | `minix.rs init: battery ok`         | 24.5 s, 24.7 s |      180 s |
+| ramdisk, fed and typed          | `minix.rs init: battery ok`         | 24.2 s, 24.4 s |      180 s |
+| reboot                          | `minix.rs battery: persist gen=1`   | 8.0 s, 8.0 s   |       90 s |
+| stubs (`--features boot-stubs`) | the last of the eleven stub lines   | 8.3 s, 8.5 s   |       90 s |
+| merge base `1b01332`, disk      | `[diag vfs] pm-exit reset closed=1` | 394 s          |     1200 s |
+
+The kernel's banner is about 8 s after launch, and the guest's own work up to `rotation ok` is about
+half a second; the rest of a full boot's 25 s is the host's clock — the feeder's settle and gaps,
+fourteen keys at half a second. The merge-base boot was stubs-on, fed and typed, 600 s, its marker
+65.06 % into its log. The four timeouts were set from these local readings alone. **The runner's
+first run** (PR #88, 2026-12-21, QEMU 8.2.2) passed all four boots, 272 / 7 / 272 / 125, and by the
+scripts' own clocks both full boots ran as they do locally: the feeder fed its probe after 18 s, and
+the dumper saw `kbd ok` and passed at its first look after 25 s. The reboot and the stubs boot print
+no clock, so their margin on the runner is known only as "inside 90 s".
+
+That run also failed SonarCloud's duplication gate (13.9 % of new lines against 3 %), all of it
+between `userland/battery/src/main.rs` — new in full to Sonar, being a rename — and
+`userland/init/src/main.rs`. `sonar-project.properties` now leaves `userland/**/src/main.rs` out of
+duplication detection (a ruling made with the user; if wrong, real copy-paste between the userland
+test programs goes unflagged). About 46 lines of helpers are copied between the two programs and a
+shared crate for them is left open.
+
+**Also observed, on the tree as merged** (same day; the unmutated record behind the table below).
+Disk and ramdisk, fed and typed, 60 s: 272 of 272 each, `typed=yes` and `scrolled=yes` at look 1,
+`netdump: ok tx=1 rx=1`, `diff-backends.sh` clean; the reboot 7 of 7; the stubs boot 125 of 125.
+`[idle] wake ok` is line 204 of the disk log and 247 of the ramdisk one.
+
+- **At rest.** After `init: battery ok` the IPC counter advances some 14 to 20 calls a second (the
+  samples run 22,900 to 23,400 in 35.5 s on disk, so 500 to 700 calls) — RS, SCHED and the servers
+  they call — and the log gains one sampled line every six or seven seconds and nothing else. An
+  unfed boot rests at the same rate after `rotation ok`.
+- **A stubs-on full boot** (`--features boot-stubs`, fed, typed, 600 s) passes the `disk` checks but
+  for `MISSING [idle] wake ok` and passes `stubs` whole; `init: battery ok` at 364.6 s; it never
+  rests (about 97,000 calls a second, stub C's).
+- **Typing held back 60 s after the gate** still gives `typed=yes` and `scrolled=yes`.
+- **A fed boot without the dumper loses exactly four lines** (`key ok`, `[diag tty] kbd ok`, `kbd ok
+  n=14`, `init: battery ok`); **an unfed one exactly eight** (those, with `cons.other ok`, `hvc0
+  ok`, `stdin ok` and `kbd wait`).
+- **The host-side proofs of the spec's §3**, observed on the review-fix tree:
+  `tools/derive-fail-markers.sh` prints nothing on stdout and exits 0 (106 families, 291 variants,
+  none uncovered); `cargo clippy -p minixrs-kernel --target aarch64-unknown-none -- -D warnings` is
+  clean with default features and with `--features boot-stubs`, musl flavour, and so is the
+  workspace run; `cargo test -p minixrs-battery -p minixrs-init` passes 16 and 7 tests (PM's 28
+  beside them).
+
+**The flavour matrix** — the
+[three-boot matrix](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage) this chunk's proof
+line calls mandatory, run on the whole-branch review's code commit (`dec6d32`), same day and
+machine, load average 1.3 to 3.5. Every row is a default-feature disk boot, fed and typed, 60 s; the
+flavour is read from the build's warning and from `len=` on the log's `name=hello` line.
+
+| Row             | Forced by                                                  | `hello` `len=` | `check-boot-log.sh disk`              | Screen                                 | Capture        | `battery ok` at |
+| --------------- | ---------------------------------------------------------- | -------------: | ------------------------------------- | -------------------------------------- | -------------- | --------------: |
+| SDK             | `MINIXRS_SDK` unset, the SDK installed at its default path |         46 696 | 272 of 272                            | `typed=yes`, `scrolled=yes` at look 1  | `ok tx=1 rx=1` |          22.4 s |
+| in-tree musl    | `MINIXRS_SDK=/nonexistent`                                 |        236 472 | 272 of 272 (two boots)                | the same                               | `ok tx=1 rx=1` |  24.4 s, 24.6 s |
+| worker fallback | that, and `target/musl-sysroot` moved aside                |         14 856 | 256 of 272: 16 `MISSING`, 0 forbidden | the same (`wraps=4` where musl has 12) | `ok tx=1 rx=1` |          24.1 s |
+
+The fallback row lost exactly the sixteen lines
+[`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage) says it must — `hello`'s five,
+`fileio`'s ten and `[diag vfs] pm-exit reset closed=1` — and **nothing this chunk added**: `rotation
+ok rounds=3 n=12` (the rotation accepts `worker`'s `0x5A` from the two stand-ins, ruling 3 of the
+plan, and this row is what that is for), `child_nr=24`, `child_nr=25`, `SYS_EXEC target=26
+name=fileio`, `exec stack ok`, `kbd wait`, `[idle] wake ok` and `init: battery ok` all printed, and
+no forbidden line fired. The sysroot was moved back afterwards and the musl flavour rebuilt (`hello`
+236 472 bytes again). On the musl row the whole standing set was re-taken on that tree: disk 272 of
+272, its reboot 7 of 7 (`persist gen=1` at 8.0 s), ramdisk 272 of 272 (`battery ok` at 24.5 s), the
+stubs boot 125 of 125 (its last line at 8.3 s), `diff-backends.sh` clean, both screen verdicts at
+look 1, both captures `ok tx=1 rx=1`; and an unfed disk boot again lost exactly the eight
+host-helped lines.
+
+| #  | Mutation                                                       | Boot                     | Observed                                                                                                                                                      |
+| -- | -------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1  | `init` skips its `PM_WAIT` and parks at once                   | default, fed, typed      | `MISSING minix.rs init: battery ok` and four more: `init`'s `read(0)` ate the feeder's probe, so `stdin ok` and the keyboard's three went too                 |
+| 2  | the battery exits 0                                            | default, fed, typed      | `FORBIDDEN minix.rs init: battery FAIL` (`status=0x0`), `MISSING … battery ok`; the screen check still passes                                                 |
+| 3  | `worker`'s status judged wrong from round 2 (at the call site) | default, fed, typed      | `FORBIDDEN minix.rs battery: rotation FAIL` (`round=2 pid=19 status=0x5a00`), `MISSING rotation ok`                                                           |
+| 4  | each child reaped before the next is forked                    | default, fed, typed      | **nothing moved** — 269 of 269 as the files then stood. Three lines were added for it (below); against them the same log is `MISSING` all three               |
+| 5a | `schedule_next` returns on an empty queue (I14)                | default, fed, typed      | 74 `MISSING`, `[idle] wake ok` among them; the boot stops after VFS's `cdev.deny ok` with the counter at 18 M — a blocked process re-issuing `RECEIVE`        |
+| 5b | `clock::tick` acts on current while idling (I14)               | default, fed, typed      | `[idle] wake ok` **still prints**; 6 `MISSING`; the boot freezes after `hvc0 ok` and the log stops growing                                                    |
+| 6  | `init` parks in a `PM_WAIT` loop                               | default, fed, typed      | **no check fails**; about 100,800 calls a second after `battery ok` where the tree makes under 20, a 1.89 MB log where it writes 48.8 kB                      |
+| 7a | TTY: a scroll repaints nothing (6.7's mutation 7)              | default, fed, typed      | serial checks pass; three looks `FAIL screen row 36 is not in the serial log's console text`                                                                  |
+| 7b | TTY: the screen is not given any `o` (chunk 4's mutation 9)    | default, fed, typed      | serial checks pass; three looks `FAIL screen row 0 is not in the serial log's console text: "minix.rs filei: mallc k"`                                        |
+| 8a | one `-D` define renamed in `build.rs`                          | build                    | `--features boot-stubs` fails with `user_stub.S`'s own message; **the default build succeeds** — it never assembles the file                                  |
+| 8b | stub A's second bad-pointer probe never traps                  | stubs, unfed             | `MISSING [efault] proc=A nr=16 call=1 va=0x800ff8`, 1 of 125                                                                                                  |
+| 9  | `kbd wait` printed before the last round                       | default; stubs-on, typed | **nothing moved** in either: on a default boot `stdin ok` is 16 s behind the rotation, and under the stubs round 3's first console line came after the typing |
+| 9c | `kbd wait` printed in the middle of the last round             | stubs-on, fed, typed     | three looks `FAIL typed row not on screen` — four `fileio` lines between the echoed letters; every serial line still printed                                  |
+
+Mutations 2, 3, 7a and 7b are not caught by their crates' host tests, and 1 and 6 not by `init`'s.
+
+**Added for mutation 4:** `[ksys SYS_FORK] parent=b nr=20 child_nr=24`, `… child_nr=25` and `[ksys
+SYS_EXEC] target=26 name=fileio` are required of every full boot — `hello`, `bigprog` and `fileio`
+in slots of their own while the first `worker` holds 23. They say the round's four were forked
+before any was reaped, not that they ran at once: a zombie holds its slot.
+
+**Left open.** The rest is not gated: a PID 1 that spins (mutation 6) passes every check, and only
+the recorded rate shows it. Two of the three trace heads the fork-cycle lines sit in have no margin:
+the six asserted forks are the whole `SYS_FORK` head, and the first worker's exit can be the sixth
+of a stubs-on boot — the next fork added ahead of the rotation owes a raised constant
+([`testing-and-markers.md`](../conventions/testing-and-markers.md#markers)). A battery that ends
+after abandoning a round exits with a failing status and can leave that round's children behind as
+zombies nobody reaps: PM has no reparenting ([chunk 8](#chunk-8-processes-from-c) lists it out of
+scope and leaves it to chunk 10). The gate's promise of silence is exercised only when `kbd wait` is
+wrong by half a round (9, 9c). A killed child under a waiting parent is silence until chunk 8. The
+stubs boot is 90 s and checks eleven lines; a regression only stub pressure shows needs the hand-run
+full boot. CI's runner has read none of the four timeouts. `README.md`'s `timeout 8` quick start
+shows no kernel output on a machine where the banner is 8 s away; it was so before this chunk. The
+plan's ledger has every ruling made past the spec.
+
 ## Chunk 7: Userland build pipeline
 
 **Goal:** adding a C program is a directory and a manifest line, and it can be bigger than `hello`.
@@ -666,7 +849,9 @@ not the boot. Three-boot matrix, since both flavours' build paths change.
 
 **Proof:** a C program on the root filesystem that forks, `execve`s a second C program with three
 arguments and one environment variable, waits for it by pid and prints its exit status; and a second
-child it kills, whose status names the signal. Through musl, not an `init` probe.
+child it kills, whose status names the signal. Through musl, not a probe in the battery. Since chunk
+6 the kill-wakes-a-waiting-parent fix has two standing customers to re-test: `init`'s verdict on a
+killed battery and the battery's on a killed rotation child, both silence today.
 
 **Out of scope:** signal handlers, `SIGCHLD`, process groups, sessions, job control, orphan
 reparenting to `init` (decide in chunk 10 whether the last is this cheap; it may belong here).
@@ -677,11 +862,12 @@ reparenting to `init` (decide in chunk 10 whether the last is this cheap; it may
 before Phase 7 grows the root filesystem. A ruling for the user; the PR is whatever the ruling
 costs.
 
-**What keeping it costs.** The third CI boot (1200 s budget, about 20 of the job's 90 minutes), its
-screen and capture checks, `tools/diff-backends.sh` (272 lines), the ramdisk marker pair, MFS's
-fallback in `root_device`, `qemu-run.sh`'s rootless image, the blob in the kernel ELF, the kernel's
-ramdisk map and `GET_RAMDISK`, and `memory`'s BDEV half. Every Phase 7 slice that changes the root's
-contents changes two backends, and the blob grows with the root.
+**What keeping it costs.** The third CI boot (180 s of the job's 540 s of boots since chunk 6, which
+made every boot short — it was 1200 s, about 20 of the job's then 90 minutes), its screen and
+capture checks, `tools/diff-backends.sh` (272 lines), the ramdisk marker pair, MFS's fallback in
+`root_device`, `qemu-run.sh`'s rootless image, the blob in the kernel ELF, the kernel's ramdisk map
+and `GET_RAMDISK`, and `memory`'s BDEV half. Every Phase 7 slice that changes the root's contents
+changes two backends, and the blob grows with the root.
 
 **What removing it costs.** The second BDEV backend is what proves MFS does not depend on its block
 driver (D3), and the fallback is the only boot of the virtio probe's refusal path. `memory` stays
@@ -694,7 +880,10 @@ and 13. Keep `memory`'s BDEV code only if a host test can hold it; otherwise del
 markers. If this is wrong, the cost is the D3 proof, recoverable by reverting one PR while the code
 is fresh.
 
-The alternative — keep everything, add a fourth boot — is a 90-minute job becoming a 110-minute one.
+The alternative — keep everything, add another boot — cost twenty minutes of CI when this was
+written. Since chunk 6 it costs three: `qemu-smoke` already has a fourth boot (the demo stubs'), a
+full boot's timeout is 180 s, and the job's limit is 60 minutes. The ruling should weigh the two
+backends' upkeep, not the minutes.
 
 **Also decided here: 6.4 debt 2**, the no-device state with no standing boot, which the tracker ties
 to this question.
@@ -751,7 +940,8 @@ found" above and the debt list's Phase 7 group.
 | **7.10** | coreutils fill-out + scripts — **milestone**                      | A script on the root runs the plan's command list end to end             |
 
 The battery chunk 6 produces runs from `/etc/rc` throughout, so each slice adds markers rather than
-replacing them.
+replacing them. It is a boot module today, exec'd by module name; `/etc/rc` naming it needs it on
+the root filesystem (chunk 7's manifest) or a rule that a bare name is a module.
 
 ## Chunk 11: Limine, `v9.x` to the current major
 
@@ -780,10 +970,10 @@ since. Upstream's current release is v12.11.3 (2026-11-28), three majors on.
 - **`tools/mkimage`** writes the ESP Limine is read from; check nothing about the layout it expects
   has moved.
 
-**Proof:** the full Definition of done's boots — disk, reboot, ramdisk — with both screen verdicts,
-and a `MINIXRS_FB=ramfb` boot, since that is the path on which Limine hands the kernel a framebuffer
-— by hand, unless chunk 9's ruling has given it a CI boot by then. The boot budget is re-read
-against the merge base: Limine's own time is in front of the kernel's first byte.
+**Proof:** the full Definition of done's boots — disk, reboot, ramdisk, stubs — with both screen
+verdicts, and a `MINIXRS_FB=ramfb` boot, since that is the path on which Limine hands the kernel a
+framebuffer — by hand, unless chunk 9's ruling has given it a CI boot by then. The boot budget is
+re-read against the merge base: Limine's own time is in front of the kernel's first byte.
 
 **Out of scope:** a second bootloader; x86_64 (Phase 8 picks up whatever this chunk pins).
 
@@ -799,21 +989,21 @@ required marker.
 
 ## Capacity: what is already raised, and what is not
 
-| Limit                                    | Value             | Note                                                                                     |
-| ---------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------- |
-| `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stubs leave **12** fork slots          |
-| VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                              |
-| VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                       |
-| `VFS_EXEC_MAX`                           | 512 KiB           | A stopgap since chunk 2: musl-flavour `hello` is 236,472 B, `fileio` 266,048 — chunk 7   |
-| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                      |
-| `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 8                                    |
-| `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                  |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 256 (1 MiB) / 128 | Chunk 7; 62 inodes are the `/full` fixture                                               |
-| MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                                |
-| `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread                                                     |
-| DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                          |
-| virtqueue depth                          | 8                 | One request in flight per driver; first felt by a `cp` of a large file                   |
-| qemu-smoke                               | 3 boots, 90 min   | 1200 + 180 + 1200 s; the disk boot's last marker is ~331 s in locally. Chunks 5, 6 and 9 |
+| Limit                                    | Value             | Note                                                                                   |
+| ---------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
+| `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stub slots leave **12** fork slots   |
+| VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                            |
+| VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                     |
+| `VFS_EXEC_MAX`                           | 512 KiB           | A stopgap since chunk 2: musl-flavour `hello` is 236,472 B, `fileio` 266,048 — chunk 7 |
+| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                    |
+| `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 8                                  |
+| `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 256 (1 MiB) / 128 | Chunk 7; 62 inodes are the `/full` fixture                                             |
+| MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                              |
+| `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread; `init` drains it once the battery has ended      |
+| DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                        |
+| virtqueue depth                          | 8                 | One request in flight per driver; first felt by a `cp` of a large file                 |
+| qemu-smoke                               | 4 boots, 60 min   | 180 + 90 + 180 + 90 s since chunk 6; a full boot rests ~25 s in locally. Chunk 9       |
 
 ## Carried, still unpaid
 

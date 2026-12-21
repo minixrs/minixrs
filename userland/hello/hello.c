@@ -4,8 +4,9 @@
  * minix.rs `hello` -- the first C program to run on minix.rs (slice 5.6).
  *
  * This is Phase 5's milestone A: a C program compiled against the musl fork
- * (external/musl), exec'd out of the boot archive by `init`, with `printf`
- * reaching the serial console through VFS -> TTY. Everything under it shipped
+ * (external/musl), exec'd by the boot's proof battery (userland/battery; it
+ * was `init` until pre-Phase-7 chunk 6) as /bin/hello, with `printf` reaching
+ * the serial console through VFS -> TTY. Everything under it shipped
  * in earlier slices -- grants (5.2), the console driver and CDEV band (5.3),
  * the POSIX write path (5.4), and the SysV initial stack that lets musl's crt
  * run unpatched (5.5).
@@ -100,7 +101,7 @@ int main(void)
 	 *
 	 * fd 3 is deliberate: it is inside VFS's fd row but not open, so it is
 	 * the one descriptor that is well-formed in every respect except being
-	 * open. (init's `bad-fd` denial probe uses the same descriptor.)
+	 * open. (The battery's `bad-fd` denial probe uses the same descriptor.)
 	 */
 	errno = 0;
 	n = write(3, "x", 1);
@@ -111,6 +112,7 @@ int main(void)
 		       (int)n, errno);
 
 	/* Returning from main runs exit(), which flushes stdout and then issues
-	 * PM_EXIT. init reaps us and forks the next cycle. */
+	 * PM_EXIT. The battery reaps us with the rest of the round and checks
+	 * the status. */
 	return 0;
 }

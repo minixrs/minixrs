@@ -23,7 +23,7 @@
 //! The server's loop bounds all come from the *device*, and a corrupt image is
 //! not a hypothetical the way it is for a filesystem with an `fsck`: a directory
 //! whose inode claims `size = i32::MAX` would spin MFS forever, and a spinning
-//! MFS blocks VFS, which blocks init, which takes the slice-5.4-to-5.6 markers
+//! MFS blocks VFS, which blocks the battery, which takes the slice-5.4-to-5.6 markers
 //! down with it. So a negative size is [`EIO`], an over-large directory is
 //! [`EIO`], and every zone is bounds-checked ([`zone_ok`]) *before* it becomes a
 //! `BDEV_READ`. None of this is reachable from a VFS probe — VFS cannot forge a

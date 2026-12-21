@@ -32,7 +32,7 @@ kernel image and Limine's direct map; `TTBR0_EL1` (the lower half) holds the cur
 0x0000_7FFF_FFFF_FFFF   user ceiling (stack region, grows down)
 0x0000_0000_0200_0000   MMAP_BASE — anonymous mmap arena (bump-allocated up)
 0x0000_0000_0100_0000   HEAP_BASE — heap region (brk grows up)
-0x0000_0000_0010_0000   user load base — text/rodata/data/bss (servers, init, worker)
+0x0000_0000_0010_0000   user load base — text/rodata/data/bss (servers, init, battery, worker)
 0x0000_0000_0000_0000
 ```
 
@@ -75,10 +75,10 @@ slice 6.10, the GPU surface. It takes `pages` frames in one bump from a **single
 of earlier calls. It returns `None` for zero pages or for exhaustion, and nothing ever returns such
 a run to the allocator.
 
-Frames inside the kernel image, the embedded boot image, and the static EL0 test-stub pages live in
-Limine's `EXECUTABLE_AND_MODULES` region and are never visible to the allocator, so no explicit
-reservation logic is needed for them. A firmware framebuffer is the one range the allocator is told
-to keep out of.
+Frames inside the kernel image, the embedded boot image, and — in a kernel built with `--features
+boot-stubs` only — the static EL0 test-stub pages live in Limine's `EXECUTABLE_AND_MODULES` region
+and are never visible to the allocator, so no explicit reservation logic is needed for them. A
+firmware framebuffer is the one range the allocator is told to keep out of.
 
 ## Per-process address spaces
 

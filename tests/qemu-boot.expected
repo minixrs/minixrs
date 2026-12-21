@@ -1,9 +1,22 @@
 # tests/qemu-boot.expected -- required substrings for a healthy QEMU boot log.
 # This is the COMMON set, required on every boot; each root backend adds its own
 # pair beside it (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden}).
-# (The one boot this set is NOT applied to is the reboot of a used disk image,
-# which is checked against tests/qemu-boot.reboot.{expected,forbidden} alone --
-# that file says why.)
+# (Two checked boots are NOT held to this set. The reboot of a used disk image
+# is checked against tests/qemu-boot.reboot.{expected,forbidden} alone -- that
+# file says why. And the short boot with the demo stubs on, `--features
+# boot-stubs`, is checked against tests/qemu-boot.stubs.{expected,forbidden}
+# and the common FORBIDDEN file: it is unfed and stopped early, so most of this
+# file it never reaches, and one line of it -- `[idle] wake ok` -- it can never
+# print.)
+#
+# WHO PRINTS WHAT, since pre-Phase-7 chunk 6. `init` (PID 1) prints two lines:
+# `minix.rs init: hello via VFS write` and, at the very end of a fed and typed
+# boot, `minix.rs init: battery ok`. Every other proof an ordinary user process
+# makes is printed by the program init forks and execs, `userland/battery`, and
+# begins `minix.rs battery: ` -- the lines that were `minix.rs init: ...` until
+# that chunk, renamed and otherwise unchanged (one count moved: `dev.null ok`).
+# The demo stubs A-D are OFF in this boot: the lines only they cause are in
+# tests/qemu-boot.stubs.expected.
 # One literal substring per line; blank lines and '#' comments are ignored.
 # Checked by tools/check-boot-log.sh via `grep -aF` (a boot log is not sure to
 # be text -- firmware escapes, whatever a guest program writes -- so it is
@@ -61,60 +74,107 @@ minix.rs booting on aarch64
 [as] pm nr=0 ttbr0_pa=
 [as] init nr=10 ttbr0_pa=
 
-# ...plus the 4 boot stubs (19 [as] lines total). Slice 6.10's vgpu slot (15)
-# moved them from 15..=18 to 16..=19, and the fork pool from 19 to 20.
-[as] stub A nr=16 ttbr0_pa=
-[as] stub B nr=17 ttbr0_pa=
-[as] stub C nr=18 ttbr0_pa=
-[as] stub D nr=19 ttbr0_pa=
+# Fifteen [as] lines, and no more: the four demo stubs' lines (`[as] stub A
+# nr=16` ... `stub D nr=19`) are printed only by a kernel built with
+# `--features boot-stubs`, off by default since pre-Phase-7 chunk 6, and are
+# required by tests/qemu-boot.stubs.expected instead. Their slots, 16..=19,
+# stay reserved and empty in this boot, so the fork pool still begins at 20.
 
-# init's fork/exec/wait cycle (head-carved kernel traces; slot 20 is the
-# fork-pool base; exec renames the child to "worker").
+# The fork/exec/wait cycle, in the kernel's head-carved traces (pre-Phase-7
+# chunk 6, spec B12). These lines NAME FORK SLOTS, so they are a transcript of
+# the boot's fork order, recomputed from the log whenever that order changes --
+# never edited by the digit. Slot 20 is the fork-pool base.
 #
-# init's first TWO forks are its proof children, not rotation children: the
-# console-read child (slice 6.5) and then the /dev/hvc0 child (slice 6.6). So
-# slot 20 is the first's, slot 21 the second's, and the rotation's first
-# `worker` runs in slot 22 -- with the boot stubs (the default, which is what
-# this file describes) and without them (--no-default-features) alike, since
-# the stubs' slots, 16-19, lie below the pool either way. It also holds on a
-# fed boot and an unfed one alike: an unfed child stays parked in its slot for
-# good, and a fed one that has already exited is still a zombie holding its
-# slot when the rotation forks for the first time, because init's first wait()
-# comes after that fork. Later turns recycle whichever slots are free, 20 and
-# 21 among them once their children have been fed and reaped, so only the
-# first worker's slot is fixed -- which is all a first-occurrence check needs.
-# (Under the hand-run `idle-probe` feature there is neither proof child and
-# worker is back in slot 20; no marker file is checked against that boot.)
+#   1. init (`parent=i nr=10`) forks ONCE, into slot 20, and the child execs
+#      the boot module `battery`. That is init's only fork of the boot.
+#   2. The battery (`parent=b nr=20`: a parent that is itself in the fork
+#      pool, which nothing was before this chunk) forks its two proof children
+#      -- the read(0) child into slot 21 (slice 6.5), then the /dev/hvc0 child
+#      into slot 22 (slice 6.6) -- before its first file read.
+#   3. Its rotation's first fork is the first `worker`, into slot 23; exec
+#      renames that child to "worker", and its exit frees the slot.
+#
+# The order does not depend on the host: it holds on a fed boot and an unfed
+# one alike (the proof children are forked before the rotation and are still
+# alive, parked or zombies, when it starts: the battery's first wait() comes
+# after the rotation's first four forks), and with the demo stubs on or off
+# (their slots, 16-19, lie below the pool). ONLY THE FIRST ROUND'S SLOTS ARE
+# FIXED, which is all a first-occurrence check needs: PM gives a fork the
+# first free slot of the pool, so a later round's children land wherever the
+# reaps before it left a hole -- 23-26 again while both proof children still
+# hold 21 and 22, but 22 once the /dev/hvc0 child has been reaped (a fed
+# boot's round 2 or 3, by the feeder's clock; a stubs-on full boot's log has
+# round 2's worker there). The first `hello` (24), `bigprog` (25) and `fileio`
+# (26) are named by the three lines further down.
+#
+# EACH IS INSIDE ITS TRACE'S SIX-CALL HEAD, which is what makes it printed at
+# all (FORK_TRACE_HEAD, EXEC_TRACE_HEAD and EXIT_TRACE_HEAD, kernel/src/system/
+# do_{fork,exec,exit}.rs; past the head only every 100th call is traced):
+#
+#   SYS_FORK  the boot's forks are 20, 21, 22, 23, then hello's (24),
+#             bigprog's (25) and fileio's (26) -- seven before the first
+#             round is reaped. The first SIX are all asserted, four here and
+#             two further down, which is the WHOLE head: ZERO MARGIN.
+#             fileio's, the seventh, is not traced. Any fork added before
+#             the first round -- a third proof child, a fork in init --
+#             pushes `child_nr=25` out of the head and the line goes MISSING;
+#             whoever adds one raises FORK_TRACE_HEAD in the same change.
+#   SYS_EXEC  only successful execs count (the battery's eight refused ones
+#             never reach the counter): the battery's is the first, the first
+#             worker's the second; `hello`, `bigprog` and `fileio` follow, and
+#             the sixth is the second round's worker.
+#   SYS_EXIT  the first worker's exit is the second of the boot in every log
+#             read (bigprog's is the first). Nothing orders it, though: by
+#             construction the round's other three -- `hello`, `bigprog`,
+#             `fileio` -- can all exit before it, and so can the /dev/hvc0
+#             child on a host slow enough for the feeder to beat the
+#             rotation. That makes it the FIFTH AT WORST on a default boot
+#             (one call of margin), and the SIXTH on a stubs-on boot, where
+#             stub D's exit comes first -- exactly EXIT_TRACE_HEAD, no
+#             margin. The rule: a child that can exit before the first
+#             worker does -- any early-exiting child forked before the
+#             rotation -- needs EXIT_TRACE_HEAD raised in the same change.
+#             (The read(0) child is not one: it exits only after the typing,
+#             which waits for the rotation's end.)
 [ksys SYS_FORK] parent=i nr=10 child_nr=20
-[ksys SYS_FORK] parent=i nr=10 child_nr=21
-[ksys SYS_FORK] parent=i nr=10 child_nr=22
-[ksys SYS_EXEC] target=22 name=worker src=name entry=
-[ksys SYS_EXIT] target=w nr=22 freed=
+[ksys SYS_EXEC] target=20 name=battery src=name entry=
+[ksys SYS_FORK] parent=b nr=20 child_nr=21
+[ksys SYS_FORK] parent=b nr=20 child_nr=22
+[ksys SYS_FORK] parent=b nr=20 child_nr=23
+[ksys SYS_EXEC] target=23 name=worker src=name entry=
+[ksys SYS_EXIT] target=w nr=23 freed=
+#
+# The round's four are forked together (chunk 6, B7): `hello` goes into slot 24
+# and `bigprog` into 25 while the first worker still holds 23, and `fileio`
+# execs in 26 -- four slots held at once, which is the overlap of `hello` and
+# `fileio` that proves per-process TPIDR_EL0 (M18). A rotation that reaps each
+# child before forking the next runs all twelve in slot 23 and prints none of
+# the three (mutation 4 of the chunk's record: every other marker still
+# passed). What they do NOT prove is that the four were *running* at once: a
+# slot is held by a zombie until its parent's wait, so these lines say "forked
+# before any was reaped", and the scheduling overlap itself is held by reading.
+# `fileio`'s fork is the seventh and untraced, so its slot is asserted by its
+# exec, the fifth successful one (one call inside EXEC_TRACE_HEAD). The two
+# fork lines are the fifth and sixth forks: the end of FORK_TRACE_HEAD, with
+# the zero margin the block above spells out. Cut before `src=`, which names the toolchain
+# flavour's source, not the slot.
+[ksys SYS_FORK] parent=b nr=20 child_nr=24
+[ksys SYS_FORK] parent=b nr=20 child_nr=25
+[ksys SYS_EXEC] target=26 name=fileio
 
-# Stub D's designed SIGSEGV chain: page fault -> VM -> SYS_KILL sig=11 -> PM
-# tears the stub down with SYS_EXIT
-[pf] proc=D far=
-[ksys SYS_KILL] target=D nr=19 sig=11 -> pm
-[ksys SYS_EXIT] target=D nr=19 freed=
+# (Stub D's designed SIGSEGV chain -- `[pf] proc=D`, `SYS_KILL ... sig=11`,
+# `SYS_EXIT target=D` -- is tests/qemu-boot.stubs.expected's since pre-Phase-7
+# chunk 6. No process of this boot is killed by a signal.)
 
 # RS's periodic kernel alarm: assert only the FIRST fire (always inside the
 # head carve-out) -- timing-robust under slow CI TCG, unlike a fire count
 [alarm 1] owner=r nr=2 at=
 
-# Slice 5.1: stub A's one-shot bad-pointer probes. Each returns EFAULT instead
-# of taking an EL1 data abort (which the forbidden list catches as a panic).
-# Between them they cover every arm of the copy engine: probe 1 is a fully
-# unmapped page, probe 2 straddles A's stack page into the unmapped one above
-# it, probe 3 fails in the deferred MF_DELIVERMSG flush and lands EFAULT in A's
-# parked x0, and probe 4 names A's *mapped but read-only* code page -- the only
-# check on that path is the copy engine's own Prot::writable test, since the
-# kernel writes through the HHDM alias where EL0 permission bits do not apply.
-# call=1 is SEND; nr=16 is stub A. These lines are unsampled, so unlike
-# `[ipc N]` they cannot drift with IPC ordering.
-[efault] proc=A nr=16 call=1 va=0x900000
-[efault] proc=A nr=16 call=1 va=0x800ff8
-[efault deliver] proc=A nr=16 va=0x900000
-[efault deliver] proc=A nr=16 va=0x400000
+# (Slice 5.1's four `[efault]` / `[efault deliver]` lines are stub A's
+# bad-pointer probes and are tests/qemu-boot.stubs.expected's now. What this
+# boot keeps of the fault-safe copy engine is every EFAULT a user process is
+# answered below: `vfs.deny`, `open.deny`, the 256 writes of `fs.leak`, the
+# /dev/hvc0 child's read into an unmapped buffer.)
 
 # Slice 5.1: SYS_DIAGCTL is real -- every SEF server announces itself from EL0
 # through the kernel debug channel. The name prefix comes from the kernel's own
@@ -181,7 +241,7 @@ minix.rs booting on aarch64
 # address space holding exactly one device leaf and tears it down at boot. Both
 # counts are asserted -- freed=0 proves the leaf was NOT freed, devs=1 proves it was
 # actually seen (a guard that skipped every leaf would give freed=0 devs=0).
-# Unconditional, so the --no-default-features boot covers it too.
+# Unconditional, so a boot with the demo stubs on prints it too.
 [devmap] selftest ok freed=0 devs=1
 
 # The milestone. Every other line in this log carries a kernel trace prefix
@@ -244,13 +304,14 @@ minix.rs console: tty online (EL0)
 [diag vfs] mem.ds ok ep=
 
 # ---------------------------------------------------------------------------
-# Slice 5.4: the POSIX write path -- init -> VFS -> TTY, with one copy.
+# Slice 5.4: the POSIX write path -- a user process -> VFS -> TTY, with one copy.
 # ---------------------------------------------------------------------------
 #
-# These three lines are written BY init, THROUGH the path they test. init holds no
-# kernel calls and no grant table (the shared USER priv), so it has no debug
-# channel: `write()` is its only way to speak, and a regression takes the evidence
-# with it rather than reporting on itself.
+# These lines are written BY the processes they test, THROUGH the path they
+# test: the first by init, the rest by the battery (pre-Phase-7 chunk 6 moved
+# them there). Neither holds a kernel call or a grant table (the shared USER
+# priv), so neither has a debug channel: `write()` is its only way to speak, and
+# a regression takes the evidence with it rather than reporting on itself.
 #
 # Asserted substrings are kept short on purpose. TTY's EL0 stores can be
 # preempted mid-line, and a kernel trace line written then lands in the middle
@@ -264,7 +325,9 @@ minix.rs console: tty online (EL0)
 # and TTY safecopied straight out of init's address space -- VFS never touched the
 # bytes. The grant's owner comes from the kernel-stamped m_source; read it from a
 # payload field instead and every line in this block vanishes (EPERM: the grant
-# would name the wrong owner).
+# would name the wrong owner). This is PID 1's own first write, and the one
+# proof line init still prints itself: everything from the next line on is the
+# battery's, a process init forked and exec'd after printing this.
 minix.rs init: hello via VFS write
 
 # A line longer than one CDEV_WRITE can carry. CDEV_MAX_IO is a driver staging
@@ -274,40 +337,42 @@ minix.rs init: hello via VFS write
 # only this substring -- disappears.
 vfs-loop-end
 
-# ...and the count that write returned, checked by init against what it asked for.
+# ...and the count that write returned, checked by the battery against what it
+# asked for.
 # The other half of the same contract, and neither half subsumes the other: a
 # write() that moved every byte but replied OK would still print the tail above
 # while lying to a caller looping on the result. `match=1` rather than the number
-# itself is the 5.3 convention -- self-checking, and init has no way to format an
-# integer anyway (no server-rt, so no diag_fmt).
-minix.rs init: vfs.long ok match=1
+# itself is the 5.3 convention -- self-checking, with no number in the line to
+# drift from the constant.
+minix.rs battery: vfs.long ok match=1
 
 # Five refusals, then the summary on fd 2 (so that descriptor is proven too).
 # Each probe is well-formed but for one field: descriptor 3 (in range of the fd
 # row, not open -> EBADF), a request number one past the VFS band (-> ENOSYS, and
-# the reply itself is the assertion -- a dropped unknown request would block init
-# forever and hang the boot), an unmapped buffer (-> EFAULT from the kernel's
-# page-table walk, relayed back through TTY and VFS unflattened; it costs init no
-# page fault, since the copy engine walks rather than dereferences), a negative
-# length (-> EINVAL, which unchecked would widen into a ~16 EiB u64 on the grant),
-# and VFS_PM_EXIT sent by init rather than PM (-> EPERM; chunk 5's M16 gate on a
+# the reply itself is the assertion -- a dropped unknown request would block the
+# battery forever and hang the boot), an unmapped buffer (-> EFAULT from the kernel's
+# page-table walk, relayed back through TTY and VFS unflattened; it costs the
+# battery no page fault, since the copy engine walks rather than dereferences), a
+# negative length (-> EINVAL, which unchecked would widen into a ~16 EiB u64 on the
+# grant), and VFS_PM_EXIT sent by the battery rather than PM (-> EPERM; chunk 5's M16 gate on a
 # request that resets a process's descriptor row -- without the gate VFS answers
 # OK). n=5 is the probe count, recomputed from deny_probes' table, not copied.
 # A missing check makes its probe succeed and turns this into
 # `vfs.deny FAIL <name>`. A zero-length write is deliberately not probed here --
 # it is a legal no-op, not a denial, and `write::validate` covers it (and the
 # check order that keeps it from issuing a grant) in host tests.
-minix.rs init: vfs.deny ok n=5
+minix.rs battery: vfs.deny ok n=5
 
-# init's SENDRECs to VM, which the shared USER privilege reaches since chunk 5.
-# VM_FORK and VM_EXEC rewrite another process's bookkeeping and are PM-only, so
-# both must answer EPERM to init; the third probe is the top of VM's request band,
-# which must answer ENOSYS rather than be dropped (a dropped request would hang
-# init here and take every later init marker with it). The gate payloads are
+# The battery's SENDRECs to VM, which the shared USER privilege reaches since
+# chunk 5. VM_FORK and VM_EXEC rewrite another process's bookkeeping and are
+# PM-only, so both must answer EPERM to a user process; the third probe is the
+# top of VM's request band, which must answer ENOSYS rather than be dropped (a
+# dropped request would hang the battery here and take every later marker of
+# its with it). The gate payloads are
 # deliberately invalid -- with a gate missing VM answers EINVAL, which this
 # marker's absence names as `vm.deny FAIL <fork-gate|exec-gate>`, and no real
 # process's bookkeeping is touched.
-minix.rs init: vm.deny ok n=3
+minix.rs battery: vm.deny ok n=3
 
 # ---------------------------------------------------------------------------
 # Slice 5.5: the exec ABI -- a SysV initial stack, so musl's crt runs unpatched.
@@ -317,9 +382,18 @@ minix.rs init: vm.deny ok n=3
 # [AT_NULL] on the new image's stack page and points sp_el0 at it. auxv=4 is the
 # full set -- AT_PHDR/AT_PHNUM/AT_PHENT/AT_PAGESZ -- and the first three appear
 # only because userland/worker/user.ld uses the `FILEHDR PHDRS` idiom, so the
-# first PT_LOAD covers the ELF header. Revert that link change and this becomes
-# auxv=1: the count is what makes the conditional arm observable rather than
-# quietly dead. sp is last because it is the run-variable field.
+# first PT_LOAD covers the ELF header. Revert that link change and worker's
+# line becomes auxv=1: the count is what makes the conditional arm observable
+# rather than quietly dead. sp is last because it is the run-variable field.
+#
+# IT IS NOT THE BOOT'S FIRST `[exec]` LINE any more (pre-Phase-7 chunk 6). The
+# first is the battery's own exec, and that one reads `auxv=1`: the battery's
+# link script, like init's, lacks the FILEHDR PHDRS idiom, so its only auxv
+# entry is AT_PAGESZ. The line below is first printed by the worker's exec,
+# the second of the boot. The C programs' and bigprog's execs print `auxv=4`
+# as well, so on a boot that runs them this substring alone no longer singles
+# out the worker's frame -- that is `exec stack ok`'s job, below, which the
+# worker earns by reading a program header through its own AT_PHDR.
 #
 # Pre-Phase-6 chunk 2 tightened the `sp=0x` prefix this line used to carry: a
 # bare `sp=0x` proved a stack pointer existed and nothing at all about where it
@@ -337,31 +411,39 @@ minix.rs init: vm.deny ok n=3
 # perturb the value) and it checks the frame byte for byte -- alignment, argc,
 # the argv[0] string, both NULL terminators, AT_PAGESZ, and a phdr readable at
 # AT_PHDR. The verdict leaves as its exit status rather than a console line,
-# because worker runs once per init fork cycle; init reaps that child -- matched
-# by pid, since PM parents the demo stubs to init and stub D's early SIGSEGV
-# would otherwise be the first thing reaped -- and prints its status once. A
-# failing check turns this into `exec stack FAIL code=N` (forbidden), naming
-# which property broke. Success is the positive sentinel EXEC_STACK_PROBE_PASS,
-# not 0: PM's kill path zombifies a signalled process without setting
-# exit_status, so a worker that faulted before reporting is reaped with 0 --
-# which prints `exec stack FAIL no-verdict` rather than passing silently.
-minix.rs init: exec stack ok
+# because a status is something the parent can check: the battery, which forks
+# a worker in each of its rotation's three rounds, checks every one, and prints
+# the FIRST worker's as this line -- matched by pid, since a wait() can as well
+# return a proof child or another child of the round. A failing check turns
+# this into `exec stack FAIL code=N` (forbidden), naming which property broke;
+# a worker that never ran because its exec was refused is `exec stack FAIL
+# no-exec`. Success is the positive sentinel EXEC_STACK_PROBE_PASS, not 0: PM's
+# kill path zombifies a signalled process without setting exit_status, so a
+# worker that faulted before reporting is reaped with 0 -- which prints `exec
+# stack FAIL no-verdict` rather than passing silently. (Reaped, that is, when
+# the kill lands before the battery's wait(): a child killed while its parent
+# is already blocked in wait() is never handed back -- PM's gap, pre-Phase-7
+# chunk 8's -- and then this line and `rotation ok` are simply missing.)
+minix.rs battery: exec stack ok
 
 # --- slice 5.6: the first C program on minix.rs (milestone A) -------------
 
-# `init` alternates its exec target between `worker` and `hello` (EXEC_TARGETS),
-# so 5.5's exec-stack probe above stays live alongside the C milestone. Both
-# land inside do_exec's 6-call head carve-out, so both traces appear.
+# A round of the battery's rotation forks `worker`, `hello`, `bigprog` and
+# `fileio` (its ROTATION table), so 5.5's exec-stack probe above stays live
+# alongside the C milestone. The first round's four execs and the battery's own
+# are the first five of the boot, inside do_exec's 6-call head carve-out, so
+# all of their traces appear.
 #
 # Deliberately NOT keyed on the `target=` slot number, and therefore not on the
-# whole `[ksys SYS_EXEC] ` prefix either (the slot sits between them): which
-# slot carries the first `hello` differs between the default and
-# --no-default-features configs (22 with stubs, where the first worker is
-# still alive in 21; 21 stub-free, where it has been reaped), and later turns
-# take whichever slots are free, 19 and 20 among them once init's two proof
-# children have gone. A marker naming a slot passes in one config and is
-# vacuous in the other -- the slice-5.5 lesson, applied before it could bite. `entry=` is
-# kept so this matches do_exec's trace and not some other line.
+# whole `[ksys SYS_EXEC] ` prefix either (the slot sits between them). The
+# first `hello` runs in slot 24 today, on every boot; it ran in 22 or 21
+# depending on the demo stubs while a round was one child at a time, and a
+# marker naming the slot passed in one configuration and was vacuous in the
+# other -- the slice-5.5 lesson. The slot is a fact about the fork order, which
+# the SYS_FORK block near the top of this file already pins for the worker;
+# naming it here too would add a second line to recompute and prove nothing
+# more about `hello`. `entry=` is kept so this matches do_exec's trace and not
+# some other line.
 #
 # `src=grant` is slice 5.9: `hello` is no longer in the boot archive at all, so
 # the only way to reach it is /bin/hello out of the MinixFS image, staged by VFS
@@ -605,8 +687,8 @@ minix.rs hello: iov ok match=1
 # (-> EPERM), FS_READSUPER on minor 7 (-> ENXIO: the DEVICE does not exist), and a
 # request one past the band (-> ENOSYS, and the reply itself is the assertion: a
 # dropped unknown would block VFS in its SENDREC forever). None is reachable from
-# init's open/read -- VFS refuses most of them before the wire -- which is exactly
-# why they are sent from VFS's own prologue.
+# a user process's open/read -- VFS refuses most of them before the wire -- which
+# is exactly why they are sent from VFS's own prologue.
 #
 # Slice 5.10b adds four more: `FS_CREATE` on a name that already exists
 # (-> EEXIST) with the target re-resolved afterwards to prove nothing changed --
@@ -638,7 +720,7 @@ minix.rs hello: iov ok match=1
 # user process and printed. The path is:
 #
 #   mkfs (build time) -> MXBI blob -> RAM frames -> memory driver -> BDEV_READ
-#   -> MFS -> magic grant -> init's buffer -> VFS_WRITE -> TTY -> serial
+#   -> MFS -> magic grant -> the battery's buffer -> VFS_WRITE -> TTY -> serial
 #
 # That is the ramdisk boot. On the default disk boot the first half is instead
 #   mkfs (build time) -> rootfs.img -> mkimage -> the root partition of the
@@ -656,14 +738,14 @@ minix.rs rootfs: motd from MFS
 # Self-checking -- no build-time constant appears in the condition -- so it cannot
 # go stale if the file's contents change. Delete `do_read`'s `fd::advance` and the
 # second read repeats the first, turning this into `fs.read FAIL`.
-minix.rs init: fs.read ok match=1
+minix.rs battery: fs.read ok match=1
 
 # The descriptor allocator: open -> 3, open -> 4, close both, re-open -> 3. The
 # numbers are absolute because they are a contract (0/1/2 are pre-opened in every
 # process), and an allocator scanning from the wrong end would return 7 and pass
 # any "did I get a descriptor" check. The re-open is what makes `close` observable
 # at all, and this is the only exercise of VFS_CLOSE anywhere.
-minix.rs init: fs.fd ok match=1
+minix.rs battery: fs.fd ok match=1
 
 # /dev/zero through the whole POSIX path: open by path (VFS's device table,
 # consulted after the path copy and BEFORE the mount -- a device needs no
@@ -672,21 +754,27 @@ minix.rs init: fs.fd ok match=1
 # EOF. The second read is what separates zero from null: swap the two minors in
 # VFS's table and this prints `dev.zero FAIL short`. Clamp the driver's read and
 # it prints the same. n= is the constant, pinned by a const assert.
-minix.rs init: dev.zero ok n=64
+minix.rs battery: dev.zero ok n=64
 
-# /dev/null: the 35-byte hello line is written and the WHOLE count must come
-# back in one round (the memory driver does not clamp -- there is no staging
-# buffer to protect), then a read must be EOF and must leave the poisoned buffer
-# untouched. A write here issues no copy at all, which is why no bad-buffer
-# probe may ever be aimed at /dev/null: it would succeed.
-minix.rs init: dev.null ok n=35
+# /dev/null: 33 bytes at a mapped address are written and the WHOLE count must
+# come back in one round (the memory driver does not clamp -- there is no
+# staging buffer to protect), then a read must be EOF and must leave the
+# poisoned buffer untouched. A write here issues no copy at all, which is why no
+# bad-buffer probe may ever be aimed at /dev/null: it would succeed.
+#
+# n=33 is the length of the battery's SAMPLE buffer, `minix.rs battery: a valid
+# buffer` and a newline, pinned to the literal by a const assertion. It was
+# n=35 until pre-Phase-7 chunk 6: the probe then wrote init's 35-byte hello
+# line, which stayed in init when the probe moved. The count is the only
+# required text that changed in the move.
+minix.rs battery: dev.null ok n=33
 
 # /dev/console: this line is written THROUGH the descriptor that open("/dev/
 # console") returned, not through fd 1. Printing it on fd 1 after the open would
 # prove only that a number came back; routing the table's console row to the
 # memory driver makes this line vanish (discarded by null, or ENXIO), which is
 # the proof that the row points at TTY.
-minix.rs init: dev.console ok
+minix.rs battery: dev.console ok
 
 # Eleven refusals from the POSIX side, on fd 2 so that descriptor stays exercised:
 # a path with no such file (-> ENOENT), `/etc` (-> EISDIR from open::classify --
@@ -720,12 +808,12 @@ minix.rs init: dev.console ok
 # Slice 6.5 retires one, and the count moves again (12 -> 11) for the 5.10a
 # reason. The retired probe was read() on fd 1, asserting ENOSYS because TTY had
 # no receive side. TTY serves CDEV_READ now: with nothing typed it answers
-# EAGAIN, VFS parks the read, and init would sit in that read() for the rest of
-# the boot -- every marker after this one gone. It is deleted rather than
+# EAGAIN, VFS parks the read, and the prober would sit in that read() for the
+# rest of the boot -- every marker after this one gone. It is deleted rather than
 # re-aimed at another errno, because the console is no longer write-only and
-# there is no refusal left to assert. n=11 is init's OPEN_DENIAL_PROBES, pinned
-# to the literal in the line by a const assertion.
-minix.rs init: open.deny ok n=11
+# there is no refusal left to assert. n=11 is the battery's OPEN_DENIAL_PROBES,
+# pinned to the literal in the line by a const assertion.
+minix.rs battery: open.deny ok n=11
 
 # ---------------------------------------------------------------------------
 # Slice 5.9: exec-from-FS -- /bin/hello, out of the filesystem (milestone B).
@@ -751,13 +839,16 @@ minix.rs init: open.deny ok n=11
 # ~5x cheaper, which matters: VFS's whole prologue runs before its receive loop,
 # so every client waits behind this, and under CI's TCG the 200 KB version put
 # qemu-smoke's 45-second budget at risk. Staging hello itself is not lost -- the
-# live /bin/hello exec does exactly that, every other fork cycle.
+# live /bin/hello exec does exactly that, once in every round of the rotation.
 [diag vfs] exec.stage ok n=40960
 
-# Eight refusals, and every one of them is init exec'ing ITSELF -- which is safe
-# only because a failed exec leaves the caller on its old image, so this battery
-# IS the rollback proof. If any probe half-succeeded, init would be replaced
-# mid-loop and every marker after this point would vanish with the system.
+# Eight refusals, and every one of them is the battery exec'ing ITSELF -- which
+# is safe only because a failed exec leaves the caller on its old image, so this
+# battery of probes IS the rollback proof. If any probe half-succeeded, the
+# battery would be replaced mid-loop and every marker after this point would
+# vanish with it. (None of the eight reaches do_exec's trace counter, which
+# counts successes: the SYS_EXEC head near the top of this file is not spent on
+# them.)
 #
 # The probes: a path with no such file (-> ENOENT), /etc (-> EISDIR from the
 # stager's reuse of open::classify -- delete that arm and VFS stages a
@@ -771,16 +862,16 @@ minix.rs init: open.deny ok n=11
 # and the only thing that distinguishes ENOEXEC from the ENOMEM every loader
 # failure used to fold into), a payload field with no NUL (-> ENAMETOOLONG,
 # never a truncated path resolving to another program), an all-NUL field
-# (-> EINVAL), and VFS_EXEC_STAGE sent by init directly (-> EPERM, the only
-# exercise of VFS's not-PM guard anywhere). Reported on fd 1, through the write
-# path under test, since init has no debug channel.
-minix.rs init: exec.deny ok n=8
+# (-> EINVAL), and VFS_EXEC_STAGE sent by the battery directly (-> EPERM, the
+# only exercise of VFS's not-PM guard anywhere). Reported on fd 1, through the
+# write path under test, since a user process has no debug channel.
+minix.rs battery: exec.deny ok n=8
 
 # ---------------------------------------------------------------------------
 # Slice 5.10a: the MinixFS write path -- allocation, splicing, and write-back.
 # ---------------------------------------------------------------------------
 
-# The write path, end to end, from an ordinary user process. init writes 32 KiB
+# The write path, end to end, from an ordinary user process. The battery writes 32 KiB
 # to /etc/scratch -- which ships EMPTY, so every zone the file ends up with was
 # allocated at runtime, the zone bitmap included -- then closes, re-opens, and
 # reads the whole file back, comparing every byte against the generator.
@@ -797,18 +888,18 @@ minix.rs init: exec.deny ok n=8
 # own sake -- there is no lseek, so reaching any offset means reading every byte
 # before it, and sampling would issue the same messages and then throw most of
 # the comparisons away, leaving a defect confined to the middle direct zones
-# (offsets 4096..28671) able to print `ok`. Both numbers are literals in init,
-# which has no way to format an integer, so a `const _` assert ties them to
+# (offsets 4096..28671) able to print `ok`. Both numbers are literals in the
+# battery's line, so a `const _` assert ties them to
 # ROOTFS_SCRATCH_LEN and a constant moving underneath them is a compile error.
 #
 # The re-open is load-bearing: it forces a fresh FS_LOOKUP, so a size that never
 # reached the inode shows up as a short read instead of being papered over by a
 # descriptor that remembered it. Nothing on this path caches a file size.
-minix.rs init: fs.write ok n=32768 v=32768
+minix.rs battery: fs.write ok n=32768 v=32768
 
 # ---------------------------------------------------------------------------
 # Slice 5.10b: MFS create/truncate -- new files, directory growth, holes, and
-# the leak fix, each proved from init through the path under test.
+# the leak fix, each proved from the battery through the path under test.
 # ---------------------------------------------------------------------------
 
 # fs.trunc runs immediately after fs.write: it truncates the very file that
@@ -816,7 +907,7 @@ minix.rs init: fs.write ok n=32768 v=32768
 # the inode shows up as a non-empty read), and reads back a clean EOF at
 # position 0 -- an empty file. Running it first would truncate an already-empty
 # file and prove nothing.
-minix.rs init: fs.trunc ok n=0
+minix.rs battery: fs.trunc ok n=0
 
 # /etc/new does not exist until this runs, so every part of it -- the inode
 # bitmap bit, the inode itself, and the directory entry naming it -- was
@@ -824,14 +915,14 @@ minix.rs init: fs.trunc ok n=0
 # file has to be findable by an ordinary lookup, which is what proves the
 # directory entry reached the device rather than only an inode having been
 # allocated.
-minix.rs init: fs.create ok n=25
+minix.rs battery: fs.create ok n=25
 
 # /full ships 62 empty files, so with `.` and `..` its one block holds all 64
 # slots and this create MUST allocate a second directory zone -- an arm no
 # other boot probe reaches. The read-back proves growth worked: the entry
 # lands in the new block, so finding it at all means the parent's new zone
 # pointer and its new size both reached the inode.
-minix.rs init: fs.dirgrow ok n=25
+minix.rs battery: fs.dirgrow ok n=25
 
 # The only probe that reaches the second half of MFS's inode write-back
 # condition -- "a zone was assigned OR the size grew". /etc/holey's first block
@@ -842,7 +933,7 @@ minix.rs init: fs.dirgrow ok n=25
 # there is no lseek, so reaching any offset already read every byte before it,
 # and a mutation corrupting one byte in the middle would otherwise still print
 # ok.
-minix.rs init: fs.hole ok
+minix.rs battery: fs.hole ok
 
 # Proves slice 5.10b's leak fix: /etc/leak is created, then 256 writes aimed at
 # an unmapped buffer must all answer EFAULT from the kernel's page-table walk,
@@ -852,7 +943,7 @@ minix.rs init: fs.hole ok
 # free-zone count the image can have, so it is config-independent by
 # construction rather than by measurement -- the slice-5.5/5.6 trap, avoided
 # rather than measured around.
-minix.rs init: fs.leak ok n=256
+minix.rs battery: fs.leak ok n=256
 
 # ---------------------------------------------------------------------------
 # Pre-Phase-6 chunk 2: the user VA map -- high stack, image-relative heap.
@@ -896,16 +987,17 @@ bigprog ok: bss pages mapped
 # The exec form, as for hello: `name=fileio src=grant` proves fileio came off
 # the MinixFS root through VFS's stage-and-grant chain (it is not a boot-archive
 # module), and keying on name+src rather than the `target=` slot keeps the
-# marker config-independent. init's rotation is four targets now, and all four
-# execs land inside do_exec's 6-call head carve-out.
+# marker config-independent. A round of the rotation is four targets, and the
+# first round's four execs, after the battery's own, are the boot's first five:
+# all inside do_exec's 6-call head carve-out. fileio's is the fifth.
 name=fileio src=grant entry=
 
 # open + read of /etc/motd, the bytes READ written to fd 1 behind the prefix --
 # printed only if they equal ROOTFS_MOTD, and only if read(fd, NULL, 0) also
 # answered 0 (a zero-length read must not pre-fault its buffer, or a NULL one
-# would kill the process). THE PREFIX IS REQUIRED: init already prints
+# would kill the process). THE PREFIX IS REQUIRED: the battery already prints
 # ROOTFS_MOTD verbatim, and expectations match first occurrences, so a bare motd
-# line would be satisfied by init whether or not fileio ever ran. Mutation-
+# line would be satisfied by the battery whether or not fileio ever ran. Mutation-
 # tested: a shim that stops stripping musl's O_LARGEFILE gets EINVAL from VFS's
 # O_KNOWN check on every open, and this turns into `read FAIL open`.
 minix.rs fileio: read minix.rs rootfs: motd from MFS
@@ -1007,7 +1099,10 @@ minix.rs fileio: malloc ok
 # any run: a fileio that died mid-check (killed, say) with one descriptor open
 # satisfies it too, so it proves the reset, not that the leak was the deliberate
 # one -- the fd-3 check speaks only for runs that got that far. Mutation-tested:
-# PM not sending VFS_PM_EXIT makes the line vanish.
+# PM not sending VFS_PM_EXIT makes the line vanish. A full boot prints it three
+# times, once per round of the rotation, and nobody else may print it first:
+# init opens nothing, and the battery and its two proof children close every
+# descriptor they open before they exit.
 [diag vfs] pm-exit reset closed=1
 
 # ---------------------------------------------------------------------------
@@ -1049,6 +1144,32 @@ minix.rs fileio: malloc ok
 # FIFO empty.
 [diag tty] irq ok rounds=2
 
+# Slice 6.1's idle path, REQUIRED since pre-Phase-7 chunk 6 (spec B9; I14 as
+# first written could only be shown by a hand-run `idle-probe` build, which
+# that chunk deleted). The kernel prints this once: the first time its
+# scheduler found the run queue EMPTY, executed `wfi`, serviced the interrupt
+# that woke the core, and then had a process to pick. So it proves the idle
+# path end to end -- an empty queue is survived, an interrupt taken with no
+# process running is dispatched from the idle loop, and whatever it made
+# runnable is scheduled.
+#
+# WHAT IT DOES NOT PROVE: that the boot comes to rest. It is a first
+# occurrence, and it is earned EARLY -- at the boot's first wait for an
+# interrupt with nothing else runnable. In the logs read for this chunk that
+# was line 204 of a disk boot's 917, during the servers' prologues and before
+# init had printed anything (the first wait for the disk), and line 247 of a
+# ramdisk boot's 849, just after the battery forked its two proof children.
+# A boot that spun for ever from some later point would still print it. That
+# the boot ends at rest is recorded by hand (the
+# IPC counter's rate after `minix.rs init: battery ok`), not gated here.
+#
+# It needs no host help: an unfed boot prints it too, and so does the reboot
+# (whose pair does not ask). It CANNOT print with the demo stubs on -- stubs A,
+# B and C never block, so the queue is never empty -- which is why the stubs
+# boot is not held to this file, and why tests/qemu-boot.stubs.forbidden
+# forbids it there.
+[idle] wake ok
+
 # Slice 6.5: the proof hands the line to receive (spec R4, R5). Straight after
 # the line above TTY sets UARTIMSC.RXIM | RTIM -- the receive interrupt, and the
 # receive timeout that covers a FIFO holding fewer bytes than its trigger level
@@ -1071,15 +1192,18 @@ minix.rs fileio: malloc ok
 #
 # The disk and ramdisk full boots are fed. An unfed boot (stdin at EOF, or a
 # terminal nobody types at) prints the first two and never the other three,
-# and the reboot, which is not fed, is not checked against this file at all.
+# and the reboot and the stubs boot, which are not fed, are not checked against
+# this file at all.
 #
 # Slice 6.8 added three more lines that a full boot prints only with help from
 # the host -- a key's worth, typed by tools/screendump.sh, not fed by the
-# feeder. They follow `stdin ok` in the log and are at the end of this file,
-# in the slice 6.8 block, with what a boot run without that script loses.
+# feeder -- and pre-Phase-7 chunk 6 two more, `minix.rs battery: kbd wait` (the
+# feeder's doing) and `minix.rs init: battery ok` (the dumper's). They follow
+# `stdin ok` in the log; the slice 6.8 block and the chunk 6 block at the end
+# of this file have them, with what a boot run without either script loses.
 #
-# init, after its console banner and before its first file read, forks a
-# child that calls read(0, buf, 64). fd 0 is the console in every process, the
+# The battery, after its console write probes and before its first file read,
+# forks a child that calls read(0, buf, 64). fd 0 is the console in every process, the
 # console is empty, TTY answers CDEV_READ with EAGAIN and records VFS as the
 # endpoint it owes a NOTIFY -- and VFS, instead of relaying that or waiting,
 # PARKS the read: no reply to the child, no grant held, back to its receive
@@ -1094,9 +1218,16 @@ minix.rs fileio: malloc ok
 # that says a reader waiting on the console costs the rest of the system
 # nothing; make TTY withhold its reply on an empty console instead of answering
 # EAGAIN and VFS wedges in its SENDREC to the driver: this line and everything
-# after it vanish. init's own prologue reads files straight after the fork, and
-# fileio reads /etc/motd on every fourth turn of the rotation, so a file read after
-# the park is never long in coming.
+# after it vanish. Nothing SYNCHRONISES the file read with the park -- the
+# battery does not wait for its child -- but the order is not left to luck
+# either: the child has nothing to do before its read(0), so it parks as soon
+# as it first runs, and the battery then reads files for the whole of its
+# prologue (`fs.read`, the 32 KiB read-back of `fs.write`, the staging of every
+# exec), with fileio reading /etc/motd again in each of the rotation's three
+# rounds. In the disk boot read for this file `cons.park` is six lines above
+# this one, both before `fs.read ok`. The finite rotation (pre-Phase-7 chunk 6)
+# took away only the "for as long as the boot runs" of the old guarantee; an
+# unfed boot still prints both lines.
 #
 # It is also THE GATE on the serial console: the feeder writes nothing to
 # QEMU's stdin until it has seen this line in the log (and `hvc0 ok`, below),
@@ -1107,7 +1238,7 @@ minix.rs fileio: malloc ok
 
 # Slice 6.6: the second console, and two readers parked at once.
 #
-# Straight after the read(0) child init forks a second one, which opens
+# Straight after the read(0) child the battery forks a second one, which opens
 # /dev/hvc0 -- the virtio console, `vcon` -- and writes `minix.rs hvc0 out`
 # through that descriptor. The line leaves the machine on QEMU's second
 # chardev, and the feeder sends nothing at all until it has read it there, on
@@ -1159,7 +1290,7 @@ minix.rs fileio: malloc ok
 #     page-table walk under vcon's safecopy, on VFS's retry of the parked
 #     request when the first chunk arrived -- and CONSUMED NOTHING. The child
 #     then reads into a real buffer until it holds 17 bytes and compares them
-#     with init's HVC0_IN: all of them, the first chunk included. A driver that advanced before its copy returned
+#     with the battery's HVC0_IN: all of them, the first chunk included. A driver that advanced before its copy returned
 #     has thrown that chunk away, the child comes up short and parks for good,
 #     and this line is absent (so is `stdin ok`; see the coupling below).
 #   - the second chunk arrived. vcon has one receive buffer; once the child
@@ -1168,18 +1299,22 @@ minix.rs fileio: malloc ok
 #     child's read between the chunks parks again and is completed by the
 #     second notification. Host to guest, twice.
 #
-# n=17 is HVC0_IN.len(), pinned by a const assert, and a host test in init
-# holds both strings and this line's text to the copies the feeder carries.
-# Every other outcome is one `hvc0 FAIL step=...` line (forbidden).
+# n=17 is HVC0_IN.len(), pinned by a const assert, and a host test in
+# userland/battery holds both strings and this line's text to the copies the
+# feeder carries. Every other outcome is one `hvc0 FAIL step=...` line
+# (forbidden).
 #
 # The child CLOSES the node before it prints this and exits. It has to: VFS
 # prints `[diag vfs] pm-exit reset closed=1` for any process that exits with
-# one descriptor open, and that line is fileio's to earn, much later.
+# one descriptor open, and that line is fileio's to earn, in the rotation.
+#
+# Its exit is also what lets the battery print `minix.rs battery: kbd wait`
+# (the chunk 6 block at the end of this file).
 #
 # THE COUPLING: the feeder waits for this line before it feeds the serial
 # console. A boot whose vcon is broken therefore loses `stdin ok` below as
 # well -- read the first missing line, which is this one.
-minix.rs init: hvc0 ok n=17
+minix.rs battery: hvc0 ok n=17
 
 # The feeder then writes `minix.rs stdin` and a newline to QEMU's stdin, in two chunks a
 # few seconds apart. The second chunk's interrupt arrives only if TTY re-armed
@@ -1188,18 +1323,18 @@ minix.rs init: hvc0 ok n=17
 # The PL011 raises its receive interrupt, TTY drains the FIFO into its ring and
 # notifies VFS, VFS retries the parked read with a fresh grant, and the child's
 # read returns. The child loops until it holds the probe's 15 bytes -- they
-# arrive across at least two interrupts -- compares them with init's CONSOLE_PROBE,
-# and prints this itself, on fd 1. Raw bytes: nothing echoed them and nothing
-# rewrote the newline (spec R6). n=15 is CONSOLE_PROBE.len(), pinned by a const
-# assert, and a host test in init holds the constant to the bytes the feeder
-# carries. Nothing but TTY's NOTIFY can complete that read, so this line
+# arrive across at least two interrupts -- compares them with the battery's
+# CONSOLE_PROBE, and prints this itself, on fd 1. Raw bytes: nothing echoed them
+# and nothing rewrote the newline (spec R6). n=15 is CONSOLE_PROBE.len(), pinned
+# by a const assert, and a host test in userland/battery holds the constant to
+# the bytes the feeder carries. Nothing but TTY's NOTIFY can complete that read, so this line
 # appearing at all is the proof the parked read was woken: drop the NOTIFY and
 # it is absent with the rest of the boot unmoved.
 #
 # It is no longer the child's last word (slice 6.8): having printed this it
-# reads fd 0 again, for the keyboard, and `minix.rs init: kbd ok n=14` at the
-# end of this file is its second verdict.
-minix.rs init: stdin ok n=15
+# reads fd 0 again, for the keyboard, and `minix.rs battery: kbd ok n=14` near
+# the end of this file is its second verdict.
+minix.rs battery: stdin ok n=15
 
 # ---------------------------------------------------------------------------
 # Slice 6.2: the virtio driver contract -- GETINFO selectors gated to the drivers.
@@ -1227,7 +1362,7 @@ minix.rs init: stdin ok n=15
 
 # The root image ships /etc/boots holding one byte, ASCII `0` (kernel-shared's
 # ROOTFS_BOOTS_INITIAL). After the read path and the device probes, and BEFORE
-# the write battery, init opens it, reads it, prints the generation it read --
+# its write probes, the battery opens it, reads it, prints the generation it read --
 # formatted from the value, not a literal -- and only then rewrites the file
 # with the next digit: open(O_RDWR | O_TRUNC), one write, close, the requests
 # fs.trunc and fs.write already issue (spec P9).
@@ -1246,9 +1381,9 @@ minix.rs init: stdin ok n=15
 # `persist gen=1`, which tests/qemu-boot.reboot.expected requires and which
 # FORBIDS this line. So this marker also says a full boot started from a fresh
 # image -- point a full check at a used image and it fails here by design.
-# Mutation 9 (init skips the rewrite) was run and moves nothing in this file:
+# Mutation 9 (the probe skips its rewrite) was run and moves nothing in this file:
 # the first boot still prints gen=0. It is the reboot that prints gen=0 again.
-minix.rs init: persist gen=0
+minix.rs battery: persist gen=0
 
 # ---------------------------------------------------------------------------
 # Slice 6.6: virtio-console -- the second console's driver, packed and attached.
@@ -1431,23 +1566,28 @@ minix.rs init: persist gen=0
 # They depend on the DUMPER, not on the feeder. That script used only to look
 # at the screen; since this slice it also types, over QMP, because QMP serves
 # one client at a time and the typing and the looking have to be one sequence.
-# Once it has seen `stdin ok` (above) and init's `fs.hole ok` -- after which
-# init's leak battery keeps the console quiet for a minute -- it sends the
+# Once it has seen `stdin ok` (above) and the battery's `kbd wait` (the chunk
+# 6 block at the end of this file) -- from the later of which no process
+# writes to the console until the keys have been read -- it sends the
 # fourteen keys of `Minix.rs kbd!` and return to the virtio keyboard, half a
-# second apart (the script's header says what bounds the pace). The disk and ramdisk
-# full boots are typed at, and need the demo stubs on. A fed boot run WITHOUT
-# the script loses exactly these three and nothing else: the read(0) child
-# prints `stdin ok` and then stays parked in its second read for the rest of
-# the boot, as an unfed child stays parked in its first. An UNFED boot loses
-# these three along with the three fed lines, `stdin ok` among them, which
-# these depend on: the script types nothing until it has seen that line. So
-# six lines missing and nothing else is a missing feeder, and these three
-# alone a missing dumper -- neither is a regression. The reboot is neither fed
-# nor typed at, and its pair holds none of them.
+# second apart (the script's header says what bounds the pace). The disk and
+# ramdisk full boots are typed at; the demo stubs need not be on, as they had
+# to be until pre-Phase-7 chunk 6. A fed boot run WITHOUT the script loses
+# these three and `minix.rs init: battery ok`, and nothing else: the read(0)
+# child prints `stdin ok` and then stays parked in its second read for the rest
+# of the boot, as an unfed child stays parked in its first, so the battery
+# never exits. An UNFED boot loses those four along with the four fed lines --
+# `cons.other ok`, `hvc0 ok`, `stdin ok` and `kbd wait` -- since the script
+# types nothing until it has seen `stdin ok` and `kbd wait`. So eight lines
+# missing and nothing else is a missing feeder, and four a missing dumper --
+# neither is a regression. The reboot and the stubs boot are neither fed nor
+# typed at, and their pairs hold none of the eight.
 #
-# With the three fed lines they come in a fixed order, and the first missing
-# one names the cause: `cons.other ok`, `hvc0 ok n=17`, `stdin ok n=15`, then
-# `[diag vinput] key ok`, `[diag tty] kbd ok`, `minix.rs init: kbd ok n=14`.
+# The eight come in a fixed order but for one pair, and the first missing one
+# names the cause: `cons.other ok`, `hvc0 ok n=17`, then `kbd wait` and `stdin
+# ok n=15` in either order (the feeder's clock against the guest's), then
+# `[diag vinput] key ok`, `[diag tty] kbd ok`, `minix.rs battery: kbd ok n=14`
+# and `minix.rs init: battery ok`.
 #
 # The first key's press reached the driver: the device raised its line, vinput
 # walked `eventq`, found one whole 8-byte EV_KEY event and queued a key record
@@ -1473,14 +1613,14 @@ minix.rs init: persist gen=0
 # dropped it (an unseeded waiter in vinput gives exactly this).
 [diag tty] kbd ok n=
 
-# init's read(0) child, having printed `stdin ok`, read fd 0 again and got the
+# The battery's read(0) child, having printed `stdin ok`, read fd 0 again and got the
 # fourteen bytes the script typed -- `Minix.rs kbd!` and a newline -- through
 # vinput, TTY's pull, TTY's keymap (Shift for `M` and `!`, Enter to `\n`),
 # the input ring the serial line also fills, TTY's NOTIFY and VFS's retry of
 # the parked read; a byte or two per read, since each key is its own
 # interrupt. n=14 is KBD_PROBE.len(), pinned by a const assert, and a host
-# test in init holds the constant, and this line's text, to the copies
-# tools/screendump.sh carries. The right count of the wrong bytes is `kbd
+# test in userland/battery holds the constant, and this line's text, to the
+# copies tools/screendump.sh carries. The right count of the wrong bytes is `kbd
 # FAIL` (forbidden) -- a keymap that ignores Shift gives `kbd FAIL n=14
 # first=6d` (booted: mutation 6 of the slice's table, 2026-11-28). A LOST
 # key gives neither: the child comes up short and stays parked, this line is
@@ -1495,7 +1635,7 @@ minix.rs init: persist gen=0
 # is no line this file can be sure to find.
 # That half is the screen check's: tools/screendump.sh requires a dump with
 # the row `Minix.rs kbd!` on it, exactly, and says `typed=yes`.
-minix.rs init: kbd ok n=14
+minix.rs battery: kbd ok n=14
 
 # ---------------------------------------------------------------------------
 # Slice 6.9: virtio-net -- the network card's driver, packet I/O only.
@@ -1641,3 +1781,85 @@ minix.rs init: kbd ok n=14
 # and keep reaching it is the screen check's to say (tools/screendump.sh, which
 # since this slice dumps the GPU), not this line's.
 [diag vgpu] flush ok n=1
+
+# ---------------------------------------------------------------------------
+# Pre-Phase-7 chunk 6: the proof battery out of init -- a rotation that ends,
+# a battery that exits, and a PID 1 that reaps it.
+# ---------------------------------------------------------------------------
+#
+# The lines above that begin `minix.rs battery: ` are the proofs init used to
+# make itself; `[idle] wake ok` (the slice 6.1 block) and the fork-slot lines
+# (near the top) are this chunk's too. The three lines here are what the split
+# added to the END of a boot. All three hold on both root backends -- nothing
+# in them depends on which driver serves the root -- so they are common.
+
+# The rotation is finite now, and it checks itself (spec B7). The battery runs
+# ROTATION_ROUNDS = 3 rounds; a round forks `worker`, `/bin/hello`, `bigprog`
+# and `/bin/fileio` and then reaps all four, so the four run side by side by
+# construction. Every child's exit status is compared with what its program
+# exits with -- worker's positive sentinel, 0 for the others -- and this line
+# is printed, once, only if every fork worked, every status was right, and the
+# children reaped number rounds x 4. Both numbers are formatted from the
+# constant and the count, not typed: rounds=3 is ROTATION_ROUNDS and n=12 is
+# 3 x ROTATION.len(), the children actually reaped.
+#
+# The second and third rounds are what the first cannot show: every program
+# exec'd again into a fork slot that has been torn down and reused (once, then
+# twice), under an advanced endpoint generation.
+#
+# What it does not prove: that the four really overlapped (that is read from
+# the fork order above: four forks before the first reap), or anything about a
+# fourth round. A wrong status, a refused fork or exec, or a failed wait prints
+# `minix.rs battery: rotation FAIL ...` (forbidden) and this line is withheld.
+# A child KILLED while the battery is already blocked in wait() prints nothing
+# at all and leaves this line missing: PM does not wake a waiting parent for a
+# kill (pre-Phase-7 chunk 8 owns that).
+#
+# It needs no host help -- an unfed boot prints it, and so does the reboot.
+minix.rs battery: rotation ok rounds=3 n=12
+
+# The battery's end, and the typed look's gate (spec B8). After the rotation
+# the battery waits for its two proof children. When the /dev/hvc0 child has
+# been reaped and the read(0) child is the ONLY child it has left, it prints
+# this line and waits again. From the later of this line and `stdin ok`
+# onwards nothing can write to the console until that child has read a line
+# from the keyboard: the battery is blocked in wait(), the child in read(0),
+# init in its own wait() for the battery. tools/screendump.sh types only once
+# it has seen both lines, in either order.
+#
+# A FED line: it needs the hvc0 child to have exited, which needs the feeder's
+# bytes on the second console. An unfed boot never prints it -- both proof
+# children stay parked and the battery stays in wait(), a boot at rest all the
+# same -- and neither does the reboot. A fed boot WITHOUT the dumper prints it
+# and then waits for keys that never come.
+#
+# What it says is who is left, not what that child is doing: on a host where
+# the rotation outruns the feeder it comes BEFORE `stdin ok` (the disk boot
+# read for this file: `hvc0 ok`, this line, `stdin ok`), which is why the
+# dumper needs both. It is not printed when the read(0) child is reaped first,
+# or when the rotation abandoned a round.
+minix.rs battery: kbd wait
+
+# init's verdict, and the last line of a full boot (spec B4). init printed its
+# hello, forked, the child exec'd the battery, and init has been blocked in
+# wait() ever since -- keyed on the battery's pid. The battery exits only after
+# its last child, the read(0) one, has printed `kbd ok` and been reaped, and it
+# exits with the positive sentinel BATTERY_PASS (0x42) -- unless its rotation
+# abandoned a round, whose children it never reaped: then 1, never the
+# sentinel; init prints this for
+# that status and `minix.rs init: battery FAIL status=0x<hex>` (forbidden) for
+# any other, 0 included. After it init parks in read(0) and nothing is
+# runnable: the boot is at rest.
+#
+# It proves the chain a shell will lean on -- a forked child that itself
+# forked, waited and exited is reaped by PID 1, with its status intact -- and
+# that the battery RAN TO ITS END. It does NOT say every proof passed: a
+# failed proof prints its own forbidden line and the battery carries on to
+# this exit all the same, so read this line with the forbidden list, never
+# instead of it.
+#
+# A TYPED line: without tools/screendump.sh's keys the read(0) child never
+# finishes and this never prints. Missing with `kbd ok` present, and no
+# `battery FAIL` line: the battery did not exit (a wait() that never returned)
+# or init was not woken for it.
+minix.rs init: battery ok

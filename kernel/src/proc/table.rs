@@ -448,7 +448,7 @@ const _: () = assert!((USER_PRIV_ID.get() as usize) < NR_SYS_PROCS);
 /// process its first way to put a byte on the console. VM joins in chunk 5
 /// (musl syscall surface) so `brk`/`mmap`/`munmap` can go straight to it; VM
 /// gates the requests that rewrite another process's state (`VM_FORK`,
-/// `VM_EXEC`) to PM itself, and init's `vm.deny` probes prove it.
+/// `VM_EXEC`) to PM itself, and the battery's `vm.deny` probes prove it.
 ///
 /// Every entry costs a **pair** of `ipc_to` bits, and the reverse one is not
 /// free: `init_boot_image` fills a boot server's bitmap only over the active boot

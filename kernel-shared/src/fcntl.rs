@@ -5,7 +5,7 @@
 //! **The Linux/musl values**, for decision D7's reason applied to a second ABI:
 //! musl's `open()` passes its own `O_CREAT` straight to the syscall, so matching
 //! the numbers means the `__minixrs_syscall` shim will need no translation table
-//! when it grows `openat`. Today's only client is `userland/init`, which is Rust
+//! when it grows `openat`. Today's only client is `userland/battery`, which is Rust
 //! — the choice is forward-looking, and that is the honest framing, not a claim
 //! that C uses it now.
 //!

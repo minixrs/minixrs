@@ -380,9 +380,13 @@ re-raised by every byte anyone transmits.
 **The kernel idles.** With the run queue empty, `schedule_next` no longer returns towards `eret`: it
 sets an idling flag, executes `wfi`, polls the GIC through `irq_dispatch` on the kernel stack with
 `PSTATE.I` still set, and tries again until a process is picked. The timer tick does only
-timekeeping while idling, and a due alarm is what wakes the system. The default boot never reaches
-this (init's rotation always leaves something runnable); the opt-in `idle-probe` kernel feature (a
-stub-free boot whose `init` parks) proves it with a one-shot `[idle] wake ok`.
+timekeeping while idling, and a due alarm or a device interrupt is what wakes the system. The first
+time the kernel leaves the idle loop it prints `[idle] wake ok`, once, and every default boot is
+required to print it: the boot idles early, the first time every process is blocked behind a disk
+request, and again for good once its proofs are over. Until pre-Phase-7 chunk 6 no checked boot
+idled at all — the demo stubs and an endless fork rotation always left something runnable — and the
+line belonged to an opt-in `idle-probe` build, since deleted. A `--features boot-stubs` boot still
+never idles, and the line is forbidden there.
 
 ## VirtIO drivers
 
@@ -398,18 +402,16 @@ and that is why the first of the three things comes in two forms.
 
 ### Five slots, one device each
 
-``kernel-shared/src/com.rs`` names five driver slots, appended after ``init``: ``VBLK_PROC_NR`` 11
-(``vblk``, virtio ``DeviceID`` 2), ``VCON_PROC_NR`` 12 (``vcon``, 3), ``VINPUT_PROC_NR`` 13
-(``vinput``, 18), ``VNET_PROC_NR`` 14 (``vnet``, 1) and ``VGPU_PROC_NR`` 15 (``vgpu``, 16). The
-first four were reserved together by slice 6.2; the fifth was added by slice 6.10, which moved
-everything above it by one. ``NR_BOOT_PROCS`` is therefore 16, the demo stubs sit at 16–19 and PM's
-fork pool starts at 20. Every slot has a ``BootEntry`` row, a privilege slot and an ELF. A boot
-process's priv id is its ``IMAGE`` index, so the five rows take priv ids 16–20 and the stubs'
-dedicated priv ids sit above the shared user slot (``USER_PRIV_ID`` = 21), at 22–25; two
-compile-time asserts pin that ordering: `USER_PRIV_ID
-
-> = N_IMAGE``in``kernel/src/proc/table.rs``, and the stub assert
-> in ``kernel/src/arch/aarch64/userland.rs``(gated on``boot-stubs`).
+`kernel-shared/src/com.rs` names five driver slots, appended after `init`: `VBLK_PROC_NR` 11
+(`vblk`, virtio `DeviceID` 2), `VCON_PROC_NR` 12 (`vcon`, 3), `VINPUT_PROC_NR` 13 (`vinput`, 18),
+`VNET_PROC_NR` 14 (`vnet`, 1) and `VGPU_PROC_NR` 15 (`vgpu`, 16). The first four were reserved
+together by slice 6.2; the fifth was added by slice 6.10, which moved everything above it by one.
+`NR_BOOT_PROCS` is therefore 16, the demo stubs sit at 16–19 and PM's fork pool starts at 20. Every
+slot has a `BootEntry` row, a privilege slot and an ELF. A boot process's priv id is its `IMAGE`
+index, so the five rows take priv ids 16–20 and the stubs' dedicated priv ids sit above the shared
+user slot (`USER_PRIV_ID` = 21), at 22–25; two compile-time asserts pin that ordering: `N_IMAGE <=
+USER_PRIV_ID` (written `USER_PRIV_ID >= N_IMAGE`) in `kernel/src/proc/table.rs`, and the stub assert
+in `kernel/src/arch/aarch64/userland.rs` (gated on `boot-stubs`).
 
 ### The kernel finds the device
 
@@ -993,14 +995,15 @@ step=io` has already said why, and the write still answers `EIO`.
 **What `flush ok n=1` proves, and what it does not.** It proves that a write reached the device and
 that a flush request was issued and completed with status 0. It does not prove that anything reached
 stable storage: QEMU serves a raw image through the host's page cache, so a second boot of the same
-image sees the first boot's writes with or without a guest flush. In one hand-run stub-free boot of
-slice 6.4, dropping the flush from the write path moved this one marker and nothing else — the image
-still [rebooted with its writes intact](../boot/overview.md#booting-the-same-image-twice) — and a
-driver changed to treat a failed flush's status as success moved nothing at all, in a boot or in a
-host test, because QEMU's flush cannot be made to fail. The decisions around the flush are
-host-tested; the calls in `main.rs` that act on them, and the early returns that keep a zero-length
-write or a refused grant from being flushed, are covered by that one marker and by reading; the
-device's side of it is taken on its status byte.
+image sees the first boot's writes with or without a guest flush. In one hand-run boot of slice 6.4
+(without the demo stubs, which were then on by default), dropping the flush from the write path
+moved this one marker and nothing else — the image still
+[rebooted with its writes intact](../boot/overview.md#booting-the-same-image-twice) — and a driver
+changed to treat a failed flush's status as success moved nothing at all, in a boot or in a host
+test, because QEMU's flush cannot be made to fail. The decisions around the flush are host-tested;
+the calls in `main.rs` that act on them, and the early returns that keep a zero-length write or a
+refused grant from being flushed, are covered by that one marker and by reading; the device's side
+of it is taken on its status byte.
 
 #### What a client hears
 
@@ -1222,20 +1225,21 @@ and VFS's lookup:
 [diag vfs] vcon.ds ok ep=12
 ```
 
-The data path is proved by a second child of `init` ([init](../servers/overview.md#init-pid-1) has
-its steps) and by the script that feeds the boot. The child opens `/dev/hvc0` and writes `minix.rs
-hvc0 out` through it. That line leaves the machine on the second chardev, and the feeder sends
-nothing at all until it has read it there, on the host — among some 800 bytes of boot text, because
-edk2 and Limine use the port too before the kernel starts. The child meanwhile issues one read into
-an address that is not mapped. Nothing has been fed, so the driver answers `EAGAIN` and VFS parks
-the request, behind the `read(0)` child's, which parked first.
+The data path is proved by a second child of the battery
+([The battery](../servers/overview.md#the-proof-children) has its steps) and by the script that
+feeds the boot. The child opens `/dev/hvc0` and writes `minix.rs hvc0 out` through it. That line
+leaves the machine on the second chardev, and the feeder sends nothing at all until it has read it
+there, on the host — among some 800 bytes of boot text, because edk2 and Limine use the port too
+before the kernel starts. The child meanwhile issues one read into an address that is not mapped.
+Nothing has been fed, so the driver answers `EAGAIN` and VFS parks the request, behind the `read(0)`
+child's, which parked first.
 
 The feeder then writes `minix.rs hvc0 in` and a newline in two pieces a few seconds apart, and two
 lines appear in the serial log, in this order:
 
 ```text
 [diag vfs] cons.other ok
-minix.rs init: hvc0 ok n=17
+minix.rs battery: hvc0 ok n=17
 ```
 
 The first piece's interrupt makes the driver notify VFS. VFS walks its parked reads on this driver's
@@ -1411,10 +1415,10 @@ pressed again; it takes 64 unread records, with TTY pulling on every notificatio
 
 Two limits follow from eight buffers, and neither has a line in the log. A keyboard's report is one
 key and its `EV_SYN`, two buffers, so eight buffers are four key events between two walks; and an
-interrupt's notification does not preempt whatever is running, so with the demo stubs on the driver
-is serviced about once per 50 ms scheduling round. Keys that arrive faster than that find no buffer
-and are lost in the device. [The screen check](../build.md#the-screen-check) types slowly for
-exactly this reason.
+interrupt's notification does not preempt whatever is running, so in a boot with the demo stubs on —
+where something always is running — the driver is serviced about once per 50 ms scheduling round.
+Keys that arrive faster than that find no buffer and are lost in the device.
+[The screen check](../build.md#the-screen-check) types slowly for exactly this reason.
 
 The first `EV_KEY` event of a boot that decodes to a record prints `[diag vinput] key ok
 code=<code>`, once. An `EV_KEY` whose `value` does not fit the record's `u8` is discarded before
@@ -2422,10 +2426,11 @@ arm alone.
 
 **A byte the ring dropped is not echoed**, so the screen never shows input no reader will get. The
 consequence is visible: with nobody reading, typing stops echoing once 256 bytes are unread — at
-exactly `TTY_INPUT_MAX`, as measured — and starts again when a reader takes some. After init's
-[proof child](../servers/overview.md#init-pid-1) has read its line, nothing reads the console for
-the rest of a boot, so a window boot echoes the next 256 bytes typed and then goes quiet until there
-is a shell.
+exactly `TTY_INPUT_MAX`, as measured — and starts again when a reader takes some. On a boot whose
+[battery](../servers/overview.md#the-battery) does not finish — one that was not fed and typed at —
+nothing reads the console once the proof child has stopped, so a window boot echoes the next 256
+bytes typed and then goes quiet. On one whose battery does finish, `init` parks in a console read
+that discards what arrives, and the echo carries on until there is a shell to do better.
 
 Echo happens when the byte *arrives*, not when it is read: the typed character is on the screen
 before any process has it. And because a `CDEV_WRITE` is written to the console whole before TTY
@@ -2504,19 +2509,19 @@ serial half.) Four lines tell the story in order:
 [diag tty] rx on
 [diag vfs] cons.park
 [diag vfs] cons.beside ok
-minix.rs init: stdin ok n=15
+minix.rs battery: stdin ok n=15
 ```
 
 `rx on` is TTY's, printed when the receive masks are set; it needs no input and every boot prints
-it. `cons.park` is VFS saying it has parked its first console read — a child of `init` blocked in
-`read(0)`. `cons.beside ok` is VFS saying it has just completed a file read for somebody else *while
-that read was parked*, which is the line that shows a process waiting on the console costs the rest
-of the system nothing. Only then — and once the second console's `hvc0 ok` is in the log as well —
-does the script write, and `stdin ok n=15` is the child reporting that the fifteen bytes it read are
-the fifteen that were sent, unrewritten — and unechoed, as serial input is. Nothing but TTY's
-`NOTIFY` can complete that read, so the last line appearing at all is the proof that the interrupt,
-the ring, the notification and VFS's retry each did their part. A boot nobody feeds prints the first
-three and never the fourth.
+it. `cons.park` is VFS saying it has parked its first console read — a child of the battery blocked
+in `read(0)`. `cons.beside ok` is VFS saying it has just completed a file read for somebody else
+*while that read was parked*, which is the line that shows a process waiting on the console costs
+the rest of the system nothing. Only then — and once the second console's `hvc0 ok` is in the log as
+well — does the script write, and `stdin ok n=15` is the child reporting that the fifteen bytes it
+read are the fifteen that were sent, unrewritten — and unechoed, as serial input is. Nothing but
+TTY's `NOTIFY` can complete that read, so the last line appearing at all is the proof that the
+interrupt, the ring, the notification and VFS's retry each did their part. A boot nobody feeds
+prints the first three and never the fourth.
 
 The two pieces are what make that last line prove the *loop* and not just its first turn. Bytes
 written together reach TTY as one interrupt, so a probe written in one go would be delivered whole
@@ -2536,7 +2541,7 @@ one client at a time, so the typing and the looking have to be one sequence.) Th
 ```text
 [diag vinput] key ok code=42
 [diag tty] kbd ok n=4
-minix.rs init: kbd ok n=14
+minix.rs battery: kbd ok n=14
 ```
 
 `key ok` is the driver's: the first `EV_KEY` event of the boot that decodes to a record, with its
@@ -2549,15 +2554,17 @@ it read are the fourteen keys typed — through the driver, the pull, the keymap
 `!`, Enter to `\n`), the ring, TTY's `NOTIFY` and VFS's retry of the parked read, a byte or two per
 read since each key is its own interrupt. The first missing line of the three names the cause: no
 `key ok` is a key that never reached the driver; `key ok` without TTY's line is a `NOTIFY` that
-never went out or was dropped; both without init's is a pull that stopped short of `EAGAIN`, a
+never went out or was dropped; both without the child's is a pull that stopped short of `EAGAIN`, a
 waiter not woken, or a lost key. A **lost** key prints no failure at all — the child comes up one
 byte short and stays parked — while the right count of the wrong bytes, which is what a keymap that
-ignored Shift would give, is `minix.rs init: kbd FAIL`, a forbidden line.
+ignored Shift would give, is `minix.rs battery: kbd FAIL`, a forbidden line.
 
-These three depend on the dumper, as three earlier ones — `cons.other ok`, `hvc0 ok` and `stdin ok`
-— depend on the feeder. A fed boot run without `screendump.sh` beside it prints `stdin ok` and loses
-exactly these; a boot nobody feeds loses all six, since the script types nothing until it has seen
-`stdin ok`.
+These three exist only because [the screen check's script](../build.md#typing-and-the-typed-look)
+typed, and `minix.rs init: battery ok` waits for the same keys: the battery exits only when this
+child has. A boot without that script, or without [the feeder](../build.md#feeding-the-console) the
+script itself waits for, is healthy and prints none of them; the working rule for telling a missing
+script from a regression — which required lines each script causes — is under "Markers" in the
+repository's `docs/conventions/testing-and-markers.md`.
 
 None of the three says anything was **echoed**. The echo reaches the serial line a character at a
 time, a scheduling round apart, and a kernel trace line can land between any two characters, so no
@@ -2606,28 +2613,28 @@ on two verdicts, each from such a dump.
 `scrolled=yes` is a dump of a screen that has scrolled, the only kind that exercises the scroll
 path.
 
-`typed=yes` (slice 6.8) is the echo. Straight after init's `kbd ok` the script takes a dump in which
-one row must be `Minix.rs kbd!` **exactly** — from column 0, character for character, read from the
-pixels alone, never from the log. That row is on the screen only because TTY echoed what was typed,
-so it is the one proof that echo happened, and the one row of any screen whose letters are checked
-against something other than the log. Three things about how it is obtained belong to the drivers in
-this chapter; the rest is in [the build chapter](../build.md#the-screen-check):
+`typed=yes` (slice 6.8) is the echo. Straight after the child's `kbd ok` the script takes a dump in
+which one row must be `Minix.rs kbd!` **exactly** — from column 0, character for character, read
+from the pixels alone, never from the log. That row is on the screen only because TTY echoed what
+was typed, so it is the one proof that echo happened, and the one row of any screen whose letters
+are checked against something other than the log. Three things about how it is obtained belong to
+the drivers in this chapter; the rest is in [the build chapter](../build.md#the-screen-check):
 
-- **When it types.** Not at `stdin ok`, which arrives on the feeder's wall clock while init's
-  prologue runs on the guest's: on a slower host init's next lines would land in the middle of the
-  row. The script waits for init's `fs.hole ok`, the last line before a battery of writes during
-  which init is the console's only writer and prints nothing — 59 to 76 s in the boots measured. A
-  typed row comes out clean only there.
+- **When it types.** At a point the guest cannot leave until the keys arrive: after this child's
+  `stdin ok` *and* the battery's `kbd wait`, with every other writer to the console blocked.
+  [The build chapter](../build.md#typing-and-the-typed-look) walks through why both lines are
+  needed.
 - **How fast.** Each key is held 100 ms and the next pressed 400 ms after its release. The bound is
   a lower one and it is [`virtio-input`'s](#from-an-event-to-a-record): eight event buffers,
   serviced once per 50 ms round, and a device that drops what finds no buffer. A key every 49 ms
   lost nothing on the machine measured, every 38 ms lost keys, and a QEMU starved of host CPU loses
-  them at slower paces still. A lost key shows as a missing `kbd ok`, never as a `FAIL`. Slower
-  costs only time, while the fourteen keys still fit init's quiet stretch: TTY's echo is all a slow
-  typist adds to the console's bytes in the serial log, and the row is placed there like any other.
-- **Which boot.** One with the demo stubs on. Stub-free, init's prologue is over before the feeder
-  has finished and the console is never quiet again, so there is no moment at which a typed row can
-  be shown: the script fails against such a boot, though the three serial lines above still print.
+  them at slower paces still. (Those figures are from a boot with the demo stubs on; the pace was
+  kept when the stubs went off by default.) A lost key shows as a missing `kbd ok`, never as a
+  `FAIL`. Slower costs only time: TTY's echo is all a slow typist adds to the console's bytes in the
+  serial log, and the row is placed there like any other.
+- **Which boot.** Any fed one. Until pre-Phase-7 chunk 6 it had to be a boot with the demo stubs on,
+  because the script typed in a quiet stretch that only the stubs' load made long enough, and
+  without them an endless fork rotation kept the console busy. The gate above needs neither.
 
 ## The BDEV protocol and the `memory` ramdisk
 

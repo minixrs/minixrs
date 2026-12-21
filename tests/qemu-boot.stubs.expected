@@ -1,0 +1,72 @@
+# Substring markers that MUST appear in the serial log of a boot WITH THE DEMO
+# STUBS ON (`--features boot-stubs`). This file is the whole of that boot's
+# required set: no other expected file is applied with it. One substring per
+# line (not a regex).
+# Blank lines and '#' comments are ignored. tools/check-boot-log.sh stubs <log>
+# checks it, with tests/qemu-boot.forbidden (the COMMON forbidden file, whole)
+# and tests/qemu-boot.stubs.forbidden beside it.
+#
+# WHY THERE IS A STUBS BOOT. Until pre-Phase-7 chunk 6 the four demo stubs A-D
+# ran in every boot, and tests/qemu-boot.expected required their lines of every
+# full boot. That chunk turned the `boot-stubs` feature off by default: stubs
+# A, B and C never block, so a boot that has them can never go idle, and the
+# default boot is now required to (`[idle] wake ok`). The stubs are still the
+# only exercise of what they exercise -- the raw IPC primitives from a process
+# with no runtime, the kernel's EFAULT answers to a bad message pointer, and a
+# page fault VM refuses, ending in SIGSEGV -- so a fourth, short boot keeps
+# them, and this file is what it must print.
+#
+# HOW IT WAS MADE: derived, not chosen. It is exactly the lines of
+# tests/qemu-boot.expected as that file stood before the chunk that a default
+# (stub-free) full boot does not print and a stubs-on boot does -- eleven,
+# found by checking every old line against a log of each. They were MOVED:
+# none is in the common file any more. (Five more old lines were missing from
+# the stub-free boot for other reasons and were recomputed in the common file,
+# not moved here: four of the fork cycle -- `parent=i ... child_nr=21`,
+# `child_nr=22`, `SYS_EXEC target=22 name=worker` and `SYS_EXIT target=w
+# nr=22`, the fork order -- and `dev.null ok n=35`, whose count became 33.)
+#
+# WHAT THE BOOT IS: disk root, UNFED and UNTYPED, not screen-checked, stopped
+# by a short timeout. Everything below is printed while the servers are still
+# in their prologues -- stub D's exit, the last of them, was line 791 of the
+# log read for this file, long before PID 1's first line -- so the boot need
+# not get far, and it does not: with three stubs spinning beside every server
+# it runs many times slower than the default boot (in 120 s it had forked the
+# battery's two proof children and not yet started the rotation). That is why
+# NOTHING ELSE of the common expected file is asked of it, and why nothing
+# here may depend on the battery.
+#
+# What it does not prove: anything the full boots prove. A stubs-on boot that
+# printed these eleven and then hung in init would pass.
+
+# The four stubs' address spaces. The kernel prints one `[as]` line per boot
+# process; these four come after the fifteen the default boot prints (fourteen
+# servers and drivers, and init). Slice 6.10's vgpu slot (15) moved the stubs
+# from 15..=18 to 16..=19, and the fork pool from 19 to 20. A default boot
+# leaves the four slots reserved and empty, and prints none of these.
+[as] stub A nr=16 ttbr0_pa=
+[as] stub B nr=17 ttbr0_pa=
+[as] stub C nr=18 ttbr0_pa=
+[as] stub D nr=19 ttbr0_pa=
+
+# Stub D's designed SIGSEGV chain: page fault -> VM -> SYS_KILL sig=11 -> PM
+# tears the stub down with SYS_EXIT. D's is the first exit of this boot, so it
+# is inside SYS_EXIT's six-call trace head whatever else happens.
+[pf] proc=D far=
+[ksys SYS_KILL] target=D nr=19 sig=11 -> pm
+[ksys SYS_EXIT] target=D nr=19 freed=
+
+# Slice 5.1: stub A's one-shot bad-pointer probes. Each returns EFAULT instead
+# of taking an EL1 data abort (which the forbidden list catches as a panic).
+# Between them they cover every arm of the copy engine: probe 1 is a fully
+# unmapped page, probe 2 straddles A's stack page into the unmapped one above
+# it, probe 3 fails in the deferred MF_DELIVERMSG flush and lands EFAULT in A's
+# parked x0, and probe 4 names A's *mapped but read-only* code page -- the only
+# check on that path is the copy engine's own Prot::writable test, since the
+# kernel writes through the HHDM alias where EL0 permission bits do not apply.
+# call=1 is SEND; nr=16 is stub A. These lines are unsampled, so unlike
+# `[ipc N]` they cannot drift with IPC ordering.
+[efault] proc=A nr=16 call=1 va=0x900000
+[efault] proc=A nr=16 call=1 va=0x800ff8
+[efault deliver] proc=A nr=16 va=0x900000
+[efault deliver] proc=A nr=16 va=0x400000

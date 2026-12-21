@@ -26,12 +26,16 @@
 //!
 //! ## Live demo
 //!
-//! init (PID 1) is the live process-lifecycle exercise (slice 4.8): a real boot
-//! process the kernel loader makes runnable, it forks a child, the child execs
-//! the `worker` binary, and init `wait`s to reap it before looping — driving
-//! `PM_FORK` / `PM_EXEC` / `PM_WAIT` over the PM ↔ shared-USER-priv edge opened
-//! by `populate_user_priv`. (This replaced the slice-4.6 frozen stub E, which PM
-//! used to release via `SYS_PRIVCTL(PRIVCTL_SET_USER)` at SEF init.)
+//! init (PID 1), a real boot process the kernel loader makes runnable, forks
+//! one child, which execs the proof battery (`userland/battery`), and `wait`s
+//! for it. The battery is the live process-lifecycle exercise: it forks its
+//! proof children and three rounds of `worker`, `hello`, `bigprog` and
+//! `fileio`, each child execs its program, and the battery `wait`s to reap
+//! them — driving `PM_FORK` / `PM_EXEC` / `PM_WAIT` over the PM ↔
+//! shared-USER-priv edge opened by `populate_user_priv`, from a parent that is
+//! itself in the fork pool. (init did all of this itself from slice 4.8 until
+//! pre-Phase-7 chunk 6; before that it was the slice-4.6 frozen stub E, which
+//! PM used to release via `SYS_PRIVCTL(PRIVCTL_SET_USER)` at SEF init.)
 
 // Freestanding for the bare-metal build, but a normal host binary under
 // `cargo test` so `mproc`'s logic gets host-runnable unit tests. Same gating
@@ -175,8 +179,9 @@ fn main() -> ! {
 }
 
 /// SEF fresh-init callback: publish PM's endpoint to DS and seed the mproc
-/// table. init (PID 1) — the live fork/exec/wait driver that replaced the
-/// slice-4.6 stub E demo — is a real boot process made runnable by the kernel
+/// table. init (PID 1) — which, with the battery it starts, is the live
+/// fork/exec/wait driver that replaced the slice-4.6 stub E demo — is a real
+/// boot process made runnable by the kernel
 /// boot loader, so PM no longer hand-releases a frozen stub here.
 #[cfg_attr(test, allow(dead_code))]
 fn pm_init(_endpoint: Endpoint, name: &[u8; SYS_GETINFO_NAME_LEN]) -> i32 {
@@ -299,11 +304,21 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Messa
     let Some((child_pid, _)) = mproc::getpid(child_slot) else {
         return;
     };
-    // Scope limitation: there is no reparenting yet. If the parent already
-    // exited, `parent_of` falls back to the child itself, so the zombie below is
-    // never reaped (no live parent will `wait()` for it). Harmless while every
-    // parent is a long-lived boot stub; reparenting orphans to INIT waits for a
-    // running INIT (4.8+).
+    // Scope limitation: there is no reparenting yet. A child whose parent has
+    // already exited and been reaped still names that parent's slot, which is
+    // now free: nobody is waiting there, so the zombie made below is never
+    // reaped and holds its fork slot for the rest of the boot. (Were the slot
+    // handed to a later fork, that process would find the zombie among its own
+    // children — the table keys children on the parent's slot, not its pid.)
+    //
+    // No longer hypothetical: since pre-Phase-7 chunk 6 the battery is a
+    // parent that forks and then exits. It reaps every child before it does,
+    // so a healthy boot orphans nobody; the one way to get here is a battery
+    // that ends after abandoning a round — it exits `ENDED_EARLY`, the boot
+    // has already failed on its `rotation FAIL` line, and `init` forks nobody
+    // into the freed slot. Reparenting orphans to `init` is deferred, on the
+    // tracker: `docs/plans/phase-7-prep.md`, chunk 8 ("Processes from C")
+    // lists it out of scope and leaves the decision to chunk 10.
     let parent_slot = mproc::parent_of(child_slot).unwrap_or(child_slot);
 
     let _ = sched_stop(sched, child_e);
@@ -372,8 +387,8 @@ fn handle_wait(msg: &mut Message) {
 /// (`ENOENT` for an unknown module, `ENOEXEC` for bytes that are not an ELF).
 ///
 /// **There is nothing to roll back.** Every failure that produces an errno happens
-/// before `SYS_EXEC` reaches its point of no return, which is why init's
-/// `exec_denials` battery can fire eight failing execs at itself and keep running
+/// before `SYS_EXEC` reaches its point of no return, which is why the battery's
+/// `exec_denials` can fire eight failing execs at itself and keep running
 /// — the battery *is* the rollback proof.
 ///
 /// The one step past that point is [`vm_exec`], which hands VM the loader's image
@@ -406,7 +421,7 @@ fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message)
             // the stale view it has kept for every exec until now.
             //
             // Doing this before SYS_EXEC would mean unwinding VM state on every
-            // failed exec, and init's denial battery fires eight per boot.
+            // failed exec, and the battery's exec denials fire eight per boot.
             // The result is not relayed, but it is not discarded either: a VM
             // that refuses this leaves the proc running against a stale region
             // set, and a silent failure is one nothing in a boot log would ever

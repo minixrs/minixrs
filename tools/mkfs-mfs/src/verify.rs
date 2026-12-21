@@ -164,7 +164,7 @@ pub fn free_zones(img: &[u8]) -> Option<usize> {
 /// Free inodes in `img` — [`free_zones`]'s twin.
 ///
 /// This exists for one caller: `kernel/build.rs`, which needs to know that the
-/// image it *just built* leaves room for the files init creates at boot. Like
+/// image it *just built* leaves room for the files the battery creates at boot. Like
 /// `free_zones` it cannot be settled by a unit test on a fixture, because the
 /// image's contents depend on the toolchain flavour.
 pub fn free_inodes(img: &[u8]) -> Option<usize> {

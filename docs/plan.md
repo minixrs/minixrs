@@ -510,7 +510,7 @@ the prep.
 - [x] **Chunk 3** — publish the library crates: `0.2.0`, Phase 6 as shipped
 - [x] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [x] **Chunk 5** — read the CI runner: the measurements every slice left owed
-- [ ] **Chunk 6** — the proof battery out of `init`; the default boot idles
+- [x] **Chunk 6** — the proof battery out of `init`; the default boot idles
 - [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
 - [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
@@ -527,9 +527,11 @@ After the pre-Phase-7 chunks above. Starts from Phase 6's
 - `userland/coreutils/`: Multi-call binary -- ls, cat, cp, mv, rm, mkdir, rmdir, echo, wc, head,
   tail, grep, chmod, pwd, env, sleep, date, uname, kill, ps, true, false, test
 - **Milestone:** Login, navigate filesystem, run scripts
-- **Debt carried in from 6.1:** once the default boot idles, which `init`'s rotation prevents today,
-  make `[idle] wake ok` a required marker and delete the `idle-probe` feature
-  ([I14](superpowers/specs/2026-09-29-sys-irqctl-design.md#i14--the-idle-path-is-proved-under-an-opt-in-idle-probe-feature))
+- **Debt carried in from 6.1, paid before the phase starts:** pre-Phase-7 chunk 6 made the default
+  boot idle, `[idle] wake ok` a required marker, and deleted the `idle-probe` feature
+  ([I14](superpowers/specs/2026-09-29-sys-irqctl-design.md#i14--the-idle-path-is-proved-under-an-opt-in-idle-probe-feature)).
+  `userland/init` is already the small PID 1 the first bullet starts from: it starts one program,
+  the proof battery, and reaps it
 
 ### Phase 8: x86_64 Port
 

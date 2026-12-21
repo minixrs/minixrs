@@ -23,6 +23,7 @@ members = [
     "fs/mfs",
     "fs/pfs",
     "userland/init",
+    "userland/battery",
     "userland/sh",
     "userland/coreutils",
     "userland/worker",

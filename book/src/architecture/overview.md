@@ -29,7 +29,7 @@ Everything else runs as an ordinary user-space process that communicates only th
 
 ```text
 +------------------------------------------------------------------+
-| User programs   (init, worker; musl-linked C: hello, fileio)     |
+| User programs (init, battery, worker; musl C: hello, fileio)     |
 +------------------------------------------------------------------+
         |  SENDREC(server, &msg)  via the SVC IPC trap
         v
@@ -124,8 +124,8 @@ MINIX has two kinds of calls, and minix.rs keeps both.
 **POSIX system calls** — a user program's `open`/`read`/`fork` becomes an IPC message to the
 responsible server (`fork` → PM, file ops → VFS, `mmap` → VM). The program never traps into the
 kernel for these; it uses `SENDREC` to send a request and block for the reply. Rust programs drive
-this path directly through the `minixrs-ipc` crate (`init` and `worker` do); C programs reach it
-through the musl fork, which turns the file and memory calls into these messages (see
+this path directly through the `minixrs-ipc` crate (`init`, `battery` and `worker` do); C programs
+reach it through the musl fork, which turns the file and memory calls into these messages (see
 [The C toolchain and the musl port](../libc/overview.md)) — of the process calls, only `exit` is
 routed so far.
 
@@ -172,7 +172,7 @@ servers/         pm, vfs, vm, rs, ds, sched
 drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, virtio-net, virtio-gpu,
                  driver-rt (real)
 fs/              mfs (real); pfs (stub — planned)
-userland/        init, worker, bigprog (real); hello, fileio (C programs); sh, coreutils (stubs — planned)
+userland/        init, battery, worker, bigprog (real); hello, fileio (C programs); sh, coreutils (stubs — planned)
 ```
 
 `kernel-shared` is the glue: it defines the `Message` struct, endpoint encoding, call numbers, and

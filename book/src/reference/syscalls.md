@@ -20,10 +20,10 @@ user program → SENDREC(server_endpoint, &msg) → kernel IPC → server → re
 ```
 
 The kernel routes the message but does not interpret the call. Rust programs drive this path
-directly through the `minixrs-ipc` crate (`init` and `worker`, using the live PM request numbers
-below). C programs reach it through the musl fork, which constructs the message for a `read(fd, buf,
-n)` — for the file and memory calls and `exit` so far, not the other process calls (see
-[The C toolchain and the musl port](../libc/overview.md)).
+directly through the `minixrs-ipc` crate (`init`, `battery` and `worker`, using the live PM request
+numbers below). C programs reach it through the musl fork, which constructs the message for a
+`read(fd, buf, n)` — for the file and memory calls and `exit` so far, not the other process calls
+(see [The C toolchain and the musl port](../libc/overview.md)).
 
 **Kernel calls (server → kernel).** A privileged server asks the kernel for a low-level operation by
 sending a `SENDREC` to the `SYSTEM` task (`m_type` = the call number). Each call is gated by the

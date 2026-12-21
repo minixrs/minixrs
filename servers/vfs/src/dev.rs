@@ -26,7 +26,7 @@ use crate::fd::{CharDriver, Fd};
 /// Rows in the table.
 pub const NR_DEV_NODES: usize = 4;
 
-/// The table: path, driver, minor. Paths come from `kernel-shared` so init's
+/// The table: path, driver, minor. Paths come from `kernel-shared` so the battery's
 /// probes cannot drift from what VFS matches.
 ///
 /// Minors are a per-driver namespace: the console's and `hvc0`'s are both 0, on

@@ -1,0 +1,28 @@
+# Substring markers that MUST NOT appear in the serial log of a boot with the
+# demo stubs on (`--features boot-stubs`), in addition to everything in
+# tests/qemu-boot.forbidden, which tools/check-boot-log.sh stubs applies whole.
+# One substring per line (not a regex). Blank lines and '#' comments are
+# ignored. tests/qemu-boot.stubs.expected says what the boot is.
+#
+# The common forbidden file needs no exception for this boot: nothing in it is
+# printed by a healthy stubs-on, unfed boot (checked against a 120-second log
+# when this file was written: no line of it matched). The stubs' designed
+# faults -- `[pf] proc=D`, `[efault]` -- are required lines, not failures, and
+# were never forbidden.
+
+# The kernel's idle line: the scheduler found the run queue empty and waited
+# for an interrupt. REQUIRED of the default boot and IMPOSSIBLE here, which is
+# the reason the stubs are off by default: stub C does nothing but SENDREC a
+# kernel call in a loop, a call answered inside the trap, so it never blocks
+# and is runnable from before the first server runs until the boot is stopped
+# (A and B loop on IPC with each other beside it). With a process always
+# runnable the idle path is never entered.
+#
+# So this line in a stubs log means the log is not what it claims: the kernel
+# under test was built without the feature (a stale build, or a job that lost
+# its `--features boot-stubs`) and something else printed the stubs' lines, or
+# the stubs have stopped running -- all three of A, B and C blocked or dead,
+# which is a regression in the kernel or in whatever killed them. It is also
+# what makes a default boot's log fail this kind on a forbidden line as well as
+# on eleven missing ones.
+[idle] wake ok

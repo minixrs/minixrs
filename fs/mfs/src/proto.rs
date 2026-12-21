@@ -13,7 +13,7 @@
 //! `server-rt`'s `rd_i32` / `rd_u64` are the same six lines, but `server-rt` is an
 //! **optional** dependency of this crate (it comes in with the `server` feature),
 //! and this module is not. Re-deriving them costs a dozen lines and buys the test
-//! that catches a swapped payload offset — the trade `userland/init` already
+//! that catches a swapped payload offset — the trade `userland/battery` already
 //! makes for exactly the same reason.
 //!
 //! ## The path is inline, and that is the interesting part

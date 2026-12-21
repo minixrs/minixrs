@@ -1589,10 +1589,10 @@ pub const CDEV_MINOR_KBD: i32 = 0;
 
 /// The paths VFS's device-node table answers with these minors (slice 5.11).
 ///
-/// Here rather than in VFS so init's probes and VFS's table cannot drift: VFS
+/// Here rather than in VFS so the battery's probes and VFS's table cannot drift: VFS
 /// matches these byte-for-byte ahead of the FS lookup (there is no `/dev` on
 /// the image and no device inode — the deliberate simplification D11 names), and
-/// init opens them by the same constants. **Not** emitted in the generated C
+/// the battery opens them by the same constants. **Not** emitted in the generated C
 /// headers: a C program spells `"/dev/null"` itself.
 pub const DEV_CONSOLE_PATH: &str = "/dev/console";
 /// See [`DEV_CONSOLE_PATH`].
@@ -1703,7 +1703,7 @@ pub const VM_FORK: i32 = VM_RQ_BASE + 4;
 /// Sent **after** `SYS_EXEC`, which is the point of no return, so a failure here
 /// cannot roll anything back and PM treats it as a diagnostic rather than an
 /// error. Doing the bookkeeping first would mean unwinding it on every failed
-/// exec, and `init`'s denial battery fires eight of those every boot.
+/// exec, and the battery's exec denials fire eight of those every boot.
 pub const VM_EXEC: i32 = VM_RQ_BASE + 5;
 
 /// `VM_EXEC` payload: target endpoint (i32).
@@ -3274,7 +3274,7 @@ mod tests {
 
     #[test]
     fn device_node_paths_are_absolute_and_distinct() {
-        // VFS's device-node table matches these byte-for-byte and init opens
+        // VFS's device-node table matches these byte-for-byte and the battery opens
         // them by the same constants, which is why they live here rather than
         // in either crate.
         let paths = [

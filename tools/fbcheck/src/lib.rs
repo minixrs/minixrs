@@ -3,8 +3,9 @@
 //! `fbcheck` — proves a framebuffer console drew what the boot wrote (slice
 //! 6.7, decisions F10 and F11).
 //!
-//! The console's screen is never quiet — init's rotation prints for ever — so
-//! there is no fixed picture to compare a screen dump with. This tool instead
+//! What is on the console's screen depends on when it is looked at — the boot
+//! writes some eight hundred rows through a 37-row screen — so there is no
+//! fixed picture to compare a screen dump with. This tool instead
 //! checks a dump against two things that *are* known: the renderer, and the
 //! boot's own serial log.
 //!

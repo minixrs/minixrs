@@ -6,7 +6,8 @@
  * `hello` proved a C program can WRITE to the console. This one proves it can
  * open, read, seek in and write a FILE: open/read/readv/lseek/write/close out
  * of /etc on the MinixFS root, through the fork's syscall shim, VFS and MFS.
- * Exec'd by init out of the filesystem (/bin/fileio), exactly as hello is.
+ * Exec'd by the proof battery (userland/battery) out of the filesystem
+ * (/bin/fileio), exactly as hello is.
  *
  * Two sections, in this order (design M10):
  *

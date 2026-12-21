@@ -85,9 +85,9 @@ pub const STACK_ALIGN: usize = 16;
 /// Exit status `userland/worker` uses to say "I checked the initial stack and it
 /// was correct" — the boot probe's **positive** verdict.
 ///
-/// Not part of the exec ABI: it is a handshake between the two userland probe
-/// programs, and it lives here only because `kernel-shared` is the one crate
-/// both `userland/init` and `userland/worker` already depend on.
+/// Not part of the exec ABI: it is a handshake between two userland probe
+/// programs — `worker`, and `userland/battery`, which reaps it — and it lives
+/// here only because `kernel-shared` is the one crate both already depend on.
 ///
 /// It is a distinctive non-zero value rather than the obvious `0` because
 /// *silence must not read as success*. PM's kill path (`mproc::handle_kill_in`)
@@ -103,6 +103,28 @@ pub const EXEC_STACK_PROBE_PASS: i32 = 0x5A;
 // has to survive being squeezed into one byte, and 0 is the value it exists to
 // be distinguishable from.
 const _: () = assert!(EXEC_STACK_PROBE_PASS > 0 && EXEC_STACK_PROBE_PASS <= 0xff);
+
+/// Exit status `userland/battery` uses to say "I ran to my end": every proof
+/// was attempted, the fork rotation finished, and the last child was reaped.
+/// `userland/init`, which starts the battery and reaps it, prints `battery ok`
+/// for this status and `battery FAIL` for every other.
+///
+/// It says *ran to its end*, not *every proof passed*: a failed proof prints
+/// its own `FAIL` line and the battery carries on.
+///
+/// Like [`EXEC_STACK_PROBE_PASS`] it is no part of any ABI — not of the exec
+/// stack this module otherwise describes, and not of the frozen surface
+/// (`Message`, call numbers, endpoints, errnos); no generated C header carries
+/// it. It is a handshake between two userland programs, kept here for the
+/// same reason as its sibling: `kernel-shared` is the one crate both already
+/// depend on. And it is positive for the same reason: a battery that PM's kill
+/// path took is reaped with status 0, which must not read as a pass.
+pub const BATTERY_PASS: i32 = 0x42;
+
+const _: () = assert!(BATTERY_PASS > 0 && BATTERY_PASS <= 0xff);
+// A `worker` packed under the battery's name by some future mistake must not
+// be able to exit with the battery's verdict.
+const _: () = assert!(BATTERY_PASS != EXEC_STACK_PROBE_PASS);
 
 /// Fixed head of the frame: `argc`, one `argv` pointer, the `argv` NULL, and the
 /// `envp` NULL — four 8-byte words before the auxiliary vector starts.

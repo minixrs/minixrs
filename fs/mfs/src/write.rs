@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(indirect_slots_used(SEAM as i32 + 1, BS), Ok(1));
         assert_eq!(indirect_slots_used(SEAM as i32 + BS as i32, BS), Ok(1));
         assert_eq!(indirect_slots_used(SEAM as i32 + BS as i32 + 1, BS), Ok(2));
-        // 32 KiB -- what init's write proof produces -- is exactly SEAM + BS
+        // 32 KiB -- what the battery's write proof produces -- is exactly SEAM + BS
         // (seven direct zones plus one whole indirect-addressed block), so it
         // examines one slot, not the block's 1024. That bound is C8, and it is
         // what lets truncate work with a single block buffer.

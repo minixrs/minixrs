@@ -42,24 +42,12 @@ fn main() {
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH unset");
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR unset"));
 
-    // The `boot-stubs` feature (default-on) gates the demo stubs A–D. Build
-    // scripts can't see `#[cfg(feature = ...)]`, so read the env var cargo sets
-    // for enabled features. Off ⇒ skip `user_stub.S` assembly and build PM
-    // stub-free so the two crates agree on `NR_STUB_PROCS`.
+    // The `boot-stubs` feature (opt-in, off by default) gates the demo stubs
+    // A–D. Build scripts can't see `#[cfg(feature = ...)]`, so read the env var
+    // cargo sets for enabled features. On ⇒ assemble `user_stub.S` and build PM
+    // with its own `boot-stubs`, so PM seeds the slots this kernel fills; off ⇒
+    // neither, and PM's default build leaves the slots empty.
     let stubs = std::env::var_os("CARGO_FEATURE_BOOT_STUBS").is_some();
-    // The `idle-probe` feature (slice 6.1, spec I14) builds init with a
-    // rotation that ends, so the run queue can empty and the idle path is
-    // exercised. The demo stubs spin forever, so with them on the queue never
-    // empties and the boot would silently prove nothing: refuse the pair.
-    let idle_probe = std::env::var_os("CARGO_FEATURE_IDLE_PROBE").is_some();
-    if idle_probe && stubs {
-        panic!(
-            "the `idle-probe` feature needs a stub-free boot: build with \
-             `--no-default-features --features idle-probe`. The default-on \
-             `boot-stubs` demo stubs spin forever, so the run queue never empties \
-             and the idle path `idle-probe` exists to prove is never reached."
-        );
-    }
 
     match arch.as_str() {
         "aarch64" => {
@@ -100,7 +88,7 @@ fn main() {
             // the MXBI boot-image archive, and emit `BOOT_IMAGE_PATH` for
             // `boot_image` to `include_bytes!` (slice 4.2, generalizing the
             // slice-3.4 single-VM embed).
-            build_boot_image(&out_dir, stubs, idle_probe);
+            build_boot_image(&out_dir, stubs);
         }
         "x86_64" => {
             // Phase 8 territory -- nothing to assemble yet.
@@ -201,7 +189,7 @@ fn clang_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 /// which proc number; the proc numbers must match `kernel-shared/src/com.rs`.
 /// VM is built first so it takes ASID 1 and is enqueued first (its
 /// `RECEIVE(ANY)` blocks immediately, matching the pre-4.2 boot behavior).
-fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
+fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
     let manifest =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR unset"));
     let workspace = manifest.parent().expect("kernel manifest has no parent");
@@ -226,7 +214,7 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
     // the right proc slot. `worker` is packed with proc_nr -1
     // (`com::EXEC_ONLY_PROC_NR`): it is not a boot server — the loader skips any
     // negative proc_nr — but it is resolvable by name for `SYS_EXEC` (slice 4.7).
-    let servers: [(&str, std::path::PathBuf, i32); 17] = [
+    let servers: [(&str, std::path::PathBuf, i32); 18] = [
         ("minixrs-vm", workspace.join("servers/vm"), 7), // VM_PROC_NR
         ("minixrs-ds", workspace.join("servers/ds"), 5), // DS_PROC_NR
         // **This ordering is load-bearing, and it is a chain, not a preference.**
@@ -328,7 +316,12 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
         ("minixrs-rs", workspace.join("servers/rs"), 2),   // RS_PROC_NR
         ("minixrs-pm", workspace.join("servers/pm"), 0),   // PM_PROC_NR
         ("minixrs-init", workspace.join("userland/init"), 10), // INIT_PROC_NR — PID 1
-        ("minixrs-worker", workspace.join("userland/worker"), -1), // EXEC_ONLY_PROC_NR
+        // The proof battery (pre-Phase-7 chunk 6): everything `init` used to
+        // prove, in a program `init` forks and execs by this module name.
+        // Exec-only like `worker` — it is not a boot process, and not on the
+        // root filesystem either.
+        ("minixrs-battery", workspace.join("userland/battery"), -1), // EXEC_ONLY_PROC_NR
+        ("minixrs-worker", workspace.join("userland/worker"), -1),   // EXEC_ONLY_PROC_NR
         // The user VA map's regression fixture (pre-Phase-6 chunk 2): a ~2 MiB
         // `.bss` puts its last PT_LOAD's span across 0x0020_0000, where the old
         // map's initial stack page sat. Packed exec-only like `worker` — a module
@@ -342,20 +335,18 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool, idle_probe: bool) {
         // Per-crate feature flags for the nested build, which has its own feature
         // resolution and inherits nothing from the kernel's.
         //
-        //   * PM seeds mproc slots for the stubs, so it must resolve the same
-        //     `NR_STUB_PROCS` as the kernel: when the kernel is stub-free, force
-        //     PM's `boot-stubs` off too. Only PM (of the servers) depends on the
-        //     count.
+        //   * PM seeds mproc slots for the stubs, so it must agree with the
+        //     kernel on whether they exist: when the kernel has `boot-stubs`,
+        //     turn PM's on too; otherwise pass nothing, and PM's default is
+        //     stub-free like the kernel's. Only PM (of the servers) seeds them.
         //   * MFS keeps its server half behind a `server` feature so the *format
         //     library* — which this very build script reaches through the
         //     `tools/mkfs-mfs` build-dependency — stays a one-dependency crate.
         //     Without this flag the nested build would produce a library and no
         //     ELF, and `build_server`'s existence assertion would fire.
-        //   * init's rotation ends under `idle-probe`, so the queue can empty.
         let extra: &[&str] = match *crate_name {
-            "minixrs-pm" if !stubs => &["--no-default-features"],
+            "minixrs-pm" if stubs => &["--features", "boot-stubs"],
             "minixrs-mfs" => &["--features", "server"],
-            "minixrs-init" if idle_probe => &["--features", "idle-probe"],
             _ => &[],
         };
         // TTY's renderer embeds its font with `include_bytes!` from `font/`,
@@ -568,7 +559,7 @@ fn write_disk_image(out_dir: &std::path::Path, image: &[u8]) {
 ///     block, but the fallback `worker` is 15 KB and fits inside the seven direct
 ///     zones, so without a constant-size file past that boundary the indirect path
 ///     would be dead code in exactly the configuration CI's non-QEMU jobs build.
-///   * `/etc/boots` — one byte, `0`: the boot counter init reads and rewrites
+///   * `/etc/boots` — one byte, `0`: the boot counter the battery reads and rewrites
 ///     (slice 6.4, spec P9). It is what a second boot of the same disk image
 ///     reads `1` from, and so the only file here that exists to be *different*
 ///     the next time the image is booted. One inode and one zone; the rewrite
@@ -611,7 +602,7 @@ fn build_rootfs(hello_bytes: &[u8], fileio_bytes: &[u8]) -> Vec<u8> {
         .add(ROOTFS_BOOTS_PATH, ROOTFS_BOOTS_INITIAL.to_vec());
 
     // `/full` ships exactly enough zero-length files that its single directory
-    // block is full, so the one create init makes in it *must* allocate a second
+    // block is full, so the one create the battery makes in it *must* allocate a second
     // directory zone. Without it, directory growth is an arm no QEMU boot
     // executes -- the failure mode `/etc/pattern` and the device-teardown
     // selftest exist to prevent. Names are formatted here rather than named in

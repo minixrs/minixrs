@@ -94,7 +94,7 @@ pub const ROOTFS_HELLO_PATH: &str = "/bin/hello";
 ///
 /// Built and packed exactly like [`ROOTFS_HELLO_PATH`] — the same toolchain
 /// flavour, and in the sysroot-absent fallback the same `worker` ELF under this
-/// name — and exec'd out of the filesystem by init in the same rotation.
+/// name — and exec'd out of the filesystem by the battery in the same rotation.
 pub const ROOTFS_FILEIO_PATH: &str = "/bin/fileio";
 
 /// Path of the greppable message-of-the-day file.
@@ -103,7 +103,7 @@ pub const ROOTFS_MOTD_PATH: &str = "/etc/motd";
 /// Contents of [`ROOTFS_MOTD_PATH`], byte for byte.
 ///
 /// Short enough to cross the whole stack in one `FS_READ`, and *greppable*: it
-/// reaches the console verbatim when init reads the file and writes it to fd 1,
+/// reaches the console verbatim when the battery reads the file and writes it to fd 1,
 /// which is the slice-5.8 milestone marker. Content rather than length is what
 /// the proof asserts — a path that moved the right number of wrong bytes is the
 /// bug a length check cannot see.
@@ -150,25 +150,25 @@ const _: () = assert!(ROOTFS_MOTD.len() <= BDEV_BLOCK_SIZE);
 /// probe that writes.
 pub const ROOTFS_SCRATCH_PATH: &str = "/etc/scratch";
 
-/// Bytes init writes to [`ROOTFS_SCRATCH_PATH`]: 32 KiB, i.e. 8 blocks.
+/// Bytes the battery writes to [`ROOTFS_SCRATCH_PATH`]: 32 KiB, i.e. 8 blocks.
 ///
 /// **Mandatory rather than round.** Seven direct zones cover 28 KiB, so this
 /// length is what puts the single-indirect *allocation* arm — and the allocation
 /// of the indirect block itself — on a boot marker. The last zone is indirect
 /// slot 0. Unlike [`ROOTFS_PATTERN_LEN`] this content is written at runtime, so
-/// the length is a claim init proves rather than something the image asserts.
+/// the length is a claim the battery proves rather than something the image asserts.
 pub const ROOTFS_SCRATCH_LEN: usize = 32 * 1024;
 
 /// Period of [`rootfs_scratch_byte`]. Prime, and coprime with the 4096-byte
 /// block, so a lost, duplicated, or reordered block changes the bytes rather
 /// than landing on the same value again — [`rootfs_pattern_byte`]'s reasoning.
 ///
-/// It is *also* what lets init hold a single source buffer: init's write chunk is
+/// It is *also* what lets the battery hold a single source buffer: the battery's write chunk is
 /// a whole multiple of this, so every chunk's contents are identical and one
 /// `const`-generated static is correct for all of them.
 pub const ROOTFS_SCRATCH_PERIOD: usize = 251;
 
-/// Byte `i` of what init writes to [`ROOTFS_SCRATCH_PATH`].
+/// Byte `i` of what the battery writes to [`ROOTFS_SCRATCH_PATH`].
 ///
 /// Skewed by 7 off [`rootfs_pattern_byte`] so that reading the wrong file is a
 /// mismatch rather than a coincidence.
@@ -203,9 +203,9 @@ pub const ROOTFS_SCRATCH_GROWTH_ZONES: usize = ROOTFS_SCRATCH_LEN.div_ceil(BDEV_
 const _: () = assert!(ROOTFS_SCRATCH_GROWTH_ZONES < ROOTFS_IMAGE_BLOCKS as usize);
 
 /// The boot counter: a file the image ships holding [`ROOTFS_BOOTS_INITIAL`],
-/// which init reads and rewrites once per boot (slice 6.4, spec P9).
+/// which the battery reads and rewrites once per boot (slice 6.4, spec P9).
 ///
-/// It is the **persistence proof**. init prints the generation it read as
+/// It is the **persistence proof**. The battery prints the generation it read as
 /// `persist gen=<n>` and then stores `n + 1`, so a boot of a freshly built image
 /// prints `gen=0` and a second boot of *the same disk image* prints `gen=1` —
 /// which nothing can print unless the first boot's write reached the device and
@@ -240,7 +240,7 @@ pub const ROOTFS_BOOTS_MAX: u8 = 9;
 ///
 /// `bytes` is **what the read returned**, however large the caller's buffer was.
 /// Exactly one byte in `'0'..='9'` is a generation; an empty file, a longer one,
-/// or any other byte is `None`, which init reports as `persist FAIL value`
+/// or any other byte is `None`, which the battery reports as `persist FAIL value`
 /// rather than guessing — a truncate that reached the device without its write
 /// (an empty file) and a write that landed on top of an untruncated file are the
 /// two defects this refuses to read as a number.
@@ -255,7 +255,7 @@ pub const fn boots_generation(bytes: &[u8]) -> Option<u8> {
     Some(b - b'0')
 }
 
-/// The byte init stores in [`ROOTFS_BOOTS_PATH`] after reading generation `n`:
+/// The byte the battery stores in [`ROOTFS_BOOTS_PATH`] after reading generation `n`:
 /// the ASCII digit for `n + 1`, saturating at [`ROOTFS_BOOTS_MAX`].
 ///
 /// Total over `u8` — an `n` past the maximum (which [`boots_generation`] never
@@ -298,7 +298,7 @@ pub const ROOTFS_HOLEY_LEN: usize = 2 * BDEV_BLOCK_SIZE;
 
 /// Leading bytes of [`ROOTFS_HOLEY_PATH`] the image leaves **unallocated**.
 ///
-/// Exactly one filesystem block, which is what makes init's write at position 0
+/// Exactly one filesystem block, which is what makes the battery's write at position 0
 /// assign `zone[0]` and touch nothing else. It is named here rather than reached
 /// for as `minixrs_mfs::MFS_BLOCK_SIZE` so that the file's length and the shape
 /// of its hole are defined together, in the one place that owns everything else
@@ -321,7 +321,7 @@ pub const fn rootfs_holey_byte(i: usize) -> u8 {
     }
 }
 
-/// What init writes at position 0 of [`ROOTFS_HOLEY_PATH`], filling the hole.
+/// What the battery writes at position 0 of [`ROOTFS_HOLEY_PATH`], filling the hole.
 pub const ROOTFS_HOLEY_TEXT: &[u8] = b"minix.rs holey: filled at zero\n";
 
 /// A file that is **not** in the image, which `/bin/fileio` creates at runtime
@@ -331,7 +331,7 @@ pub const ROOTFS_HOLEY_TEXT: &[u8] = b"minix.rs holey: filled at zero\n";
 /// first and the file is the same shape each time — seeks to
 /// [`ROOTFS_SEEKHOLE_OFFSET`], writes [`ROOTFS_SEEKHOLE_TAIL_LEN`] bytes, and
 /// reads the whole file back: a leading block of zeros MFS never allocated, then
-/// the tail. Its own file rather than [`ROOTFS_HOLEY_PATH`], which is init's
+/// the tail. Its own file rather than [`ROOTFS_HOLEY_PATH`], which is the battery's
 /// write-back proof and ships with its hole already in place.
 pub const ROOTFS_SEEKHOLE_PATH: &str = "/etc/seekhole";
 
@@ -397,19 +397,22 @@ pub const ROOTFS_FULL_ENTRIES: usize = 62;
 /// The create that must grow [`ROOTFS_FULL_DIR`].
 pub const ROOTFS_FULL_NEW_PATH: &str = "/full/new";
 
-/// What init writes to [`ROOTFS_FULL_NEW_PATH`].
+/// What the battery writes to [`ROOTFS_FULL_NEW_PATH`]. The text still says
+/// `init`, which ran this proof until pre-Phase-7 chunk 6: the bytes are file
+/// contents and their count is in a boot marker, so they did not move with it.
 pub const ROOTFS_DIRGROW_TEXT: &[u8] = b"minix.rs dirgrow by init\n";
 
-/// A file that is **not** in the image, which init creates at boot.
+/// A file that is **not** in the image, which the battery creates at boot.
 pub const ROOTFS_CREATE_PATH: &str = "/etc/new";
 
-/// What init writes to [`ROOTFS_CREATE_PATH`].
+/// What the battery writes to [`ROOTFS_CREATE_PATH`] (and why it says `init`:
+/// see [`ROOTFS_DIRGROW_TEXT`]).
 pub const ROOTFS_CREATE_TEXT: &[u8] = b"minix.rs created by init\n";
 
-/// A file init creates to prove that a *failing* write allocates nothing.
+/// A file the battery creates to prove that a *failing* write allocates nothing.
 pub const ROOTFS_LEAK_PATH: &str = "/etc/leak";
 
-/// What init writes to [`ROOTFS_LEAK_PATH`] once the failing writes are done.
+/// What the battery writes to [`ROOTFS_LEAK_PATH`] once the failing writes are done.
 pub const ROOTFS_LEAK_TEXT: &[u8] = b"minix.rs leak: nothing lost\n";
 
 /// Failing writes the leak probe issues before its one good write.
@@ -437,7 +440,7 @@ pub const ROOTFS_LEAK_PROBES: usize = ROOTFS_IMAGE_BLOCKS as usize;
 pub const ROOTFS_RUNTIME_ZONES: usize = ROOTFS_SCRATCH_GROWTH_ZONES + 5 + ROOTFS_SEEKHOLE_ZONES;
 
 /// Inodes the boot-time probes allocate at runtime: `/etc/new`, `/full/new` and
-/// `/etc/leak` (init's), and `/etc/seekhole` (`fileio`'s).
+/// `/etc/leak` (the battery's), and `/etc/seekhole` (`fileio`'s).
 pub const ROOTFS_RUNTIME_INODES: usize = 4;
 
 // C10: `.` + `..` + the filler files must be exactly one block of entries. One
@@ -447,7 +450,7 @@ const _: () = assert!(2 + ROOTFS_FULL_ENTRIES == BDEV_BLOCK_SIZE / ROOTFS_DIRENT
 
 // The sparse file's hole is exactly its first block, and its tail is real.
 const _: () = assert!(ROOTFS_HOLEY_LEN == 2 * ROOTFS_HOLEY_HOLE);
-// ...and what init writes into the hole fits inside it, so the write assigns
+// ...and what the battery writes into the hole fits inside it, so the write assigns
 // `zone[0]` and touches nothing else.
 const _: () = assert!(!ROOTFS_HOLEY_TEXT.is_empty());
 const _: () = assert!(ROOTFS_HOLEY_TEXT.len() < BDEV_BLOCK_SIZE);
@@ -682,7 +685,7 @@ mod tests {
         assert_ne!(rootfs_scratch_byte(0), rootfs_pattern_byte(0));
         // Non-repeating across a block: 251 is prime and coprime with 4096.
         assert_ne!(rootfs_scratch_byte(0), rootfs_scratch_byte(BDEV_BLOCK_SIZE));
-        // Periodic with period 251, which is what lets init hold one source buffer.
+        // Periodic with period 251, which is what lets the battery hold one source buffer.
         assert_eq!(
             rootfs_scratch_byte(0),
             rootfs_scratch_byte(ROOTFS_SCRATCH_PERIOD)
