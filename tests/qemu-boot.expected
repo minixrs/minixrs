@@ -108,8 +108,8 @@ minix.rs booting on aarch64
 # do_{fork,exec,exit}.rs; past the head only every 100th call is traced):
 #
 #   SYS_FORK  the boot's forks are 20, 21, 22, 23, then hello's, bigprog's and
-#             fileio's -- seven before the first round is reaped. The four
-#             below are the first four; fileio's, the seventh, is not traced.
+#             fileio's -- seven before the first round is reaped. The six
+#             below are the first six; fileio's, the seventh, is not traced.
 #   SYS_EXEC  only successful execs count (the battery's eight refused ones
 #             never reach the counter): the battery's is the first, the first
 #             worker's the second; `hello`, `bigprog` and `fileio` follow, and
@@ -126,6 +126,22 @@ minix.rs booting on aarch64
 [ksys SYS_FORK] parent=b nr=20 child_nr=23
 [ksys SYS_EXEC] target=23 name=worker src=name entry=
 [ksys SYS_EXIT] target=w nr=23 freed=
+#
+# The round's four are forked together (chunk 6, B7): `hello` goes into slot 24
+# and `bigprog` into 25 while the first worker still holds 23, and `fileio`
+# execs in 26 -- four slots held at once, which is the overlap of `hello` and
+# `fileio` that proves per-process TPIDR_EL0 (M18). A rotation that reaps each
+# child before forking the next runs all twelve in slot 23 and prints none of
+# the three (mutation 4 of the chunk's record: every other marker still
+# passed). What they do NOT prove is that the four were *running* at once: a
+# slot is held by a zombie until its parent's wait, so these lines say "forked
+# before any was reaped", and the scheduling overlap itself is held by reading.
+# `fileio`'s fork is the seventh and untraced, so its slot is asserted by its
+# exec, the fifth successful one. Cut before `src=`, which names the toolchain
+# flavour's source, not the slot.
+[ksys SYS_FORK] parent=b nr=20 child_nr=24
+[ksys SYS_FORK] parent=b nr=20 child_nr=25
+[ksys SYS_EXEC] target=26 name=fileio
 
 # (Stub D's designed SIGSEGV chain -- `[pf] proc=D`, `SYS_KILL ... sig=11`,
 # `SYS_EXIT target=D` -- is tests/qemu-boot.stubs.expected's since pre-Phase-7
