@@ -419,32 +419,33 @@ whole-project picture.
   the two are comparable: the disk boot is sixteen times shorter. 180 s is **7.3x** the full boots'
   24.7 s, deliberately above the 4.0x the runner was last read at, for 6.4's reason on the reboot —
   what is left of the boot is fixed cost and host-clock waiting, which do not scale the way guest
-  work does — and 90 s is about **11x** the reboot's and the stubs boot's 8 s. **None of this has
-  run on the runner.** What is known of the runner is thin: its reboot's `persist gen=1` sat at 12 %
-  of a 180 s log, 22 s by the byte fraction, and the 29 s above is that fraction plus an offset
-  carried over from another boot — an inference, not a time the runner printed — taken while that
-  boot still had the stubs spinning. Neither figure times this boot; the timeouts stand on the local
-  readings alone. The runner's reading is owed after the branch's first runs, and it is taken from
-  the artifact's logs together with the feeder's and the dumper's own `after <n>s` lines in the
-  step's output and in `fb-*.verdict`, since the byte fraction no longer tells the time. **The
-  signature of a timeout that is too tight**: a full boot whose markers are missing from some point
-  to the end, with `minix.rs battery: kbd wait` present, `minix.rs init: battery ok` missing, and
-  the dumper "still running when the boot ended" — a boot stopped in the middle of its typing.
-  Suspect the budget before a regression, and raise the boot's timeout, its `FEED_CONSOLE_CEILING`
-  (the timeout plus 100) and `timeout-minutes` together. A stubs-on *full* boot is no CI boot and
-  keeps the old shape: it is the slow one, and the figures before this paragraph are still what to
-  compare it with. Two mechanical notes: `git stash` does **not** give you the "before" once the
-  slice is committed on a branch — detach to the merge base, and stash only the doc edits so
-  `target/` and `target/musl-sysroot` survive and the two boots differ in nothing but the code. And
-  build (`cargo build`) before the timed `cargo run`, or the rebuild lands inside the timeout and is
-  counted in the seconds read. A third, which has already cost one silently-wrong measurement:
-  **`$MINIXRS_SDK` does not persist across separate shell invocations**, so setting it in one
-  command and booting in another measures the **SDK** flavour, not the musl one the number is
-  defined against. Confirm the flavour from the embedded `hello` size — ~236 KB musl, ~47 KB SDK,
-  ~15 KB fallback — rather than trusting the build warning. A boot-time selftest that reads a
-  **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in every
-  config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with the SDK, ~236 KB
-  with in-tree musl, and ~15 KB in the sysroot-absent fallback
+  work does — and 90 s is about **11x** the reboot's and the stubs boot's 8 s. **The first run on
+  the runner** (PR #88) passed all four, its full boots at rest after 25 s by the dumper's clock, as
+  locally; the two 90 s boots print no clock. What was known of the runner before was thin: its
+  reboot's `persist gen=1` sat at 12 % of a 180 s log, 22 s by the byte fraction, and the 29 s above
+  is that fraction plus an offset carried over from another boot — an inference, not a time the
+  runner printed — taken while that boot still had the stubs spinning. Neither figure times this
+  boot; the timeouts stand on the local readings alone. The runner's reading is owed after the
+  branch's first runs, and it is taken from the artifact's logs together with the feeder's and the
+  dumper's own `after <n>s` lines in the step's output and in `fb-*.verdict`, since the byte
+  fraction no longer tells the time. **The signature of a timeout that is too tight**: a full boot
+  whose markers are missing from some point to the end, with `minix.rs battery: kbd wait` present,
+  `minix.rs init: battery ok` missing, and the dumper "still running when the boot ended" — a boot
+  stopped in the middle of its typing. Suspect the budget before a regression, and raise the boot's
+  timeout, its `FEED_CONSOLE_CEILING` (the timeout plus 100) and `timeout-minutes` together. A
+  stubs-on *full* boot is no CI boot and keeps the old shape: it is the slow one, and the figures
+  before this paragraph are still what to compare it with. Two mechanical notes: `git stash` does
+  **not** give you the "before" once the slice is committed on a branch — detach to the merge base,
+  and stash only the doc edits so `target/` and `target/musl-sysroot` survive and the two boots
+  differ in nothing but the code. And build (`cargo build`) before the timed `cargo run`, or the
+  rebuild lands inside the timeout and is counted in the seconds read. A third, which has already
+  cost one silently-wrong measurement: **`$MINIXRS_SDK` does not persist across separate shell
+  invocations**, so setting it in one command and booting in another measures the **SDK** flavour,
+  not the musl one the number is defined against. Confirm the flavour from the embedded `hello` size
+  — ~236 KB musl, ~47 KB SDK, ~15 KB fallback — rather than trusting the build warning. A boot-time
+  selftest that reads a **configuration-dependent** file is the usual culprit: prefer `/etc/pattern`
+  (40 KiB in every config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with
+  the SDK, ~236 KB with in-tree musl, and ~15 KB in the sysroot-absent fallback
 - **Check the host before believing a budget reading.** A wall-clock reading moves with the host's
   load directly, so note the load average beside it and read each boot twice. A byte fraction — the
   method until pre-Phase-7 chunk 6, and still the one for a stubs-on full boot — is a position in a

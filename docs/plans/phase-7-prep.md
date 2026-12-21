@@ -685,8 +685,18 @@ are in [`servers-and-drivers.md`](../conventions/servers-and-drivers.md#init-pid
 The kernel's banner is about 8 s after launch, and the guest's own work up to `rotation ok` is about
 half a second; the rest of a full boot's 25 s is the host's clock — the feeder's settle and gaps,
 fourteen keys at half a second. The merge-base boot was stubs-on, fed and typed, 600 s, its marker
-65.06 % into its log. **Nothing has run on the CI runner**: the four timeouts are set from these
-local readings alone, and the first run's reading is owed.
+65.06 % into its log. The four timeouts were set from these local readings alone. **The runner's
+first run** (PR #88, 2026-12-21, QEMU 8.2.2) passed all four boots, 272 / 7 / 272 / 125, and by the
+scripts' own clocks both full boots ran as they do locally: the feeder fed its probe after 18 s, and
+the dumper saw `kbd ok` and passed at its first look after 25 s. The reboot and the stubs boot print
+no clock, so their margin on the runner is known only as "inside 90 s".
+
+That run also failed SonarCloud's duplication gate (13.9 % of new lines against 3 %), all of it
+between `userland/battery/src/main.rs` — new in full to Sonar, being a rename — and
+`userland/init/src/main.rs`. `sonar-project.properties` now leaves `userland/**/src/main.rs` out of
+duplication detection (a ruling made with the user; if wrong, real copy-paste between the userland
+test programs goes unflagged). About 46 lines of helpers are copied between the two programs and a
+shared crate for them is left open.
 
 **Also observed, on the tree as merged** (same day; the unmutated record behind the table below).
 Disk and ramdisk, fed and typed, 60 s: 272 of 272 each, `typed=yes` and `scrolled=yes` at look 1,
