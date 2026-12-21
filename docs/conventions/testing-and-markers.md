@@ -338,10 +338,11 @@ A few properties of the checker matter when you're reading its output rather tha
   their own, turned five fork-cycle lines into seven, and added four expected lines — `[idle] wake
   ok`, `rotation ok rounds=3 n=12`, `kbd wait`, `init: battery ok` — and three forbidden ones —
   `minix.rs init: battery FAIL`, `minix.rs battery: rotation FAIL`, `minix.rs battery: end FAIL` —
-  so **269** for each full boot, still 7 for the reboot, and **125** for the new stubs kind, which
-  counts the common forbidden file — counted from the files as committed: 143 + 113 common, 8 + 5
-  per backend, 3 + 4 for the reboot, 11 + 1 for the stubs); count the marker files rather than
-  quoting a number from a plan.
+  and — for a rotation that no longer overlapped its children and moved nothing — three slot lines,
+  `child_nr=24`, `child_nr=25` and `SYS_EXEC target=26 name=fileio`, so **272** for each full boot,
+  still 7 for the reboot, and **125** for the new stubs kind, which counts the common forbidden file
+  — counted from the files as committed: 146 + 113 common, 8 + 5 per backend, 3 + 4 for the reboot,
+  11 + 1 for the stubs); count the marker files rather than quoting a number from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
@@ -353,19 +354,21 @@ A few properties of the checker matter when you're reading its output rather tha
   unfed: an unfed child stays parked in its slot, and a fed one that has already exited is still a
   zombie holding it when the rotation first forks, because the battery's first `wait()` comes after
   the first round's four forks. Later rounds reuse slots 23–26, so only the *first* worker's slot is
-  fixed — which is all a first-occurrence check needs — and no marker names the slots of the first
-  `hello` (24), `bigprog` (25) or `fileio` (26). **Each of the seven has to be inside its trace's
-  six-call head** (`FORK_TRACE_HEAD`, `EXEC_TRACE_HEAD`, `EXIT_TRACE_HEAD`; past the head only every
-  100th call is traced), and seven forks now happen before the first round is reaped: the four
-  asserted forks are the first four, the two execs the first two successful ones, and the worker's
-  exit the second of the boot in every log read — the fourth at worst, behind stub D's on a stubs-on
-  boot and the `/dev/hvc0` child's on a host slow enough for the feeder to beat the rotation.
-  **Recompute these lines from the fork order when a slice adds or removes a child that is forked
-  before the first round or outlives it, or a boot slot; do not edit the digit, and check the head
-  again.** 6.5 moved the worker 19 → 20, 6.6 moved it 20 → 21, 6.10's boot slot moved the pool and
-  so the worker 21 → 22 (and the stubs' own lines, `[as] stub A nr=16` … and the `[efault]` and
-  `SYS_KILL` lines that name them, by one), and pre-Phase-7 chunk 6 moved it 22 → 23 by putting the
-  battery between `init` and everything else.
+  fixed — which is all a first-occurrence check needs. Three more lines assert the round's shape:
+  `SYS_FORK parent=b nr=20 child_nr=24`, `child_nr=25` and `SYS_EXEC target=26 name=fileio`, the
+  other three in slots of their own because the four are forked before any is reaped. No marker
+  names the slots of the first `hello` (24), `bigprog` (25) or `fileio` (26). **Each of the seven
+  has to be inside its trace's six-call head** (`FORK_TRACE_HEAD`, `EXEC_TRACE_HEAD`,
+  `EXIT_TRACE_HEAD`; past the head only every 100th call is traced), and seven forks now happen
+  before the first round is reaped: the four asserted forks are the first four, the two execs the
+  first two successful ones, and the worker's exit the second of the boot in every log read — the
+  fourth at worst, behind stub D's on a stubs-on boot and the `/dev/hvc0` child's on a host slow
+  enough for the feeder to beat the rotation. **Recompute these lines from the fork order when a
+  slice adds or removes a child that is forked before the first round or outlives it, or a boot
+  slot; do not edit the digit, and check the head again.** 6.5 moved the worker 19 → 20, 6.6 moved
+  it 20 → 21, 6.10's boot slot moved the pool and so the worker 21 → 22 (and the stubs' own lines,
+  `[as] stub A nr=16` … and the `[efault]` and `SYS_KILL` lines that name them, by one), and
+  pre-Phase-7 chunk 6 moved it 22 → 23 by putting the battery between `init` and everything else.
 - **A proof child closes every descriptor it opened before it exits, and so does the battery.** VFS
   prints `[diag vfs] pm-exit reset closed=1` for any process that exits with one descriptor open,
   and that line is `fileio`'s to earn by leaking one on purpose. 6.6's `/dev/hvc0` child first

@@ -61,7 +61,7 @@ cargo kernel-aarch64
 # and none of the above describes it: stub C's kernel-call flood shares the CPU
 # with every server, so the same markers arrive many times later (a fed, typed
 # stubs-on disk boot was hand-run under `timeout 600` on 2026-12-20 and reached
-# `minix.rs init: battery ok` about 362 s in), and what moved a boot's length
+# `minix.rs init: battery ok` 364.6 s in), and what moved a boot's length
 # before chunk 6 moves that one still -- the `hello` flavour (~47 KB with the
 # SDK vs ~236 KB with in-tree musl, all of it read through MFS and VFS) and the
 # root backend (a disk boot completes every block request by a real interrupt

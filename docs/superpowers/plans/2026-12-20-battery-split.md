@@ -80,4 +80,60 @@ approved 2026-12-20; its decisions are `B1`–`B12`. This file is the plan and t
 
 ## Ledger
 
+- **Task 1** (in `fa4de07`, `961a4dd`). The moved file ran unchanged under a small `init`: slots 20
+  / 21 / 22 / 23, largest frame 1,808 bytes of the 64 KiB exec stack, and **no change to PM, VM or
+  the kernel**. The move is its own commit so that `git log --follow` reaches the old history.
+- **Task 2** (`961a4dd`). As the spec, with the rulings below. `dev.null ok n=35` became `n=33`.
+- **Review of Tasks 1–2** (fresh reviewer, read-only). One finding the spec could not keep: PM's
+  kill path does not wake a waiting parent, so B4's "`battery FAIL status=` otherwise" is silence
+  for a kill under the wait. PM was not changed (chunk 8's scope names it); the spec's B4 and the
+  comments were. Fixed in `1c3ae59`: `init`'s unprinted verdict for `0x4500`, `exec stack FAIL
+  code=69` for a refused exec, an abandoned round losing `exec stack ok` and still printing `kbd
+  wait`, `screendump.sh` polling to its ceiling on a screen that can no longer scroll.
+- **Task 3** (`bc557d6`). Both `default` lists emptied. A bare flip failed 7 of PM's host tests,
+  which use a seeded stub as their user process; ruling 7.
+- **Task 4** (`93a7240`). Ten marker files. The stubs pair derived: eleven lines (the spec guessed
+  ten; `[pf] proc=D far=` is the eleventh). The nothing-lost comparison: five old lines not carried
+  — four fork-cycle lines recomputed, `dev.null n=35`. No head constant moved. One code change rode
+  with it, two call sites passing constants so `derive-fail-markers.sh` could follow them.
+- **Task 5** (`2c21c4e`). Readings in the tracker. The method changed (ruling 9).
+- **Task 6** (no code). The record is the tracker's table. Rows 1, 4 and 9 did not go as predicted;
+  row 4 produced three new required lines (`22ef175`), 269 → 272.
+- **Task 7** (`86e66d1`, and the commit that adds this ledger).
+
 ## Rulings
+
+Made past the spec, each with what it costs if wrong. The spec's own table (B1–B11) stands beside
+these.
+
+1. **A kill under a waiting parent is left as silence** — PM is chunk 8's. *If wrong:* a faulting
+   battery shows as `MISSING battery ok` with no line saying why; the fix is about ten lines in
+   `drain_ksigs`.
+2. **`BATTERY_PASS` (0x42) lives in `kernel-shared::execstack`** — a new public name in a published
+   crate, off the frozen surface and out of the generated headers. *If wrong:* it ships in `0.3.0`;
+   the alternative is two constants tied by a test.
+3. **The rotation accepts `0x5A` from `hello` and `fileio`**, since a build with no C toolchain
+   packs `worker` under their names; and the three exit-0 programs make a child killed *before* the
+   wait pass the status check. *If wrong:* a wrong exit from a C program passes; their own console
+   lines are the proof they ran.
+4. **A child whose exec is refused exits `0x45`** instead of spinning, in both programs, and is
+   reported twice (its own line, its parent's). *If wrong:* two forbidden lines for one failure.
+5. **`kbd wait` is withheld after an abandoned round**, and printed when the `/dev/hvc0` fork was
+   refused. *If wrong:* a boot with a failed `wait` never finishes — beside a `rotation FAIL`.
+6. **`screendump.sh` fails at once** on two unscrolled looks after `init: battery ok`. *If wrong:* a
+   slow last repaint fails a good boot.
+7. **PM's stub seeding is a runtime flag set from the feature**, not a `cfg`, so its host tests run
+   in both configurations. *If wrong:* a dead loop in the stub-free PM; one `cfg` to revert.
+8. **The stubs pair is eleven lines, the boot 90 s, unfed** (B2 said 180 s). `[idle] wake ok` is
+   forbidden there. *If wrong:* a stubs-on boot that hangs after D's exit passes CI.
+9. **The budget is read in wall-clock seconds**, and CI's timeouts are 180 / 90 / 180 / 90 s with
+   `timeout-minutes` 60 — 7x and 11x local, set with no reading from the runner. *If too low:* red
+   runs with the tail of the markers missing; *if too high:* minutes per run.
+10. **Three slot lines were added so mutation 4 bites.** *If wrong:* a change to the fork order owes
+    three more recomputed lines.
+11. **Rest is not gated.** A PID 1 that spins passes every check (mutation 6). *If wrong:* a busy
+    loop at the end of the boot reaches `main`; a CI step comparing the last `[ipc N]` closes it.
+12. **`ROOTFS_*_TEXT` still says "by init"** and `fbcheck`'s fixtures still say `minix.rs init:` —
+    their lengths are in markers and tests. *If wrong:* cosmetic.
+13. **`README.md`'s `timeout 8` was left alone.** *If wrong:* a first-time reader sees no kernel
+    output.
