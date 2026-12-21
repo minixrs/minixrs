@@ -473,8 +473,11 @@ minix.rs battery: vfs.deny FAIL
 # init's verdict on the battery it started (tests/qemu-boot.expected has the
 # `ok` line). `battery FAIL status=0x<hex>`: the battery was reaped with a
 # status that is not BATTERY_PASS -- `0x0` an exit(0) or a kill that landed
-# before init's wait, `0x100` the battery's own early exit after a failed
-# wait (`end FAIL`, below), `0x4500` a battery that was never exec'd, which
+# before init's wait, `0x100` the battery's own early exit -- after a failed
+# wait at its end (`end FAIL`, below), or with no proof child left after its
+# rotation abandoned a round (`rotation FAIL round=<r> wait`, below: that
+# round's children were never reaped, so the battery may not call itself a
+# pass) -- `0x4500` a battery that was never exec'd, which
 # the forked child has already said as `battery FAIL exec rc=-<N>`. `battery
 # FAIL fork rc=-<N>` and `battery FAIL wait rc=-<N>`: init could not fork the
 # child, or could not wait for it. One substring covers all five. A battery
@@ -486,7 +489,10 @@ minix.rs init: battery FAIL
 # FAIL round=<r> pid=<p> status=0x<hex>` is a child reaped with a status its
 # program does not exit with (or a child left over from an abandoned round),
 # and `rotation FAIL round=<r> fork|exec|wait rc=-<N>` a refused fork, a
-# refused exec (printed by the forked child) or a failed wait.
+# refused exec (printed by the forked child) or a failed wait. A refused exec
+# is reported more than once: the child's `exec rc=` line and the battery's
+# `status=0x4500` line when it reaps it -- and, for the FIRST worker, `exec
+# stack FAIL no-exec` between them: three forbidden lines for one failure.
 minix.rs battery: rotation FAIL
 # The battery's wait for its proof children failed after the rotation: `end
 # FAIL wait rc=-<N>`. It then exits with a status init reports as `battery

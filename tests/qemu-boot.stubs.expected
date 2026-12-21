@@ -20,9 +20,11 @@
 # tests/qemu-boot.expected as that file stood before the chunk that a default
 # (stub-free) full boot does not print and a stubs-on boot does -- eleven,
 # found by checking every old line against a log of each. They were MOVED:
-# none is in the common file any more. (Three more old lines were missing from
-# the stub-free boot for another reason, the fork order, and were recomputed in
-# the common file, not moved here.)
+# none is in the common file any more. (Five more old lines were missing from
+# the stub-free boot for other reasons and were recomputed in the common file,
+# not moved here: four of the fork cycle -- `parent=i ... child_nr=21`,
+# `child_nr=22`, `SYS_EXEC target=22 name=worker` and `SYS_EXIT target=w
+# nr=22`, the fork order -- and `dev.null ok n=35`, whose count became 33.)
 #
 # WHAT THE BOOT IS: disk root, UNFED and UNTYPED, not screen-checked, stopped
 # by a short timeout. Everything below is printed while the servers are still

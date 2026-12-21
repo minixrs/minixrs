@@ -272,9 +272,10 @@ const _: () = assert!(ROTATION_ROUNDS > 0);
 /// other status here, so the parent's check names it (`status=0x4500`).
 const EXEC_REFUSED: i32 = 0x45;
 
-/// The battery's own exit status when [`finish`] could not wait for its proof
-/// children. Not [`BATTERY_PASS`], which is all that matters: `init` prints
-/// `battery FAIL status=0x100`.
+/// The battery's own exit status when it ends without having reaped every
+/// child it forked: [`finish`] could not wait for its proof children, or the
+/// rotation abandoned a round ([`end_status`]). Not [`BATTERY_PASS`], which is
+/// all that matters: `init` prints `battery FAIL status=0x100`.
 const ENDED_EARLY: i32 = 1;
 
 const _: () = assert!(EXEC_REFUSED > 0 && EXEC_REFUSED <= 0xff);
@@ -433,8 +434,11 @@ impl Round {
     }
 }
 
-/// Whose exit status is slice 5.5's exec-stack verdict: the rotation's first
-/// `worker`, by pid, and whether that verdict has been given.
+/// Whose exit status is slice 5.5's exec-stack verdict, by pid, and whether
+/// that verdict has been given: the first `worker` the rotation *managed to
+/// fork* — round 1's, or a later round's if every `worker` fork before it was
+/// refused. (Every marker that names it assumes round 1's; a refused fork has
+/// already failed the boot with its own `rotation FAIL … fork` line.)
 ///
 /// By pid because a `wait()` can return any child; 0 is "not forked yet".
 struct ExecStackProbe {
@@ -459,6 +463,53 @@ impl ExecStackProbe {
         }
         self.reported = true;
         true
+    }
+}
+
+/// Whose a pid that a `wait()` inside a round just returned is — what
+/// [`classify`] decides and [`rotation`]'s reap loop acts on.
+#[derive(Debug, PartialEq, Eq)]
+enum Reaped {
+    /// A proof child ([`ProofChildren`]), with the word that names it in a
+    /// `FAIL` line. Absorbed: it is not the round's and does not count.
+    Proof(&'static [u8]),
+    /// One of this round's own, by its slot in [`ROTATION`].
+    Own {
+        slot: usize,
+        /// Whether it is also the exec-stack probe, verdict still owed.
+        is_probe: bool,
+    },
+    /// Neither: a rotation child no longer on any round's books, left over
+    /// from a round that was abandoned. The battery has no other children.
+    Stray {
+        /// Whether it is the exec-stack probe all the same — the first
+        /// `worker`, of a round abandoned before it reaped it. Its verdict is
+        /// still its own, and still given.
+        is_probe: bool,
+    },
+}
+
+/// Decide whose `pid` is, and take it off whichever books hold it.
+///
+/// The order of the three questions is the rule. The proof children first: a
+/// proof child is never a rotation child. Then the probe, **before** the
+/// round is asked and whatever the round answers — a first `worker` whose
+/// round was abandoned is on no round's books when a later round's `wait()`
+/// returns it, and asking the round first would report it as a stray and
+/// lose `exec stack ok` for good. The round last.
+fn classify(
+    pid: i32,
+    proofs: &mut ProofChildren,
+    probe: &mut ExecStackProbe,
+    round: &mut Round,
+) -> Reaped {
+    if let Some(marker) = proofs.take(pid) {
+        return Reaped::Proof(marker);
+    }
+    let is_probe = probe.take(pid);
+    match round.take(pid) {
+        Some(slot) => Reaped::Own { slot, is_probe },
+        None => Reaped::Stray { is_probe },
     }
 }
 
@@ -527,9 +578,9 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
 /// **Every status is checked** against what the program exits with
 /// ([`exit_is_expected`]). The first `worker`'s also gives slice 5.5's
 /// exec-stack verdict, keyed on that child's pid ([`ExecStackProbe`],
-/// [`report_exec_stack`]) and asked for before anything else is decided about
-/// a reaped child, so that worker gets its verdict even when it comes back
-/// after its round was abandoned.
+/// [`report_exec_stack`]). [`classify`] decides whose each reaped pid is, and
+/// asks about the probe before it asks the round, so that worker gets its
+/// verdict even when it comes back after its round was abandoned.
 ///
 /// On fd 1, once, after the last round, if every fork worked and every status
 /// was right:
@@ -615,39 +666,46 @@ fn rotation(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bool {
                     break;
                 }
             };
-            if let Some(marker) = proofs.take(pid) {
+            match classify(pid, proofs, &mut probe, &mut round) {
                 // Not the round's: it has not reaped one of its own yet.
-                report_taken_proof(vfs, marker, status);
-                continue;
-            }
-            // Before the round is asked: the first `worker` may be a child of
-            // a round that was abandoned, and its verdict is still its own.
-            if probe.take(pid) {
-                report_exec_stack(vfs, status);
-            }
-            let Some(slot) = round.take(pid) else {
-                // Not this round's, and not a proof child: left over from an
-                // abandoned round. The battery has no other children.
-                failed = true;
-                report_rotation_fail(vfs, round_nr, pid, status);
-                continue;
-            };
-            reaped = reaped.saturating_add(1);
-            if !exit_is_expected(&ROTATION[slot], status) {
-                failed = true;
-                report_rotation_fail(vfs, round_nr, pid, status);
+                Reaped::Proof(marker) => report_taken_proof(vfs, marker, status),
+                Reaped::Own { slot, is_probe } => {
+                    if is_probe {
+                        report_exec_stack(vfs, status);
+                    }
+                    reaped = reaped.saturating_add(1);
+                    if !exit_is_expected(&ROTATION[slot], status) {
+                        failed = true;
+                        report_rotation_fail(vfs, round_nr, pid, status);
+                    }
+                }
+                // Left over from an abandoned round: the probe's verdict is
+                // given all the same, and the stray is reported under this
+                // round's number.
+                Reaped::Stray { is_probe } => {
+                    if is_probe {
+                        report_exec_stack(vfs, status);
+                    }
+                    failed = true;
+                    report_rotation_fail(vfs, round_nr, pid, status);
+                }
             }
         }
         round_nr += 1;
     }
 
     if !failed && reaped == ROTATION_CHILDREN {
-        let mut line = [0u8; 64];
+        let mut line = [0u8; ROTATION_OK_LEN];
         let n = rotation_ok_line(&mut line, ROTATION_ROUNDS, reaped);
         let _ = vfs_write(vfs, STDOUT, &line[..n]);
     }
     abandoned
 }
+
+/// Room for [`rotation_ok_line`]'s longest line: 37 bytes of text before the
+/// rounds, 20 digits at most for them, ` n=` and 20 more, and the newline —
+/// 81. (The line the boot prints is 44.)
+const ROTATION_OK_LEN: usize = 37 + 20 + 3 + 20 + 1;
 
 /// Write `minix.rs battery: rotation ok rounds=<rounds> n=<n>` and a newline
 /// to the front of `line`, and return the length.
@@ -712,7 +770,8 @@ fn report_round_rc(vfs: Endpoint, round: usize, what: &[u8], rc: i32) {
 const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 
 /// The battery's end (chunk 6, spec B8): reap the proof children that are
-/// still alive, then exit with [`BATTERY_PASS`].
+/// still alive, then exit — with [`BATTERY_PASS`] if every child the battery
+/// forked has been reaped, and with [`ENDED_EARLY`] if not ([`end_status`]).
 ///
 /// When the `read(0)` child is the only one left — the `/dev/hvc0` child
 /// reaped here or during the rotation, or never forked — it prints
@@ -723,13 +782,23 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 /// child is reaped first, or neither proof child is alive when the rotation
 /// ends, the line is not printed.
 ///
-/// **Nor is it printed when the rotation abandoned a round** (`abandoned`,
-/// [`may_say_kbd_wait`]). The line promises a silent console, and a round's
-/// children that were never reaped may be alive and still printing; nothing
-/// here can tell when the last of them is gone, since a `wait()` that failed
-/// once cannot be trusted to count them. Without the line the dumper never
-/// types, the `read(0)` child stays parked and the battery never exits — on
-/// top of the `rotation FAIL … wait` line that has already failed the boot.
+/// **After an abandoned round** (`abandoned`: a `wait()` of the rotation
+/// failed with children outstanding, and `rotation FAIL … wait` has already
+/// failed the boot) a round's children were never reaped and may be alive and
+/// still printing; nothing here can tell when the last of them is gone, since
+/// a `wait()` that failed once cannot be trusted to count them. Two things
+/// follow, and between them **the battery never exits with [`BATTERY_PASS`]
+/// then**:
+///
+/// - [`KBD_WAIT_LINE`] is not printed ([`may_say_kbd_wait`]): it promises a
+///   silent console. Without it the dumper never types, so while the
+///   `read(0)` child is alive it stays parked and the battery stays blocked
+///   in `wait()` behind it — no exit and no verdict from `init`.
+/// - When no proof child is left to wait for — both were reaped during the
+///   rotation or here, or neither was ever forked — the battery exits with
+///   [`ENDED_EARLY`], and `init` prints `battery FAIL status=0x100`. The
+///   abandoned round's children may outlive it: PM has no reparenting, so
+///   they become zombies nobody reaps (pre-Phase-7 chunk 8's to change).
 ///
 /// **On a boot that is not fed and typed at this never returns and never
 /// exits**: the battery stays blocked in `wait()` behind a child that is
@@ -741,9 +810,10 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 /// `[diag vfs] pm-exit reset closed=1` stays `fileio`'s line to earn.
 ///
 /// A `wait()` that fails while a proof child is still on the books prints
-/// `minix.rs battery: end FAIL wait rc=-<N>` and exits with [`ENDED_EARLY`]. A
-/// child that is neither proof child is reaped and ignored: it can only be
-/// left over from a round the rotation abandoned, which has already said so.
+/// `minix.rs battery: end FAIL wait rc=-<N>` and exits with [`ENDED_EARLY`]
+/// too. A child that is neither proof child is reaped and ignored: it can
+/// only be left over from a round the rotation abandoned, which has already
+/// said so.
 ///
 /// A proof child killed while the battery is blocked here is not reaped at
 /// all — PM does not wake a parent already in `wait()` for a kill (see
@@ -753,7 +823,7 @@ fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren, abandoned: bo
     let mut said = false;
     loop {
         if proofs.none_left() {
-            exit_request(pm, BATTERY_PASS)
+            exit_request(pm, end_status(abandoned))
         }
         if may_say_kbd_wait(proofs, abandoned) && !said {
             said = true;
@@ -771,6 +841,14 @@ fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren, abandoned: bo
             }
         }
     }
+}
+
+/// What the battery exits with once no proof child is left to wait for:
+/// [`BATTERY_PASS`] — "ran to its end, every child reaped" — unless the
+/// rotation abandoned a round, whose children were never reaped and may still
+/// be alive; then [`ENDED_EARLY`], which `init` reports as `battery FAIL`.
+fn end_status(abandoned: bool) -> i32 {
+    if abandoned { ENDED_EARLY } else { BATTERY_PASS }
 }
 
 /// Whether [`KBD_WAIT_LINE`] is true to print: the `read(0)` child is the only
@@ -2883,7 +2961,11 @@ fn report_fail(vfs: Endpoint, name: &str) {
 ///
 /// A first `worker` that never ran — its `PM_EXEC` was refused, so the forked
 /// copy of the battery exited with [`EXEC_REFUSED`] — is `no-exec`, not a
-/// `code=69` that would read as `worker`'s 69th check failing. The lines:
+/// `code=69` that would read as `worker`'s 69th check failing. That one
+/// failure prints **three** forbidden lines: the child's own `rotation FAIL
+/// round=<r> exec rc=-<N>`, this `exec stack FAIL no-exec`, and the parent's
+/// `rotation FAIL round=<r> pid=<p> status=0x4500` (a refused exec of any
+/// other rotation child prints the first and the last). The lines here:
 /// `exec stack ok`, or `exec stack FAIL no-verdict` / `no-exec` / `code=<N>`
 /// ([`exec_stack_line`]).
 #[cfg_attr(test, allow(dead_code))]
@@ -3269,15 +3351,103 @@ mod tests {
         probe.offer(23);
         probe.offer(27);
         assert!(!probe.take(27));
-        // A round abandoned before it reaped the worker: the pid is no
-        // longer on any round's books, and the verdict is still given.
-        let mut later = Round {
+        // The verdict is given once.
+        assert!(probe.take(23));
+        assert!(!probe.take(23));
+    }
+
+    /// The reap loop's decision ([`classify`]): the case review found unpinned
+    /// is the first `worker` coming back to a round that is not its own.
+    #[test]
+    fn a_reaped_pid_is_a_proof_child_the_rounds_own_or_a_stray() {
+        let mut proofs = ProofChildren {
+            stdin: 21,
+            hvc0: 22,
+        };
+        let mut probe = ExecStackProbe {
+            pid: 0,
+            reported: false,
+        };
+        // Round 1 forked the first worker, pid 23, and was abandoned before
+        // it reaped it. Round 2's books do not hold 23.
+        probe.offer(23);
+        let mut round2 = Round {
             pids: [27, 28, 29, 30],
         };
-        assert!(probe.take(23));
-        assert_eq!(later.take(23), None);
-        // Once.
-        assert!(!probe.take(23));
+
+        // A proof child is the proofs', and leaves the round alone.
+        assert_eq!(
+            classify(22, &mut proofs, &mut probe, &mut round2),
+            Reaped::Proof(HVC0_MARKER)
+        );
+        assert_eq!(round2.live(), 4);
+
+        // One of the round's own that is not the probe: round 2's worker is
+        // a `worker` too, and the verdict is not its to give.
+        assert_eq!(
+            classify(27, &mut proofs, &mut probe, &mut round2),
+            Reaped::Own {
+                slot: 0,
+                is_probe: false
+            }
+        );
+        assert_eq!(round2.live(), 3);
+
+        // The probe's pid, on no books of this round: a stray, **and the
+        // verdict is still given** — asking the round first loses it.
+        assert_eq!(
+            classify(23, &mut proofs, &mut probe, &mut round2),
+            Reaped::Stray { is_probe: true }
+        );
+        // Given once: the same pid again is a plain stray.
+        assert_eq!(
+            classify(23, &mut proofs, &mut probe, &mut round2),
+            Reaped::Stray { is_probe: false }
+        );
+        // A stray that was never the probe, and a proof child reaped twice.
+        assert_eq!(
+            classify(24, &mut proofs, &mut probe, &mut round2),
+            Reaped::Stray { is_probe: false }
+        );
+        assert_eq!(
+            classify(22, &mut proofs, &mut probe, &mut round2),
+            Reaped::Stray { is_probe: false }
+        );
+        // None of that touched the round's remaining three.
+        assert_eq!(round2.live(), 3);
+
+        // The ordinary boot: the probe is the round's own slot 0.
+        let mut probe = ExecStackProbe {
+            pid: 0,
+            reported: false,
+        };
+        probe.offer(23);
+        let mut round1 = Round {
+            pids: [23, 24, 25, 26],
+        };
+        assert_eq!(
+            classify(23, &mut proofs, &mut probe, &mut round1),
+            Reaped::Own {
+                slot: 0,
+                is_probe: true
+            }
+        );
+        assert_eq!(
+            classify(26, &mut proofs, &mut probe, &mut round1),
+            Reaped::Own {
+                slot: 3,
+                is_probe: false
+            }
+        );
+    }
+
+    /// [`end_status`]: `BATTERY_PASS` says every child was reaped, which an
+    /// abandoned round makes untrue.
+    #[test]
+    fn an_abandoned_round_is_never_a_battery_pass() {
+        assert_eq!(end_status(false), BATTERY_PASS);
+        assert_eq!(end_status(true), ENDED_EARLY);
+        assert_ne!(end_status(true), BATTERY_PASS);
     }
 
     #[test]
@@ -3366,9 +3536,23 @@ mod tests {
 
     #[test]
     fn the_rotation_lines() {
+        let mut ok = [0u8; ROTATION_OK_LEN];
+        let n = rotation_ok_line(&mut ok, ROTATION_ROUNDS, ROTATION_CHILDREN);
+        assert_eq!(&ok[..n], b"minix.rs battery: rotation ok rounds=3 n=12\n");
+        // The longest it can be fills the buffer exactly and is whole.
+        let n = rotation_ok_line(&mut ok, usize::MAX, usize::MAX);
+        assert_eq!(n, ROTATION_OK_LEN);
+        assert_eq!(
+            &ok[..n],
+            format!(
+                "minix.rs battery: rotation ok rounds={} n={}\n",
+                usize::MAX,
+                usize::MAX
+            )
+            .as_bytes()
+        );
+
         let mut line = [0u8; ROTATION_FAIL_LEN];
-        let n = rotation_ok_line(&mut line, ROTATION_ROUNDS, ROTATION_CHILDREN);
-        assert_eq!(&line[..n], b"minix.rs battery: rotation ok rounds=3 n=12\n");
 
         let n = rotation_fail_line(&mut line, 2, 9, 0);
         assert_eq!(

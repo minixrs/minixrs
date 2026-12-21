@@ -304,11 +304,21 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Messa
     let Some((child_pid, _)) = mproc::getpid(child_slot) else {
         return;
     };
-    // Scope limitation: there is no reparenting yet. If the parent already
-    // exited, `parent_of` falls back to the child itself, so the zombie below is
-    // never reaped (no live parent will `wait()` for it). Harmless while every
-    // parent is a long-lived boot stub; reparenting orphans to INIT waits for a
-    // running INIT (4.8+).
+    // Scope limitation: there is no reparenting yet. A child whose parent has
+    // already exited and been reaped still names that parent's slot, which is
+    // now free: nobody is waiting there, so the zombie made below is never
+    // reaped and holds its fork slot for the rest of the boot. (Were the slot
+    // handed to a later fork, that process would find the zombie among its own
+    // children — the table keys children on the parent's slot, not its pid.)
+    //
+    // No longer hypothetical: since pre-Phase-7 chunk 6 the battery is a
+    // parent that forks and then exits. It reaps every child before it does,
+    // so a healthy boot orphans nobody; the one way to get here is a battery
+    // that ends after abandoning a round — it exits `ENDED_EARLY`, the boot
+    // has already failed on its `rotation FAIL` line, and `init` forks nobody
+    // into the freed slot. Reparenting orphans to `init` is deferred, on the
+    // tracker: `docs/plans/phase-7-prep.md`, chunk 8 ("Processes from C")
+    // lists it out of scope and leaves the decision to chunk 10.
     let parent_slot = mproc::parent_of(child_slot).unwrap_or(child_slot);
 
     let _ = sched_stop(sched, child_e);

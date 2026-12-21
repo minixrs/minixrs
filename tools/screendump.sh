@@ -260,9 +260,14 @@
 #
 #          minix.rs init: battery ok
 #
-#      and parks in read(0). After that line nothing writes to the console
-#      -- the demo stubs, when a boot has them, never do -- so a screen that
-#      has not scrolled by then never will. The stage therefore waits for
+#      and parks in read(0). After that line no PROCESS writes to the
+#      console: the battery exits with the status init calls `ok` only when
+#      every child it forked has been reaped (a rotation that abandoned a
+#      round ends in `battery FAIL` instead), and the demo stubs, when a boot
+#      has them, never write. The one writer left is TTY's echo of keyboard
+#      input, and this script has typed all it is going to. So -- unless
+#      somebody types at the boot -- a screen that has not scrolled by then
+#      never will. The stage therefore waits for
 #      that line (at most one SCREENDUMP_GAP before each look) and, once it
 #      is in the log, a screen that is right but unscrolled on TWO looks a
 #      second apart FAILS AT ONCE, exit 1: fewer console rows were written
@@ -379,9 +384,11 @@ KBD_PROBE='Minix.rs kbd!\n'
 KBD_OK='minix.rs battery: kbd ok'
 KBD_FAIL='minix.rs battery: kbd FAIL'
 
-# The line after which nothing writes to the console again, whole: init's
-# verdict on a battery that ran to its end (userland/init/src/main.rs, whose
-# host test parses THIS LINE: keep it one line, single-quoted).
+# The line after which no process writes to the console again -- only TTY's
+# echo, if somebody types (stage 7's comment above has the condition) --
+# whole: init's verdict on a battery that ran to its end with every child
+# reaped (userland/init/src/main.rs, whose host test parses THIS LINE: keep
+# it one line, single-quoted).
 RESTED='minix.rs init: battery ok'
 
 # The row stage 6 asks the screen for: the probe less the `\n` escape that
@@ -656,7 +663,7 @@ while :; do
         if ((rested)); then
             rest_early=$((rest_early + 1))
             if ((rest_early >= 2)); then
-                echo "screendump: FAIL the screen had not scrolled by the gate and never will: $LOG shows '$RESTED', after which nothing writes to the console, and looks $((looks - 1)) and $looks both found it unscrolled (the typed row was seen at look $typed_look); last result: $verdict; $(kept)" >&2
+                echo "screendump: FAIL the screen had not scrolled by the gate and never will: $LOG shows '$RESTED', after which no process writes to the console, and looks $((looks - 1)) and $looks both found it unscrolled (the typed row was seen at look $typed_look); last result: $verdict; $(kept)" >&2
                 exit 1
             fi
         fi

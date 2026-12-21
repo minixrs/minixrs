@@ -234,7 +234,9 @@ fn exited_with(status: i32, code: i32) -> bool {
 /// - `minix.rs init: battery FAIL status=0x<hex>` — anything else, with the
 ///   whole status in hex. `status=0x4500` is [`EXEC_REFUSED`]: the battery
 ///   never started, and the line stands under the child's own `battery FAIL
-///   exec rc=-N`. `status=0x0` is a battery that exited 0, or one killed
+///   exec rc=-N`. `status=0x100` is a battery that ended without reaping
+///   every child it forked: a `wait()` of its own failed, or its rotation
+///   abandoned a round. `status=0x0` is a battery that exited 0, or one killed
 ///   before `init` reached its `PM_WAIT`: neither ran to its end. (A battery
 ///   killed *while* `init` waits gives no status at all — [`reap`] says why —
 ///   so that case is silence, not this line.)

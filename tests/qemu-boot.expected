@@ -98,27 +98,44 @@ minix.rs booting on aarch64
 # one alike (the proof children are forked before the rotation and are still
 # alive, parked or zombies, when it starts: the battery's first wait() comes
 # after the rotation's first four forks), and with the demo stubs on or off
-# (their slots, 16-19, lie below the pool). Later rounds reuse 23-26, so only
-# the first worker's slot is fixed -- which is all a first-occurrence check
-# needs. No marker names the slots of the first `hello` (24), `bigprog` (25)
-# or `fileio` (26).
+# (their slots, 16-19, lie below the pool). ONLY THE FIRST ROUND'S SLOTS ARE
+# FIXED, which is all a first-occurrence check needs: PM gives a fork the
+# first free slot of the pool, so a later round's children land wherever the
+# reaps before it left a hole -- 23-26 again while both proof children still
+# hold 21 and 22, but 22 once the /dev/hvc0 child has been reaped (a fed
+# boot's round 2 or 3, by the feeder's clock; a stubs-on full boot's log has
+# round 2's worker there). The first `hello` (24), `bigprog` (25) and `fileio`
+# (26) are named by the three lines further down.
 #
 # EACH IS INSIDE ITS TRACE'S SIX-CALL HEAD, which is what makes it printed at
 # all (FORK_TRACE_HEAD, EXEC_TRACE_HEAD and EXIT_TRACE_HEAD, kernel/src/system/
 # do_{fork,exec,exit}.rs; past the head only every 100th call is traced):
 #
-#   SYS_FORK  the boot's forks are 20, 21, 22, 23, then hello's, bigprog's and
-#             fileio's -- seven before the first round is reaped. The six
-#             below are the first six; fileio's, the seventh, is not traced.
+#   SYS_FORK  the boot's forks are 20, 21, 22, 23, then hello's (24),
+#             bigprog's (25) and fileio's (26) -- seven before the first
+#             round is reaped. The first SIX are all asserted, four here and
+#             two further down, which is the WHOLE head: ZERO MARGIN.
+#             fileio's, the seventh, is not traced. Any fork added before
+#             the first round -- a third proof child, a fork in init --
+#             pushes `child_nr=25` out of the head and the line goes MISSING;
+#             whoever adds one raises FORK_TRACE_HEAD in the same change.
 #   SYS_EXEC  only successful execs count (the battery's eight refused ones
 #             never reach the counter): the battery's is the first, the first
 #             worker's the second; `hello`, `bigprog` and `fileio` follow, and
 #             the sixth is the second round's worker.
 #   SYS_EXIT  the first worker's exit is the second of the boot in every log
-#             read (bigprog's is the first). The /dev/hvc0 child can exit
-#             earlier on a host slow enough for the feeder to beat the
-#             rotation, and stub D's exit comes first on a stubs-on boot: the
-#             fourth at worst.
+#             read (bigprog's is the first). Nothing orders it, though: by
+#             construction the round's other three -- `hello`, `bigprog`,
+#             `fileio` -- can all exit before it, and so can the /dev/hvc0
+#             child on a host slow enough for the feeder to beat the
+#             rotation. That makes it the FIFTH AT WORST on a default boot
+#             (one call of margin), and the SIXTH on a stubs-on boot, where
+#             stub D's exit comes first -- exactly EXIT_TRACE_HEAD, no
+#             margin. The rule: a child that can exit before the first
+#             worker does -- any early-exiting child forked before the
+#             rotation -- needs EXIT_TRACE_HEAD raised in the same change.
+#             (The read(0) child is not one: it exits only after the typing,
+#             which waits for the rotation's end.)
 [ksys SYS_FORK] parent=i nr=10 child_nr=20
 [ksys SYS_EXEC] target=20 name=battery src=name entry=
 [ksys SYS_FORK] parent=b nr=20 child_nr=21
@@ -137,7 +154,9 @@ minix.rs booting on aarch64
 # slot is held by a zombie until its parent's wait, so these lines say "forked
 # before any was reaped", and the scheduling overlap itself is held by reading.
 # `fileio`'s fork is the seventh and untraced, so its slot is asserted by its
-# exec, the fifth successful one. Cut before `src=`, which names the toolchain
+# exec, the fifth successful one (one call inside EXEC_TRACE_HEAD). The two
+# fork lines are the fifth and sixth forks: the end of FORK_TRACE_HEAD, with
+# the zero margin the block above spells out. Cut before `src=`, which names the toolchain
 # flavour's source, not the slot.
 [ksys SYS_FORK] parent=b nr=20 child_nr=24
 [ksys SYS_FORK] parent=b nr=20 child_nr=25
@@ -1825,7 +1844,9 @@ minix.rs battery: kbd wait
 # hello, forked, the child exec'd the battery, and init has been blocked in
 # wait() ever since -- keyed on the battery's pid. The battery exits only after
 # its last child, the read(0) one, has printed `kbd ok` and been reaped, and it
-# exits with the positive sentinel BATTERY_PASS (0x42); init prints this for
+# exits with the positive sentinel BATTERY_PASS (0x42) -- unless its rotation
+# abandoned a round, whose children it never reaped: then 1, never the
+# sentinel; init prints this for
 # that status and `minix.rs init: battery FAIL status=0x<hex>` (forbidden) for
 # any other, 0 included. After it init parks in read(0) and nothing is
 # runnable: the boot is at rest.
