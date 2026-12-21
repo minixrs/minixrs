@@ -396,14 +396,11 @@ some sharp edges worth knowing:
   `bdev.root vblk rc=-6 fallback=memory` line the ramdisk boot may carry, and the verdict of the
   `bdev.minor` probe (`ok minor=1 mbr=1` on the disk, `absent minor=1 rc=-6` on the ramdisk). Update
   the marker files in the same change when trace formats or the boot roster shift.
-- **Feeding and typing.** Eight required lines of a full boot depend on the host, and their absence
-  is a missing script, not a regression. See [the next section](#feeding-the-console): a boot that
-  was not fed fails all eight — `[diag vfs] cons.other ok`, `minix.rs battery: hvc0 ok n=17`,
-  `minix.rs battery: stdin ok n=15` and `minix.rs battery: kbd wait`, and then `[diag vinput] key ok
-  code=42`, `[diag tty] kbd ok n=`, `minix.rs battery: kbd ok n=14` and `minix.rs init: battery ok`.
-  A boot that was fed but had no `tools/screendump.sh` beside it fails exactly the last four: three
-  only [a typed key](#typing-and-the-typed-look) can cause, and `init`'s verdict on a battery that
-  cannot finish without them.
+- **Feeding and typing.** Some required lines of a full boot depend on the host — on
+  [the feeder](#feeding-the-console) for console input and on
+  [the typing script](#typing-and-the-typed-look) for the keyboard's — and their absence is a
+  missing script, not a regression. Which lines each script causes, and how to read a log that lacks
+  them, is a working rule: "Markers" in the repository's `docs/conventions/testing-and-markers.md`.
 - **The stubs drown the trace.** In a `--features boot-stubs` boot stub C's `SYS_GETINFO` loop
   dominates the `[ipc]`/`[ksys]` sample stream, and everything else is thousands of times rarer in
   it. The default boot has no stubs (see [Boot stubs](#boot-stubs-boot-stubs-feature)), so its trace
@@ -462,13 +459,11 @@ before the bytes arrive, which is the case the read exists to exercise.
 it keeps the `read(0)` reader parked for the whole of the `hvc0` exchange, so that VFS can be seen
 passing over it to answer the other reader (`[diag vfs] cons.other ok`). The price is a coupling — a
 boot whose virtio console is broken loses `stdin ok` as well as `hvc0 ok`, and everything behind
-them, since nothing is typed until `stdin ok` and the battery's `kbd wait` have been seen. The eight
-host-dependent lines appear in a fixed order but for one pair — `cons.other ok`, `hvc0 ok n=17`,
-then `kbd wait` and `stdin ok n=15` in either order, all four the feeder's doing; then `[diag
-vinput] key ok`, `[diag tty] kbd ok`, `minix.rs battery: kbd ok n=14` and `minix.rs init: battery
-ok` from the typing — so read the first one missing. (`kbd wait` is the battery saying its rotation
-is over and the `read(0)` child is the only child it has left, which needs the `/dev/hvc0` child to
-have been answered; whether it or `stdin ok` comes first is the feeder's clock against the guest's.)
+them, since nothing is typed until `stdin ok` and the battery's `kbd wait` have been seen. The
+host-dependent lines come in an order, so the first one missing names the cause; the order is with
+the rule above. (`kbd wait` is the battery saying its rotation is over and the `read(0)` child is
+the only child it has left, which needs the `/dev/hvc0` child to have been answered; whether it or
+`stdin ok` comes first is the feeder's clock against the guest's.)
 
 Before stage 1 the script **empties both FIFOs** if they already exist. A pipe can still hold an
 earlier boot's bytes after QEMU has exited, and an old copy of the guest's line would make the
@@ -484,17 +479,17 @@ polls in a row, because the log path is usually one an earlier boot wrote and th
 script an instant before truncating it.
 
 - If a line it waits for never appears the script gives up `FEED_CONSOLE_CEILING` seconds after it
-  started (1800 by default), whichever stage it is in. CI sets 280 for its 180 s boots. It also
-  gives up as soon as QEMU closes `target/hvc0.out`, since nothing more can arrive.
+  started (1800 by default), whichever stage it is in. CI sets it a little over its boots' timeout.
+  It also gives up as soon as QEMU closes `target/hvc0.out`, since nothing more can arrive.
 - `MINIXRS_HVC0=<base>` moves the FIFO pair for the runner and the script alike.
 - Closing QEMU's stdin is harmless — QEMU carries on at EOF — so the script does not linger once it
   has written.
 - The strings the script sends and waits for and the ones the battery holds are copies; a host test
   in `userland/battery` reads the script and fails if any differs.
-- An **unfed** boot is healthy and prints everything except those eight lines: both readers stay
-  parked, the battery waits behind them for good, and `init` never gets a battery to reap. Nothing
-  is runnable, so the machine is at rest all the same. The reboot of a disk image and the stubs boot
-  are run unfed and untyped, since their marker sets need no input.
+- An **unfed** boot is healthy and prints everything except the host-dependent lines: both readers
+  stay parked, the battery waits behind them for good, and `init` never gets a battery to reap.
+  Nothing is runnable, so the machine is at rest all the same. The reboot of a disk image and the
+  stubs boot are run unfed and untyped, since their marker sets need no input.
 - A boot run by hand with a terminal attached delivers whatever is typed at the terminal to that
   same reader, which will almost certainly print `stdin FAIL` — correct, and harmless outside a
   checked boot. What is typed at the terminal is not echoed: it arrives on the serial line, and TTY
@@ -678,10 +673,11 @@ seven stages, one sequence on the one socket:
    failed look uses up one of ten tries — a dump can catch a glyph half painted or a scroll half
    repainted, and the next look is of a different instant. But the boot is about to come to rest:
    once the child has said `kbd ok` the battery exits and `init` prints `minix.rs init: battery ok`,
-   after which nothing writes to the console again. So the stage waits for that line (at most ten
-   seconds before each look), and once it is in the log a screen found right but unscrolled on two
-   looks a second apart **fails at once** — fewer rows were written before the gate than the screen
-   holds, so the scroll path was never exercised, which is what the check exists to report.
+   after which no process writes to the console again (only TTY's echo would, if somebody typed). So
+   the stage waits for that line (at most ten seconds before each look), and once it is in the log a
+   screen found right but unscrolled on two looks a second apart **fails at once** — fewer rows were
+   written before the gate than the screen holds, so the scroll path was never exercised, which is
+   what the check exists to report.
 
 Every look, stage 6's included, stops the guest over QMP, has QEMU write the screen to `<out.ppm>`,
 lets the guest run again — always, whatever the dump did — and only then reads the log and checks.

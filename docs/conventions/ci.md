@@ -116,9 +116,11 @@ whole-project picture.
   reboot must find as the first disk boot left it; and its kernel is a second build of the kernel
   and of PM in the same target directory — made by `cargo kernel-aarch64 --features boot-stubs` on
   the line before its `timeout`, so the build is charged to no boot, where going back to the default
-  build afterwards would be charged to whichever default boot came next. It exists because the demo
-  stubs are off by default since chunk 6 and are still the only exercise of what they exercise; what
-  it covers and what it does not are under
+  build afterwards would be charged to whichever default boot came next. Why there is a stubs boot
+  and what its marker pair proves are under [Markers](./testing-and-markers.md#markers) ("The stubs
+  boot is checked against its own expected file"), the local command is "THE STUBS BOOT" in
+  [`build-and-boot.md`](./build-and-boot.md), and what this short boot does **not** cover — with the
+  hand-run full boot owed instead — is under
   [Prologue ordering](./servers-and-drivers.md#prologue-ordering). `tools/check-boot-log.sh
   <disk|reboot|ramdisk|stubs> <log>` then greps each log — the two full boots against the common
   marker files plus their backend's own pair, the reboot against its own pair only, the stubs boot
@@ -152,12 +154,11 @@ whole-project picture.
   its bash, QEMU 8.2.2 and firmware carry the bytes both ways over the `pipe` chardev's FIFOs, the
   feeder writes 22 to 31 s into a boot, and by the IPC counter the `hvc0` probe's read is parked
   when its first chunk arrives and the second comes seconds later — an inference; no line says it.
-  Whether the *serial* probe's two chunks are two drains, a log cannot show. `cons.other ok`, `hvc0
-  ok` and `stdin ok` all missing there with `cons.beside ok` present is the feeder path or the
-  FIFOs, not a driver, until shown otherwise: the feeder's stderr says which stage it reached. `kbd
-  wait`, the three keyboard lines and `init: battery ok` go missing with them, since the battery's
-  end and the typing both wait on the feeder; the dumper's four missing **alone** is the dumper's
-  path, the next bullet's
+  Whether the *serial* probe's two chunks are two drains, a log cannot show. The feeder's lines all
+  missing there with `cons.beside ok` present is the feeder path or the FIFOs, not a driver, until
+  shown otherwise: the feeder's stderr says which stage it reached. The dumper's lines missing
+  **alone** is the dumper's path, the next bullet's; which lines are whose is under
+  [Markers](./testing-and-markers.md#markers)
 - **Both full boots are typed at and screen-checked, by one script, and the check blocks** (slices
   6.7 and 6.8). It is steps inside `qemu-smoke`, not a job, so the gate count does not move. Before
   each full boot the boot step starts `MINIXRS_FBCHECK=target/release/minixrs-fbcheck
@@ -258,15 +259,17 @@ whole-project picture.
   "QEMU boot smoke" check, which needs a branch-protection edit, and two QEMUs on one runner would
   starve each other. The price is the job's `timeout-minutes`, **60** since pre-Phase-7 chunk 6 (50
   before 6.3, 65 after it, 90 from 6.4): every boot burns its full timeout, so the boots cost 180 +
-  90 + 180 + 90 s = 540 s = 9 minutes, where 6.4's three cost 1200 + 180 + 1200 s = 43. By the rule
-  that follows, 90 − 34 = 56 — the 45 minutes of build headroom the 65 had, the 2 of rounding the 90
-  carried, and the 9 of boots — rounded up to 60 for the stubs boot's second build of the kernel and
-  PM, which is made inside the boot step but outside any boot's `timeout`. Whoever changes any of
-  the four timeouts changes `timeout-minutes` in the same edit, by the sum of the differences
+  90 + 180 + 90 s = 540 s = 9 minutes, where 6.4's three cost 1200 + 180 + 1200 s = 2580 s = 43
+  minutes. By the rule that follows, 90 − 34 = 56 — the 45 minutes of build headroom the 65 had, the
+  2 of rounding the 90 carried, and the 9 of boots — rounded up to 60 for the stubs boot's second
+  build of the kernel and PM, which is made inside the boot step but outside any boot's `timeout`.
+  Whoever changes any of the four timeouts changes `timeout-minutes` in the same edit, by the sum of
+  the differences
 - **`qemu-smoke` builds `tools/mkimage` in a step of its own before the first boot.** The runner
   builds the disk image through a nested `cargo run --release -p minixrs-mkimage`, which happens
-  *inside* the boot's `timeout`; on a cold cache that compile would be charged to the first boot and
-  skew the fraction the budget is derived from. Pre-built, the nested cargo only runs it
+  *inside* the boot's `timeout`; on a cold cache that compile would be charged to the first boot —
+  seconds taken out of its timeout, and added to the wall-clock reading the budget is derived from
+  (a skewed byte fraction, when that was the method). Pre-built, the nested cargo only runs it
 - **`fbcheck`'s and the TTY renderer's host tests run in `coverage`**, like `mkimage`'s, since
   `coverage` runs every host test in the workspace. `minixrs-tty` was already on the advisory `miri`
   job's `-p` list, so the renderer's tests now run under Miri as well, although the library half is
@@ -375,68 +378,71 @@ whole-project picture.
   of 6.4 had run on CI when 1200 s was chosen. There are **two readings, and they are not
   interchangeable**. By the prescribed byte fraction, on four merged runs the disk boot's last
   required marker sits at 23.85 to 24.44 % of its 1200 s log (286 to 293 s), the ramdisk boot's at
-  14.5 % (174 s) and the reboot's `persist gen=1` at 12 % of 180 s (22 s) — compare a new fraction
-  with these. By the clock — `screendump.sh`'s wall time at `fs.hole ok`, carried forward by the IPC
-  counter — the same markers are at about 300 s, about 184 s and (carrying a full boot's offset over
-  to the reboot, which has no clock of its own) about 29 s; the factors are taken from these:
-  **4.0x**, **6.5x** and about **6x**. The 6.10 branch read about 331 s and 258 s on the dev
-  machine, so the boot reaches its markers *sooner* on the runner — though the runner's IPC counter
-  runs slower, so it is not simply a faster host — and it is far steadier: 0.6 points across four
-  runs, against ten between two local boots of one tree. No timeout moved. **A budget comparison can
-  therefore be taken from two runs' `qemu-boot-log` artifacts**, which is a better instrument than
-  two local boots; the local rules below still apply to a reading taken before the push
+  14.5 % (174 s) and the reboot's `persist gen=1` at 12 % of 180 s (22 s) — figures of the boot as
+  it was before pre-Phase-7 chunk 6, so only a fraction of a stubs-on full boot still compares with
+  these (the method for a default boot is the wall-clock one, below). By the clock —
+  `screendump.sh`'s wall time at `fs.hole ok`, carried forward by the IPC counter — the same markers
+  are at about 300 s, about 184 s and (carrying a full boot's offset over to the reboot, which has
+  no clock of its own) about 29 s; the factors are taken from these: **4.0x**, **6.5x** and about
+  **6x**. The 6.10 branch read about 331 s and 258 s on the dev machine, so the boot reaches its
+  markers *sooner* on the runner — though the runner's IPC counter runs slower, so it is not simply
+  a faster host — and it is far steadier: 0.6 points across four runs, against ten between two local
+  boots of one tree. No timeout moved. **A budget comparison can therefore be taken from two runs'
+  `qemu-boot-log` artifacts**, which is a better instrument than two local boots; the local rules
+  below still apply to a reading taken before the push
   ([The runner, read](../plans/phase-6-virtio.md#the-runner-read)). The reboot's 180 s came from a
   different number: it needed one line, `persist gen=1`, which landed about 34 s of local wall clock
   after `cargo run` started. CI's TCG was assumed slower than local when this was written and has
   since been read as no slower for this boot (above); still raise with real headroom rather than
-  trimming to what passes here — think in the *ratio*, not the wall-clock seconds, which are a
-  property of the dev machine. **Pre-Phase-7 chunk 6 lowered all of it — 1200 → 180 s for each full
-  boot, 180 → 90 s for the reboot, a fourth boot at 90 s — and changed the method.** The boot is a
-  different boot: the demo stubs are off by default, so nothing spins beside the servers, and the
-  battery's rotation ends after three rounds, after which the machine is at rest and prints nothing.
-  Two things follow for anyone measuring. **A byte fraction is no longer a time**: the log stops
-  growing when the boot rests, so the last required marker sits at 97–99 % of the log whatever the
-  timeout was. Read **wall-clock seconds from the start of `cargo run`**, everything pre-built, by
-  sampling the log's size a few times a second and noting when it first holds the marker. And **most
-  of a full boot is the host's clock, not the guest's**: about 8 s of cargo, `mkimage`, QEMU's
-  start, the firmware and Limine before the kernel's banner; then the feeder, which settles 3 s
-  before each of its writes and splits each probe across a 3 s gap, and the 7 s it takes to type
-  fourteen keys half a second apart. The guest's own work from the banner to `rotation ok` is about
-  half a second. The readings (2026-12-20, dev machine, QEMU 11.0.3, musl flavour with
-  `MINIXRS_SDK=/nonexistent`, load average 1.3–2.6, each boot read twice): the full boots' last
-  required marker, `minix.rs init: battery ok`, at **24.5 and 24.7 s** into the disk boot and **24.2
-  and 24.4 s** into the ramdisk boot, the screen check passed at its first look, 25 s in; the
-  reboot's `minix.rs battery: persist gen=1` at **8.0 s**, twice; the stubs boot's last required
-  line, stub D's `SYS_EXIT`, at **8.3 and 8.5 s**, a quarter of a second after the banner. The merge
-  base, same machine, same hour, same way — one fed, typed disk boot at 600 s, stubs on as it then
-  was — put its last required marker (`[diag vfs] pm-exit reset closed=1`) at 65.06 % of its log,
-  **394 s**, which is the figure 6.4 measured, so the two are comparable: the disk boot is sixteen
-  times shorter. 180 s is **7.3x** the full boots' 24.7 s, deliberately above the 4.0x the runner
-  was last read at, for 6.4's reason on the reboot — what is left of the boot is fixed cost and
-  host-clock waiting, which do not scale the way guest work does — and 90 s is about **11x** the
-  reboot's and the stubs boot's 8 s. **None of this has run on the runner.** What is known bounds it
-  loosely: the runner's reboot printed its line about 29 s in while that boot still had the stubs
-  spinning, so everything before the kernel costs less than that there. The runner's reading is owed
-  after the branch's first runs, and it is taken from the artifact's logs together with the feeder's
-  and the dumper's own `after <n>s` lines in the step's output and in `fb-*.verdict`, since the byte
-  fraction no longer tells the time. **The signature of a timeout that is too tight**: a full boot
-  whose markers are missing from some point to the end, with `minix.rs battery: kbd wait` present,
-  `minix.rs init: battery ok` missing, and the dumper "still running when the boot ended" — a boot
-  stopped in the middle of its typing. Suspect the budget before a regression, and raise the boot's
-  timeout, its `FEED_CONSOLE_CEILING` (the timeout plus 100) and `timeout-minutes` together. A
-  stubs-on *full* boot is no CI boot and keeps the old shape: it is the slow one, and the figures
-  before this paragraph are still what to compare it with. Two mechanical notes: `git stash` does
-  **not** give you the "before" once the slice is committed on a branch — detach to the merge base,
-  and stash only the doc edits so `target/` and `target/musl-sysroot` survive and the two boots
-  differ in nothing but the code. And build (`cargo build`) before the timed `cargo run`, or the
-  rebuild lands inside the timeout and skews the fraction. A third, which has already cost one
-  silently-wrong measurement: **`$MINIXRS_SDK` does not persist across separate shell invocations**,
-  so setting it in one command and booting in another measures the **SDK** flavour, not the musl one
-  the number is defined against. Confirm the flavour from the embedded `hello` size — ~236 KB musl,
-  ~47 KB SDK, ~15 KB fallback — rather than trusting the build warning. A boot-time selftest that
-  reads a **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in
-  every config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with the SDK,
-  ~236 KB with in-tree musl, and ~15 KB in the sysroot-absent fallback
+  trimming to what passes here — think in the *factor* of the timeout over the reading, not in the
+  reading's seconds alone, which are a property of the dev machine. **Pre-Phase-7 chunk 6 lowered
+  all of it — 1200 → 180 s for each full boot, 180 → 90 s for the reboot, a fourth boot at 90 s —
+  and changed the method.** The boot is a different boot: the demo stubs are off by default, so
+  nothing spins beside the servers, and the battery's rotation ends after three rounds, after which
+  the machine is at rest and prints nothing. Two things follow for anyone measuring. **A byte
+  fraction is no longer a time**: the log stops growing when the boot rests, so the last required
+  marker sits at 97–99 % of the log whatever the timeout was. Read **wall-clock seconds from the
+  start of `cargo run`**, everything pre-built, by sampling the log's size a few times a second and
+  noting when it first holds the marker. And **most of a full boot is the host's clock, not the
+  guest's**: about 8 s of cargo, `mkimage`, QEMU's start, the firmware and Limine before the
+  kernel's banner; then the feeder, which settles 3 s before each of its writes and splits each
+  probe across a 3 s gap, and the 7 s it takes to type fourteen keys half a second apart. The
+  guest's own work from the banner to `rotation ok` is about half a second. The readings
+  (2026-12-20, dev machine, QEMU 11.0.3, musl flavour with `MINIXRS_SDK=/nonexistent`, load average
+  1.3–2.6, each boot read twice): the full boots' last required marker, `minix.rs init: battery ok`,
+  at **24.5 and 24.7 s** into the disk boot and **24.2 and 24.4 s** into the ramdisk boot, the
+  screen check passed at its first look, 25 s in; the reboot's `minix.rs battery: persist gen=1` at
+  **8.0 s**, twice; the stubs boot's last required line, stub D's `SYS_EXIT`, at **8.3 and 8.5 s**,
+  a quarter of a second after the banner. The merge base, same machine, same hour, same way — one
+  fed, typed disk boot at 600 s, stubs on as it then was — put its last required marker (`[diag vfs]
+  pm-exit reset closed=1`) at 65.06 % of its log, **394 s**, which is the figure 6.4 measured, so
+  the two are comparable: the disk boot is sixteen times shorter. 180 s is **7.3x** the full boots'
+  24.7 s, deliberately above the 4.0x the runner was last read at, for 6.4's reason on the reboot —
+  what is left of the boot is fixed cost and host-clock waiting, which do not scale the way guest
+  work does — and 90 s is about **11x** the reboot's and the stubs boot's 8 s. **None of this has
+  run on the runner.** What is known bounds it loosely: the runner's reboot printed its line about
+  29 s in while that boot still had the stubs spinning, so everything before the kernel costs less
+  than that there. The runner's reading is owed after the branch's first runs, and it is taken from
+  the artifact's logs together with the feeder's and the dumper's own `after <n>s` lines in the
+  step's output and in `fb-*.verdict`, since the byte fraction no longer tells the time. **The
+  signature of a timeout that is too tight**: a full boot whose markers are missing from some point
+  to the end, with `minix.rs battery: kbd wait` present, `minix.rs init: battery ok` missing, and
+  the dumper "still running when the boot ended" — a boot stopped in the middle of its typing.
+  Suspect the budget before a regression, and raise the boot's timeout, its `FEED_CONSOLE_CEILING`
+  (the timeout plus 100) and `timeout-minutes` together. A stubs-on *full* boot is no CI boot and
+  keeps the old shape: it is the slow one, and the figures before this paragraph are still what to
+  compare it with. Two mechanical notes: `git stash` does **not** give you the "before" once the
+  slice is committed on a branch — detach to the merge base, and stash only the doc edits so
+  `target/` and `target/musl-sysroot` survive and the two boots differ in nothing but the code. And
+  build (`cargo build`) before the timed `cargo run`, or the rebuild lands inside the timeout and is
+  counted in the seconds read. A third, which has already cost one silently-wrong measurement:
+  **`$MINIXRS_SDK` does not persist across separate shell invocations**, so setting it in one
+  command and booting in another measures the **SDK** flavour, not the musl one the number is
+  defined against. Confirm the flavour from the embedded `hello` size — ~236 KB musl, ~47 KB SDK,
+  ~15 KB fallback — rather than trusting the build warning. A boot-time selftest that reads a
+  **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in every
+  config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with the SDK, ~236 KB
+  with in-tree musl, and ~15 KB in the sysroot-absent fallback
 - **Check the host before believing a budget reading.** A wall-clock reading moves with the host's
   load directly, so note the load average beside it and read each boot twice. A byte fraction — the
   method until pre-Phase-7 chunk 6, and still the one for a stubs-on full boot — is a position in a
@@ -533,18 +539,24 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   recorded that as a passing fourth row.
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
   names `hello` and `fileio`, so the C programs' own markers cannot appear. Exactly sixteen expected
-  markers go missing and nothing else (on a [fed](./build-and-boot.md#fed-boots) boot with
-  `tools/screendump.sh` typing beside it — fed without the dumper, the dumper's four lines `key ok`,
-  `[diag tty] kbd ok`, `kbd ok n=14` and `init: battery ok` make twenty; unfed, `cons.other ok`,
-  `hvc0 ok`, `stdin ok` and `kbd wait` as well make twenty-four) — `hello`'s five (`hello: Hello
-  from C!`, `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`),
-  `fileio`'s ten (`fileio: read`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`,
-  `seek-hole ok`, `brk ok`, `stdio ok`, `mmap ok`, `malloc ok`), and VFS's `[diag vfs] pm-exit reset
-  closed=1`, since `worker` leaves no descriptor open for the exit reset to close. The two
-  exec-trace markers still match, because `worker` is exec'd under those names. Any *other* missing
-  marker is a real regression — and a **full `PASS` on row 3 (every check of the common and backend
-  sets, none missing) means the fallback did not engage**, so what you measured was the musl row
-  again. Rows 1 and 2 must be fully clean.
+  markers go missing and nothing else — on a [fed](./build-and-boot.md#fed-boots), typed boot; one
+  that lacks its feeder or its dumper loses the host-helped lines of
+  [Markers](./testing-and-markers.md#markers) on top — `hello`'s five (`hello: Hello from C!`,
+  `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten
+  (`fileio: read`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk
+  ok`, `stdio ok`, `mmap ok`, `malloc ok`), and VFS's `[diag vfs] pm-exit reset closed=1`, since
+  `worker` leaves no descriptor open for the exit reset to close. The three exec-trace markers that
+  name the C programs still match — `name=hello src=grant entry=`, `name=fileio src=grant entry=`
+  and `[ksys SYS_EXEC] target=26 name=fileio` — because `worker` is exec'd under those names, off
+  the root filesystem. So does everything the battery says about its rotation and its end: `rotation
+  ok rounds=3 n=12` (the rotation accepts `worker`'s exit code from the two stand-ins, for exactly
+  this build), the two slot lines `child_nr=24` and `child_nr=25`, `exec stack ok`, `kbd wait` and
+  `init: battery ok`; no forbidden line fires, and the screen check still gives both verdicts, the
+  shorter console scrolling all the same. (Re-observed in pre-Phase-7 chunk 6, 2026-12-20: 256 of
+  272, the sixteen and no others, `len=14856` on both `name=` lines.) Any *other* missing marker is
+  a real regression — and a **full `PASS` on row 3 (every check of the common and backend sets, none
+  missing) means the fallback did not engage**, so what you measured was the musl row again. Rows 1
+  and 2 must be fully clean.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.
@@ -555,10 +567,14 @@ byte-identical across the SDK and musl flavours, so the log physically cannot te
 | `HelloFlavor::Musl`   | **none** — silent by design                                                         |
 | `HelloFlavor::Worker` | "no C toolchain for hello or fileio; packing worker under both names" (grep for it) |
 
-`Musl` is silent on purpose (`kernel/build.rs:321`): it is what every CI job builds, and warning on
-the norm is how people learn to ignore build-script warnings, which would cost us the two that mean
-something. **An empty flavour line is the musl result, not a failed grep** — do not go hunting for a
-warning that was never meant to exist.
+`Musl` is silent on purpose (the comment over the flavour `match` at the end of `kernel/build.rs`'s
+`build_boot_image`): it is what every CI job builds, and warning on the norm is how people learn to
+ignore build-script warnings, which would cost us the two that mean something. **An empty flavour
+line is the musl result, not a failed grep** — do not go hunting for a warning that was never meant
+to exist. One warning is **not** a flavour line and appears on rows 2 and 3 alike, because both
+force the selector with a prefix that does not exist: `MINIXRS_SDK is set to /nonexistent but
+/nonexistent/bin/clang is missing; falling back to the in-tree musl sysroot`. It says the SDK was
+passed over, not what was built; on row 3 the fallback warning follows it.
 
 Treat an image-base or stack move as a **mandatory** matrix run. `$MINIXRS_SDK` does not persist
 across separate shell invocations, which is how a matrix row silently measures the wrong flavour;

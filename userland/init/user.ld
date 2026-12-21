@@ -1,9 +1,11 @@
 /*
  * minix.rs user-space linker script (aarch64 EL0 init — PID 1, slice 4.8).
  *
- * Identical to the worker/server `user.ld`: a static ET_EXEC ELF the kernel's
- * minimal loader (`kernel/src/boot_image/elf.rs`) maps segment-by-segment into a
- * fresh per-process AddrSpace. Every PT_LOAD is page-aligned (vaddr *and* file
+ * Identical to the server `user.ld` (and to the worker's until slice 5.5 gave
+ * that one mapped ELF headers, which a boot-loaded image does not need): a
+ * static ET_EXEC ELF the kernel's minimal loader
+ * (`kernel/src/boot_image/elf.rs`) maps segment-by-segment into a fresh
+ * per-process AddrSpace. Every PT_LOAD is page-aligned (vaddr *and* file
  * offset); no dynamic sections / relocations.
  *
  * Load base 0x0010_0000 (1 MiB): the same base every boot module uses — init

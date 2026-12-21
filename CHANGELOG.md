@@ -9,7 +9,14 @@ for the ABI.
 
 ## Unreleased
 
-Nothing yet. A PR that deliberately changes the ABI adds a line here.
+No ABI change yet; a PR that deliberately changes the ABI adds a line here. One additive name so
+far, off the frozen surface:
+
+- **`minixrs-kernel-shared`** gains `execstack::BATTERY_PASS` (pre-Phase-7 chunk 6): the exit status
+  by which the boot's proof battery tells `init` it ran to its end. It is a test-only sentinel
+  between two userland programs, like `EXEC_STACK_PROBE_PASS` beside it — no part of `Message`, the
+  call numbers, the endpoints or the errnos, and in no generated C header. Detail:
+  [`phase-7-prep.md`](docs/plans/phase-7-prep.md#chunk-6-the-proof-battery-out-of-init-the-default-boot-idles).
 
 ## 0.2.0
 

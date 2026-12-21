@@ -430,10 +430,10 @@ jobs:
     # where it took about 394 s (the budget comment on the boot step has the
     # measurement). The timeouts are 180 s for each full boot, 90 s for the
     # reboot and 90 s for the new stubs boot: 180 + 90 + 180 + 90 = 540 s =
-    # 9 minutes, where the three were 2580 s = 43. By the rule above that is
-    # 540 - 2580 = -2040 s = -34 minutes, 90 - 34 = 56 -- the same 45 minutes
-    # of build headroom plus 2 of rounding the 90 carried, plus the 9 of
-    # boots. The stubs boot needs a second build of the kernel and of PM
+    # 9 minutes, where the three were 2580 s = 43 minutes. By the rule above
+    # that is 540 - 2580 = -2040 s = -34 minutes, 90 - 34 = 56 -- the same 45
+    # minutes of build headroom plus 2 of rounding the 90 carried, plus the 9
+    # of boots. The stubs boot needs a second build of the kernel and of PM
     # (`--features boot-stubs`), made inside the boot step but outside any
     # boot's `timeout`; 56 is rounded up to 60 for it.
     timeout-minutes: 60

@@ -372,9 +372,13 @@ path — not fork, wait or getpid — so PM still serves init as an ordinary cli
 
 The `userland/init` crate is **freestanding, like `worker` and not like a server**: dependencies are
 `minixrs-ipc`, `kernel-shared` and the brand's `minixrs-abi-note` only, with **no `server-rt` and no
-SEF**, its `_start` shim and panic handler are `not(test)`-gated, and its `user.ld` is `worker`'s
-verbatim (slice 4.8 — see [phase-4-servers.md](../plans/phase-4-servers.md)). A host test holds
-`tools/screendump.sh`'s copy of the `battery ok` line to init's.
+SEF**, its `_start` shim and panic handler are `not(test)`-gated, and its `user.ld` is the
+**servers'** script, not `worker`'s (slice 4.8 — see
+[phase-4-servers.md](../plans/phase-4-servers.md)): it is `servers/pm/user.ld` but for the header
+comment, text at the load base with no ELF headers mapped. `worker`'s was the same until slice 5.5
+gave it `FILEHDR PHDRS` and a text start of `SIZEOF_HEADERS` above the base, so that `SYS_EXEC` has
+an `AT_PHDR` to hand an exec'd program; init is boot-loaded, gets no auxv, and did not change. A
+host test holds `tools/screendump.sh`'s copy of the `battery ok` line to init's.
 
 ## The battery
 
@@ -383,9 +387,10 @@ user process makes of the system at boot**. It is the file that was init's `main
 history; init forks and execs it. It is packed into the MXBI archive as an **exec-only module**
 named `battery`, like `worker` and `bigprog` — not a boot process, and not on the root filesystem —
 and is freestanding in the same way init is, with its own copy of init's `user.ld` (its `EFAULT`
-probe's unmapped address depends on that link layout). Every line it prints begins `minix.rs
-battery: `. It is user-grade — SENDREC to PM, VFS and VM, no kernel calls — and it is the first
-*forked* process that itself forks, waits and exits, which is the profile a shell has.
+probe's unmapped address depends on that link layout; so, though it is exec'd, it has no mapped
+program headers and gets no `AT_PHDR`, which it does not read). Every line it prints begins
+`minix.rs battery: `. It is user-grade — SENDREC to PM, VFS and VM, no kernel calls — and it is the
+first *forked* process that itself forks, waits and exits, which is the profile a shell has.
 
 **Its order is fixed, and each step is where it is for a reason** (the reasons are comments in
 `main`; do not reorder it): the console write proofs; the two proof children; the read path, the
@@ -449,12 +454,14 @@ already blocked in `wait()` gives no line at all — the same PM gap as init's.
 **The end is a line and an exit.** After the rotation the battery waits for its proof children. When
 the `/dev/hvc0` child has been reaped and the `read(0)` child is the only child left, it prints
 **`minix.rs battery: kbd wait`** once and waits again; when that child is reaped it exits with
-`BATTERY_PASS`. The line says who is left, not what that child is doing — it can come before `stdin
-ok` — and it is withheld when the `read(0)` child is reaped first, and when the rotation abandoned a
-round, since a round's unreaped children may still be writing and the line promises a silent
-console. It is the typed look's gate ([The typed look](./testing-and-markers.md#the-typed-look)). A
-failed `wait` here prints `end FAIL wait rc=-N` (forbidden) and exits with another status, which
-init reports.
+`BATTERY_PASS`. The line is the typed look's gate: what it promises, when it is withheld and why the
+dumper needs `stdin ok` beside it are under
+[The typed look](./testing-and-markers.md#the-typed-look). **After an abandoned round the battery
+never exits with `BATTERY_PASS`**: that status says every child the battery forked was reaped, and a
+round whose `wait` failed left children that may still be alive. `kbd wait` is withheld then, so
+while the `read(0)` child is alive the battery stays blocked behind it; and when no proof child is
+left to wait for it exits with `ENDED_EARLY` (1), which init reports as `battery FAIL status=0x100`.
+A failed `wait` here prints `end FAIL wait rc=-N` (forbidden) and exits the same way.
 
 **Without a feeder and a dumper the battery never exits.** Unfed, both proof children stay parked
 and the battery stays in `wait()` behind them, holding three fork slots — its own and theirs — for
@@ -1593,7 +1600,9 @@ anything that shifts when a server first blocks**:
 - Build and boot with `--features boot-stubs`, **fed and typed** like any full boot (the form is
   under [Fed boots](./build-and-boot.md#fed-boots), with the feature added to the build and to
   `cargo run`), and give it time: stub C's kernel-call flood shares the CPU with every server, so
-  the boot is many times slower than the default one — budget `timeout 600`.
+  the boot is many times slower than the default one. The timeout the last one was run under, and
+  how long it took, are in [`build-and-boot.md`](./build-and-boot.md)'s boot-command block ("A boot
+  WITH the demo stubs").
 - It must pass `check-boot-log.sh disk` **but for one line**: `MISSING [idle] wake ok`, which a
   stubs-on boot can never print. Any other `MISSING` or any `FORBIDDEN` is a finding. The same log
   must pass `check-boot-log.sh stubs` whole.

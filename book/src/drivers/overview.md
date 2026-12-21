@@ -402,18 +402,16 @@ and that is why the first of the three things comes in two forms.
 
 ### Five slots, one device each
 
-``kernel-shared/src/com.rs`` names five driver slots, appended after ``init``: ``VBLK_PROC_NR`` 11
-(``vblk``, virtio ``DeviceID`` 2), ``VCON_PROC_NR`` 12 (``vcon``, 3), ``VINPUT_PROC_NR`` 13
-(``vinput``, 18), ``VNET_PROC_NR`` 14 (``vnet``, 1) and ``VGPU_PROC_NR`` 15 (``vgpu``, 16). The
-first four were reserved together by slice 6.2; the fifth was added by slice 6.10, which moved
-everything above it by one. ``NR_BOOT_PROCS`` is therefore 16, the demo stubs sit at 16–19 and PM's
-fork pool starts at 20. Every slot has a ``BootEntry`` row, a privilege slot and an ELF. A boot
-process's priv id is its ``IMAGE`` index, so the five rows take priv ids 16–20 and the stubs'
-dedicated priv ids sit above the shared user slot (``USER_PRIV_ID`` = 21), at 22–25; two
-compile-time asserts pin that ordering: `USER_PRIV_ID
-
-> = N_IMAGE``in``kernel/src/proc/table.rs``, and the stub assert
-> in ``kernel/src/arch/aarch64/userland.rs``(gated on``boot-stubs`).
+`kernel-shared/src/com.rs` names five driver slots, appended after `init`: `VBLK_PROC_NR` 11
+(`vblk`, virtio `DeviceID` 2), `VCON_PROC_NR` 12 (`vcon`, 3), `VINPUT_PROC_NR` 13 (`vinput`, 18),
+`VNET_PROC_NR` 14 (`vnet`, 1) and `VGPU_PROC_NR` 15 (`vgpu`, 16). The first four were reserved
+together by slice 6.2; the fifth was added by slice 6.10, which moved everything above it by one.
+`NR_BOOT_PROCS` is therefore 16, the demo stubs sit at 16–19 and PM's fork pool starts at 20. Every
+slot has a `BootEntry` row, a privilege slot and an ELF. A boot process's priv id is its `IMAGE`
+index, so the five rows take priv ids 16–20 and the stubs' dedicated priv ids sit above the shared
+user slot (`USER_PRIV_ID` = 21), at 22–25; two compile-time asserts pin that ordering: `N_IMAGE <=
+USER_PRIV_ID` (written `USER_PRIV_ID >= N_IMAGE`) in `kernel/src/proc/table.rs`, and the stub assert
+in `kernel/src/arch/aarch64/userland.rs` (gated on `boot-stubs`).
 
 ### The kernel finds the device
 
@@ -2561,12 +2559,12 @@ waiter not woken, or a lost key. A **lost** key prints no failure at all — the
 byte short and stays parked — while the right count of the wrong bytes, which is what a keymap that
 ignored Shift would give, is `minix.rs battery: kbd FAIL`, a forbidden line.
 
-These three depend on the dumper, and so does a fourth, `minix.rs init: battery ok`: the battery
-exits only when this child has, so `init`'s verdict on it waits for the keys too. Four earlier ones
-— `cons.other ok`, `hvc0 ok`, `stdin ok` and the battery's `kbd wait` — depend on the feeder. A fed
-boot run without `screendump.sh` beside it prints those and loses exactly the dumper's four; a boot
-nobody feeds loses all eight, since the script types nothing until it has seen `stdin ok` and `kbd
-wait`.
+These three exist only because [the screen check's script](../build.md#typing-and-the-typed-look)
+typed, and `minix.rs init: battery ok` waits for the same keys: the battery exits only when this
+child has. A boot without that script, or without [the feeder](../build.md#feeding-the-console) the
+script itself waits for, is healthy and prints none of them; the working rule for telling a missing
+script from a regression — which required lines each script causes — is under "Markers" in the
+repository's `docs/conventions/testing-and-markers.md`.
 
 None of the three says anything was **echoed**. The echo reaches the serial line a character at a
 time, a scheduling round apart, and a kernel trace line can land between any two characters, so no
@@ -2622,13 +2620,10 @@ was typed, so it is the one proof that echo happened, and the one row of any scr
 are checked against something other than the log. Three things about how it is obtained belong to
 the drivers in this chapter; the rest is in [the build chapter](../build.md#the-screen-check):
 
-- **When it types.** Not at `stdin ok` alone, which arrives on the feeder's wall clock while the
-  battery's proofs run on the guest's: lines still being printed would land in the middle of the
-  row. The script waits for that line *and* the battery's `kbd wait`, printed when the rotation is
-  over and this child is the only child the battery has left. From the later of the two, the battery
-  and `init` are blocked in `wait()` and the child in `read(0)`, so nothing can write to the console
-  until the whole line has been typed — a silence that holds by construction, not for a measured
-  number of seconds.
+- **When it types.** At a point the guest cannot leave until the keys arrive: after this child's
+  `stdin ok` *and* the battery's `kbd wait`, with every other writer to the console blocked.
+  [The build chapter](../build.md#typing-and-the-typed-look) walks through why both lines are
+  needed.
 - **How fast.** Each key is held 100 ms and the next pressed 400 ms after its release. The bound is
   a lower one and it is [`virtio-input`'s](#from-an-event-to-a-record): eight event buffers,
   serviced once per 50 ms round, and a device that drops what finds no buffer. A key every 49 ms

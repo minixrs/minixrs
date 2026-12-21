@@ -110,20 +110,27 @@ execs) and begins `minix.rs battery: `.
   — 6.4's debt 4 in [`phase-6-virtio.md`](../plans/phase-6-virtio.md#open-debts-at-phase-6s-close).)
 - **The stubs boot is checked against its own expected file, and against the common forbidden file
   with its own** (pre-Phase-7 chunk 6). It is the short boot of a kernel built with `--features
-  boot-stubs`: disk root, unfed, untyped, not screen-checked. `tests/qemu-boot.stubs.expected` is
-  the whole of what it must print — eleven lines: the four `[as] stub A`–`D` lines, stub D's `[pf]`,
-  `SYS_KILL … sig=11` and `SYS_EXIT`, and stub A's four `[efault]` / `[efault deliver]` lines — and
-  **the list was derived, not chosen**: it is exactly the lines of the old common expected file that
-  a default boot does not print and a stubs-on boot does, moved, so none of them is in the common
-  file any more. All eleven are printed while the servers are still in their prologues, which is why
-  the boot can be short and why nothing in that file may depend on the battery. The common
-  *expected* file is not applied: a short unfed boot never reaches most of it, and a stubs-on boot
-  can never print `[idle] wake ok`, which `stubs.forbidden` forbids there — so a default boot's log
-  fails `stubs` on eleven missing lines and one forbidden one, and a stubs log fails `disk`. The
-  common *forbidden* file is applied whole: no panic and no `FAIL` line is more legitimate with the
-  stubs on. **What it does not prove is anything the full boots prove** — a stubs-on boot that
-  printed its eleven lines and then hung in `init` would pass; what a stubs-on *full* boot is still
-  owed for is under [Prologue ordering](./servers-and-drivers.md#prologue-ordering).
+  boot-stubs`: disk root, unfed, untyped, not screen-checked (the command and where it goes in the
+  order of the boots are in [`build-and-boot.md`](./build-and-boot.md), "THE STUBS BOOT"). **Why it
+  exists:** the four demo stubs were in every boot until that chunk turned the feature off by
+  default — stubs A, B and C never block, so a boot that has them never empties the run queue, and
+  the default boot is required to idle (next rule). They are still the only exercise of the raw IPC
+  primitives from a process with no runtime, of the kernel's `EFAULT` answers to a bad message
+  pointer, and of a refused page fault ending in SIGSEGV, so one short boot keeps them.
+  `tests/qemu-boot.stubs.expected` is the whole of what it must print — eleven lines: the four `[as]
+  stub A`–`D` lines, stub D's `[pf]`, `SYS_KILL … sig=11` and `SYS_EXIT`, and stub A's four
+  `[efault]` / `[efault deliver]` lines — and **the list was derived, not chosen**: it is exactly
+  the lines of the old common expected file that a default boot does not print and a stubs-on boot
+  does, moved, so none of them is in the common file any more. All eleven are printed while the
+  servers are still in their prologues, which is why the boot can be short and why nothing in that
+  file may depend on the battery. The common *expected* file is not applied: a short unfed boot
+  never reaches most of it, and a stubs-on boot can never print `[idle] wake ok`, which
+  `stubs.forbidden` forbids there — so a default boot's log fails `stubs` on eleven missing lines
+  and one forbidden one, and a stubs log fails `disk`. The common *forbidden* file is applied whole:
+  no panic and no `FAIL` line is more legitimate with the stubs on. **What it does not prove is
+  anything the full boots prove** — a stubs-on boot that printed its eleven lines and then hung in
+  `init` would pass; what a stubs-on *full* boot is still owed for is under
+  [Prologue ordering](./servers-and-drivers.md#prologue-ordering).
 - **`[idle] wake ok` is required of every full boot, and proves the idle path, not that the boot
   comes to rest** (pre-Phase-7 chunk 6; until then it was printed only by a hand-run `idle-probe`
   build, a feature that chunk deleted). The kernel prints it the first time the scheduler finds the
@@ -186,9 +193,10 @@ execs) and begins `minix.rs battery: `.
   had `hvc0 ok` first; three fed stub-free boots and a fed full one all showed this order.) The
   serial console is fed only after `hvc0 ok` is in the log, so **a boot whose `vcon` is broken loses
   `stdin ok` as well** — a coupling the feeder states rather than hides. A missing `stdin ok` with
-  `hvc0 ok` present is the serial path; all three missing is an unfed boot or the second console,
-  and `cons.other ok` present with `hvc0 ok` missing points past the first chunk's walk — at the
-  bytes the child then has to collect.
+  `hvc0 ok` present is the serial path; `cons.other ok`, `hvc0 ok` and `stdin ok` all missing (and
+  `kbd wait` with them, the feeder's fourth) is an unfed boot or the second console, and `cons.other
+  ok` present with `hvc0 ok` missing points past the first chunk's walk — at the bytes the child
+  then has to collect.
 - **`hvc0 ok` proves the second console in both directions, and the order of a copy and a consume.**
   It cannot print unless the feeder's bytes arrived, and the feeder sends them only after reading
   the guest's own line off the host side of the chardev. The child's first read is into an unmapped
@@ -347,28 +355,43 @@ A few properties of the checker matter when you're reading its output rather tha
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
   `read(0)` child into slot 21 and the `/dev/hvc0` child into slot 22; and its rotation's first
-  `worker` runs in **slot 23**. The common expected file asserts all seven lines of that order:
-  `SYS_FORK parent=i nr=10 child_nr=20`, `SYS_EXEC target=20 name=battery`, three `SYS_FORK parent=b
-  nr=20 child_nr=` lines (21, 22, 23), then `SYS_EXEC target=23 name=worker` and `SYS_EXIT … nr=23`.
-  That holds with the stubs and without them (their slots, 16–19, lie below the pool), and fed or
-  unfed: an unfed child stays parked in its slot, and a fed one that has already exited is still a
-  zombie holding it when the rotation first forks, because the battery's first `wait()` comes after
-  the first round's four forks. Later rounds reuse slots 23–26, so only the *first* worker's slot is
-  fixed — which is all a first-occurrence check needs. Three more lines assert the round's shape:
-  `SYS_FORK parent=b nr=20 child_nr=24`, `child_nr=25` and `SYS_EXEC target=26 name=fileio`, the
-  other three in slots of their own because the four are forked before any is reaped. No marker
-  names the slots of the first `hello` (24), `bigprog` (25) or `fileio` (26). **Each of the seven
-  has to be inside its trace's six-call head** (`FORK_TRACE_HEAD`, `EXEC_TRACE_HEAD`,
-  `EXIT_TRACE_HEAD`; past the head only every 100th call is traced), and seven forks now happen
-  before the first round is reaped: the four asserted forks are the first four, the two execs the
-  first two successful ones, and the worker's exit the second of the boot in every log read — the
-  fourth at worst, behind stub D's on a stubs-on boot and the `/dev/hvc0` child's on a host slow
-  enough for the feeder to beat the rotation. **Recompute these lines from the fork order when a
-  slice adds or removes a child that is forked before the first round or outlives it, or a boot
-  slot; do not edit the digit, and check the head again.** 6.5 moved the worker 19 → 20, 6.6 moved
-  it 20 → 21, 6.10's boot slot moved the pool and so the worker 21 → 22 (and the stubs' own lines,
-  `[as] stub A nr=16` … and the `[efault]` and `SYS_KILL` lines that name them, by one), and
-  pre-Phase-7 chunk 6 moved it 22 → 23 by putting the battery between `init` and everything else.
+  round forks `worker` into **slot 23**, `hello` into 24, `bigprog` into 25 and `fileio` into 26 —
+  all four before any is reaped. The common expected file asserts **ten** lines of that order: six
+  forks (`SYS_FORK parent=i nr=10 child_nr=20`, then `SYS_FORK parent=b nr=20 child_nr=` 21, 22, 23,
+  24 and 25), three execs (`SYS_EXEC target=20 name=battery`, `target=23 name=worker` and `target=26
+  name=fileio`) and one exit (`SYS_EXIT … nr=23`). The last two forks and `fileio`'s exec are there
+  for the round's shape — three more slots held while the first worker holds 23 — and were added
+  when a rotation that reaped each child before forking the next moved no other marker (chunk 6's
+  mutation 4). The order holds with the stubs and without them (their slots, 16–19, lie below the
+  pool), and fed or unfed: an unfed child stays parked in its slot, and a fed one that has already
+  exited is still a zombie holding it when the rotation first forks, because the battery's first
+  `wait()` comes after the first round's four forks. **Only the first round's slots are fixed** —
+  which is all a first-occurrence check needs: PM gives a fork the first free slot of the pool, so a
+  later round's children land wherever the reaps before it left a hole (slot 22, once the
+  `/dev/hvc0` child has been reaped). **Each of the ten has to be inside its trace's six-call head**
+  (`FORK_TRACE_HEAD`, `EXEC_TRACE_HEAD`, `EXIT_TRACE_HEAD`, all 6; past the head only every 100th
+  call is traced), and the margins differ:
+  - **Forks: none.** Seven forks happen before the first round is reaped and the six asserted are
+    the first six — the whole head. `fileio`'s is the seventh and untraced, which is why its slot is
+    asserted by its exec. **A fork added before the first round** — a third proof child, a second
+    fork in `init` — pushes `child_nr=25` out of the head and the line goes `MISSING`; raise
+    `FORK_TRACE_HEAD` in the same change.
+  - **Execs: one call.** Only successful execs count (the battery's eight refused ones never reach
+    the counter): the battery's is the first, the first worker's the second, `hello`'s and
+    `bigprog`'s the third and fourth, and `fileio`'s the fifth.
+  - **The exit: one call on a default boot, none with the stubs on.** The first worker's exit is the
+    second of the boot in every log read, but nothing orders it: the round's other three and the
+    `/dev/hvc0` child (on a host slow enough for the feeder to beat the rotation) can all exit
+    before it, which makes it the fifth at worst — and the sixth on a stubs-on boot, behind stub
+    D's. **A child that can exit before the first worker does** — any early-exiting child forked
+    before the rotation — needs `EXIT_TRACE_HEAD` raised in the same change.
+
+  **Recompute these lines from the fork order when a slice adds or removes a child that is forked
+  before the first round or outlives it, or a boot slot; do not edit the digit, and check the head
+  again.** 6.5 moved the worker 19 → 20, 6.6 moved it 20 → 21, 6.10's boot slot moved the pool and
+  so the worker 21 → 22 (and the stubs' own lines, `[as] stub A nr=16` … and the `[efault]` and
+  `SYS_KILL` lines that name them, by one), and pre-Phase-7 chunk 6 moved it 22 → 23 by putting the
+  battery between `init` and everything else.
 - **A proof child closes every descriptor it opened before it exits, and so does the battery.** VFS
   prints `[diag vfs] pm-exit reset closed=1` for any process that exits with one descriptor open,
   and that line is `fileio`'s to earn by leaking one on purpose. 6.6's `/dev/hvc0` child first
@@ -418,12 +441,12 @@ sends a line to the virtio keyboard and requires one dump that shows that line a
 ([The typed look](#the-typed-look)). A pass is therefore two verdicts, **`typed=yes` and
 `scrolled=yes`** — the typed row seen on the screen, and a console that has scrolled — and the
 script exits 0 only with both. CI runs it beside both full boots and it blocks ([`ci.md`](./ci.md));
-the reboot is not screen-checked. Run it locally beside both full boots for any slice that touches
-what TTY draws or echoes, the keyboard path, the kernel's framebuffer path, or the runner's display
-or keyboard arguments — and for any slice at all that wants its full boots to pass the marker files,
-since four required lines are the script's doing ([Markers](#markers)). The command form is in the
-script's header, and the rule in full is the module documentation of `tools/fbcheck/src/check.rs`,
-which this section follows and does not replace.
+the reboot and the stubs boot are not screen-checked. Run it locally beside both full boots for any
+slice that touches what TTY draws or echoes, the keyboard path, the kernel's framebuffer path, or
+the runner's display or keyboard arguments — and for any slice at all that wants its full boots to
+pass the marker files, since some required lines are the script's doing ([Markers](#markers)). The
+command form is in the script's header, and the rule in full is the module documentation of
+`tools/fbcheck/src/check.rs`, which this section follows and does not replace.
 
 ### What a pass proves
 
@@ -822,9 +845,9 @@ exactly one boot frame — the driver sends it once and never again (N5), so a s
 - **It does not compare its frame with the driver's.** The script's hand-written frame and the one
   `frames.rs`'s host test checks `boot_frame` against are two copies, and no test holds them equal;
   changing one fails nothing on the other's side.
-- **The reboot's capture is not checked**, and nothing requires the short reboot's driver to have
-  run — though the reboots' captures recorded in 6.9 held the same two frames, and CI's hold the
-  same four as its full boots ([`ci.md`](./ci.md)).
+- **The reboot's capture is not checked, and neither is the stubs boot's**: nothing requires the
+  driver of a boot that is stopped early to have run — though the reboots' captures recorded in 6.9
+  held the same two frames, and CI's hold the same four as its full boots ([`ci.md`](./ci.md)).
 
 ### Reading the verdict
 
@@ -861,8 +884,9 @@ run), and **under ~10 M at the timeout means the run was starved, not broken.** 
 its work and stops: its counter stands still once `init` has parked, at a figure that says how far
 the boot got and nothing about the host, so **none of those thresholds applies to it**. For a
 default boot use the clock instead — the feeder's and the dumper's own `after <n>s` lines say when
-each stage was reached, against about 25 s to `minix.rs init: battery ok` on a quiet dev machine
-([`ci.md`](./ci.md)) — and the shape below. Either way, re-run before believing any marker failure,
+each stage was reached, against the quiet-machine reading to `minix.rs init: battery ok` in
+[`build-and-boot.md`](./build-and-boot.md) ("HOW LONG"; the measurements behind it are in
+[`ci.md`](./ci.md)) — and the shape below. Either way, re-run before believing any marker failure,
 and never change code on the strength of a starved boot — a "fix" that passes on the re-run has
 proved nothing about the code.
 
@@ -910,21 +934,20 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   reports every marker MISSING. Before recording any observation, run `grep -a 'error\[E' <log>` or
   confirm unrelated markers still PASS — slice 5.4 nearly recorded a false result this way.
 - **Iterate and mutation-test on the default boot: it is the fast one now, and the checked one.**
-  Since pre-Phase-7 chunk 6 the default build has no demo stubs, a fed and typed boot is over in
-  about 25 s, and `check-boot-log.sh disk` judges it whole — so a mutation is booted exactly as a
-  verification is ([Fed boots](./build-and-boot.md#fed-boots)), and the script's own `MISSING` /
-  `FORBIDDEN` lines are the observation. (Until then the default boot had the stubs and took
-  minutes; mutations were booted stub-free with `--no-default-features` and judged by grepping one
-  marker, because the checker failed the stubs' own lines there.) A mutation whose marker depends on
-  console input needs the boot fed like any other: an unfed one never prints `cons.other ok`, `hvc0
-  ok`, `stdin ok` or `kbd wait` whatever the code does. A mutation whose marker depends on a *key* —
-  `key ok`, `[diag tty] kbd ok`, the battery's `kbd ok`, `init: battery ok` — needs
-  `tools/screendump.sh` beside the fed boot as well. **And a default pass is not a verification of
-  anything the stubs can disturb** — a change to a server's prologue or to when it first blocks
-  still owes a stubs-on boot (the rule, the boot and the defect that paid for it are under
-  [Prologue ordering](./servers-and-drivers.md#prologue-ordering)). A stubs-on boot is for that, and
-  for a mutation of what only the stubs exercise — the eleven lines of
-  `tests/qemu-boot.stubs.expected`, judged by `check-boot-log.sh stubs` on the short stubs boot.
+  Since pre-Phase-7 chunk 6 the default build has no demo stubs, a fed and typed boot is over well
+  inside its local timeout ([`build-and-boot.md`](./build-and-boot.md), "HOW LONG"), and
+  `check-boot-log.sh disk` judges it whole — so a mutation is booted exactly as a verification is
+  ([Fed boots](./build-and-boot.md#fed-boots)), and the script's own `MISSING` / `FORBIDDEN` lines
+  are the observation. (Until then the default boot had the stubs and took minutes; mutations were
+  booted stub-free with `--no-default-features` and judged by grepping one marker, because the
+  checker failed the stubs' own lines there.) A mutation whose marker is one of the host-helped
+  lines of [Markers](#markers) needs the host's half whatever the code does: the feeder for the
+  feeder's lines, and `tools/screendump.sh` beside the fed boot as well for the dumper's. **And a
+  default pass is not a verification of anything the stubs can disturb** — a change to a server's
+  prologue or to when it first blocks still owes a stubs-on boot (the rule, the boot and the defect
+  that paid for it are under [Prologue ordering](./servers-and-drivers.md#prologue-ordering)). A
+  stubs-on boot is for that, and for a mutation of what only the stubs exercise — the eleven lines
+  of `tests/qemu-boot.stubs.expected`, judged by `check-boot-log.sh stubs` on the short stubs boot.
 - **A mutation that makes a child die by a signal can show as silence, not as a `FAIL` line.** PM's
   kill path makes the zombie without waking a parent that is already blocked in `wait()`, so a
   rotation child or proof child killed while the battery waits is never reaped: `rotation ok`, `kbd
@@ -1033,7 +1056,8 @@ This runs against an **uncommitted** working tree, so the restore step has real 
 
 Two mechanical notes from 5.11: rust-analyzer diagnostics (`dead_code`, unused imports) that appear
 mid-run are usually residue of a mutated or half-edited file — trust `cargo clippy … -D warnings` on
-the committed tree, not the IDE. And the boot-ratio measurement's `git checkout --detach
-<merge-base>` needs a clean tree: commit marker edits first, detach, boot, then check out the branch
-again. Stage by explicit path (`git add $(git diff --name-only)`) — a bare `git add -A` sweeps in
-unrelated local changes.
+the committed tree, not the IDE. And the boot-budget measurement's merge-base reading
+([`ci.md`](./ci.md) — wall-clock seconds since pre-Phase-7 chunk 6, a byte ratio before) takes a
+`git checkout --detach <merge-base>`, which needs a clean tree: commit marker edits first, detach,
+boot, then check out the branch again. Stage by explicit path (`git add $(git diff --name-only)`) —
+a bare `git add -A` sweeps in unrelated local changes.

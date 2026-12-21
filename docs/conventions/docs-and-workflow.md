@@ -69,10 +69,11 @@ path is its loudest trigger: a reviewer works finding-by-finding inside one crat
 living in `book/`, `tests/qemu-boot.expected` and `docs/plans/` are exactly the ones nobody looks
 at. 5.10b's review named three falsified claims; grepping the old names across the whole tree found
 four more (`book/`'s `insert_entry`, two `/etc/deny` comments in VFS, and the expected-marker file's
-commentary on a probe that had been re-aimed). There are eight marker files under `tests/` since
-slice 6.4 — a common pair, one pair per root backend and the reboot's pair — and all eight carry
-commentary. Run `grep -rn '<old name>' --include='*.rs' --include='*.md' .` before committing, every
-time something is renamed or relocated.
+commentary on a probe that had been re-aimed). There are ten marker files under `tests/` since
+pre-Phase-7 chunk 6 (eight from slice 6.4 until then) — five pairs: a common pair, one per root
+backend, the reboot's and the stubs boot's — and all ten carry commentary. Run `grep -rn '<old
+name>' --include='*.rs' --include='*.md' .` before committing, every time something is renamed or
+relocated.
 
 A review fix that **rewords a claim** owes the same sweep as a rename: 5.11 corrected "the first
 `CPF_WRITE`-required refusal" in four files and left the fifth copy in `tests/qemu-boot.expected`'s

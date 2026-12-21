@@ -100,6 +100,32 @@ approved 2026-12-20; its decisions are `B1`–`B12`. This file is the plan and t
 - **Task 6** (no code). The record is the tracker's table. Rows 1, 4 and 9 did not go as predicted;
   row 4 produced three new required lines (`22ef175`), 269 → 272.
 - **Task 7** (`86e66d1`, and the commit that adds this ledger).
+- **Whole-branch review** (two fresh reviewers, one on the code diff and one on the documents, each
+  given the diff and not the summary). Fixed in two commits.
+  - *Code, `dec6d32`.* The reap loop's decision became a pure function, `classify`, with a host test
+    for the case `1c3ae59` had fixed and nothing pinned — the first worker reaped by a round that is
+    not its own still gets its verdict; the assert that claimed to pin it was tautological and is
+    gone. **A defect:** `finish` could exit `BATTERY_PASS` after an abandoned round when no proof
+    child was left, against its own doc; it now exits `ENDED_EARLY` (`end_status`, host-tested;
+    ruling 14). `rotation_ok_line` got a derived buffer length and a max-value case. Each of the
+    three new tests was watched failing against a broken version of what it pins. Comments made
+    true: PM's orphan note, the trace heads' margins and which slots later rounds reuse in the
+    common expected file, the stubs file's count of recomputed lines, three lines for a refused exec
+    of the first worker, `screendump.sh`'s "nothing writes".
+  - *Documents, the commit that adds this entry.* The spec rewritten to say what was built, with a
+    §7 of corrections. Four rules given one home each, the other sites turned into pointers: what an
+    unfed or untyped boot loses (Markers); the timeouts and readings (`ci.md`, and
+    `build-and-boot.md` for the local figure); the typed look's gate (The typed look); the stubs
+    boot (its command in `build-and-boot.md`, what its pair proves under Markers, what it does not
+    cover under Prologue ordering). The fork-cycle bullet now says ten lines and gives each head's
+    margin. Smaller corrections in the book (nineteen modules, three exec-only; the demo stubs out
+    from under the battery) and the conventions.
+  - *The flavour matrix*, which the tracker called mandatory and only the musl row of which had been
+    run: SDK 272 of 272; musl 272 of 272 with the whole standing set re-taken (reboot 7, ramdisk
+    272, stubs 125, the backend comparison, both screen verdicts, both captures); `worker` fallback
+    256 of 272 — the sixteen C lines `ci.md` predicts and nothing else, every line this chunk added
+    still printed, no forbidden line. No defect; ruling 3 is what makes the third row pass. The
+    table is in the tracker.
 
 ## Rulings
 
@@ -117,7 +143,9 @@ these.
    wait pass the status check. *If wrong:* a wrong exit from a C program passes; their own console
    lines are the proof they ran.
 4. **A child whose exec is refused exits `0x45`** instead of spinning, in both programs, and is
-   reported twice (its own line, its parent's). *If wrong:* two forbidden lines for one failure.
+   reported by itself and by its parent: two lines for the battery under `init` or for a rotation
+   child, and **three** for the rotation's first `worker`, whose `exec stack FAIL no-exec` stands
+   between them. *If wrong:* two or three forbidden lines for one failure.
 5. **`kbd wait` is withheld after an abandoned round**, and printed when the `/dev/hvc0` fork was
    refused. *If wrong:* a boot with a failed `wait` never finishes — beside a `rotation FAIL`.
 6. **`screendump.sh` fails at once** on two unscrolled looks after `init: battery ok`. *If wrong:* a
@@ -137,3 +165,27 @@ these.
     their lengths are in markers and tests. *If wrong:* cosmetic.
 13. **`README.md`'s `timeout 8` was left alone.** *If wrong:* a first-time reader sees no kernel
     output.
+14. **After an abandoned round the battery never exits `BATTERY_PASS`** (whole-branch review). With
+    no proof child left to wait for it exits `ENDED_EARLY` and `init` prints `battery FAIL
+    status=0x100`; with the `read(0)` child alive it stays blocked, as before. No new line says
+    "abandoned": the round's own `rotation FAIL … wait` has already failed the boot. *If wrong:* a
+    boot that already carries a forbidden line carries a second one; and if a failed `wait` is ever
+    legitimate, the battery reports a failure it could have survived.
+15. **The trace heads stay at six with no margin for forks** (whole-branch review). Six forks are
+    asserted and `FORK_TRACE_HEAD` is 6; the first worker's exit can be the sixth of a stubs-on boot
+    and `EXIT_TRACE_HEAD` is 6. The rule is written down, in the common expected file and under
+    Markers, instead of the constants being raised. *If wrong:* the next fork added before the
+    rotation makes `child_nr=25` `MISSING`, and one more child able to exit before the first worker
+    does can lose `SYS_EXIT … nr=23` on a stubs-on boot; the fix is one constant each.
+16. **PM's orphan handling was documented, not changed.** A battery that ends early leaves the
+    abandoned round's children as zombies nobody reaps, each holding a fork slot. *If wrong:* a
+    failed boot also leaks up to four slots — on a boot that is already red. Chunk 8 lists
+    reparenting out of scope and leaves it to chunk 10.
+17. **The book keeps its walk-through of the typing script's stages.** The one-home pass turned the
+    book's lists of host-helped lines and its restatement of the gate in the drivers chapter into
+    pointers, and left the build chapter's stage-by-stage description, which describes how the
+    script works. *If wrong:* one description in the book that can drift from The typed look;
+    shorten it to a pointer.
+18. **The tool scripts' headers and `ci.yml`'s comments still quote "about 25 s" and the timeouts.**
+    They are the scripts' own records of why their defaults are what they are; only the conventions
+    were deduplicated. *If wrong:* five more places to edit when the budget moves.

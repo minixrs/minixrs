@@ -131,9 +131,9 @@ VM edge is for `brk`/`mmap`, and VM answers `EPERM` to any non-PM caller of its 
 - **`PM_EXEC`** replaces the caller's image with what its payload names, and a leading `/` is the
   discriminator. A path is staged by VFS ([Staging an executable](#staging-an-executable)) and PM
   hands the resulting grant to `SYS_EXEC`, so the kernel reads the ELF from the file system's bytes;
-  a bare name is forwarded to `SYS_EXEC` as a boot-embedded module (`worker`, `bigprog`). Either way
-  the caller resumes at the new entry, with no reply on success. The payload carries the target only
-  — no arguments and no environment.
+  a bare name is forwarded to `SYS_EXEC` as a boot-embedded module (`battery`, `worker`, `bigprog`).
+  Either way the caller resumes at the new entry, with no reply on success. The payload carries the
+  target only — no arguments and no environment.
 - **`PM_EXIT`** does `SCHEDULING_STOP` then `SYS_EXIT` (full teardown: address space freed, endpoint
   generation bumped, slot freed) and marks the `mproc` slot a zombie holding the encoded status; the
   dead child gets no reply.
@@ -715,7 +715,8 @@ ending in a fork loop that never stopped. Those proofs now live in the battery, 
 Phase 7 will replace with a real one: a PID 1 that starts a program and reaps it.
 
 **The verdict is the battery's exit status, and only one status is a pass.** The battery exits with
-a positive sentinel, `BATTERY_PASS` (`0x42`), after its last child has been reaped; init prints
+a positive sentinel, `BATTERY_PASS` (`0x42`), after its last child has been reaped — and with no
+other status does it claim that; init prints
 
 ```text
 minix.rs init: battery ok
@@ -726,7 +727,8 @@ included. Zero is deliberately a failure: it is what a plain `exit(0)` leaves an
 kill path leaves behind a signalled process, so a pass has to be something a dead battery cannot
 produce by accident. A battery that never started prints differently: `battery FAIL fork rc=-N` if
 PM refused the fork, or the child's own `battery FAIL exec rc=-N` followed by the parent's
-`status=0x4500` for the child that then gave up.
+`status=0x4500` for the child that then gave up. `status=0x100` is a battery that ended without
+having reaped every child it forked ([below](#the-end-and-the-keyboards-gate)).
 
 `battery ok` says the battery **ran to its end** — a forked child that itself forked, waited and
 exited was reaped by PID 1 with its status intact, which is the chain a shell will lean on. It does
@@ -868,10 +870,11 @@ in VFS's park table when the virtio console's notification arrives, and the retr
 [pass over it](#parking-a-console-read) to answer the other — which is what `[diag vfs] cons.other
 ok` reports. Both children hold a fork-pool slot for as long as they live. The pool begins at slot
 20, which the battery itself holds; the `read(0)` child is in 21, the `/dev/hvc0` child in 22, and
-the rotation's first `worker` runs in 23 — the fork order the boot trace's `SYS_FORK` lines record.
-Either child can come back whenever its console happens to be fed, so every `wait()` in the battery
-recognises both by pid, and a round of the rotation that reaped one of them waits again for a child
-of its own.
+the rotation's first round runs `worker` in 23, `hello` in 24, `bigprog` in 25 and `fileio` in 26 —
+the fork order the boot trace's `SYS_FORK` and `SYS_EXEC` lines record. Later rounds take whichever
+slots are free by then. Either child can come back whenever its console happens to be fed, so every
+`wait()` in the battery recognises both by pid, and a round of the rotation that reaped one of them
+waits again for a child of its own.
 
 The probe the first child replaced asserted the opposite. Until 6.5 there was a `read()` on fd 1
 that expected `ENOSYS`, because TTY had no receive side; with one, that read would park the caller
@@ -902,11 +905,11 @@ together makes them run side by side by construction — `hello` and `fileio` ab
 programs whose overlap is what proves each process has its own thread pointer. Reaping the whole
 round before the next begins means at most one `fileio` is ever alive, which matters because it
 truncates and rewrites one file. And each round's children are gone before the next round's are
-forked, so the same fork-pool slots are recycled with an advancing endpoint generation — visible in
-the boot trace as `SYS_FORK` → `SYS_EXEC` → `SYS_EXIT` triples, the proof that fork, exec, teardown
-and reap all compose. Three rounds, each for a reason: the first is every program's first exec; the
-second runs each slot again after a teardown; the third reuses a slot that has already been reused
-once, so the second round's own teardown is exercised too.
+forked, so fork-pool slots are recycled with an advancing endpoint generation — visible in the boot
+trace as `SYS_FORK` → `SYS_EXEC` → `SYS_EXIT` triples, the proof that fork, exec, teardown and reap
+all compose. Three rounds, each for a reason: the first is every program's first exec; the second
+runs each slot again after a teardown; the third reuses a slot that has already been reused once, so
+the second round's own teardown is exercised too.
 
 Every child's exit status is checked against what its program exits with — `worker`'s positive
 sentinel, 0 for the other three. If every fork worked, every status was right and twelve children
@@ -935,30 +938,24 @@ minix.rs battery: kbd wait
 ```
 
 and waits again. That line, together with the child's `stdin ok`, is what
-[the typing script](../build.md#typing-and-the-typed-look) waits for: once both are in the log the
-battery is blocked in `wait()`, the child in `read(0)`, and init in its own `wait()` for the battery
-— so nothing can write to the console until a whole line has been typed, however long that takes.
-The line says who is left, not what that child is doing, which is why the script needs both. It is
-not printed if the `read(0)` child came back first, or if a round of the rotation was abandoned and
-its children might still be writing.
+[the typing script](../build.md#typing-and-the-typed-look) waits for before it types; that section
+has why the two together make the console silent until the keys arrive. The line says who is left,
+not what that child is doing. It is not printed if the `read(0)` child came back first, or if a
+round of the rotation was abandoned and its children might still be writing.
 
 When the `read(0)` child has printed `kbd ok` and been reaped, the battery exits with
 `BATTERY_PASS`, and [init](#init-pid-1) says `battery ok`.
 
+The sentinel means every child the battery forked was reaped, so a battery that cannot say that
+never exits with it. If a `wait()` of the rotation failed with children outstanding, that round was
+abandoned and its children may still be alive: `kbd wait` is withheld, and once no proof child is
+left to wait for the battery exits with status 1 instead, which init reports as `battery FAIL
+status=0x100`. A `wait()` that fails here, at the end, prints `end FAIL wait rc=-N` and ends the
+same way.
+
 On a boot that is not fed, both children stay parked, the battery stays in `wait()`, and none of
 this happens: no `kbd wait`, no exit, no verdict. Nothing is runnable, so the boot is at rest there
 instead.
-
-### The demo stubs
-
-The demo stubs A–D are a second, older regression battery, hand-written in assembly: A↔B exercise
-the raw SEND/RECEIVE/SENDREC primitives from a process with no runtime at all, A's bad-pointer
-probes exercise the kernel's `EFAULT` answers, C exercises the kernel→SCHED quantum-delegation
-round-trip, and D exercises the page-fault→VM path and the out-of-region SIGSEGV kill — coverage the
-battery and its programs do not provide. Since pre-Phase-7 chunk 6 they are **off by default**: A, B
-and C never block, so a boot that has them is never at rest. A kernel built with `--features
-boot-stubs` installs them, and CI boots one briefly to keep their lines checked (see
-[Boot stubs](../build.md#boot-stubs-boot-stubs-feature)).
 
 ### The persistence probe
 
@@ -995,3 +992,15 @@ block. The price is that the rewrite is the first filesystem write of every boot
 
 It proves that a write reaches the device and outlives the machine. It says nothing about *when* —
 the flush has [its own marker](../drivers/overview.md#flush-before-the-reply) in the driver.
+
+## The demo stubs
+
+The demo stubs A–D are not the battery's and not init's: they are a second, older regression
+battery, hand-written in assembly and installed by the kernel itself: A↔B exercise the raw
+SEND/RECEIVE/SENDREC primitives from a process with no runtime at all, A's bad-pointer probes
+exercise the kernel's `EFAULT` answers, C exercises the kernel→SCHED quantum-delegation round-trip,
+and D exercises the page-fault→VM path and the out-of-region SIGSEGV kill — coverage the battery and
+its programs do not provide. Since pre-Phase-7 chunk 6 they are **off by default**: A, B and C never
+block, so a boot that has them is never at rest. A kernel built with `--features boot-stubs`
+installs them, and CI boots one briefly to keep their lines checked (see
+[Boot stubs](../build.md#boot-stubs-boot-stubs-feature)).

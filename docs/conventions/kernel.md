@@ -297,11 +297,10 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
   only the owner's `IRQ_ENABLE` — sent after it has quiesced the device — unmasks it. The line is
   level-triggered; an EOI on an unmasked line re-enters at once
   ([I7](../superpowers/specs/2026-09-29-sys-irqctl-design.md#i7--delivery-and-masking-while-a-notify-is-in-flight))
-- **Every default boot idles, and says so once.** The first time `schedule_next` finds the run queue
-  empty, waits, and picks a process after the interrupt, the kernel prints `[idle] wake ok` — a
-  required marker of every full boot since pre-Phase-7 chunk 6, which deleted the hand-run
-  `idle-probe` feature that used to be the only way to reach the loop. What the line does and does
-  not prove is under [Markers](./testing-and-markers.md#markers)
+- **The idle loop says so once.** The first time `schedule_next` finds the run queue empty, waits,
+  and picks a process after the interrupt, the kernel prints `[idle] wake ok`. Which boots must
+  print it, which must not, and what the line does and does not prove are the rule "`[idle] wake ok`
+  is required of every full boot" under [Markers](./testing-and-markers.md#markers)
 - **The idle loop never returns towards EL0 without a picked process.** When `pick_proc` is `None`,
   `schedule_next` loops in place: `wfi`, `irq_dispatch` polled on the kernel stack with `DAIF.I`
   still set, `pick_proc` again. `el1h_irq` stays the fatal vector. The loop `assert!`s
@@ -342,13 +341,14 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
 ## Demo stubs
 
 - **The stubs are off by default** (pre-Phase-7 chunk 6): `--features boot-stubs` installs them, and
-  a default boot leaves their four slots reserved and empty. Stubs A, B and C never block, so a boot
-  that has them never empties the run queue and never prints `[idle] wake ok`, which every default
-  full boot must. They are kept because they are still the only exercise of the raw IPC primitives
-  from a process with no runtime, of the kernel's `EFAULT` answers to a bad message pointer, and of
-  a refused page fault ending in SIGSEGV; one short CI boot runs them ([`ci.md`](./ci.md)). The
-  feature's plumbing is in
-  [`build-and-boot.md`](./build-and-boot.md#feature-toggles-and-dependency-claims)
+  a default boot leaves their four slots reserved and empty. Why they are off, what they are kept
+  for and what the boot that runs them proves are with its marker pair, under
+  [Markers](./testing-and-markers.md#markers) ("The stubs boot is checked against its own expected
+  file"); the command is "THE STUBS BOOT" in [`build-and-boot.md`](./build-and-boot.md), and the
+  feature's plumbing is under
+  [Feature toggles](./build-and-boot.md#feature-toggles-and-dependency-claims) there. A change that
+  could shift when a server first blocks owes a stubs-on *full* boot:
+  [Prologue ordering](./servers-and-drivers.md#prologue-ordering)
 - Adding a demo stub is discouraged: `NR_STUB_PROCS` feeds `FORK_POOL_BASE` whether or not the stubs
   are installed, so a fifth stub shifts every forked child by one — the battery 20 → 21 — and breaks
   checked-in markers. (The stubs are 16–19 and the pool starts at 20 since slice 6.10's `vgpu` slot;

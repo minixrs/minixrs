@@ -621,8 +621,11 @@ are in [`servers-and-drivers.md`](../conventions/servers-and-drivers.md#init-pid
   probe wrote `init`'s hello line and now writes a 33-byte text of the battery's. The fork-slot
   lines were recomputed from the logs: the battery is in slot 20, its `read(0)` child in 21, its
   `/dev/hvc0` child in 22 and the rotation's first `worker` in 23 — seven asserted lines where there
-  were five (ten with mutation 4's three, below), each inside its trace's six-call head, so no head
-  constant moved.
+  were five, and ten with mutation 4's three (below). Each is inside its trace's six-call head, so
+  no head constant moved, but two of the three heads have no room left: the six asserted forks are
+  the whole `SYS_FORK` head, and the first worker's exit can be the sixth on a stubs-on boot. The
+  margins and the rule for whoever adds a fork are in
+  [`testing-and-markers.md`](../conventions/testing-and-markers.md#markers) (the fork-cycle bullet).
 - **The rotation ends: three rounds of four.** Each round forks `worker`, `/bin/hello`, `bigprog`
   and `/bin/fileio` together and reaps all four, every exit status checked, and the battery prints
   `rotation ok rounds=3 n=12`. The first round is every program's first exec, the second runs each
@@ -700,6 +703,37 @@ Disk and ramdisk, fed and typed, 60 s: 272 of 272 each, `typed=yes` and `scrolle
 - **A fed boot without the dumper loses exactly four lines** (`key ok`, `[diag tty] kbd ok`, `kbd ok
   n=14`, `init: battery ok`); **an unfed one exactly eight** (those, with `cons.other ok`, `hvc0
   ok`, `stdin ok` and `kbd wait`).
+- **The host-side proofs of the spec's §3**, observed on the review-fix tree:
+  `tools/derive-fail-markers.sh` prints nothing on stdout and exits 0 (106 families, 291 variants,
+  none uncovered); `cargo clippy -p minixrs-kernel --target aarch64-unknown-none -- -D warnings` is
+  clean with default features and with `--features boot-stubs`, musl flavour, and so is the
+  workspace run; `cargo test -p minixrs-battery -p minixrs-init` passes 16 and 7 tests (PM's 28
+  beside them).
+
+**The flavour matrix** — the
+[three-boot matrix](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage) this chunk's proof
+line calls mandatory, run on the whole-branch review's code commit (`dec6d32`), same day and
+machine, load average 1.3 to 3.5. Every row is a default-feature disk boot, fed and typed, 60 s; the
+flavour is read from the build's warning and from `len=` on the log's `name=hello` line.
+
+| Row             | Forced by                                                  | `hello` `len=` | `check-boot-log.sh disk`              | Screen                                 | Capture        | `battery ok` at |
+| --------------- | ---------------------------------------------------------- | -------------: | ------------------------------------- | -------------------------------------- | -------------- | --------------: |
+| SDK             | `MINIXRS_SDK` unset, the SDK installed at its default path |         46 696 | 272 of 272                            | `typed=yes`, `scrolled=yes` at look 1  | `ok tx=1 rx=1` |          22.4 s |
+| in-tree musl    | `MINIXRS_SDK=/nonexistent`                                 |        236 472 | 272 of 272 (two boots)                | the same                               | `ok tx=1 rx=1` |  24.4 s, 24.6 s |
+| worker fallback | that, and `target/musl-sysroot` moved aside                |         14 856 | 256 of 272: 16 `MISSING`, 0 forbidden | the same (`wraps=4` where musl has 12) | `ok tx=1 rx=1` |          24.1 s |
+
+The fallback row lost exactly the sixteen lines
+[`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage) says it must — `hello`'s five,
+`fileio`'s ten and `[diag vfs] pm-exit reset closed=1` — and **nothing this chunk added**: `rotation
+ok rounds=3 n=12` (the rotation accepts `worker`'s `0x5A` from the two stand-ins, ruling 3 of the
+plan, and this row is what that is for), `child_nr=24`, `child_nr=25`, `SYS_EXEC target=26
+name=fileio`, `exec stack ok`, `kbd wait`, `[idle] wake ok` and `init: battery ok` all printed, and
+no forbidden line fired. The sysroot was moved back afterwards and the musl flavour rebuilt (`hello`
+236 472 bytes again). On the musl row the whole standing set was re-taken on that tree: disk 272 of
+272, its reboot 7 of 7 (`persist gen=1` at 8.0 s), ramdisk 272 of 272 (`battery ok` at 24.5 s), the
+stubs boot 125 of 125 (its last line at 8.3 s), `diff-backends.sh` clean, both screen verdicts at
+look 1, both captures `ok tx=1 rx=1`; and an unfed disk boot again lost exactly the eight
+host-helped lines.
 
 | #  | Mutation                                                       | Boot                     | Observed                                                                                                                                                      |
 | -- | -------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -725,12 +759,18 @@ in slots of their own while the first `worker` holds 23. They say the round's fo
 before any was reaped, not that they ran at once: a zombie holds its slot.
 
 **Left open.** The rest is not gated: a PID 1 that spins (mutation 6) passes every check, and only
-the recorded rate shows it. The gate's promise of silence is exercised only when `kbd wait` is wrong
-by half a round (9, 9c). A killed child under a waiting parent is silence until chunk 8. The stubs
-boot is 90 s and checks eleven lines; a regression only stub pressure shows needs the hand-run full
-boot. CI's runner has read none of the four timeouts. `README.md`'s `timeout 8` quick start shows no
-kernel output on a machine where the banner is 8 s away; it was so before this chunk. The plan's
-ledger has every ruling made past the spec.
+the recorded rate shows it. Two of the three trace heads the fork-cycle lines sit in have no margin:
+the six asserted forks are the whole `SYS_FORK` head, and the first worker's exit can be the sixth
+of a stubs-on boot — the next fork added ahead of the rotation owes a raised constant
+([`testing-and-markers.md`](../conventions/testing-and-markers.md#markers)). A battery that ends
+after abandoning a round exits with a failing status and can leave that round's children behind as
+zombies nobody reaps: PM has no reparenting ([chunk 8](#chunk-8-processes-from-c) lists it out of
+scope and leaves it to chunk 10). The gate's promise of silence is exercised only when `kbd wait` is
+wrong by half a round (9, 9c). A killed child under a waiting parent is silence until chunk 8. The
+stubs boot is 90 s and checks eleven lines; a regression only stub pressure shows needs the hand-run
+full boot. CI's runner has read none of the four timeouts. `README.md`'s `timeout 8` quick start
+shows no kernel output on a machine where the banner is 8 s away; it was so before this chunk. The
+plan's ledger has every ruling made past the spec.
 
 ## Chunk 7: Userland build pipeline
 
