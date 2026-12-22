@@ -196,13 +196,14 @@ numbers and are loaded into a process slot at boot; the other three — `battery
 sentinel `EXEC_ONLY_PROC_NR = -1`, so the loader skips them — they have no boot slot and exist only
 to be resolved by name at `exec` time. `rootfs` carries `-1` too and is never loaded as a process:
 the kernel copies it into the ramdisk. The array's order is the order the boot log's `[as]` lines
-appear in, and it is load-bearing: DS first so every later publish lands, then each server before
-its first client's lookup (`ds < tty < memory < vblk < mfs < vfs < pm`, `vcon < vfs`, since slice
-6.8 `vinput < vfs`, and since slice 6.9 `ds < vnet`). `vblk` sits before `mfs` because MFS asks DS
-for it first when it [chooses its root device](../servers/overview.md#choosing-the-root-device), and
-a `vblk` that had not yet published would read as "no virtio-mmio disk attached". `vcon` sits
-directly after `vblk`; all its place has to satisfy is that it comes before `vfs`, which looks it up
-at start-up and, on a miss, falls back to the boot endpoint and says so.
+appear in, and it is load-bearing: `vm` first (it takes ASID 1), then DS so every later publish
+lands, then each server before its first client's lookup (`ds < tty < memory < vblk < mfs < vfs <
+pm`, `vcon < vfs`, since slice 6.8 `vinput < vfs`, and since slice 6.9 `ds < vnet`). `vblk` sits
+before `mfs` because MFS asks DS for it first when it
+[chooses its root device](../servers/overview.md#choosing-the-root-device), and a `vblk` that had
+not yet published would read as "no virtio-mmio disk attached". `vcon` sits directly after `vblk`;
+all its place has to satisfy is that it comes before `vfs`, which looks it up at start-up and, on a
+miss, falls back to the boot endpoint and says so.
 
 `vinput`, the keyboard driver, sits directly after `vcon`, and its link to `vfs` is of a different
 kind: nobody looks it up. TTY, its one client, is packed *before* it, names it by boot endpoint and

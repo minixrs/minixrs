@@ -306,13 +306,17 @@ output directory under `target/` and the name its ELF is linked under; the insta
 cannot name two different paths. Everything that used to name the two programs iterates the table:
 the flavor decision, the host-side warnings (which list the table's names), the brand gate, the
 ceiling check and the root filesystem's manifest. Table order is manifest order, so a new row is
-appended.
+appended. Because the name is a directory directly under `target/`, the build refuses one that cargo
+or the build already owns there — `debug`, `release`, `doc`, `musl-sysroot` and the rest of
+`RESERVED_TARGET_DIRS`, or anything beginning `aarch64-` or `x86_64-` — along with an empty name,
+one holding a `/` and one beginning with `.`.
 
 **Sources are the directory.** A program's sources are every `*.c` directly in `userland/<name>/`,
 sorted by file name so the link does not depend on the order a filesystem lists a directory in. The
 directory is what cargo is told to watch, so a new, removed or edited `.c` or `.h` re-runs the
-build, and it is on the include path, so a program may carry its own headers. A directory with no
-`.c` is a build failure naming it, in every flavor.
+build, and it is on the include path, so a program may carry its own headers. A file whose name
+begins with `.` is not a source whatever it ends in — macOS's AppleDouble `._main.c`, an editor's
+temporary. A directory with no `.c` is a build failure naming it, in every flavor.
 
 **Each flavor builds a row its own way.** The SDK flavor is one driver call with every source on it
 ([above](#the-sdk-command-line)). The musl flavor compiles an object per source into

@@ -566,13 +566,14 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   rotation accepts `worker`'s exit code from the three stand-ins, for exactly this build), the two
   slot lines `child_nr=24` and `child_nr=25`, `exec stack ok`, `kbd wait` and `init: battery ok`; no
   forbidden line fires, and the screen check still gives both verdicts, the shorter console
-  scrolling all the same. (Last observed in pre-Phase-7 chunk 6, 2026-12-20, with two C programs:
-  256 of 272, the sixteen of then and no others, `len=14856` on both `name=` lines. Chunk 7 built
-  the fallback and did not boot it: the eighteen, 258 of 276, are counted from the marker file, and
-  the next row-3 boot is their first observation.) Any *other* missing marker is a real regression —
-  and a **full `PASS` on row 3 (every check of the common and backend sets, none missing) means the
-  fallback did not engage**, so what you measured was the musl row again. Rows 1 and 2 must be fully
-  clean.
+  scrolling all the same. (Last observed in pre-Phase-7 chunk 7's review round, 2026-12-22, fed and
+  typed on a disk boot: 258 of 276, these eighteen `MISSING` and no others, no `FORBIDDEN` line,
+  `len=14904` on all three `src=grant` lines, `rotation ok rounds=3 n=15`, `fs.leak ok n=512`
+  against 472 free zones in the built image, and the dumper's exit 0 with both verdicts at look 1.
+  Chunk 6 saw the same shape on 2026-12-20 with two C programs: 256 of 272, the sixteen of then,
+  `len=14856`.) Any *other* missing marker is a real regression — and a **full `PASS` on row 3
+  (every check of the common and backend sets, none missing) means the fallback did not engage**, so
+  what you measured was the musl row again. Rows 1 and 2 must be fully clean.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.

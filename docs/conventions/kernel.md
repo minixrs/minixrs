@@ -480,7 +480,7 @@ follows is the engine and the policy.
 - This is **not** the TTY device-page problem: RAM mapped non-device takes the ordinary `free_frame`
   path in all five leaf sweeps
 - **Every step `.expect()`s.** A `let _ = map_page_in(..)` would turn a non-advancing loop into a
-  1-page ramdisk with 255 leaked frames instead of an `AlreadyMapped` panic
+  1-page ramdisk with 511 leaked frames instead of an `AlreadyMapped` panic
 - The selector **`GET_RAMDISK = 64`** returns `(va, len)` and is **gated on `caller.nr ==
   MEM_PROC_NR` → `EPERM`** (the VA is meaningless in any other address space). It adds no kernel
   call and no kernel statics — the VA is a const and the length is `module_by_name("rootfs")`'s

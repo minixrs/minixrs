@@ -873,11 +873,13 @@ in VFS's park table when the virtio console's notification arrives, and the retr
 ok` reports. Both children hold a fork-pool slot for as long as they live. The pool begins at slot
 20, which the battery itself holds; the `read(0)` child is in 21, the `/dev/hvc0` child in 22, and
 the rotation's first round runs `worker` in 23, `hello` in 24, `bigprog` in 25, `fileio` in 26 and
-`args` in 27 — the fork order the boot trace's `SYS_FORK` and `SYS_EXEC` lines record, and eight of
-the pool's twelve slots held at once. Later rounds take whichever slots are free by then. Either
-child can come back whenever its console happens to be fed, so every `wait()` in the battery
-recognises both by pid, and a round of the rotation that reaped one of them waits again for a child
-of its own.
+`args` in 27 — eight of the pool's twelve slots held at once. The boot trace records part of that
+order and not all of it: the kernel traces only the first six forks and the first six successful
+execs, so the `SYS_FORK` lines stop at slot 25 (`fileio`'s and `args`'s forks are the seventh and
+eighth), while the `SYS_EXEC` lines name the battery in 20 and all five of the round, 23 to 27.
+Later rounds take whichever slots are free by then. Either child can come back whenever its console
+happens to be fed, so every `wait()` in the battery recognises both by pid, and a round of the
+rotation that reaped one of them waits again for a child of its own.
 
 The probe the first child replaced asserted the opposite. Until 6.5 there was a `read()` on fd 1
 that expected `ENOSYS`, because TTY had no receive side; with one, that read would park the caller
@@ -909,15 +911,20 @@ than PM hardcoding one — and the rotation uses five:
   arguments to `exec`.
 
 **A round forks all five and then reaps all five, and there are three rounds.** Forking the five
-together makes them run side by side by construction — `hello` and `fileio` above all, two musl
-programs whose overlap is what proves each process has its own thread pointer. Reaping the whole
-round before the next begins means at most one `fileio` is ever alive, which matters because it
-truncates and rewrites one file. And each round's children are gone before the next round's are
-forked, so fork-pool slots are recycled with an advancing endpoint generation — visible in the boot
-trace as `SYS_FORK` → `SYS_EXEC` → `SYS_EXIT` triples, the proof that fork, exec, teardown and reap
-all compose. Three rounds, each for a reason: the first is every program's first exec; the second
-runs each slot again after a teardown; the third reuses a slot that has already been reused once, so
-the second round's own teardown is exercised too.
+together makes them run side by side by construction — `hello`, `fileio` and `args` above all, the
+three musl programs, whose overlap is what proves each process has its own thread pointer. Reaping
+the whole round before the next begins means at most one `fileio` is ever alive, which matters
+because it truncates and rewrites one file. And each round's children are gone before the next
+round's are forked, so fork-pool slots are recycled with an advancing endpoint generation. The boot
+trace does not show the later rounds' forks or execs — its heads are full by the end of the first
+round — so the proof that fork, exec, teardown and reap all compose is the rotation's own `ok` line:
+fifteen forks cannot succeed in a pool of twelve slots, one of them the battery's own, unless slots
+come back. The trace adds one glimpse, where a log happens to hold it: in every log read for chunk 7
+the last two of its seven `SYS_EXIT` lines are `nr=25` and `nr=23` a second time, the second round's
+`bigprog` and `worker` leaving the slots the first round's left. Three rounds, each for a reason:
+the first is every program's first exec; the second runs each slot again after a teardown; the third
+reuses a slot that has already been reused once, so the second round's own teardown is exercised
+too.
 
 Every child's exit status is checked against what its program exits with — `worker`'s positive
 sentinel, 0 for the other four. If every fork worked, every status was right and fifteen children

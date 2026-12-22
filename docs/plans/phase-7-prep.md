@@ -875,8 +875,8 @@ trace heads); how it works is in [the book](../../book/src/libc/overview.md#addi
 
 The musl image has 379 free zones and 180 free inodes of its 512 blocks and 256. Before `args` was
 added the three flavours left 412 (musl), 463 (SDK) and 476 (fallback) zones free and 181 inodes;
-the SDK's and the fallback's were not recounted with `args`. The kernel ELF went from 4,254,384
-bytes to 5,302,944.
+with `args` the fallback's image has 472 free zones and 180 free inodes (recounted 2026-12-22); the
+SDK's was not recounted. The kernel ELF went from 4,254,384 bytes to 5,302,944.
 
 **Observed.** Musl flavour, fed and typed where a full boot: disk and ramdisk 276 of 276 each with
 both screen verdicts, the reboot 7 of 7, the stubs boot 125 of 125; an SDK-flavour disk boot 276
@@ -884,9 +884,12 @@ of 276. Marker totals, counted from the files: 150 expected and 113 forbidden in
 and 5 per backend. **The budget did not move**: `minix.rs init: battery ok` at 24.9, 25.0, 25.4 and
 24.6 s into four disk boots and 24.7 s into a ramdisk boot, against 24.6 s three times at the merge
 base `32db592`; no timeout changed. A hand-run stubs-on full boot reached the same line at 421.3 s
-(364.6 s in chunk 6's record). The sysroot-absent fallback was built and not booted. The plan's
-ledger has the eight mutations — two of them honest "nothing moves" or "cannot show it per program"
-rows.
+(364.6 s in chunk 6's record). The sysroot-absent fallback was built and, in the review's fix round
+(2026-12-22), booted fed and typed: 258 of 276, exactly the eighteen `MISSING` lines
+[`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage) lists and no `FORBIDDEN` one,
+`len=14904` on the three `src=grant` exec lines, `rotation ok rounds=3 n=15`, both screen verdicts.
+The plan's ledger has the eight mutations — two of them honest "nothing moves" or "cannot show it
+per program" rows.
 
 **What it found that the scope above did not say:**
 
@@ -1115,6 +1118,14 @@ required marker.
   stays 512 KiB, and the streaming loader stays deferred until a stripped program nears it.
   `set_brk` crossing live `mmap` regions and `munmap`'s per-page sweep become reachable by any user
   at a shell prompt; M17's per-process memory cap likewise. Chunk 10 assigns or defers each by name.
+- **The SDK's image base, as documented, is not what the installed SDK does** (found by chunk 7's
+  whole-branch review, 2026-12-22). `build_c_sdk`'s comment in `kernel/build.rs` and the
+  [C library chapter](../../book/src/libc/overview.md) say the SDK's driver forces
+  `--image-base=0x100000`; chunk 7's SDK-flavour disk boot traced `name=hello src=grant
+  entry=0x201000 … len=34048 image_end=0x209000`, where the musl flavour's `hello` enters at
+  `0x101000`. The boot passed 276 of 276, so nothing is broken, but the chapter's SDK paragraphs and
+  that comment describe a driver that is not the one installed and need re-deriving against it.
+  Owner: the tooling hand-off of chunk 8.
 
 ## Explicit non-goals for the pre-7 window
 

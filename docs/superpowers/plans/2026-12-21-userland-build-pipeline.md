@@ -84,6 +84,9 @@ from cargo's report; two programs still.
   typed musl disk boot passed with `len=` at the stripped sizes.
 - The flavour decision, the warnings and the fallback were proved by the three builds. `c_sources`
   runs in every flavour, the fallback included (ruling 11).
+- **A failing nested build's diagnostics reach the terminal** — observed, not argued: a type error
+  injected into `worker` surfaced as rustc's own `error[E0308]` and then the build script's
+  `building minixrs-worker (server ELF) failed`; the file was restored from a scratchpad snapshot.
 - `HelloFlavor` kept its name (ruling 14).
 
 **Task 2 — the image (`380ac1b`).** 512 blocks and 256 inodes, and what follows.
@@ -102,8 +105,8 @@ from cargo's report; two programs still.
 **Task 3 — `args` (`174264b`).** Two source files, the third table row, the fifth rotation entry.
 
 - Installed and linked: musl 128,280 of 235,984; SDK 37,904 of 50,176. With it the musl image has
-  379 free zones and 180 free inodes (recounted from the tip's `rootfs.img`). The SDK's and the
-  fallback's were not recounted after `args`.
+  379 free zones and 180 free inodes (recounted from the tip's `rootfs.img`). The fallback's has 472
+  and 180 (recounted in the fix round below); the SDK's was not recounted after `args`.
 - `rotation ok rounds=3 n=15`; fork slots 20 (the battery), 21–22 (the proof children), 23–27 (the
   round's five): eight of twelve at the widest point. Marker totals from the files: 150 expected and
   113 forbidden common, 8 and 5 per backend, so 276 for each full boot; 7 for the reboot; 125 for
@@ -134,23 +137,22 @@ boot with the stubs on; the same boot read 364.6 s on 2026-12-20, with four prog
 rotation. The budget did not move and no timeout changed. The `fs.leak` phase went from about 0.05 s
 (256 probes) to about 0.11 s (512), by the host's arrival times. Both screen verdicts passed at look
 1 on the boots that were typed. The sysroot-absent fallback was **built** (its warning lists three
-names) and **not booted**: its eighteen missing lines in [`ci.md`](../../conventions/ci.md) are
-counted from the marker file.
+names) and not booted in this task; the fix round below booted it.
 
 The first worker's exit — the line `EXIT_TRACE_HEAD` was raised for — was the second traced exit of
 every default boot read (behind `bigprog`'s) and the fourth of the stubs-on full boot (behind stub
 D's, the `/dev/hvc0` child's and `bigprog`'s). The seventh-at-worst case was not observed.
 
-| # | Mutation                                                 | Observed                                                                                                                                  |
-| - | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 1 | `print.c`: one table entry 13 → 14                       | only `MISSING minix.rs args: two-file ok sum=350`; the log has `sum=357` three times                                                      |
-| 2 | a 600 KiB initialised array in `args`, musl              | build panic: `args installs at 742680 bytes stripped (850448 bytes unstripped), past VFS's staging buffer, callnr::VFS_EXEC_MAX (524288)` |
-| 3 | the same, SDK flavour                                    | build panic: `652304 bytes stripped (664640 bytes unstripped)`; nothing written under the SDK prefix                                      |
-| 4 | strip with `--remove-section=.note.minixrs.ident`        | build panic: `hello: missing/bad minixrs brand: MissingBrand` — the first row, so not per program                                         |
-| 5 | the cargo message match broken                           | build panic: `the nested build of minixrs-vm reported no single compiler_builtins rlib`; no fallback                                      |
-| 6 | a bogus `target/args/zzz.o` left in the output directory | **nothing moves**, by design: the link line is this run's sources                                                                         |
-| 7 | a new `userland/args/extra.c`                            | the build re-runs and the symbol is in the ELF; gone again when the file is removed                                                       |
-| 8 | a decoy rlib sorting last in the builtins directory      | the link still took the reported `63b47abd…` rlib                                                                                         |
+| # | Mutation                                                 | Observed                                                                                                                                                                                                             |
+| - | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 | `print.c`: one table entry 13 → 14                       | only `MISSING minix.rs args: two-file ok sum=350`; the log has `sum=357` three times                                                                                                                                 |
+| 2 | a 600 KiB initialised array in `args`, musl              | build panic: `args installs at 742680 bytes stripped (850448 bytes unstripped), past VFS's staging buffer, callnr::VFS_EXEC_MAX (524288)` — the wording of that day; reworded and re-observed in the fix round below |
+| 3 | the same, SDK flavour                                    | build panic: `652304 bytes stripped (664640 bytes unstripped)` (that day's wording too); nothing written under the SDK prefix                                                                                        |
+| 4 | strip with `--remove-section=.note.minixrs.ident`        | build panic: `hello: missing/bad minixrs brand: MissingBrand` — the first row, so not per program                                                                                                                    |
+| 5 | the cargo message match broken                           | build panic: `the nested build of minixrs-vm reported no single compiler_builtins rlib`; no fallback                                                                                                                 |
+| 6 | a bogus `target/args/zzz.o` left in the output directory | **nothing moves**, by design: the link line is this run's sources                                                                                                                                                    |
+| 7 | a new `userland/args/extra.c`                            | the build re-runs and the symbol is in the ELF; gone again when the file is removed                                                                                                                                  |
+| 8 | a decoy rlib sorting last in the builtins directory      | the link still took the reported `63b47abd…` rlib                                                                                                                                                                    |
 
 Every run-locally gate of `ci.md` exited 0 on the tip: `cargo fmt`, clippy on the workspace, MFS's
 server, the kernel and the kernel with `boot-stubs`, `cargo doc` for the five published crates,
@@ -166,25 +168,72 @@ C programs named where there are now three; and the fallback bullet's count of m
 corrected in passing. Not written anywhere, because no log of this branch holds it: the ESP's free
 cluster count.
 
+**The whole-branch review and its fix round (2026-12-22; `fcfacf2`, `fix(prep): whole-branch review,
+code (chunk 7)`, and `docs(prep): whole-branch review, documents (chunk 7)`).** A fresh reviewer,
+given the diff, found no blocker. What it found, and what was done:
+
+- **Row 3 of the three-boot matrix had been built and not booted, on a branch that rewrote the
+  fallback.** Booted now: `target/musl-sysroot/.stamp` moved aside, the build's warning ``no C
+  toolchain for the C programs (hello, fileio, args); packing `worker` under each name``, then a
+  fed, typed disk boot. `check-boot-log.sh disk`: 276 checked, **18 `MISSING`, 0 `FORBIDDEN`** —
+  `hello`'s five, `fileio`'s ten, `args`'s two and `[diag vfs] pm-exit reset closed=1`, exactly the
+  list in [`ci.md`](../../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage), which had been
+  counted from the marker file and is now an observation. `len=14904` (the `worker` ELF's size) on
+  the `name=hello`, `name=fileio` and `name=args` `src=grant` lines; `rotation ok rounds=3 n=15`;
+  `fs.leak ok n=512` with 472 free zones and 180 free inodes in the image; `battery ok` at 25.2 s;
+  the dumper exited 0 with both verdicts at look 1. The stamp was put back with `mv` (same 120
+  bytes, same mtime, same SHA-1) and the musl build after it installed 128,536 / 152,872 / 128,280.
+  No code defect and no document contradicted.
+- **Comments the branch had falsified.** `do_exec.rs` and `do_fork.rs` each said its trace had "the
+  same cadence" as `do_exit`'s, whose head became 7; both now say what is true and carry the note
+  `do_exit.rs` already had — the head is exactly full, and what raises it. The book and the
+  battery's doc comment said the trace records the rotation's fork order and shows slot recycling as
+  fork/exec/exit triples; with heads of 6, 6 and 7 it shows forks into 20–25, execs of 20 and 23–27,
+  and no fork or exec of rounds two and three. They now say so, and name what does prove recycling:
+  the `ok` line, since fifteen forks cannot succeed in a pool of twelve slots unless slots come
+  back. (In all seven logs read — four musl disk, one ramdisk, the SDK's and the fallback's — the
+  sixth and seventh traced exits are `nr=25` and `nr=23` a second time.)
+- **Stale live text:** the ramdisk pre-map's "255 leaked frames" in `kernel.md` (511, as the code
+  comment says); "`worker` as `hello`" in the marker commentary, `external/README.md` and `ci.yml`'s
+  comment (every C program's name); "two musl programs" (three); "the plan's disk" in two
+  `virtio-blk` test comments; "DS first" in the book, the marker commentary and `build.rs`'s own
+  comment, where the array's first row is `vm`.
+- **`kernel/build.rs`:** rulings 16–18; the brand gate's comment said one thing twice; the ceiling's
+  panic said "bytes stripped" of the unstripped fallback and now reads `<name> installs at <n> bytes
+  (stripped from <m> bytes)` or ``(the `worker` fallback, installed as built)``; the builtins scan's
+  doc comment names the JSON-escaped characters it does not unescape.
+- **Carried, not fixed** (ruling 19): the SDK's image base.
+
+| # | Mutation of the fix round                                             | Observed                                                                                                                                              |
+| - | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 | a garbage `userland/args/._junk.c`                                    | the build re-runs and succeeds, `args` still 128,280; with the dotfile skip disabled the same file is `clang failed to compile …/._junk.c`            |
+| 2 | the `args` row renamed `release`                                      | build panic: ``the `C_PROGRAMS` row named `release` cannot be built: its output directory is `target/release/` …``, before any program is built       |
+| 3 | a 600 KiB initialised array in `args`, musl (mutation 2 above, again) | build panic: ``args installs at 742680 bytes (stripped from 850448 bytes), past VFS's staging buffer, `callnr::VFS_EXEC_MAX` (524288)``               |
+| 4 | none — the agreement check of ruling 18, on real builds               | eighteen nested builds agreed in the default build and again with `--features boot-stubs` (PM built with the feature); a disagreement was not induced |
+
 ## Rulings
 
 Made on the user's behalf beyond the spec's R1–R6. R7 is in the spec's table; the rest were made
 during implementation.
 
-| #  | Ruling                                                                                           | Why                                                                                                                              | If wrong                                                                                                                    |
-| -- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| 1  | `args` is a fifth `ROTATION` entry (R7; the chat design said "exec'd once")                      | One code path for every exec'd program; three execs through the whole chain                                                      | Remove one array entry and recompute the same markers                                                                       |
-| 2  | `EXIT_TRACE_HEAD` 6 → 7, a kernel constant                                                       | `args` is a fourth child that can exit ahead of the first worker, whose exit is required; worst case by argument, never observed | One constant and two comments back; every boot prints one more `SYS_EXIT` line meanwhile                                    |
-| 3  | `EXEC_TRACE_HEAD` stays 6, with zero margin                                                      | The battery's exec and the round's five fill it exactly, on every boot, because a round is reaped before the next                | The next exec added ahead of the round's last loses a required line until the constant is raised; the alternative was 7 now |
-| 4  | `args` calls `setvbuf(stdout, NULL, _IOFBF, 0)`                                                  | Its first line left as two writes and another process's text landed between them in five boots of six                            | The program no longer shows musl's default buffering; delete the call and accept a split line                               |
-| 5  | `args` has no `FAIL` line; the `sum=350` marker is the check                                     | A comparison in `main.c` would put the table's content in both files                                                             | A wrong sum is a `MISSING` line, not a `FORBIDDEN` one — the same failing boot, a less direct message                       |
-| 6  | `fileio`'s `PAST_EOF` is `1 << 21`                                                               | It must be past the end of any file the image can hold, and the image doubled                                                    | One literal; the probe would have read inside a possible file                                                               |
-| 7  | `driver-rt`'s `gpt.rs` and `virtio-blk`'s fixtures moved to the new disk size                    | They model the real disk, and a fixture of the old one would pass while describing nothing                                       | Fixture literals only                                                                                                       |
-| 8  | MFS's layout test takes the two constants as its inputs; the expected layout stays literal       | It then describes the image the build makes, not a copy of its numbers                                                           | A resize fails the test until its literals are recomputed by hand — which is the intent                                     |
-| 9  | `mkfs-mfs`'s `TooBig` test sizes its files as three fifths of the image                          | Two 600 KB files fit 2 MiB, so the test had stopped testing                                                                      | One test                                                                                                                    |
-| 10 | The `worker` fallback is installed unstripped                                                    | Cargo built it; nothing here links it, and it is 15 KB                                                                           | The fallback's installed bytes are not what `llvm-strip` would leave — no marker reads the difference                       |
-| 11 | `c_sources` runs in every flavour, so an empty program directory panics even with no C toolchain | The directory is watched and a misspelt row is refused whichever toolchain is present                                            | A fallback build needs the sources present; one call to move                                                                |
-| 12 | `-I userland/<name>` is on the SDK call too                                                      | Both flavours must build the same program; `args` has a header                                                                   | One flag added back to a command whose absences are its point — the tooling rule says to question it                        |
-| 13 | Two different `compiler_builtins` rlibs in one nested build's report is a panic                  | It is not a choice a build script should make                                                                                    | A build that legitimately reports two fails until the match is taught which                                                 |
-| 14 | `HelloFlavor` keeps its name                                                                     | A rename touches `ci.md`'s table and every reader's memory for no behaviour                                                      | A rename later; the name says `hello` and means every C program                                                             |
-| 15 | `worker`'s `ARGV0_NAMES` gained `args`                                                           | The fallback execs `worker` under that name, and an unknown name prints the forbidden `stack FAIL`                               | One array entry; every new row owes the same                                                                                |
+| #  | Ruling                                                                                                          | Why                                                                                                                              | If wrong                                                                                                                       |
+| -- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 1  | `args` is a fifth `ROTATION` entry (R7; the chat design said "exec'd once")                                     | One code path for every exec'd program; three execs through the whole chain                                                      | Remove one array entry and recompute the same markers                                                                          |
+| 2  | `EXIT_TRACE_HEAD` 6 → 7, a kernel constant                                                                      | `args` is a fourth child that can exit ahead of the first worker, whose exit is required; worst case by argument, never observed | One constant and two comments back; every boot prints one more `SYS_EXIT` line meanwhile                                       |
+| 3  | `EXEC_TRACE_HEAD` stays 6, with zero margin                                                                     | The battery's exec and the round's five fill it exactly, on every boot, because a round is reaped before the next                | The next exec added ahead of the round's last loses a required line until the constant is raised; the alternative was 7 now    |
+| 4  | `args` calls `setvbuf(stdout, NULL, _IOFBF, 0)`                                                                 | Its first line left as two writes and another process's text landed between them in five boots of six                            | The program no longer shows musl's default buffering; delete the call and accept a split line                                  |
+| 5  | `args` has no `FAIL` line; the `sum=350` marker is the check                                                    | A comparison in `main.c` would put the table's content in both files                                                             | A wrong sum is a `MISSING` line, not a `FORBIDDEN` one — the same failing boot, a less direct message                          |
+| 6  | `fileio`'s `PAST_EOF` is `1 << 21`                                                                              | It must be past the end of any file the image can hold, and the image doubled                                                    | One literal; the probe would have read inside a possible file                                                                  |
+| 7  | `driver-rt`'s `gpt.rs` and `virtio-blk`'s fixtures moved to the new disk size                                   | They model the real disk, and a fixture of the old one would pass while describing nothing                                       | Fixture literals only                                                                                                          |
+| 8  | MFS's layout test takes the two constants as its inputs; the expected layout stays literal                      | It then describes the image the build makes, not a copy of its numbers                                                           | A resize fails the test until its literals are recomputed by hand — which is the intent                                        |
+| 9  | `mkfs-mfs`'s `TooBig` test sizes its files as three fifths of the image                                         | Two 600 KB files fit 2 MiB, so the test had stopped testing                                                                      | One test                                                                                                                       |
+| 10 | The `worker` fallback is installed unstripped                                                                   | Cargo built it; nothing here links it, and it is 15 KB                                                                           | The fallback's installed bytes are not what `llvm-strip` would leave — no marker reads the difference                          |
+| 11 | `c_sources` runs in every flavour, so an empty program directory panics even with no C toolchain                | The directory is watched and a misspelt row is refused whichever toolchain is present                                            | A fallback build needs the sources present; one call to move                                                                   |
+| 12 | `-I userland/<name>` is on the SDK call too                                                                     | Both flavours must build the same program; `args` has a header                                                                   | One flag added back to a command whose absences are its point — the tooling rule says to question it                           |
+| 13 | Two different `compiler_builtins` rlibs in one nested build's report is a panic                                 | It is not a choice a build script should make                                                                                    | A build that legitimately reports two fails until the match is taught which                                                    |
+| 14 | `HelloFlavor` keeps its name                                                                                    | A rename touches `ci.md`'s table and every reader's memory for no behaviour                                                      | A rename later; the name says `hello` and means every C program                                                                |
+| 15 | `worker`'s `ARGV0_NAMES` gained `args`                                                                          | The fallback execs `worker` under that name, and an unknown name prints the forbidden `stack FAIL`                               | One array entry; every new row owes the same                                                                                   |
+| 16 | A `C_PROGRAMS` name that is a directory cargo or the build owns under `target/` is a build panic (review round) | `target/<name>/` is the documented output directory, and a row named `release` or `musl-sysroot` would write into someone else's | A program wanting a listed name is refused until the list or the name changes; `musl-build` was added beyond the review's list |
+| 17 | `c_sources` skips file names beginning with `.` (review round)                                                  | An AppleDouble `._main.c` or an editor's temporary ends in `.c` and is not C                                                     | A source deliberately named `.x.c` is silently not built — and a directory holding only such files panics as empty             |
+| 18 | Nested builds that report different `compiler_builtins` rlibs are a build panic (review round)                  | "Every build reports the same file" was asserted in a comment and the last report kept; now the link's rlib is every server's    | A toolchain or feature set that legitimately gives two crates two rlibs fails the build until the check is taught which        |
+| 19 | The SDK's image base is carried, not fixed (review round)                                                       | The SDK boot passes; re-deriving the chapter needs the installed SDK's driver read, which is tooling's                           | The book and `build_c_sdk`'s comment stay wrong about the SDK until chunk 8's hand-off — a reader is misled, no boot is        |
