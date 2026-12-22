@@ -117,6 +117,9 @@ struct CProgram {
 ///
 /// Table order is manifest order, so it decides the programs' inode and zone
 /// numbers in the image: append, do not reorder.
+///
+/// A row's name is also a directory directly under `target/`, so it may not be
+/// one cargo or this build already owns ([`assert_c_program_names`]).
 const C_PROGRAMS: &[CProgram] = &[
     // The first C program (slice 5.6).
     CProgram {
@@ -147,6 +150,45 @@ struct BuiltC {
     /// Size of the linked, unstripped `target/<name>/<name>`; `None` in the
     /// `worker` fallback, where nothing was linked or stripped here.
     unstripped_len: Option<usize>,
+}
+
+/// Directories directly under `target/` that are not a C program's to take:
+/// cargo's own profile and bookkeeping directories, and the ones this build
+/// and its tools write. (`aarch64-…` and `x86_64-…` target directories are
+/// refused by prefix.)
+const RESERVED_TARGET_DIRS: &[&str] = &[
+    "debug",
+    "release",
+    "doc",
+    "tmp",
+    "package",
+    "minixrs-user",
+    "musl-sysroot",
+    "musl-build",
+    "gen-c-headers",
+];
+
+/// Refuse a [`C_PROGRAMS`] row whose name cannot be its output directory.
+///
+/// A program's objects, its linked ELF and its stripped copy land in
+/// `target/<name>/`, so a row named `release` would write into cargo's profile
+/// directory and one named `musl-sysroot` into the sysroot. Also refused: an
+/// empty name, one with a `/` (no longer one directory under `target/`) and
+/// one beginning with `.`. Run before anything is built, in every flavour.
+fn assert_c_program_names() {
+    for program in C_PROGRAMS {
+        let name = program.name;
+        let reserved = RESERVED_TARGET_DIRS.contains(&name)
+            || name.starts_with("aarch64-")
+            || name.starts_with("x86_64-");
+        assert!(
+            !name.is_empty() && !name.contains('/') && !name.starts_with('.') && !reserved,
+            "the `C_PROGRAMS` row named `{name}` cannot be built: its output directory is \
+             `target/{name}/`, and the name is empty, holds a `/`, begins with `.`, or is a \
+             directory cargo or this build already owns under `target/` \
+             ({RESERVED_TARGET_DIRS:?}, `aarch64-*`, `x86_64-*`). Rename the program."
+        );
+    }
 }
 
 /// The table's names as one list, for the host-side warnings.
@@ -280,7 +322,8 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         ("minixrs-vm", workspace.join("servers/vm"), 7), // VM_PROC_NR
         ("minixrs-ds", workspace.join("servers/ds"), 5), // DS_PROC_NR
         // **This ordering is load-bearing, and it is a chain, not a preference.**
-        // DS must come first so every later server's `DS_PUBLISH` lands. After
+        // DS must come second, with only VM before it (see this function's doc
+        // comment), so every later server's `DS_PUBLISH` lands. After
         // that, each server has to reach its receive loop before its first client
         // does a `DS_RETRIEVE`, because publish-before-retrieve is not guaranteed
         // by construction — it holds only because the archive is packed in this
@@ -394,10 +437,13 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
 
     let mut modules: Vec<(i32, String, Vec<u8>)> = Vec::with_capacity(servers.len());
     // The `compiler_builtins` rlib the nested builds of **this run** used, as
-    // each one's cargo reported it (spec U6). Every nested build shares one
-    // target directory and one `-Zbuild-std` unit, so each reports the same
-    // file; the last report is the one kept, and the musl flavour links it.
-    let mut builtins: Option<PathBuf> = None;
+    // each one's cargo reported it (spec U6), with the crate that reported it.
+    // Every nested build shares one target directory and one `-Zbuild-std`
+    // unit, so each should report the same file — and that is checked, not
+    // assumed: a build that reports a different rlib from the one before it
+    // is a panic below, so the file the musl flavour links is the one every
+    // server of this run was built against.
+    let mut builtins: Option<(&str, PathBuf)> = None;
     for (crate_name, crate_dir, proc_nr) in &servers {
         // Per-crate feature flags for the nested build, which has its own feature
         // resolution and inherits nothing from the kernel's.
@@ -428,7 +474,18 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
             );
         }
         let (elf, rlib) = build_server(crate_name, crate_dir, workspace, extra);
-        builtins = Some(rlib);
+        if let Some((prev_crate, prev_rlib)) = &builtins {
+            assert!(
+                *prev_rlib == rlib,
+                "the nested builds disagree on the compiler_builtins rlib: {prev_crate} \
+                 reported {} and {crate_name} reported {}. One run's builds share a \
+                 target directory and a `-Zbuild-std` unit, so the musl flavour has no \
+                 single file to link until they agree.",
+                prev_rlib.display(),
+                rlib.display()
+            );
+        }
+        builtins = Some((crate_name, rlib));
         let bytes = std::fs::read(&elf)
             .unwrap_or_else(|e| panic!("reading {crate_name} ELF {}: {e}", elf.display()));
         // Pack-time gate: refuse to embed an unbranded/foreign ELF. Runtime
@@ -441,7 +498,7 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         modules.push((*proc_nr, name.to_string(), bytes));
     }
 
-    let builtins = builtins.expect("the server list is not empty");
+    let (_, builtins) = builtins.expect("the server list is not empty");
 
     // The C programs ([`C_PROGRAMS`]). Each is built from the `*.c` files of
     // `userland/<name>/` rather than by cargo, and none is a boot-archive
@@ -467,6 +524,7 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         .find(|(_, name, _)| name == "worker")
         .map(|(_, _, bytes)| bytes.clone())
         .expect("worker must be packed before the C-program fallback");
+    assert_c_program_names();
     let c_flavor = select_c_flavor(workspace);
     let programs: Vec<BuiltC> = C_PROGRAMS
         .iter()
@@ -520,10 +578,9 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
     for program in &programs {
         let name = program.name;
         // Same pack-time brand gate the servers get, on the bytes that are
-        // installed — the **stripped** file (spec U4), so a strip that took the
-        // note with it is a build failure. For the real C build this is also
-        // what turns a regressed crt1.c brand block into a *build* failure
-        // rather than a boot failure.
+        // installed — the **stripped** file (spec U4). So a strip that took the
+        // note with it, or a regressed `crt1.c` brand block in a real C build,
+        // is a *build* failure rather than a boot one.
         //
         // (The gate is written out at each site rather than factored into a
         // per-module helper on purpose: the `rootfs` blob below is NOT an ELF,
@@ -533,8 +590,7 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         // not the gate for the copy that runs: slice 5.9 execs them out of the
         // filesystem, where the runtime `scan_brand` in `elf::load_into` is the
         // sole gate. It stays because the bytes checked here are the bytes
-        // installed, so a regressed `crt1.c` brand block is still a *build*
-        // failure rather than a boot one.
+        // installed.
         if let Err(e) = minixrs_kernel_shared::brand::scan_brand(&program.bytes) {
             panic!("{name}: missing/bad minixrs brand: {e:?}");
         }
@@ -550,13 +606,13 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         //
         // The ceiling (spec U5): every row, on the installed bytes. VFS stages
         // the file whole, so one that does not fit cannot be exec'd at all.
-        let unstripped = match program.unstripped_len {
-            Some(len) => format!("{len} bytes unstripped"),
+        let origin = match program.unstripped_len {
+            Some(len) => format!("stripped from {len} bytes"),
             None => "the `worker` fallback, installed as built".to_string(),
         };
         assert!(
             program.bytes.len() <= VFS_EXEC_MAX,
-            "{name} installs at {} bytes stripped ({unstripped}), past VFS's staging \
+            "{name} installs at {} bytes ({origin}), past VFS's staging \
              buffer, `callnr::VFS_EXEC_MAX` ({VFS_EXEC_MAX}). Shrink the program, or \
              raise `callnr::VFS_EXEC_MAX` — it is the one constant that bounds this.",
             program.bytes.len(),
@@ -862,6 +918,12 @@ fn select_c_flavor(workspace: &std::path::Path) -> HelloFlavor {
 /// so a new, removed or edited `.c` **or `.h`** re-runs the build, which a
 /// watch on the files found today would not do for a file added tomorrow.
 ///
+/// A file whose name begins with `.` is not a source, whatever it ends in:
+/// macOS writes an AppleDouble `._main.c` beside a `main.c` on some
+/// filesystems and editors leave dot-prefixed temporaries, and neither is C.
+/// (The directory watch still sees them, so one appearing re-runs the build
+/// and changes nothing.)
+///
 /// A directory with no `.c` is a panic naming it — a [`C_PROGRAMS`] row whose
 /// name is misspelt, or whose sources were never added.
 fn c_sources(workspace: &std::path::Path, name: &str) -> Vec<PathBuf> {
@@ -875,7 +937,12 @@ fn c_sources(workspace: &std::path::Path, name: &str) -> Vec<PathBuf> {
                 .unwrap_or_else(|e| panic!("reading an entry of {}: {e}", dir.display()))
                 .path()
         })
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "c"))
+        .filter(|path| {
+            let hidden = path
+                .file_name()
+                .is_some_and(|file| file.to_string_lossy().starts_with('.'));
+            !hidden && path.is_file() && path.extension().is_some_and(|ext| ext == "c")
+        })
         .collect();
     sources.sort();
     assert!(
@@ -1157,10 +1224,12 @@ fn build_c_musl(
 /// By string search on the one line: `build.rs` has no JSON parser, and a crate
 /// for it would be the lockfile's second third-party package. The price is that
 /// this leans on cargo's compact one-line encoding and on a path free of `"`,
-/// `,` and `]` — and anything else is `None` or a path that is not a file,
-/// which the caller turns into a panic. It never falls back to looking in the
-/// build directory: that holds an rlib per toolchain it was ever built with,
-/// and picking one by sort order is the guess this replaces.
+/// `,` and `]`. A backslash or a control character in the path would arrive
+/// JSON-escaped (`\\`, `\u001f`) and is not unescaped here. Any of those gives
+/// `None` or a path that is not a file, which the caller turns into a panic —
+/// never a wrong pick. It never falls back to looking in the build directory:
+/// that holds an rlib per toolchain it was ever built with, and picking one by
+/// sort order is the guess this replaces.
 fn compiler_builtins_rlib(cargo_stdout: &str) -> Option<PathBuf> {
     let mut found: Option<PathBuf> = None;
     for line in cargo_stdout.lines() {

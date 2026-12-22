@@ -36,8 +36,8 @@ work tree is left **pristine**, because the `c-headers` CI job asserts a clean
 
 Nothing builds musl automatically. `kernel/build.rs` presence-checks
 `target/musl-sysroot/.stamp` and, when it is missing or stale, packs the
-`worker` ELF under the name `hello` and emits a `cargo::warning` — so a fresh
-clone still boots green, it just loses the slice-5.6 C markers. Kicking off a
+`worker` ELF under the name of every C program and emits a `cargo::warning` — so
+a fresh clone still boots green, it just loses the C programs' own markers. Kicking off a
 multi-minute libc build from inside a cargo build script would be worse.
 
 ### Bumping the pin

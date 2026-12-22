@@ -573,12 +573,14 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
 /// [`ROTATION`], and one line to say how it went.
 ///
 /// **A round forks all five, then reaps all five.** So the five run side by
-/// side by construction — `hello` and `fileio` above all, whose overlap is
-/// what proves per-process `TPIDR_EL0` (a shared thread pointer faults one of
-/// them) — and each round's children are gone before the next round's are
-/// forked, which recycles the same fork slots with an advancing endpoint
-/// generation: the `SYS_FORK` / `SYS_EXEC` / `SYS_EXIT` triples of the boot
-/// trace.
+/// side by construction — `hello`, `fileio` and `args` above all, the three
+/// musl programs, whose overlap is what proves per-process `TPIDR_EL0` (a
+/// shared thread pointer faults one of them) — and each round's children are
+/// gone before the next round's are forked, which recycles the same fork
+/// slots with an advancing endpoint generation. The boot trace does not show
+/// that: its fork and exec heads are full by the end of the first round. The
+/// `ok` line does — fifteen forks cannot succeed in a pool of twelve slots,
+/// one of them the battery's own, unless slots come back.
 ///
 /// **The reaps are counted by pid.** A `wait()` returns whichever child
 /// exited, and that can be a proof child ([`ProofChildren`]): it is absorbed —

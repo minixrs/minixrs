@@ -36,7 +36,7 @@ minix.rs booting on aarch64
 # slot 15, a slot slice 6.10 added) in 6.10.
 #
 # The order below is `kernel/build.rs`'s `servers` array, and it is load-bearing
-# rather than cosmetic: DS first so every later DS_PUBLISH lands, then each
+# rather than cosmetic: VM, then DS so every later DS_PUBLISH lands, then each
 # server before its first client's DS_RETRIEVE -- ds < tty < memory < vblk < mfs
 # < vfs < pm, vcon < vfs, and vinput < vfs.
 # MEM precedes MFS (MFS's `bdev.ds` lookup) and MFS precedes VFS (VFS's `fs.ds`
@@ -540,9 +540,10 @@ minix.rs hello: iov ok match=1
 #
 # Every marker below is identical with and without `boot-stubs` AND with and
 # without the musl sysroot. That is what the FIXED image size buys: in the
-# sysroot-absent build `kernel/build.rs` packs the 15 KB `worker` ELF as `hello`,
-# so a content-sized image would make len/pages/blocks config-dependent -- the
-# slice-5.5/5.6 "right in one config, vacuous in the other" trap.
+# sysroot-absent build `kernel/build.rs` packs the 15 KB `worker` ELF under the
+# name of every C program, so a content-sized image would make
+# len/pages/blocks config-dependent -- the slice-5.5/5.6 "right in one config,
+# vacuous in the other" trap.
 
 # The kernel copies the archive's `rootfs` blob into fresh RAM frames and maps
 # them into the memory driver's address space, page by page. Every field is a

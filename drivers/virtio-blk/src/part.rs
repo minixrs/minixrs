@@ -394,7 +394,7 @@ mod tests {
         buf
     }
 
-    /// A 128-slot table on the plan's disk.
+    /// A 128-slot table on the real disk.
     fn table(parts: &[Part]) -> Vec<u8> {
         table_with(DISK, 128, parts)
     }
@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn a_ragged_or_empty_device_is_refused_before_its_table_is_read() {
-        // One sector over the plan's disk.
+        // One sector over the real disk.
         let why = scan(&disk_image(), 77_825).unwrap_err();
         assert_eq!(why, RootFail::Geometry { capacity: 77_825 });
         assert_eq!(why.to_string(), "root FAIL geometry capacity=77825");

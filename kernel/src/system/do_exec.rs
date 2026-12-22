@@ -101,7 +101,16 @@ use crate::uart::Uart;
 const _: () = assert!(EXEC_NAME_LEN <= PROC_NAME_LEN);
 
 /// Leading `SYS_EXEC` calls traced explicitly, plus an every-100th steady
-/// sample — same cadence as `do_fork`/`do_exit`, its lifecycle siblings.
+/// sample — the shape `do_fork`'s and `do_exit`'s traces have, with
+/// `do_fork`'s head; `do_exit`'s is one longer (7, since pre-Phase-7 chunk 7).
+/// Only successful execs are counted.
+///
+/// The head is exactly full for the required boot markers: the battery's
+/// exec and the five of its first round (`worker`, `hello`, `bigprog`,
+/// `fileio`, `args`). A new successful exec before the first round ends
+/// pushes a required line out, so it raises this in the same change —
+/// `tests/qemu-boot.expected` has the lines, and "Markers" in
+/// `docs/conventions/testing-and-markers.md` the margins.
 const EXEC_TRACE_HEAD: u64 = 6;
 const EXEC_TRACE_EVERY: u64 = 100;
 static EXEC_COUNT: AtomicU64 = AtomicU64::new(0);
