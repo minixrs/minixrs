@@ -47,8 +47,8 @@ use crate::uspace::RAMDISK_WINDOW_SIZE;
 /// Blocks in the root filesystem image: 512 × 4 KiB = 2 MiB.
 ///
 /// **Fixed, not derived from the content.** When the musl sysroot is absent
-/// `kernel/build.rs` packs the 15 KB `worker` ELF under the name `hello`, so a
-/// content-sized image would make every size-derived boot marker
+/// `kernel/build.rs` packs the 15 KB `worker` ELF under every C program's
+/// name, so a content-sized image would make every size-derived boot marker
 /// config-dependent — the slice-5.5/5.6 "right in one config, vacuous in the
 /// other" trap. An image that outgrows this is a *build* failure naming this
 /// constant (`MkfsError::TooBig`), with a one-constant fix.
@@ -126,8 +126,9 @@ pub const ROOTFS_PATTERN_PATH: &str = "/etc/pattern";
 ///
 /// **Mandatory rather than filler.** Seven direct zones cover 28 KiB, so a file
 /// past that boundary is what keeps the single-indirect arm (and mkfs's indirect
-/// writer) live. `/bin/hello` cannot serve: it is ~200 KB with a real C
-/// toolchain but the 15 KB `worker` ELF in the musl-sysroot-absent fallback,
+/// writer) live. `/bin/hello` cannot serve: it is ~129 KB as installed by the
+/// in-tree musl flavour (~34 KB by the SDK's) but the 15 KB `worker` ELF in
+/// the musl-sysroot-absent fallback,
 /// which fits inside the direct zones — so an indirect proof keyed on it would be
 /// dead in exactly the configuration CI's non-QEMU jobs build. This length is
 /// constant in every configuration.

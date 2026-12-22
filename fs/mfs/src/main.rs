@@ -1773,7 +1773,8 @@ const PROBE_LEN: usize = 32;
 /// **`/etc/pattern` at [`INDIRECT_POS`]** is the single-indirect case, and it is
 /// **the only thing in the whole boot that reaches that arm** — which is why slice
 /// 5.7 made that file mandatory rather than filler. Keyed on `/etc/pattern` and
-/// not on `/bin/hello`: `hello` is ~200 KB with a real C toolchain but the 15 KB
+/// not on `/bin/hello`: `hello` is ~129 KB as installed by the in-tree musl
+/// flavour (~34 KB by the SDK's) but the 15 KB
 /// `worker` ELF in the sysroot-absent fallback, which fits inside the seven direct
 /// zones, so a proof keyed on it would be vacuous in exactly the configuration
 /// CI's non-QEMU jobs build. This file's size is constant in both.

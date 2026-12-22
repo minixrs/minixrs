@@ -140,15 +140,20 @@ minix.rs booting on aarch64
 #             execs -- pushes one of the round's out, and which one is the
 #             scheduler's choice; whoever adds one raises EXEC_TRACE_HEAD in
 #             the same change.
-#   SYS_EXIT  the first worker's exit is the second of the boot in every log
-#             read (bigprog's is the first). Nothing orders it, though: by
+#   SYS_EXIT  the first worker's exit is the second of the boot in every
+#             default-boot log read (bigprog's, `target=b nr=25`, is the
+#             first), and was the fourth of the one stubs-on full boot read
+#             for pre-Phase-7 chunk 7 -- behind stub D's (19), the /dev/hvc0
+#             child's (`target=b nr=22`) and bigprog's. Nothing orders it,
+#             though: by
 #             construction the round's other four -- `hello`, `bigprog`,
 #             `fileio`, `args` -- can all exit before it, and so can the
 #             /dev/hvc0 child on a host slow enough for the feeder to beat
 #             the rotation. That makes it the SIXTH AT WORST on a default
 #             boot (one call of margin), and the SEVENTH on a stubs-on boot,
 #             where stub D's exit comes first -- exactly EXIT_TRACE_HEAD, no
-#             margin. The head was six until pre-Phase-7 chunk 7: `args` is a
+#             margin. That worst case is argued, not observed. The head was
+#             six until pre-Phase-7 chunk 7: `args` is a
 #             fourth child that can exit ahead of the worker, and the head
 #             went up by one with it, which keeps both margins where they
 #             were. The rule: a child that can exit before the first worker
@@ -627,7 +632,9 @@ minix.rs hello: iov ok match=1
 # ...and the single-indirect arm, read at offset 7*4096 of `/etc/pattern`. This is
 # THE ONLY MARKER IN THE WHOLE BOOT THAT REACHES THAT ARM, which is why slice 5.7
 # made that file mandatory rather than filler. Deliberately NOT keyed on
-# /bin/hello: hello is ~200 KB with a real C toolchain but the 15 KB `worker` ELF
+# /bin/hello: hello is ~129 KB as installed by the in-tree musl flavour (~34 KB
+# by the SDK's; the installed file is stripped since pre-Phase-7 chunk 7) but
+# the 15 KB `worker` ELF
 # in the sysroot-absent fallback, which fits inside the seven direct zones -- so a
 # proof keyed on it would be vacuous in exactly the configuration CI's non-QEMU
 # jobs build. /etc/pattern is 40 KiB in both.
@@ -857,11 +864,12 @@ minix.rs battery: open.deny ok n=11
 #
 # /etc/pattern, NOT /bin/hello, and the count IS asserted because of it: 40 KiB
 # is constant in every configuration (that is what slice 5.7 made the file
-# mandatory for), while hello is ~46 KB with the SDK, ~200 KB with in-tree musl,
-# and ~15 KB in the sysroot-absent fallback -- a marker keyed on hello would be
-# vacuous in two configurations out of three (the 5.5/5.6 lesson). It is also
-# ~5x cheaper, which matters: VFS's whole prologue runs before its receive loop,
-# so every client waits behind this, and under CI's TCG the 200 KB version put
+# mandatory for), while hello installs at ~34 KB with the SDK, ~129 KB with
+# in-tree musl, and ~15 KB in the sysroot-absent fallback -- a marker keyed on
+# hello would be vacuous in two configurations out of three (the 5.5/5.6
+# lesson). It is also several times cheaper, which matters: VFS's whole prologue
+# runs before its receive loop, so every client waits behind this, and under
+# CI's TCG the version that staged hello -- ~200 KB then, unstripped -- put
 # qemu-smoke's 45-second budget at risk. Staging hello itself is not lost -- the
 # live /bin/hello exec does exactly that, once in every round of the rotation.
 [diag vfs] exec.stage ok n=40960

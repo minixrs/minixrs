@@ -146,9 +146,10 @@ pub fn zmap_bit_set(img: &[u8], zone: u32) -> Option<bool> {
 /// This exists for one caller: `kernel/build.rs`, which needs to know that the
 /// image it *just built* leaves room for `/etc/scratch` to grow at runtime. That
 /// cannot be settled by a unit test on a fixture, because the image's largest
-/// file is `/bin/hello`, whose size is a property of the toolchain flavour
-/// (~200 KB with in-tree musl, ~47 KB with the SDK, ~15 KB in the
-/// sysroot-absent fallback) and is not knowable here.
+/// files are the C programs (`/bin/hello`, `/bin/fileio`, `/bin/args`), whose
+/// installed sizes are a property of the toolchain flavour (`hello` is
+/// ~129 KB with in-tree musl, ~34 KB with the SDK, ~15 KB in the
+/// sysroot-absent fallback) and are not knowable here.
 pub fn free_zones(img: &[u8]) -> Option<usize> {
     let l = image_layout(img)?;
     let mut free = 0;
