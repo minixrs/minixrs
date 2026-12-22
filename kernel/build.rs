@@ -11,7 +11,7 @@
 // macOS-ar/ELF-object mismatch entirely.
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use minixrs_kernel_shared::callnr::VFS_EXEC_MAX;
 
@@ -97,7 +97,62 @@ fn main() {
     }
 }
 
-/// Which toolchain built the C programs (`hello`, `fileio`), in strict
+/// One C program on the root filesystem: a row of [`C_PROGRAMS`].
+struct CProgram {
+    /// The program's directory under `userland/`, its output directory under
+    /// `target/`, and the name its ELF is linked under.
+    name: &'static str,
+    /// Where it is installed in the root filesystem image — a
+    /// `kernel_shared::rootfs` constant, so the battery that execs it and the
+    /// image that holds it cannot name two different paths.
+    install: &'static str,
+}
+
+/// Every C program the build installs on the root filesystem (pre-Phase-7
+/// chunk 7, spec U1). **Adding one is a directory and a row here**: its sources
+/// are every `*.c` directly in `userland/<name>/` ([`c_sources`]), and
+/// everything that used to name `hello` and `fileio` — the flavour decision,
+/// the SDK and `worker` warnings, the brand gate, the ceiling check and
+/// [`build_rootfs`] — iterates this table.
+///
+/// Table order is manifest order, so it decides the programs' inode and zone
+/// numbers in the image: append, do not reorder.
+const C_PROGRAMS: &[CProgram] = &[
+    // The first C program (slice 5.6).
+    CProgram {
+        name: "hello",
+        install: minixrs_kernel_shared::rootfs::ROOTFS_HELLO_PATH,
+    },
+    // The C file-I/O proof (pre-Phase-6 chunk 5).
+    CProgram {
+        name: "fileio",
+        install: minixrs_kernel_shared::rootfs::ROOTFS_FILEIO_PATH,
+    },
+];
+
+/// A [`C_PROGRAMS`] row as built: the bytes that go into the image.
+struct BuiltC {
+    name: &'static str,
+    install: &'static str,
+    /// What is brand-checked, measured against `VFS_EXEC_MAX` and installed:
+    /// `target/<name>/<name>.stripped` for a real C build, the `worker` ELF in
+    /// the fallback.
+    bytes: Vec<u8>,
+    /// Size of the linked, unstripped `target/<name>/<name>`; `None` in the
+    /// `worker` fallback, where nothing was linked or stripped here.
+    unstripped_len: Option<usize>,
+}
+
+/// The table's names as one list, for the host-side warnings.
+fn c_program_names() -> String {
+    C_PROGRAMS
+        .iter()
+        .map(|program| program.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Which toolchain built the C programs ([`C_PROGRAMS`]), in strict
 /// preference order. One flavor per build, applied to every C program.
 ///
 /// `Musl` is **not** a fallback, and the distinction matters. CI's blocking
@@ -114,10 +169,11 @@ enum HelloFlavor {
     /// host-side report — the boot log cannot distinguish flavors.
     Sdk { prefix: PathBuf, stamp: String },
     /// `target/musl-sysroot` (slice 5.6): the stand-in triple
-    /// `aarch64-unknown-linux-musl`, `<name>.ld`, and an explicit `rust-lld` line.
+    /// `aarch64-unknown-linux-musl`, `userland/c-program.ld`, and an explicit
+    /// `rust-lld` line.
     Musl,
-    /// No C toolchain: the `worker` ELF packed *under the names* `hello` and
-    /// `fileio`.
+    /// No C toolchain: the `worker` ELF packed *under the name* of every
+    /// [`C_PROGRAMS`] row.
     Worker,
 }
 
@@ -331,6 +387,11 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
     ];
 
     let mut modules: Vec<(i32, String, Vec<u8>)> = Vec::with_capacity(servers.len());
+    // The `compiler_builtins` rlib the nested builds of **this run** used, as
+    // each one's cargo reported it (spec U6). Every nested build shares one
+    // target directory and one `-Zbuild-std` unit, so each reports the same
+    // file; the last report is the one kept, and the musl flavour links it.
+    let mut builtins: Option<PathBuf> = None;
     for (crate_name, crate_dir, proc_nr) in &servers {
         // Per-crate feature flags for the nested build, which has its own feature
         // resolution and inherits nothing from the kernel's.
@@ -360,7 +421,8 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
                 crate_dir.join("font").display()
             );
         }
-        let elf = build_server(crate_name, crate_dir, workspace, extra);
+        let (elf, rlib) = build_server(crate_name, crate_dir, workspace, extra);
+        builtins = Some(rlib);
         let bytes = std::fs::read(&elf)
             .unwrap_or_else(|e| panic!("reading {crate_name} ELF {}: {e}", elf.display()));
         // Pack-time gate: refuse to embed an unbranded/foreign ELF. Runtime
@@ -373,49 +435,58 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         modules.push((*proc_nr, name.to_string(), bytes));
     }
 
-    // The C programs: `hello` — the first one (slice 5.6) — and `fileio`, the
-    // file-I/O proof (pre-Phase-6 chunk 5). Each is built from
-    // `userland/<name>/<name>.c` rather than by cargo, and neither is a
-    // boot-archive module: both are packed only into the rootfs image below.
+    let builtins = builtins.expect("the server list is not empty");
+
+    // The C programs ([`C_PROGRAMS`]). Each is built from the `*.c` files of
+    // `userland/<name>/` rather than by cargo, and none is a boot-archive
+    // module: they are packed only into the rootfs image below.
     //
     // With neither C toolchain available, fall back to packing the `worker` ELF
-    // *under both names*. Presence-checking the SYSROOTS rather than the musl
-    // submodule is deliberate: a fresh clone that ran `git submodule update` but
-    // not `tools/build-musl.sh` would otherwise trigger a multi-minute musl build
-    // from inside a cargo build script. The fallback keeps every boot green with
-    // no feature flag — only the C programs' own markers go missing.
+    // *under every program's name*. Presence-checking the SYSROOTS rather than
+    // the musl submodule is deliberate: a fresh clone that ran `git submodule
+    // update` but not `tools/build-musl.sh` would otherwise trigger a
+    // multi-minute musl build from inside a cargo build script. The fallback
+    // keeps every boot green with no feature flag — only the C programs' own
+    // markers go missing.
     //
-    // **One flavour for both.** Selection is presence-based (an SDK prefix, then
-    // the in-tree sysroot), and nothing about it depends on the program, so two
-    // calls that disagree mean the selector itself is broken — `fileio` built
-    // with the SDK beside an in-tree `hello` would make every row of the
-    // three-boot matrix test half of what it claims. Both arms of the mismatch
-    // panic rather than pick one.
+    // **One flavour for all of them.** Selection is presence-based (an SDK
+    // prefix, then the in-tree sysroot), and nothing about it depends on the
+    // program — one built with the SDK beside an in-tree neighbour would make
+    // every row of the three-boot matrix test half of what it claims. So the
+    // decision is made **once, here, before any program is built**, and every
+    // row is then built by that flavour: there is no second decision that
+    // could disagree with the first.
     let worker_bytes = modules
         .iter()
         .find(|(_, name, _)| name == "worker")
         .map(|(_, _, bytes)| bytes.clone())
         .expect("worker must be packed before the C-program fallback");
-    let (c_flavor, hello_bytes, fileio_bytes) = match (
-        build_c_program(workspace, "hello"),
-        build_c_program(workspace, "fileio"),
-    ) {
-        (Some((hello_flavor, hello)), Some((fileio_flavor, fileio))) => {
-            assert!(
-                std::mem::discriminant(&hello_flavor) == std::mem::discriminant(&fileio_flavor),
-                "`hello` and `fileio` were built by different C toolchain flavours; the \
-                 selection is presence-based, so this is a bug in `build_c_program`"
-            );
-            (hello_flavor, hello, fileio)
-        }
-        (None, None) => (HelloFlavor::Worker, worker_bytes.clone(), worker_bytes),
-        (hello, fileio) => panic!(
-            "one C program found a toolchain and the other did not (hello: {}, fileio: \
-             {}); the selection is presence-based, so this is a bug in `build_c_program`",
-            hello.is_some(),
-            fileio.is_some(),
-        ),
-    };
+    let c_flavor = select_c_flavor(workspace);
+    let programs: Vec<BuiltC> = C_PROGRAMS
+        .iter()
+        .map(|program| {
+            // Read in every flavour, the fallback included: the directory is
+            // watched and an empty one is refused whichever toolchain is here.
+            let sources = c_sources(workspace, program.name);
+            let (bytes, unstripped_len) = match &c_flavor {
+                HelloFlavor::Sdk { prefix, stamp } => {
+                    let elf = build_c_sdk(prefix, workspace, program.name, &sources, stamp);
+                    strip_c_program(&elf)
+                }
+                HelloFlavor::Musl => {
+                    let elf = build_c_musl(workspace, program.name, &sources, &builtins);
+                    strip_c_program(&elf)
+                }
+                HelloFlavor::Worker => (worker_bytes.clone(), None),
+            };
+            BuiltC {
+                name: program.name,
+                install: program.install,
+                bytes,
+                unstripped_len,
+            }
+        })
+        .collect();
 
     // Which toolchain built them, reported **host-side only**. There is
     // deliberately no boot marker and no kernel change: the C markers are
@@ -426,39 +497,43 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
     // `Musl` stays silent on purpose. It is what every CI job builds, and warning
     // on the norm is how people learn to ignore build-script warnings — which
     // would cost us the two that actually mean something.
+    let names = c_program_names();
     match &c_flavor {
         HelloFlavor::Sdk { prefix, stamp } => println!(
-            "cargo::warning=hello, fileio: built with the minix.rs SDK at {} ({stamp})",
+            "cargo::warning={names}: built with the minix.rs SDK at {} ({stamp})",
             prefix.display()
         ),
         HelloFlavor::Musl => {}
         HelloFlavor::Worker => println!(
-            "cargo::warning=no C toolchain for `hello` or `fileio`; packing `worker` under \
-             both names. Run tools/build-musl.sh for the in-tree musl sysroot, or install \
-             the SDK and set $MINIXRS_SDK (slice 5.6 / P3c)."
+            "cargo::warning=no C toolchain for the C programs ({names}); packing `worker` \
+             under each name. Run tools/build-musl.sh for the in-tree musl sysroot, or \
+             install the SDK and set $MINIXRS_SDK (slice 5.6 / P3c)."
         ),
     }
 
-    for (name, bytes) in [("hello", &hello_bytes), ("fileio", &fileio_bytes)] {
-        // Same pack-time brand gate the servers get. For the real C build this is
-        // what turns a regressed crt1.c brand block into a *build* failure rather
-        // than a boot failure.
+    for program in &programs {
+        let name = program.name;
+        // Same pack-time brand gate the servers get, on the bytes that are
+        // installed — the **stripped** file (spec U4), so a strip that took the
+        // note with it is a build failure. For the real C build this is also
+        // what turns a regressed crt1.c brand block into a *build* failure
+        // rather than a boot failure.
         //
         // (The gate is written out at each site rather than factored into a
         // per-module helper on purpose: the `rootfs` blob below is NOT an ELF,
         // and a helper that branded every module would panic on it.)
         //
-        // Note this is the *only* pack-time check the C programs get, and it does
-        // not cover the copy that runs: slice 5.9 execs them out of the
+        // Note this is the *only* pack-time check the C programs get, and it is
+        // not the gate for the copy that runs: slice 5.9 execs them out of the
         // filesystem, where the runtime `scan_brand` in `elf::load_into` is the
-        // sole gate. It stays because the two copies are the same bytes, so a
-        // regressed `crt1.c` brand block is still a *build* failure rather than a
-        // boot one.
-        if let Err(e) = minixrs_kernel_shared::brand::scan_brand(bytes) {
+        // sole gate. It stays because the bytes checked here are the bytes
+        // installed, so a regressed `crt1.c` brand block is still a *build*
+        // failure rather than a boot one.
+        if let Err(e) = minixrs_kernel_shared::brand::scan_brand(&program.bytes) {
             panic!("{name}: missing/bad minixrs brand: {e:?}");
         }
 
-        // **Neither C program is packed as a boot-archive module** (slice 5.9).
+        // **No C program is packed as a boot-archive module** (slice 5.9).
         // `hello` was, from 5.6 until then, and keeping it would have made the C
         // markers unable to distinguish a boot-archive exec from a filesystem
         // one — the same bytes reach the console either way, which is the
@@ -466,11 +541,19 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         // in the image below is the only one, so a C marker is *proof* that the
         // whole stage-and-grant chain worked. `worker` stays boot-embedded as the
         // name-form regression, which is why `EXEC_ONLY_PROC_NR` is still in use.
+        //
+        // The ceiling (spec U5): every row, on the installed bytes. VFS stages
+        // the file whole, so one that does not fit cannot be exec'd at all.
+        let unstripped = match program.unstripped_len {
+            Some(len) => format!("{len} bytes unstripped"),
+            None => "the `worker` fallback, installed as built".to_string(),
+        };
         assert!(
-            bytes.len() <= VFS_EXEC_MAX,
-            "{name} is {} bytes, past VFS's staging buffer ({VFS_EXEC_MAX}). \
-             Raise `callnr::VFS_EXEC_MAX` — it is the one constant that bounds this.",
-            bytes.len(),
+            program.bytes.len() <= VFS_EXEC_MAX,
+            "{name} installs at {} bytes stripped ({unstripped}), past VFS's staging \
+             buffer, `callnr::VFS_EXEC_MAX` ({VFS_EXEC_MAX}). Shrink the program, or \
+             raise `callnr::VFS_EXEC_MAX` — it is the one constant that bounds this.",
+            program.bytes.len(),
         );
     }
 
@@ -481,13 +564,11 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
     // Deliberately a separate statement outside the server loop, and with **no**
     // `scan_brand` gate: it is not an ELF and has no `.note.minixrs.ident`.
     //
-    // The C programs' bytes are reused rather than building them a second time.
-    // Building twice would let two copies disagree in the musl-sysroot-absent
-    // configuration, where `build_c_program` returns `None` and the fallback
-    // substitutes the `worker` ELF — the image would then hold whichever one the
-    // second call produced. As of slice 5.9 the image is the *only* copy, so this
-    // is the one that runs.
-    let rootfs = build_rootfs(&hello_bytes, &fileio_bytes);
+    // The C programs' bytes are reused rather than building them a second time:
+    // the list handed over is the one just brand-checked and measured, so what
+    // was checked is what is installed. As of slice 5.9 the image is the *only*
+    // copy, so this is the one that runs.
+    let rootfs = build_rootfs(&programs);
     write_disk_image(out_dir, &rootfs);
     modules.push((
         -1,
@@ -539,24 +620,25 @@ fn write_disk_image(out_dir: &std::path::Path, image: &[u8]) {
 /// The image is a **fixed** 1 MiB regardless of its contents (see
 /// `kernel_shared::rootfs::ROOTFS_IMAGE_BLOCKS`), so every size-derived boot
 /// marker is a literal in every build configuration — including the one where
-/// `build_c_program` fell back to the 15 KB `worker` ELF.
+/// the C programs fell back to the 15 KB `worker` ELF.
 ///
 /// The files that earn their place:
 ///
-///   * `/bin/hello` — what slice 5.9 execs out of the filesystem. Passed in rather
-///     than rebuilt: the caller built it once, brand-checked and size-checked
-///     it, and this image is the only place it goes — no boot-archive copy has
-///     existed since 5.9 dropped the `hello` module.
-///   * `/bin/fileio` — the C file-I/O proof (pre-Phase-6 chunk 5), exec'd the
-///     same way and passed in for the same reason. It *creates*
-///     `/etc/seekhole` at runtime, which is why that file is not in the
+///   * the C programs (`programs`, one per [`C_PROGRAMS`] row, each at its
+///     row's install path and in table order) — what slice 5.9 execs out of
+///     the filesystem. Passed in rather than rebuilt: the caller built each
+///     once, stripped it, brand-checked and size-checked it, and this image is
+///     the only place it goes — no boot-archive copy has existed since 5.9
+///     dropped the `hello` module. `/bin/hello` is the first C program;
+///     `/bin/fileio` is the C file-I/O proof (pre-Phase-6 chunk 5), which
+///     *creates* `/etc/seekhole` at runtime — why that file is not in the
 ///     manifest but is in `ROOTFS_RUNTIME_ZONES` / `ROOTFS_RUNTIME_INODES`.
 ///   * `/etc/motd` — a greppable line for slice 5.8's read proof, which needs a
 ///     file whose *contents* it can assert on rather than just its length.
 ///   * `/etc/pattern` — 40 KiB, and **mandatory rather than filler**. It is what
 ///     keeps the single-indirect zone arm (and mkfs's indirect writer) live in
-///     *both* configurations: the real `hello` is ~200 KB and needs the indirect
-///     block, but the fallback `worker` is 15 KB and fits inside the seven direct
+///     *both* configurations: the real `hello` is ~129 KB installed (in-tree
+///     musl) and needs the indirect block, but the fallback `worker` is 15 KB and fits inside the seven direct
 ///     zones, so without a constant-size file past that boundary the indirect path
 ///     would be dead code in exactly the configuration CI's non-QEMU jobs build.
 ///   * `/etc/boots` — one byte, `0`: the boot counter the battery reads and rewrites
@@ -570,13 +652,13 @@ fn write_disk_image(out_dir: &std::path::Path, image: &[u8]) {
 /// BDEV and compares, so its `fs.selfcheck` / `fs.indirect` boot markers are a
 /// *check* rather than a transcription — the failure mode where both sides get
 /// edited together and the proof keeps passing while the content silently changed.
-fn build_rootfs(hello_bytes: &[u8], fileio_bytes: &[u8]) -> Vec<u8> {
+fn build_rootfs(programs: &[BuiltC]) -> Vec<u8> {
     use minixrs_kernel_shared::rootfs::{
-        ROOTFS_BOOTS_INITIAL, ROOTFS_BOOTS_PATH, ROOTFS_DENY_PATH, ROOTFS_FILEIO_PATH,
-        ROOTFS_FULL_DIR, ROOTFS_FULL_ENTRIES, ROOTFS_HELLO_PATH, ROOTFS_HOLEY_HOLE,
-        ROOTFS_HOLEY_LEN, ROOTFS_HOLEY_PATH, ROOTFS_LEAK_PROBES, ROOTFS_MOTD, ROOTFS_MOTD_PATH,
-        ROOTFS_PATTERN_LEN, ROOTFS_PATTERN_PATH, ROOTFS_RUNTIME_INODES, ROOTFS_RUNTIME_ZONES,
-        ROOTFS_SCRATCH_PATH, rootfs_holey_byte, rootfs_pattern_byte,
+        ROOTFS_BOOTS_INITIAL, ROOTFS_BOOTS_PATH, ROOTFS_DENY_PATH, ROOTFS_FULL_DIR,
+        ROOTFS_FULL_ENTRIES, ROOTFS_HOLEY_HOLE, ROOTFS_HOLEY_LEN, ROOTFS_HOLEY_PATH,
+        ROOTFS_LEAK_PROBES, ROOTFS_MOTD, ROOTFS_MOTD_PATH, ROOTFS_PATTERN_LEN, ROOTFS_PATTERN_PATH,
+        ROOTFS_RUNTIME_INODES, ROOTFS_RUNTIME_ZONES, ROOTFS_SCRATCH_PATH, rootfs_holey_byte,
+        rootfs_pattern_byte,
     };
     use minixrs_mkfs_mfs::Manifest;
 
@@ -584,9 +666,12 @@ fn build_rootfs(hello_bytes: &[u8], fileio_bytes: &[u8]) -> Vec<u8> {
     let holey: Vec<u8> = (0..ROOTFS_HOLEY_LEN).map(rootfs_holey_byte).collect();
 
     let mut manifest = Manifest::new();
+    // The C programs first, in table order, where `hello` and `fileio` always
+    // stood: every file after them keeps its inode and zone numbers.
+    for program in programs {
+        manifest.add(program.install, program.bytes.clone());
+    }
     manifest
-        .add(ROOTFS_HELLO_PATH, hello_bytes.to_vec())
-        .add(ROOTFS_FILEIO_PATH, fileio_bytes.to_vec())
         .add(ROOTFS_MOTD_PATH, ROOTFS_MOTD.to_vec())
         .add(ROOTFS_PATTERN_PATH, pattern)
         .add(ROOTFS_SCRATCH_PATH, Vec::new())
@@ -617,12 +702,13 @@ fn build_rootfs(hello_bytes: &[u8], fileio_bytes: &[u8]) -> Vec<u8> {
 
     // The scratch file ships empty, so every zone it ends up with is allocated by
     // MFS at *runtime*. Checked here, against the bytes just built, because it
-    // cannot be settled anywhere else: the image's largest files are `/bin/hello`
-    // and `/bin/fileio`, whose sizes are a property of the toolchain flavour
-    // (`hello` ~236 KB with in-tree musl and ~47 KB with the SDK; `fileio`
-    // ~266 KB with in-tree musl, stdio and mallocng linked in, and ~52 KB with
-    // the SDK; both ~15 KB in the sysroot-absent fallback), so a unit test over
-    // a fixture manifest would be measuring something that is not this image.
+    // cannot be settled anywhere else: the image's largest files are the C
+    // programs, whose installed (stripped) sizes are a property of the
+    // toolchain flavour (`hello` ~129 KB with in-tree musl and ~34 KB with the
+    // SDK; `fileio` ~153 KB with in-tree musl, stdio and mallocng linked in,
+    // and ~38 KB with the SDK; both ~15 KB in the sysroot-absent fallback), so
+    // a unit test over a fixture manifest would be measuring something that is
+    // not this image.
     // Without it, contents growing past the headroom is `ENOSPC` on the first
     // write and surfaces only as `fs.write FAIL short` in a QEMU boot.
     let free = minixrs_mkfs_mfs::verify::free_zones(&img)
@@ -638,8 +724,8 @@ fn build_rootfs(hello_bytes: &[u8], fileio_bytes: &[u8]) -> Vec<u8> {
     // out of zones before it finished: each failing write leaked one, so
     // `ROOTFS_LEAK_PROBES` of them must out-number every zone the image leaves
     // free. Checked here for the same reason as the two headroom asserts --
-    // `kernel-shared` cannot know this number, because it depends on the size of
-    // `/bin/hello` and so on the toolchain flavour. Without it, growing the image
+    // `kernel-shared` cannot know this number, because it depends on the sizes of
+    // the C programs and so on the toolchain flavour. Without it, growing the image
     // turns the probe vacuous silently: `fs.leak ok` would print because the
     // battery never exhausted anything, not because nothing leaked.
     assert!(
@@ -681,15 +767,10 @@ fn build_rootfs(hello_bytes: &[u8], fileio_bytes: &[u8]) -> Vec<u8> {
 /// unset variable whose default prefix does not exist stays silent, since that is
 /// the ordinary case for everyone without an SDK.
 ///
-/// Decided **once per build** and cached: every C program asks, and the answer
-/// must not differ between them — nor should the warning print once per program.
+/// Asked **once per build**, by [`select_c_flavor`]: the answer must not differ
+/// between C programs — nor should the warning print once per program — so no
+/// program asks for itself.
 fn usable_sdk() -> Option<PathBuf> {
-    static SDK: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    SDK.get_or_init(probe_sdk).clone()
-}
-
-/// [`usable_sdk`]'s uncached probe.
-fn probe_sdk() -> Option<PathBuf> {
     println!("cargo:rerun-if-env-changed=MINIXRS_SDK");
 
     let explicit = std::env::var_os("MINIXRS_SDK");
@@ -727,28 +808,115 @@ fn probe_sdk() -> Option<PathBuf> {
     Some(prefix)
 }
 
-/// Pick a flavor for the C program `name` and build it: the SDK if one is
-/// usable, else the in-tree musl sysroot. `None` means no C toolchain at all,
-/// and the caller substitutes the `worker` ELF.
+/// Pick the one flavor every C program of this build is built with: the SDK if
+/// one is usable, else the in-tree musl sysroot, else none at all
+/// (`HelloFlavor::Worker`, and the caller substitutes the `worker` ELF).
 ///
-/// The program is `userland/<name>/<name>.c` (plus `<name>.ld` for the musl
-/// flavor's link), and its outputs land in `target/<name>/`. Every C program is
-/// built this way, which is what keeps one flavor decision per build applying to
-/// all of them: nothing here depends on `name` except paths.
-fn build_c_program(workspace: &std::path::Path, name: &str) -> Option<(HelloFlavor, Vec<u8>)> {
-    let src = workspace.join(format!("userland/{name}/{name}.c"));
-    println!("cargo:rerun-if-changed={}", src.display());
-
+/// Decided by **presence** alone, before any program is built, and nothing here
+/// knows a program's name — which is what keeps one decision per build applying
+/// to all of them. A flavor that then fails to build a program panics; it is
+/// never demoted to the next one.
+fn select_c_flavor(workspace: &std::path::Path) -> HelloFlavor {
     if let Some(prefix) = usable_sdk() {
         let stamp_path = prefix.join("sysroot/.stamp");
         let stamp = std::fs::read_to_string(&stamp_path)
             .unwrap_or_else(|e| panic!("reading the SDK stamp {}: {e}", stamp_path.display()))
             .trim()
             .to_string();
-        let bytes = build_c_sdk(&prefix, workspace, name, &src, &stamp);
-        return Some((HelloFlavor::Sdk { prefix, stamp }, bytes));
+        return HelloFlavor::Sdk { prefix, stamp };
     }
-    build_c_musl(workspace, name, &src).map(|bytes| (HelloFlavor::Musl, bytes))
+
+    // The in-tree sysroot is usable when its stamp and its libc are both there.
+    // A missing or stale one is `Worker`, deliberately **not** a build of the
+    // sysroot: that is `tools/build-musl.sh`'s job, and kicking off a
+    // multi-minute musl build from inside a cargo build script would turn a
+    // fresh clone's first `cargo kernel-aarch64` into a mystery. The stamp is
+    // watched whether or not it exists, so the build re-runs when it appears.
+    let sysroot = workspace.join("target/musl-sysroot");
+    let stamp = sysroot.join(".stamp");
+    println!("cargo:rerun-if-changed={}", stamp.display());
+    if stamp.is_file() && sysroot.join("lib/libc.a").is_file() {
+        HelloFlavor::Musl
+    } else {
+        HelloFlavor::Worker
+    }
+}
+
+/// The sources of the C program `name`: every `*.c` directly in
+/// `userland/<name>/`, sorted by file name (spec U1).
+///
+/// Sorted, so the compile and link order — and with it the linked image — does
+/// not depend on the order the filesystem lists a directory in. The directory
+/// itself is what is watched: cargo scans a watched directory's whole contents,
+/// so a new, removed or edited `.c` **or `.h`** re-runs the build, which a
+/// watch on the files found today would not do for a file added tomorrow.
+///
+/// A directory with no `.c` is a panic naming it — a [`C_PROGRAMS`] row whose
+/// name is misspelt, or whose sources were never added.
+fn c_sources(workspace: &std::path::Path, name: &str) -> Vec<PathBuf> {
+    let dir = workspace.join("userland").join(name);
+    println!("cargo:rerun-if-changed={}", dir.display());
+
+    let mut sources: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("reading the C program directory {}: {e}", dir.display()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("reading an entry of {}: {e}", dir.display()))
+                .path()
+        })
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "c"))
+        .collect();
+    sources.sort();
+    assert!(
+        !sources.is_empty(),
+        "the C program `{name}` has no `.c` source directly in {}; a `C_PROGRAMS` row \
+         needs at least one",
+        dir.display()
+    );
+    sources
+}
+
+/// Write the installed copy of a linked C program and return its bytes with the
+/// linked file's size: `<elf>.stripped`, by the pinned Rust toolchain's
+/// `llvm-strip --strip-all` (spec U4).
+///
+/// The linked `target/<name>/<name>` is left as it is — unstripped, for
+/// `llvm-nm` and `llvm-objdump` — and it is the stripped bytes that are
+/// brand-checked, measured against `VFS_EXEC_MAX` and installed. `--strip-all`
+/// removes `.symtab`, `.strtab` and any debug sections, none of which is in a
+/// `PT_LOAD`; the three `PT_LOAD`s, the mapped program headers `AT_PHDR` points
+/// at and `.note.minixrs.ident` (in the read-only `PT_LOAD`) are untouched,
+/// and the caller's brand gate would refuse a strip that lost the note.
+///
+/// **One strip tool for both flavours**, found as `rust-lld` is (`llvm-tools`
+/// is a pinned component): the SDK flavour does not use its own `llvm-strip`,
+/// so the two flavours' installed files differ only by the toolchain that
+/// compiled and linked them, and nothing here writes inside the SDK prefix —
+/// the output lands beside the ELF, under `target/<name>/`.
+fn strip_c_program(elf: &std::path::Path) -> (Vec<u8>, Option<usize>) {
+    let mut stripped = elf.as_os_str().to_owned();
+    stripped.push(".stripped");
+    let stripped = PathBuf::from(stripped);
+
+    let strip = rustlib_bin("llvm-strip").expect(
+        "llvm-strip not found in the Rust sysroot (the `llvm-tools` component of the \
+         pinned toolchain)",
+    );
+    let status = Command::new(&strip)
+        .arg("--strip-all")
+        .arg("-o")
+        .arg(&stripped)
+        .arg(elf)
+        .status()
+        .unwrap_or_else(|e| panic!("running {}: {e}", strip.display()));
+    assert!(status.success(), "llvm-strip failed on {}", elf.display());
+
+    let unstripped_len = std::fs::metadata(elf)
+        .unwrap_or_else(|e| panic!("reading the size of {}: {e}", elf.display()))
+        .len();
+    let bytes =
+        std::fs::read(&stripped).unwrap_or_else(|e| panic!("reading {}: {e}", stripped.display()));
+    (bytes, Some(unstripped_len as usize))
 }
 
 /// Build `userland/<name>` with the minix.rs SDK: **one** driver invocation that
@@ -756,8 +924,13 @@ fn build_c_program(workspace: &std::path::Path, name: &str) -> Option<(HelloFlav
 ///
 /// ```text
 ///   <sdk>/bin/clang --target=aarch64-unknown-minixrs -O2 -Wall -Wextra -Werror \
-///       -o target/<name>/<name> userland/<name>/<name>.c
+///       -I userland/<name> -o target/<name>/<name> userland/<name>/*.c
 /// ```
+///
+/// with every source of the program on the one line, in sorted order — a
+/// program of several files is still one driver call (spec U2), never an
+/// object per source and a link. `-I` is the program's own directory, so it may
+/// carry its own headers (spec U1).
 ///
 /// That is the entire command, and the absences are the milestone. The patched
 /// driver supplies, from the triple alone: `-static`; `--image-base=0x100000`
@@ -771,7 +944,7 @@ fn build_c_program(workspace: &std::path::Path, name: &str) -> Option<(HelloFlav
 /// `compiler_builtins` rlib.
 ///
 /// So there is no `-T`, `-nostdinc`, `-isystem`, `--sysroot`, `-L`, `-static`,
-/// `-ffreestanding`, explicit crt object, builtins glob, or separate `rust-lld`
+/// `-ffreestanding`, explicit crt object, builtins rlib, or separate `rust-lld`
 /// step — and no `-std=` either, since the musl path passes none and both
 /// flavors should stay on one dialect. Tooling's rule applies:
 /// **anything that has to be added back here is a bug to fix in the fork, not a
@@ -781,14 +954,18 @@ fn build_c_program(workspace: &std::path::Path, name: &str) -> Option<(HelloFlav
 /// `HelloFlavor::Musl`. The boot markers are byte-identical across flavors, so a
 /// silent demotion would turn "your patched clang regressed" into "nothing looks
 /// wrong" — the one outcome that makes this whole path untestable.
+///
+/// Returns the path of the linked, **unstripped** ELF, `target/<name>/<name>`;
+/// [`strip_c_program`] makes the installed copy from it.
 fn build_c_sdk(
     prefix: &std::path::Path,
     workspace: &std::path::Path,
     name: &str,
-    src: &std::path::Path,
+    sources: &[PathBuf],
     stamp: &str,
-) -> Vec<u8> {
+) -> PathBuf {
     let clang = prefix.join("bin/clang");
+    let include = workspace.join("userland").join(name);
     let out = workspace.join(format!("target/{name}"));
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("creating {}: {e}", out.display()));
     let elf = out.join(name);
@@ -800,10 +977,12 @@ fn build_c_sdk(
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-o",
+            "-I",
         ])
+        .arg(&include)
+        .arg("-o")
         .arg(&elf)
-        .arg(src)
+        .args(sources)
         .status()
         .unwrap_or_else(|e| panic!("failed to spawn {}: {e}", clang.display()));
 
@@ -817,77 +996,94 @@ fn build_c_sdk(
              report a regressed toolchain as a healthy build.\n\
              Reproduce with the driver's own view of the link:\n\
              \x20 {clang} -### --target=aarch64-unknown-minixrs -O2 -Wall -Wextra \
-             -Werror -o /dev/null {src}\n\
+             -Werror -I {include} -o /dev/null {srcs}\n\
              To build against the in-tree musl sysroot instead, point the variable \
              at nothing:\n\
              \x20 MINIXRS_SDK=/nonexistent cargo kernel-aarch64",
             prefix = prefix.display(),
             clang = clang.display(),
-            src = src.display(),
+            include = include.display(),
+            srcs = sources
+                .iter()
+                .map(|src| src.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
         );
     }
 
-    std::fs::read(&elf).unwrap_or_else(|e| panic!("reading {}: {e}", elf.display()))
+    elf
 }
 
-/// Build `userland/<name>` — `hello`, the slice-5.6 C milestone, or `fileio` —
-/// against the **in-tree musl sysroot** (`tools/build-musl.sh` →
-/// `target/musl-sysroot`), returning the linked ELF's bytes.
+/// Build `userland/<name>` against the **in-tree musl sysroot**
+/// (`tools/build-musl.sh` → `target/musl-sysroot`), returning the path of the
+/// linked, **unstripped** ELF, `target/<name>/<name>`; [`strip_c_program`]
+/// makes the installed copy from it.
 ///
-/// This is the stand-in-triple flavor: `--target=aarch64-unknown-linux-musl`, a
-/// hand-written `<name>.ld`, a `compiler_builtins` rlib scraped out of the nested
-/// build dir, and a hand-assembled `rust-lld` line. It is what CI's blocking
-/// `qemu-smoke` job builds, which makes it a real dependency rather than a
-/// fallback: that job cannot install an SDK, and `tests/qemu-boot.expected`
-/// requires the C markers.
+/// This is the stand-in-triple flavor: `--target=aarch64-unknown-linux-musl`,
+/// the hand-written `userland/c-program.ld` every C program shares, the
+/// `compiler_builtins` rlib the nested builds reported, and a hand-assembled
+/// `rust-lld` line. It is what CI's blocking `qemu-smoke` job builds, which
+/// makes it a real dependency rather than a fallback: that job cannot install
+/// an SDK, and `tests/qemu-boot.expected` requires the C markers.
 ///
-/// Returns `None` when the sysroot is missing or stale, so the caller can fall
-/// back to packing `worker` under the C programs' names. It deliberately does **not**
-/// build the sysroot itself: that is `tools/build-musl.sh`'s job, and kicking off
-/// a multi-minute musl build from inside a cargo build script would turn a fresh
-/// clone's first `cargo kernel-aarch64` into a mystery.
+/// **An object per source, one link** (spec U2): each of `sources` compiles to
+/// `target/<name>/<stem>.o`, and one `rust-lld` line takes them all in the
+/// order given (sorted, by [`c_sources`]). The link line is built from **this
+/// run's** list and never from the objects found in the directory, so the `.o`
+/// of a source since deleted or renamed stays where it is and is not linked.
 ///
-/// This is not a cargo crate — it is a `.c` and a `.ld` compiled and linked here
-/// directly, because cargo has no notion of a C program linked against a
-/// foreign libc. clang is already a hard build requirement (the kernel's `.S`
-/// files go through it) and `rust-lld` ships with the pinned toolchain, so no
-/// platform linker and no Homebrew LLVM are involved.
-fn build_c_musl(workspace: &std::path::Path, name: &str, src: &std::path::Path) -> Option<Vec<u8>> {
-    let script = workspace.join(format!("userland/{name}/{name}.ld"));
+/// The caller has already established that the sysroot is there
+/// ([`select_c_flavor`]); from here every failure is a panic.
+///
+/// This is not a cargo crate — it is C sources and a linker script compiled
+/// and linked here directly, because cargo has no notion of a C program linked
+/// against a foreign libc. clang is already a hard build requirement (the
+/// kernel's `.S` files go through it) and `rust-lld` ships with the pinned
+/// toolchain, so no platform linker and no Homebrew LLVM are involved.
+fn build_c_musl(
+    workspace: &std::path::Path,
+    name: &str,
+    sources: &[PathBuf],
+    builtins: &std::path::Path,
+) -> PathBuf {
+    let script = workspace.join("userland/c-program.ld");
+    println!("cargo:rerun-if-changed={}", script.display());
+
     let sysroot = workspace.join("target/musl-sysroot");
-    let stamp = sysroot.join(".stamp");
-
-    for path in [&script, &stamp] {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-
-    if !stamp.is_file() || !sysroot.join("lib/libc.a").is_file() {
-        return None;
-    }
-
     let sysroot_inc = sysroot.join("include");
     let lib = sysroot.join("lib");
+    let include = workspace.join("userland").join(name);
     let out = workspace.join(format!("target/{name}"));
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("creating {}: {e}", out.display()));
-    let obj = out.join(format!("{name}.o"));
     let elf = out.join(name);
 
-    // -nostdinc + -isystem <sysroot>/include: the fork's headers and nothing
-    // else. The host libc must not creep in — its errno values differ.
-    let cc = clang_command("clang")
-        .args(["--target=aarch64-unknown-linux-musl", "-nostdinc"])
-        .arg("-isystem")
-        .arg(&sysroot_inc)
-        .args(["-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror", "-c"])
-        .arg("-o")
-        .arg(&obj)
-        .arg(src)
-        .status()
-        .unwrap_or_else(|e| panic!("running clang for userland/{name}: {e}"));
-    assert!(
-        cc.success(),
-        "clang failed to compile userland/{name}/{name}.c"
-    );
+    let mut objects: Vec<PathBuf> = Vec::with_capacity(sources.len());
+    for src in sources {
+        let stem = src
+            .file_stem()
+            .unwrap_or_else(|| panic!("C source {} has no file stem", src.display()));
+        let mut obj_name = stem.to_owned();
+        obj_name.push(".o");
+        let obj = out.join(obj_name);
+
+        // -nostdinc + -isystem <sysroot>/include: the fork's headers and nothing
+        // else. The host libc must not creep in — its errno values differ. -I is
+        // the program's own directory, for its own headers.
+        let cc = clang_command("clang")
+            .args(["--target=aarch64-unknown-linux-musl", "-nostdinc"])
+            .arg("-isystem")
+            .arg(&sysroot_inc)
+            .arg("-I")
+            .arg(&include)
+            .args(["-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror", "-c"])
+            .arg("-o")
+            .arg(&obj)
+            .arg(src)
+            .status()
+            .unwrap_or_else(|e| panic!("running clang for userland/{name}: {e}"));
+        assert!(cc.success(), "clang failed to compile {}", src.display());
+        objects.push(obj);
+    }
 
     // musl's vfprintf pulls in soft-float binary128 helpers (__multf3,
     // __floatsitf, …): aarch64's `long double` is IEEE quad with no hardware
@@ -897,10 +1093,9 @@ fn build_c_musl(workspace: &std::path::Path, name: &str, src: &std::path::Path) 
     // dependency is satisfied from the toolchain rather than by adding an
     // LLVM/compiler-rt build to the tree. (The *prebuilt* aarch64-unknown-none
     // rlib in the rustup sysroot does NOT export them; only the build-std one
-    // does, which is why this globs the nested target dir.)
-    let builtins = find_compiler_builtins(workspace)
-        .expect("compiler_builtins rlib not found under target/minixrs-user");
-
+    // does.) `builtins` is that rlib as the nested cargo of this run named it
+    // (`compiler_builtins_rlib`), not a file found by looking in the build
+    // directory — which holds one per toolchain it has ever been built with.
     let lld = rustlib_bin("rust-lld").expect("rust-lld not found in the Rust sysroot");
     let link = std::process::Command::new(&lld)
         .args(["-flavor", "gnu", "-T"])
@@ -909,9 +1104,9 @@ fn build_c_musl(workspace: &std::path::Path, name: &str, src: &std::path::Path) 
         .arg(&elf)
         .arg(lib.join("crt1.o"))
         .arg(lib.join("crti.o"))
-        .arg(&obj)
+        .args(&objects)
         .arg(lib.join("libc.a"))
-        .arg(&builtins)
+        .arg(builtins)
         .arg(lib.join("crtn.o"))
         // D13: 4 KiB pages, and no two PT_LOADs sharing a page — the kernel's
         // loader maps segment-by-segment with per-segment permissions.
@@ -925,35 +1120,69 @@ fn build_c_musl(workspace: &std::path::Path, name: &str, src: &std::path::Path) 
         .unwrap_or_else(|e| panic!("running rust-lld for userland/{name}: {e}"));
     assert!(link.success(), "rust-lld failed to link userland/{name}");
 
-    Some(std::fs::read(&elf).unwrap_or_else(|e| panic!("reading {}: {e}", elf.display())))
+    elf
 }
 
-/// Locate the `compiler_builtins` rlib the nested `-Zbuild-std` builds produced.
-fn find_compiler_builtins(workspace: &std::path::Path) -> Option<PathBuf> {
-    // cargo's build-dir layout as of the pinned nightly: each unit's artifacts
-    // land in `build/<pkg>/<hash>/out/`, not the old flat `deps/`. Never fall
-    // back to `deps/`: on a tree that predates the layout change it holds an
-    // rlib built by the *previous* toolchain, which links and boots fine
-    // locally while a clean CI checkout finds nothing — exactly how the
-    // nightly-2026-10-01 bump first went red.
-    let units = workspace
-        .join("target/minixrs-user/aarch64-unknown-minixrs/release/build/compiler_builtins");
-    let mut hits: Vec<PathBuf> = std::fs::read_dir(&units)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter_map(|unit| std::fs::read_dir(unit.path().join("out")).ok())
-        .flatten()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("libcompiler_builtins-") && n.ends_with(".rlib"))
-        })
-        .collect();
-    // Deterministic pick if a stale hash lingers beside a fresh one.
-    hits.sort();
-    hits.pop()
+/// The `compiler_builtins` rlib a nested build used, read out of that build's
+/// own `--message-format=json` stdout (spec U6); `None` when it reports none.
+///
+/// cargo prints one `compiler-artifact` line per unit, fresh or rebuilt, and
+/// the one wanted is the line whose **target** is named `compiler_builtins`:
+///
+/// ```text
+///   {"reason":"compiler-artifact","package_id":"…#compiler_builtins@0.1.160",…,
+///    "target":{"kind":["lib"],…,"name":"compiler_builtins",…},…,
+///    "filenames":["…/libcompiler_builtins-<hash>.rlib","…/libcompiler_builtins-<hash>.rmeta"],…}
+/// ```
+///
+/// Three near-misses are refused by construction. The crate's **build script**
+/// is a `compiler-artifact` of the same package whose target is named
+/// `build-script-build`, so the name is looked for inside the `"target"` object
+/// and not anywhere on the line (the package id carries the crate's name too).
+/// The `.rmeta` sits beside the `.rlib` in `filenames`, so the extension is
+/// checked. And a `build-script-executed` line names the package and an `out`
+/// directory, so the reason is checked first.
+///
+/// By string search on the one line: `build.rs` has no JSON parser, and a crate
+/// for it would be the lockfile's second third-party package. The price is that
+/// this leans on cargo's compact one-line encoding and on a path free of `"`,
+/// `,` and `]` — and anything else is `None` or a path that is not a file,
+/// which the caller turns into a panic. It never falls back to looking in the
+/// build directory: that holds an rlib per toolchain it was ever built with,
+/// and picking one by sort order is the guess this replaces.
+fn compiler_builtins_rlib(cargo_stdout: &str) -> Option<PathBuf> {
+    let mut found: Option<PathBuf> = None;
+    for line in cargo_stdout.lines() {
+        if !line.starts_with(r#"{"reason":"compiler-artifact","#) {
+            continue;
+        }
+        // The target object holds no nested object, so it ends at the first `}`.
+        let Some((_, target)) = line.split_once(r#""target":{"#) else {
+            continue;
+        };
+        let target = target.split_once('}').map_or(target, |(object, _)| object);
+        if !target.contains(r#""name":"compiler_builtins""#) {
+            continue;
+        }
+        let (_, filenames) = line.split_once(r#""filenames":["#)?;
+        let (filenames, _) = filenames.split_once(']')?;
+        for file in filenames.split(',') {
+            let file = file.trim_matches('"');
+            if !file.ends_with(".rlib") {
+                continue;
+            }
+            // Two different rlibs in one build's report is not a choice to make
+            // here.
+            if found
+                .as_deref()
+                .is_some_and(|prev| prev != std::path::Path::new(file))
+            {
+                return None;
+            }
+            found = Some(PathBuf::from(file));
+        }
+    }
+    found
 }
 
 /// Path to a tool shipped in the Rust sysroot's `lib/rustlib/*/bin`.
@@ -975,7 +1204,9 @@ fn rustlib_bin(name: &str) -> Option<PathBuf> {
 
 /// Build one user-space crate for the custom `aarch64-unknown-minixrs` target
 /// (`tools/targets/aarch64-unknown-minixrs.json`, via `-Zbuild-std`) and return
-/// the path to the produced ELF.
+/// the path to the produced ELF, with the `compiler_builtins` rlib this build
+/// used — as cargo itself reported it ([`compiler_builtins_rlib`]), for the
+/// musl flavour's link.
 ///
 /// The `-T<user.ld>` link arg comes from each crate's own build.rs, cfg-gated
 /// on `target_os = "minixrs"` — nothing is injected here. Inherited rustflags
@@ -987,7 +1218,7 @@ fn build_server(
     crate_dir: &std::path::Path,
     workspace: &std::path::Path,
     extra_args: &[&str],
-) -> PathBuf {
+) -> (PathBuf, PathBuf) {
     // One shared nested target dir (not per-crate): -Zbuild-std would otherwise
     // rebuild core+alloc once per crate per kernel build. Nested invocations run
     // sequentially from this script; cargo's own locking covers any overlap
@@ -1013,7 +1244,7 @@ fn build_server(
     }
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
+    let output = Command::new(cargo)
         .current_dir(workspace)
         .args(["build", "-p", crate_name, "--target"])
         .arg(&target_json)
@@ -1029,6 +1260,12 @@ fn build_server(
             // provides memcpy/memset (harmless if a future nightly defaults it).
             "-Zbuild-std=core,alloc",
             "-Zbuild-std-features=compiler-builtins-mem",
+            // One JSON line per artifact on stdout, which is how this build
+            // names the `compiler_builtins` rlib it used. The
+            // `-render-diagnostics` form keeps compiler diagnostics as rendered
+            // text on stderr rather than folding them into the JSON, so a
+            // failing nested build still explains itself.
+            "--message-format=json-render-diagnostics",
         ])
         .args(extra_args)
         .env("CARGO_TARGET_DIR", &target_dir)
@@ -1037,9 +1274,16 @@ fn build_server(
         // so the kernel's -Tlinker.ld (or a user's env) can't leak in.
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .status()
+        // stdout is captured, never passed on: it is JSON now, and this script's
+        // own stdout is where cargo reads `cargo:` directives. stderr is
+        // inherited explicitly — `output()` would otherwise capture it too —
+        // so the nested build's progress and diagnostics go where they always
+        // went.
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .output()
         .unwrap_or_else(|e| panic!("failed to spawn cargo for {crate_name}: {e}"));
-    if !status.success() {
+    if !output.status.success() {
         panic!("building {crate_name} (server ELF) failed");
     }
 
@@ -1049,7 +1293,26 @@ fn build_server(
         "{crate_name} ELF missing at {}",
         elf.display()
     );
-    elf
+
+    // No message, or a path that is not a file, is a panic: the link must never
+    // take an rlib nobody named.
+    let builtins =
+        compiler_builtins_rlib(&String::from_utf8_lossy(&output.stdout)).unwrap_or_else(|| {
+            panic!(
+                "the nested build of {crate_name} reported no single `compiler_builtins` \
+                 rlib: no `compiler-artifact` message with target name \
+                 `compiler_builtins` and one `.rlib` among its `filenames` on cargo's \
+                 `--message-format=json` stdout. The message shape may have changed \
+                 with the toolchain; see `compiler_builtins_rlib` in kernel/build.rs."
+            )
+        });
+    assert!(
+        builtins.is_file(),
+        "the nested build of {crate_name} reported the `compiler_builtins` rlib {}, \
+         which is not a file",
+        builtins.display()
+    );
+    (elf, builtins)
 }
 
 /// Pack server ELFs into the minix.rs boot-image (MXBI) archive:

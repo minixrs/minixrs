@@ -72,7 +72,7 @@ const STDERR: i32 = 2;
 /// its fallback — so the same binary really does run under any of the three.
 /// Hardcoding `worker` made that fallback print `stack FAIL`, which is on the
 /// forbidden list: a missing sysroot would have looked like a broken exec ABI.
-/// Every C program `build_c_program` packs needs its name here.
+/// Every row of `kernel/build.rs`'s `C_PROGRAMS` needs its name here.
 const ARGV0_NAMES: [&[u8]; 3] = [b"worker", b"hello", b"fileio"];
 
 /// Link base of this image (`user.ld`). `AT_PHDR` must point into the first

@@ -1,6 +1,12 @@
 /*
- * minix.rs user-space linker script (aarch64 EL0 `hello` — the slice-5.6 C
- * milestone, linked against the musl fork).
+ * minix.rs user-space linker script for C programs (aarch64 EL0, linked
+ * against the musl fork).
+ *
+ * One script for every C program: `kernel/build.rs` links each row of its
+ * `C_PROGRAMS` table with this file, in the in-tree musl flavour only (the SDK
+ * flavour's driver needs no script). It replaced a script per program that
+ * were copies of one another (pre-Phase-7 chunk 7); a program that one day
+ * needs a different layout gets its own script then, and not before.
  *
  * Derived from `userland/worker/user.ld`, and the parts they share are load-
  * bearing in exactly the same way: a static ET_EXEC ELF the kernel's minimal
@@ -9,20 +15,21 @@
  * no dynamic sections or relocations, and the same 0x0010_0000 load base (safe
  * to share, because exec always builds its own per-process TTBR0).
  *
- * The FILEHDR PHDRS idiom on the text segment is what gives this binary an
+ * The FILEHDR PHDRS idiom on the text segment is what gives a binary its
  * AT_PHDR. Without it lld's default aarch64 max-page-size (64 KiB) puts
  * PT_LOAD #0 at file offset 0x10000, leaving `e_phoff` in an unmapped prefix,
  * so SYS_EXEC has no mapped VA to report.
  *
- * Measured consequence today (slice 5.6, mutation-tested): the auxv drops from
- * 4 entries to 1 and hello still runs. That is not luck — `do_exec` OMITS
- * AT_PHDR rather than reporting an unmapped one, and musl's `__init_tls` then
- * walks zero program headers, finds no PT_TLS, and falls back to its static
- * `builtin_tls`, which is what this program uses anyway.
+ * Measured consequence (slice 5.6, mutation-tested on the first C program):
+ * the auxv drops from 4 entries to 1 and the program still runs. That is not
+ * luck — `do_exec` OMITS AT_PHDR rather than reporting an unmapped one, and
+ * musl's `__init_tls` then walks zero program headers, finds no PT_TLS, and
+ * falls back to its static `builtin_tls`, which is what these programs use
+ * anyway.
  *
  * Keep the idiom regardless. It is the difference between "there is no TLS
  * image" and "we could not look", and those stop being the same answer the
- * moment libc or this program gains a PT_TLS — at which point the failure is
+ * moment libc or a program gains a PT_TLS — at which point the failure is
  * silently wrong thread-local storage rather than a link error.
  *
  * What this script has to place that a Rust one does not, all of it arriving
@@ -41,7 +48,9 @@
  * Every input section gets an explicit home. An orphan placed past the last
  * PT_LOAD is a SILENT load failure — the loader maps what the phdrs describe
  * and never sees it. Verify with:
- *   llvm-readobj --program-headers --elf-output-style=GNU target/hello/hello
+ *   llvm-readobj --program-headers --elf-output-style=GNU target/<name>/<name>
+ * and again on target/<name>/<name>.stripped, the copy that is installed:
+ * `llvm-strip --strip-all` must leave every program header as it was.
  *
  * There is deliberately no PT_TLS: musl keeps errno in the pthread struct via
  * tpidr_el0 rather than in a __thread variable, so libc.a carries no .tdata or

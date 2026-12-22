@@ -36,8 +36,9 @@
  * fits builtin_tls, so __init_tls never reaches the mmap arm and startup still
  * issues exactly one syscall. Verify with
  *   llvm-readobj --program-headers --elf-output-style=GNU target/fileio/fileio
- * -- three LOADs and a NOTE, no TLS. (fileio.ld, like hello.ld, declares no
- * PT_TLS phdr at all; its header says why.)
+ * -- three LOADs and a NOTE, no TLS. (userland/c-program.ld, the script every
+ * C program is linked with, declares no PT_TLS phdr at all; its header says
+ * why.)
  *
  * Nothing here is minix.rs-specific, as in hello: no <minixrs/...> header,
  * just POSIX. The few facts about the image it depends on are literals, each
@@ -579,9 +580,9 @@ out:
 /* The kernel's USER_PAGE_SIZE, and the AT_PAGESZ mallocng reads. */
 #define PAGE 4096UL
 
-/* The end of the image's last section, .bss: fileio.ld PROVIDEs it for the
- * in-tree musl flavour, and lld defines it itself for the SDK's script-less
- * link. */
+/* The end of the image's last section, .bss: userland/c-program.ld PROVIDEs
+ * it for the in-tree musl flavour, and lld defines it itself for the SDK's
+ * script-less link. */
 extern char _end[];
 
 /*
