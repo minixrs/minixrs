@@ -128,6 +128,12 @@ const C_PROGRAMS: &[CProgram] = &[
         name: "fileio",
         install: minixrs_kernel_shared::rootfs::ROOTFS_FILEIO_PATH,
     },
+    // The program of two source files (pre-Phase-7 chunk 7, spec U9):
+    // `main.c` and `print.c`, with `print.h` between them.
+    CProgram {
+        name: "args",
+        install: minixrs_kernel_shared::rootfs::ROOTFS_ARGS_PATH,
+    },
 ];
 
 /// A [`C_PROGRAMS`] row as built: the bytes that go into the image.
@@ -632,7 +638,8 @@ fn write_disk_image(out_dir: &std::path::Path, image: &[u8]) {
 ///     dropped the `hello` module. `/bin/hello` is the first C program;
 ///     `/bin/fileio` is the C file-I/O proof (pre-Phase-6 chunk 5), which
 ///     *creates* `/etc/seekhole` at runtime — why that file is not in the
-///     manifest but is in `ROOTFS_RUNTIME_ZONES` / `ROOTFS_RUNTIME_INODES`.
+///     manifest but is in `ROOTFS_RUNTIME_ZONES` / `ROOTFS_RUNTIME_INODES`;
+///     `/bin/args` is the program of two source files (pre-Phase-7 chunk 7).
 ///   * `/etc/motd` — a greppable line for slice 5.8's read proof, which needs a
 ///     file whose *contents* it can assert on rather than just its length.
 ///   * `/etc/pattern` — 40 KiB, and **mandatory rather than filler**. It is what
@@ -667,7 +674,10 @@ fn build_rootfs(programs: &[BuiltC]) -> Vec<u8> {
 
     let mut manifest = Manifest::new();
     // The C programs first, in table order, where `hello` and `fileio` always
-    // stood: every file after them keeps its inode and zone numbers.
+    // stood. A row appended to the table lands after them and ahead of
+    // `/etc/motd`, so it moves the inode and zone numbers of every file below
+    // -- which nothing names: the boot's markers are sizes, counts and
+    // contents, never an inode number.
     for program in programs {
         manifest.add(program.install, program.bytes.clone());
     }
@@ -706,7 +716,8 @@ fn build_rootfs(programs: &[BuiltC]) -> Vec<u8> {
     // programs, whose installed (stripped) sizes are a property of the
     // toolchain flavour (`hello` ~129 KB with in-tree musl and ~34 KB with the
     // SDK; `fileio` ~153 KB with in-tree musl, stdio and mallocng linked in,
-    // and ~38 KB with the SDK; both ~15 KB in the sysroot-absent fallback), so
+    // and ~38 KB with the SDK; `args` ~128 KB and ~38 KB; all three ~15 KB in
+    // the sysroot-absent fallback), so
     // a unit test over a fixture manifest would be measuring something that is
     // not this image.
     // Without it, contents growing past the headroom is `ENOSPC` on the first

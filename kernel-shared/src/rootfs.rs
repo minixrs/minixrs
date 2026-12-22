@@ -99,6 +99,14 @@ pub const ROOTFS_HELLO_PATH: &str = "/bin/hello";
 /// name — and exec'd out of the filesystem by the battery in the same rotation.
 pub const ROOTFS_FILEIO_PATH: &str = "/bin/fileio";
 
+/// Path of the two-source-file C program inside the root image (pre-Phase-7
+/// chunk 7): `userland/args`, which prints its argument vector.
+///
+/// Built, packed and exec'd exactly like [`ROOTFS_HELLO_PATH`] — the same
+/// toolchain flavour, the same `worker` ELF under this name in the
+/// sysroot-absent fallback, the same rotation in the battery.
+pub const ROOTFS_ARGS_PATH: &str = "/bin/args";
+
 /// Path of the greppable message-of-the-day file.
 pub const ROOTFS_MOTD_PATH: &str = "/etc/motd";
 
@@ -436,9 +444,9 @@ pub const ROOTFS_LEAK_PROBES: usize = ROOTFS_IMAGE_BLOCKS as usize;
 /// ([`ROOTFS_SEEKHOLE_ZONES`] — one zone, since its first block is a hole; it is
 /// truncated and rewritten every `fileio` exec, so it never holds more). Checked
 /// against the *built* image by `kernel/build.rs`, for the reason that check
-/// already carries: the image's largest files are `/bin/hello` and
-/// `/bin/fileio`, whose sizes are a property of the toolchain flavour, so no unit
-/// test over a fixture measures this image.
+/// already carries: the image's largest files are the C programs (`/bin/hello`,
+/// `/bin/fileio`, `/bin/args`), whose sizes are a property of the toolchain
+/// flavour, so no unit test over a fixture measures this image.
 pub const ROOTFS_RUNTIME_ZONES: usize = ROOTFS_SCRATCH_GROWTH_ZONES + 5 + ROOTFS_SEEKHOLE_ZONES;
 
 /// Inodes the boot-time probes allocate at runtime: `/etc/new`, `/full/new` and
@@ -706,6 +714,7 @@ mod tests {
         let paths = [
             ROOTFS_HELLO_PATH,
             ROOTFS_FILEIO_PATH,
+            ROOTFS_ARGS_PATH,
             ROOTFS_MOTD_PATH,
             ROOTFS_PATTERN_PATH,
             ROOTFS_SCRATCH_PATH,

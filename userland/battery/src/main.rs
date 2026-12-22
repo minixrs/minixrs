@@ -74,11 +74,12 @@ use minixrs_kernel_shared::execstack::{BATTERY_PASS, EXEC_STACK_PROBE_PASS};
 use minixrs_kernel_shared::fcntl::{O_CREAT, O_RDWR, O_TRUNC, O_UNKNOWN_BIT};
 use minixrs_kernel_shared::message::USER_VA_TOP;
 use minixrs_kernel_shared::rootfs::{
-    ROOTFS_BOOTS_INITIAL, ROOTFS_BOOTS_PATH, ROOTFS_CREATE_PATH, ROOTFS_CREATE_TEXT,
-    ROOTFS_DIRGROW_TEXT, ROOTFS_FILEIO_PATH, ROOTFS_FULL_NEW_PATH, ROOTFS_HELLO_PATH,
-    ROOTFS_HOLEY_LEN, ROOTFS_HOLEY_PATH, ROOTFS_HOLEY_TEXT, ROOTFS_LEAK_PATH, ROOTFS_LEAK_PROBES,
-    ROOTFS_LEAK_TEXT, ROOTFS_MOTD, ROOTFS_MOTD_PATH, ROOTFS_SCRATCH_LEN, ROOTFS_SCRATCH_PATH,
-    ROOTFS_SCRATCH_PERIOD, boots_generation, boots_next, rootfs_holey_byte, rootfs_scratch_byte,
+    ROOTFS_ARGS_PATH, ROOTFS_BOOTS_INITIAL, ROOTFS_BOOTS_PATH, ROOTFS_CREATE_PATH,
+    ROOTFS_CREATE_TEXT, ROOTFS_DIRGROW_TEXT, ROOTFS_FILEIO_PATH, ROOTFS_FULL_NEW_PATH,
+    ROOTFS_HELLO_PATH, ROOTFS_HOLEY_LEN, ROOTFS_HOLEY_PATH, ROOTFS_HOLEY_TEXT, ROOTFS_LEAK_PATH,
+    ROOTFS_LEAK_PROBES, ROOTFS_LEAK_TEXT, ROOTFS_MOTD, ROOTFS_MOTD_PATH, ROOTFS_SCRATCH_LEN,
+    ROOTFS_SCRATCH_PATH, ROOTFS_SCRATCH_PERIOD, boots_generation, boots_next, rootfs_holey_byte,
+    rootfs_scratch_byte,
 };
 use minixrs_kernel_shared::uspace::{USER_DEVICE_WINDOW_BASE, USER_REGION_LIMIT};
 
@@ -175,7 +176,7 @@ struct Target {
     /// The exit code the program ends with.
     exit: i32,
     /// Whether `kernel/build.rs` may have packed the `worker` ELF under this
-    /// path — what it does for both C programs when the build has no C
+    /// path — what it does for every C program when the build has no C
     /// toolchain. Such a stand-in exits with `worker`'s code, and
     /// [`exit_is_expected`] accepts that too: the battery cannot tell which
     /// was packed, and a boot built without a C toolchain must not fail here.
@@ -207,18 +208,25 @@ struct Target {
 /// [`ROOTFS_FILEIO_PATH`] is fourth (pre-Phase-6 chunk 5): the C file-I/O
 /// proof, an absolute path like `hello` and through the same chain.
 ///
+/// [`ROOTFS_ARGS_PATH`] is fifth (pre-Phase-7 chunk 7, spec U9): the C program
+/// of two source files, which prints its argument vector. A third absolute
+/// path, through the same chain. **It is last, and stays after everything that
+/// was here before it**: the boot's fork-slot markers name the first round's
+/// slots in this order (`tests/qemu-boot.expected`), so an entry put ahead of
+/// an older one renumbers them.
+///
 /// **The exit codes.** `worker` exits with [`EXEC_STACK_PROBE_PASS`] when the
-/// frame it was handed checked out. `hello`, `bigprog` and `fileio` exit 0 —
-/// which is also what PM's kill path leaves in a signalled child's status, so
-/// for those three the status check catches a wrong exit code and cannot
-/// catch a death. Their console lines are what prove they ran.
+/// frame it was handed checked out. `hello`, `bigprog`, `fileio` and `args`
+/// exit 0 — which is also what PM's kill path leaves in a signalled child's
+/// status, so for those four the status check catches a wrong exit code and
+/// cannot catch a death. Their console lines are what prove they ran.
 ///
 /// **Exactly one `fileio` is alive at a time**, by construction: a round forks
-/// one and reaps all four of its children before the next round forks
+/// one and reaps all five of its children before the next round forks
 /// another. That matters because `fileio` truncates and rewrites the one
 /// `/etc/seekhole`, and two of them side by side flake `seek-hole FAIL` / `FAIL
 /// not-truncated`.
-const ROTATION: [Target; 4] = [
+const ROTATION: [Target; 5] = [
     Target {
         path: "worker",
         exit: EXEC_STACK_PROBE_PASS,
@@ -236,6 +244,11 @@ const ROTATION: [Target; 4] = [
     },
     Target {
         path: ROOTFS_FILEIO_PATH,
+        exit: 0,
+        may_be_worker: true,
+    },
+    Target {
+        path: ROOTFS_ARGS_PATH,
         exit: 0,
         may_be_worker: true,
     },
@@ -559,7 +572,7 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
 /// The fork rotation (chunk 6, spec B7): [`ROTATION_ROUNDS`] rounds of
 /// [`ROTATION`], and one line to say how it went.
 ///
-/// **A round forks all four, then reaps all four.** So the four run side by
+/// **A round forks all five, then reaps all five.** So the five run side by
 /// side by construction — `hello` and `fileio` above all, whose overlap is
 /// what proves per-process `TPIDR_EL0` (a shared thread pointer faults one of
 /// them) — and each round's children are gone before the next round's are
@@ -585,7 +598,7 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
 /// On fd 1, once, after the last round, if every fork worked and every status
 /// was right:
 ///
-/// - `minix.rs battery: rotation ok rounds=3 n=12` — the numbers are
+/// - `minix.rs battery: rotation ok rounds=3 n=15` — the numbers are
 ///   [`ROTATION_ROUNDS`] and the children actually reaped, which is
 ///   [`ROTATION_CHILDREN`] or the line is not printed.
 ///
@@ -954,7 +967,8 @@ const _: () = assert!(PROOF_CHILD_PASS != PROOF_CHILD_FAIL);
 /// What the fork costs: one fork-pool slot for as long as the child lives —
 /// the whole boot when unfed, or when fed and never typed at. Slice 6.6's
 /// [`fork_hvc0_probe`] costs a second, on the same terms; the battery itself
-/// holds a third, and a round of the rotation four more while it runs.
+/// holds a third, and a round of the rotation five more while it runs — eight
+/// of the fork pool's twelve at the widest point.
 #[cfg_attr(test, allow(dead_code))]
 fn fork_stdin_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
     fork_proof_child(pm, vfs, STDIN_MARKER, stdin_probe_child)
@@ -3317,24 +3331,25 @@ mod tests {
     fn a_round_counts_its_own_children_and_no_others() {
         let mut proofs = ProofChildren { stdin: 7, hvc0: 8 };
         let mut round = Round {
-            pids: [11, 12, 0, 14],
+            pids: [11, 12, 0, 14, 15],
         };
-        // Slot 2's fork was refused: three to reap, not four.
-        assert_eq!(round.live(), 3);
+        // Slot 2's fork was refused: four to reap, not five.
+        assert_eq!(round.live(), 4);
         // A proof child reaped in between is the proofs', not the round's.
         assert_eq!(round.take(8), None);
         assert_eq!(proofs.take(8), Some(HVC0_MARKER));
-        assert_eq!(round.live(), 3);
+        assert_eq!(round.live(), 4);
         // Reaped once, and only once.
         assert_eq!(proofs.take(8), None);
         assert_eq!(round.take(12), Some(1));
         assert_eq!(round.take(12), None);
-        assert_eq!(round.live(), 2);
+        assert_eq!(round.live(), 3);
         // Pid 0 is "no child", in a slot or on the books: never a match.
         assert_eq!(round.take(0), None);
         assert_eq!(proofs.take(0), None);
         assert_eq!(round.take(11), Some(0));
         assert_eq!(round.take(14), Some(3));
+        assert_eq!(round.take(15), Some(4));
         assert_eq!(round.live(), 0);
     }
 
@@ -3349,8 +3364,8 @@ mod tests {
         assert!(!probe.take(23));
         // The first worker sticks; a later round's does not replace it.
         probe.offer(23);
-        probe.offer(27);
-        assert!(!probe.take(27));
+        probe.offer(28);
+        assert!(!probe.take(28));
         // The verdict is given once.
         assert!(probe.take(23));
         assert!(!probe.take(23));
@@ -3372,7 +3387,7 @@ mod tests {
         // it reaped it. Round 2's books do not hold 23.
         probe.offer(23);
         let mut round2 = Round {
-            pids: [27, 28, 29, 30],
+            pids: [28, 29, 30, 31, 32],
         };
 
         // A proof child is the proofs', and leaves the round alone.
@@ -3380,18 +3395,18 @@ mod tests {
             classify(22, &mut proofs, &mut probe, &mut round2),
             Reaped::Proof(HVC0_MARKER)
         );
-        assert_eq!(round2.live(), 4);
+        assert_eq!(round2.live(), 5);
 
         // One of the round's own that is not the probe: round 2's worker is
         // a `worker` too, and the verdict is not its to give.
         assert_eq!(
-            classify(27, &mut proofs, &mut probe, &mut round2),
+            classify(28, &mut proofs, &mut probe, &mut round2),
             Reaped::Own {
                 slot: 0,
                 is_probe: false
             }
         );
-        assert_eq!(round2.live(), 3);
+        assert_eq!(round2.live(), 4);
 
         // The probe's pid, on no books of this round: a stray, **and the
         // verdict is still given** — asking the round first loses it.
@@ -3413,8 +3428,8 @@ mod tests {
             classify(22, &mut proofs, &mut probe, &mut round2),
             Reaped::Stray { is_probe: false }
         );
-        // None of that touched the round's remaining three.
-        assert_eq!(round2.live(), 3);
+        // None of that touched the round's remaining four.
+        assert_eq!(round2.live(), 4);
 
         // The ordinary boot: the probe is the round's own slot 0.
         let mut probe = ExecStackProbe {
@@ -3423,7 +3438,7 @@ mod tests {
         };
         probe.offer(23);
         let mut round1 = Round {
-            pids: [23, 24, 25, 26],
+            pids: [23, 24, 25, 26, 27],
         };
         assert_eq!(
             classify(23, &mut proofs, &mut probe, &mut round1),
@@ -3436,6 +3451,13 @@ mod tests {
             classify(26, &mut proofs, &mut probe, &mut round1),
             Reaped::Own {
                 slot: 3,
+                is_probe: false
+            }
+        );
+        assert_eq!(
+            classify(27, &mut proofs, &mut probe, &mut round1),
+            Reaped::Own {
+                slot: 4,
                 is_probe: false
             }
         );
@@ -3509,15 +3531,18 @@ mod tests {
     #[test]
     fn each_program_has_its_own_exit_status() {
         let pass = wexit(EXEC_STACK_PROBE_PASS);
-        let [worker, hello, bigprog, fileio] = &ROTATION;
+        let [worker, hello, bigprog, fileio, args] = &ROTATION;
         assert_eq!(worker.path, "worker");
+        assert_eq!(hello.path, ROOTFS_HELLO_PATH);
         assert_eq!(bigprog.path, "bigprog");
+        assert_eq!(fileio.path, ROOTFS_FILEIO_PATH);
+        assert_eq!(args.path, ROOTFS_ARGS_PATH);
 
         // `worker`: its sentinel, and never 0 — what a killed child leaves.
         assert!(exit_is_expected(worker, pass));
         assert!(!exit_is_expected(worker, 0));
         // The C programs: 0, or `worker`'s when `worker` was packed for them.
-        for c in [hello, fileio] {
+        for c in [hello, fileio, args] {
             assert!(exit_is_expected(c, 0));
             assert!(exit_is_expected(c, pass));
             assert!(!exit_is_expected(c, wexit(1)));
@@ -3538,7 +3563,7 @@ mod tests {
     fn the_rotation_lines() {
         let mut ok = [0u8; ROTATION_OK_LEN];
         let n = rotation_ok_line(&mut ok, ROTATION_ROUNDS, ROTATION_CHILDREN);
-        assert_eq!(&ok[..n], b"minix.rs battery: rotation ok rounds=3 n=12\n");
+        assert_eq!(&ok[..n], b"minix.rs battery: rotation ok rounds=3 n=15\n");
         // The longest it can be fills the buffer exactly and is whole.
         let n = rotation_ok_line(&mut ok, usize::MAX, usize::MAX);
         assert_eq!(n, ROTATION_OK_LEN);
