@@ -77,9 +77,9 @@ static const char seekhole_path[] = "/etc/seekhole";
 static const char seekhole_tail[] = "seekhole";
 #define SEEKHOLE_TAIL_LEN (sizeof seekhole_tail - 1)
 
-/* Past the end of any file the image can hold -- the whole image is 1 MiB
+/* Past the end of any file the image can hold -- the whole image is 2 MiB
  * (ROOTFS_IMAGE_BYTES). Seeking there is legal; reading there is end of file. */
-#define PAST_EOF ((off_t)1 << 20)
+#define PAST_EOF ((off_t)1 << 21)
 
 /* ------------------------------------------------------------------------- */
 /* Output: one write(2) per line, so a line cannot be split by another writer. */

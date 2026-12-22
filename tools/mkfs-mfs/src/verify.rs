@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn the_tail_label_sits_in_the_reserved_last_block() {
         // The tail is what distinguishes "the blob was copied" from "the blob's
-        // first page was copied 256 times" — so it must be at the far end, and no
+        // first page was copied 512 times" — so it must be at the far end, and no
         // file may ever be allocated there.
         let img = sample();
         let off = ROOTFS_TAIL_BLOCK as usize * MFS_BLOCK_SIZE;
@@ -400,11 +400,13 @@ mod tests {
 
     #[test]
     fn an_over_large_manifest_is_refused_with_exact_numbers() {
-        // Two files of ~600 KB each cannot fit a 1 MiB image. The error names the
-        // shortfall so the fix is one constant.
+        // Two files of three fifths of the image each cannot fit it, whatever
+        // its size (600 KB each stopped being too much when the image went from
+        // 1 MiB to 2). The error names the shortfall so the fix is one constant.
+        let each = ROOTFS_IMAGE_BYTES / 5 * 3;
         let mut m = Manifest::new();
-        m.add("/bin/a", vec![1u8; 600 * 1024])
-            .add("/bin/b", vec![2u8; 600 * 1024]);
+        m.add("/bin/a", vec![1u8; each])
+            .add("/bin/b", vec![2u8; each]);
         match build_image(&m) {
             Err(MkfsError::TooBig { needed, have }) => {
                 assert!(needed > have, "needed {needed} have {have}");

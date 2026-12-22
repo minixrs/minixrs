@@ -14,13 +14,13 @@
 //!   block 1                reserved
 //!   block 2                inode bitmap
 //!   block 3                zone bitmap
-//!   block 4                inode table
-//!   blocks 5..255          data zones (directories then files, in manifest order)
-//!   block 255              reserved, holds IMAGE_TAIL_LABEL
+//!   blocks 4..=7           inode table
+//!   blocks 8..511          data zones (directories then files, in manifest order)
+//!   block 511              reserved, holds IMAGE_TAIL_LABEL
 //! ```
 //!
-//! (Block numbers are the slice-5.7 geometry; the code derives them from
-//! [`minixrs_mfs::layout::layout`] and never hardcodes them.)
+//! (Block numbers are today's geometry, 256 inodes in 512 blocks; the code
+//! derives them from [`minixrs_mfs::layout::layout`] and never hardcodes them.)
 //!
 //! ## Determinism
 //!

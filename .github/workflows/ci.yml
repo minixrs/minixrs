@@ -328,7 +328,7 @@ jobs:
       # DMA region on host pages its helper frees. Its 33 tests took 3.5 s
       # under Miri on a dev machine (2026-12-06).
       # `minixrs-mkimage` is pure and still NOT here: it has no `unsafe` for
-      # Miri to check, and its integration tests build whole 37 MiB disk images,
+      # Miri to check, and its integration tests build whole 38 MiB disk images,
       # which under an interpreter would take a very long time. Its tests run
       # in the `coverage` job, which is workspace-wide.
       - run: >

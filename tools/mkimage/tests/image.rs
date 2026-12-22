@@ -400,20 +400,20 @@ impl<'a> Volume<'a> {
 // ---------------------------------------------------------------------------
 
 /// The literal numbers, once. The boot-marker files carry `lba=71680` and
-/// `capacity=75776`; a constant that drifted fails here rather than in a boot.
+/// `capacity=77824`; a constant that drifted fails here rather than in a boot.
 #[test]
 fn the_layout_numbers_are_the_ones_the_boot_markers_carry() {
     assert_eq!(layout::SECTOR_SIZE, 512);
     assert_eq!(layout::ESP_FIRST_LBA, 2048);
     assert_eq!(layout::ESP_SECTORS, 69_632);
     assert_eq!(layout::ROOT_FIRST_LBA, 71_680);
-    assert_eq!(layout::ROOT_SECTORS, 2048);
-    assert_eq!(layout::DISK_SECTORS, 75_776);
+    assert_eq!(layout::ROOT_SECTORS, 4096);
+    assert_eq!(layout::DISK_SECTORS, 77_824);
     assert_eq!(layout::FIRST_USABLE_LBA, 34);
-    assert_eq!(layout::LAST_USABLE_LBA, 75_776 - 34);
-    assert_eq!(layout::BACKUP_ENTRIES_LBA, 75_743);
-    assert_eq!(layout::BACKUP_HEADER_LBA, 75_775);
-    assert_eq!(layout::DISK_BYTES, 37 * 1024 * 1024);
+    assert_eq!(layout::LAST_USABLE_LBA, 77_824 - 34);
+    assert_eq!(layout::BACKUP_ENTRIES_LBA, 77_791);
+    assert_eq!(layout::BACKUP_HEADER_LBA, 77_823);
+    assert_eq!(layout::DISK_BYTES, 38 * 1024 * 1024);
 }
 
 #[test]
@@ -601,7 +601,7 @@ fn the_partition_entries_field_by_field() {
         ]
     );
     assert_eq!(le64(root_entry, 32), 71_680);
-    assert_eq!(le64(root_entry, 40), 71_680 + 2048 - 1);
+    assert_eq!(le64(root_entry, 40), 71_680 + 4096 - 1);
     assert_eq!(le64(root_entry, 48), 0);
     assert_eq!(utf16_name(&root_entry[56..128]), "minix.rs root");
 
@@ -644,7 +644,7 @@ fn the_drivers_parser_finds_the_root_by_type_and_its_bytes_are_the_input() {
     let (header, entries) = parse(&image);
     assert_eq!(header.entries, 128);
     assert_eq!(header.first_usable, 34);
-    assert_eq!(header.last_usable, 75_776 - 34);
+    assert_eq!(header.last_usable, 77_824 - 34);
 
     let lookup = parser::find_type(entries, &header, &ROOT_PARTITION_TYPE_GUID).unwrap();
     let parser::Lookup::Found { index, partition } = lookup else {
@@ -653,7 +653,7 @@ fn the_drivers_parser_finds_the_root_by_type_and_its_bytes_are_the_input() {
     assert_eq!(index, 2);
     assert_eq!(index, layout::ROOT_PARTITION_NUMBER);
     assert_eq!(partition.first_lba, 71_680);
-    assert_eq!(partition.sectors(), Some(2048));
+    assert_eq!(partition.sectors(), Some(4096));
 
     // The bytes the driver would serve as minor 0 are the input, exactly — and
     // they are found through the table, not through this crate's constants.
@@ -1086,7 +1086,7 @@ fn the_sparse_writer_produces_the_image_and_skips_the_zeros() {
         };
         write_sparse(&mut out, &image).unwrap();
         assert!(out.inner.get_ref() == &image, "the written file differs");
-        // About 3 MiB of files (and 1 MiB of root) in a 37 MiB image.
+        // About 3 MiB of files (and 2 MiB of root) in a 38 MiB image.
         assert!(
             out.written < 6 * 1024 * 1024,
             "{} bytes written for a mostly empty image",
@@ -1111,7 +1111,7 @@ fn the_sparse_writer_produces_the_image_and_skips_the_zeros() {
 // ---------------------------------------------------------------------------
 
 fn refusal(spec: &Spec) -> Error {
-    // Not `expect_err`: that would print 37 MiB of image on a failure.
+    // Not `expect_err`: that would print 38 MiB of image on a failure.
     match build_image(spec) {
         Ok(_) => panic!("the image was built"),
         Err(e) => e,

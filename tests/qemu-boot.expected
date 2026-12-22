@@ -173,7 +173,7 @@ minix.rs booting on aarch64
 # (Slice 5.1's four `[efault]` / `[efault deliver]` lines are stub A's
 # bad-pointer probes and are tests/qemu-boot.stubs.expected's now. What this
 # boot keeps of the fault-safe copy engine is every EFAULT a user process is
-# answered below: `vfs.deny`, `open.deny`, the 256 writes of `fs.leak`, the
+# answered below: `vfs.deny`, `open.deny`, the 512 writes of `fs.leak`, the
 # /dev/hvc0 child's read into an unmapped buffer.)
 
 # Slice 5.1: SYS_DIAGCTL is real -- every SEF server announces itself from EL0
@@ -520,7 +520,7 @@ minix.rs hello: iov ok match=1
 # constant (uspace::RAMDISK_VA, rootfs::ROOTFS_IMAGE_BYTES / _BLOCKS), so all
 # three are asserted. Unlike the tty device page these are ordinary RAM mapped
 # Prot::RW_DATA -- no `prot.device` carve-out is involved anywhere.
-[ramdisk] mem va=0x80000000 len=1048576 pages=256
+[ramdisk] mem va=0x80000000 len=2097152 pages=512
 
 # The driver announces itself on the kernel debug channel, exactly like the six
 # SEF servers and the tty driver.
@@ -531,21 +531,21 @@ minix.rs hello: iov ok match=1
 # mapping and a page the kernel failed to map is an EFAULT return rather than an
 # EL0 data abort.
 #
-# `blocks=256` cross-checks the image header's OWN block count against the length
+# `blocks=512` cross-checks the image header's OWN block count against the length
 # SYS_GETINFO(GET_RAMDISK) reported -- two independently derived numbers, binding
 # mkfs's geometry to the kernel's copy.
 #
 # `tail=1` is the 32-byte label read from the image's LAST block, whose text
 # deliberately differs from the header's. It is the only thing in the whole boot
 # that proves the copy loop reached the end of the blob: a loop that failed to
-# advance would map 256 pages of block 0 and pass every header check.
+# advance would map 512 pages of block 0 and pass every header check.
 #
 # This is a DEVICE-level check, not a format-level one -- no superblock is
 # decoded and `minixrs-mfs` is not a dependency of this driver, which is what let
 # slice 6.3 put virtio-blk under an unchanged MFS. `tools/mkfs-mfs`'s round-trip test
 # `the_image_header_agrees_with_the_real_superblock` is what licenses checking the
 # header instead; slice 5.8's READSUPER closes it for real.
-[diag memory] ramdisk ok blocks=256 tail=1
+[diag memory] ramdisk ok blocks=512 tail=1
 
 # ---------------------------------------------------------------------------
 # Slice 5.8a: MFS, the MinixFS v3 file-system server.
@@ -561,7 +561,7 @@ minix.rs hello: iov ok match=1
 #
 # Every marker here is identical with and without `boot-stubs` AND with and
 # without the musl sysroot. Nothing below names a proc-nr or a fork-pool slot, and
-# every count derives from fixed image geometry (ROOTFS_IMAGE_BLOCKS = 256,
+# every count derives from fixed image geometry (ROOTFS_IMAGE_BLOCKS = 512,
 # MFS_BLOCK_SIZE = 4096) or from a `kernel-shared::rootfs` constant.
 
 # MFS announces itself on the kernel debug channel, like every other SEF server.
@@ -583,13 +583,13 @@ minix.rs hello: iov ok match=1
 
 # The mount: block 0 read over BDEV, its superblock decoded at byte 1024 and
 # VALIDATED as MinixFS v3. All three fields are constants, so all three are
-# asserted. `blocks=256` comes from the superblock's own s_zones, while the
-# serving driver's own line (`ramdisk ok blocks=256` above for `memory`, `root ok
-# blocks=256` for `vblk` on a disk boot) comes from the image HEADER -- two
+# asserted. `blocks=512` comes from the superblock's own s_zones, while the
+# serving driver's own line (`ramdisk ok blocks=512` above for `memory`, `root ok
+# blocks=512` for `vblk` on a disk boot) comes from the image HEADER -- two
 # independently derived numbers that must agree, which is what makes the pair
 # worth more than either. This is also what retires 5.7's `bdev.read`/`bdev.head`:
 # a driver that replied OK, or returned the wrong page, fails to decode here.
-[diag mfs] mount ok root=1 bs=4096 blocks=256
+[diag mfs] mount ok root=1 bs=4096 blocks=512
 
 # The whole reader, over the real image, in one line: lookup `/etc/motd` from the
 # root inode, decode its inode, resolve zone 0, fetch the block, and compare the
@@ -673,7 +673,7 @@ minix.rs hello: iov ok match=1
 # The mount, over a real FS_READSUPER round trip rather than a peek at MFS's own
 # boot-time decode -- so this line and `[diag mfs] mount ok` are independent
 # statements, and a broken FS band shows up here while MFS's stays green.
-[diag vfs] fs.mount ok root=1 bs=4096 blocks=256
+[diag vfs] fs.mount ok root=1 bs=4096 blocks=512
 
 # Fourteen refusals from the FS band, each well-formed but for one thing: a path
 # that does not exist (-> ENOENT), `/etc/motd/x` naming a FILE as an intermediate
@@ -935,15 +935,15 @@ minix.rs battery: fs.dirgrow ok n=25
 # ok.
 minix.rs battery: fs.hole ok
 
-# Proves slice 5.10b's leak fix: /etc/leak is created, then 256 writes aimed at
+# Proves slice 5.10b's leak fix: /etc/leak is created, then 512 writes aimed at
 # an unmapped buffer must all answer EFAULT from the kernel's page-table walk,
-# each allocating nothing, before one real write succeeds. Before the fix, 256
+# each allocating nothing, before one real write succeeds. Before the fix, 512
 # failing writes leaked more zones than the image has free and the final write
 # answered ENOSPC. The count is ROOTFS_IMAGE_BLOCKS, which exceeds any possible
 # free-zone count the image can have, so it is config-independent by
 # construction rather than by measurement -- the slice-5.5/5.6 trap, avoided
 # rather than measured around.
-minix.rs battery: fs.leak ok n=256
+minix.rs battery: fs.leak ok n=512
 
 # ---------------------------------------------------------------------------
 # Pre-Phase-6 chunk 2: the user VA map -- high stack, image-relative heap.
@@ -1003,7 +1003,7 @@ name=fileio src=grant entry=
 minix.rs fileio: read minix.rs rootfs: motd from MFS
 
 # VFS_LSEEK end to end from C: SEEK_CUR reports the 31 bytes the read consumed,
-# SEEK_SET 0 plus a re-read returns identical bytes, and a seek 1 MiB past end
+# SEEK_SET 0 plus a re-read returns identical bytes, and a seek 2 MiB past end
 # of file is legal and the read there returns 0. Mutation-tested: a shim that
 # ignores whence (sends SEEK_SET) answers 0 for the SEEK_CUR query -- `lseek
 # FAIL cur rc=0` -- and the SEEK_END refusal below goes with it.

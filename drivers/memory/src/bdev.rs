@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn a_plausible_geometry_converts_to_a_block_count() {
-        assert_eq!(validate_geometry(1024 * 1024), Ok(256));
+        assert_eq!(validate_geometry(2 * 1024 * 1024), Ok(512));
         assert_eq!(validate_geometry(BDEV_BLOCK_SIZE as u64), Ok(1));
         assert_eq!(
             validate_geometry(RAMDISK_WINDOW_SIZE),

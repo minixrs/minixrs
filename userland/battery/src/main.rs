@@ -353,7 +353,7 @@ fn main() -> ! {
     create_demo(vfs);
     dirgrow_demo(vfs);
     hole_demo(vfs);
-    // The leak probe issues 256 deliberately failing writes, so it goes last
+    // The leak probe issues 512 deliberately failing writes, so it goes last
     // among the filesystem probes — the standing rule that a battery of
     // malformed requests must not be able to take the proofs before it down with
     // it if a peer wedges on one.
@@ -2623,7 +2623,7 @@ fn trunc_demo(vfs: Endpoint) {
 }
 
 // The marker's `n=` is a literal, so this is what pins it to the constant.
-const _: () = assert!(ROOTFS_LEAK_PROBES == 256);
+const _: () = assert!(ROOTFS_LEAK_PROBES == 512);
 
 /// Bytes each failing write asks for. Small: the copy never happens, so this only
 /// has to be non-zero — a zero-length write is a legal no-op that VFS answers
@@ -2642,7 +2642,7 @@ const _: () = assert!(LEAK_WRITE_LEN > 0);
 /// The descriptor's position does not advance on a failure, so every attempt aims
 /// at the same hole at offset 0 and would allocate again.
 ///
-/// Then one real write, which must succeed. Before the fix, 256 failures leaked
+/// Then one real write, which must succeed. Before the fix, 512 failures leaked
 /// more zones than the image has free and this final write answered `ENOSPC`.
 ///
 /// **The count is `ROOTFS_IMAGE_BLOCKS`**, which exceeds any possible free-zone
@@ -2682,7 +2682,7 @@ fn leak_probe(vfs: Endpoint) {
             if n == ENOSPC { b"enospc" } else { b"write" },
         );
     }
-    let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.leak ok n=256\n");
+    let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.leak ok n=512\n");
 }
 
 // ----- Slice 5.9: the exec-from-FS denial battery ---------------------------

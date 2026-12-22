@@ -823,7 +823,7 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
     //
     // Everything here `.expect()`s. That is deliberate and load-bearing: a
     // `let _ = map_page_in(..)` would turn a non-advancing loop into a one-page
-    // ramdisk with 255 leaked frames and a filesystem that reads as 255 copies of
+    // ramdisk with 511 leaked frames and a filesystem that reads as 511 copies of
     // block 0, whereas `.expect()` makes the second iteration panic on
     // `AlreadyMapped`. Likewise `alloc_frame()` must panic rather than skip a page:
     // this runs before `sched::run`, and a half-copied ramdisk is a corrupt

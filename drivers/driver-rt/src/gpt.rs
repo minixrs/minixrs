@@ -447,13 +447,13 @@ pub fn find_type(bytes: &[u8], header: &Header, guid: &[u8; 16]) -> Result<Looku
 mod tests {
     use super::*;
 
-    /// The disk the slice's plan describes: 75 776 sectors (37 MiB).
-    const DISK: u64 = 75_776;
+    /// The disk `tools/mkimage` lays out: 77 824 sectors (38 MiB).
+    const DISK: u64 = 77_824;
     /// LBA 0..=33 hold the MBR, header and entries, so 34 is the first free.
     const FIRST_USABLE: u64 = 34;
     /// The backup entries take 32 sectors and the backup header 1, at the end:
-    /// 75 776 - 33 = 75 743 is the first of them, so 75 742 is the last usable.
-    const LAST_USABLE: u64 = 75_742;
+    /// 77 824 - 33 = 77 791 is the first of them, so 77 790 is the last usable.
+    const LAST_USABLE: u64 = 77_790;
 
     const ESP: [u8; 16] = [0xC1; 16];
     const ROOT: [u8; 16] = [0x52; 16];
@@ -628,7 +628,7 @@ mod tests {
                 entries: 128,
                 entries_crc: 0xDEAD_BEEF,
                 first_usable: 34,
-                last_usable: 75_742,
+                last_usable: 77_790,
                 entries_bytes: 16_384, // 128 × 128
             })
         );
@@ -768,8 +768,8 @@ mod tests {
         let mut h = Hdr::good();
         h.entry_lba = 3;
         assert_eq!(h.parse(), Err(GptError::EntryLba));
-        // Where the backup array lives (75 776 - 33).
-        h.entry_lba = 75_743;
+        // Where the backup array lives (77 824 - 33).
+        h.entry_lba = 77_791;
         assert_eq!(h.parse(), Err(GptError::EntryLba));
     }
 
@@ -796,17 +796,17 @@ mod tests {
     fn accepts_the_usable_range_bounds() {
         let mut h = Hdr::good();
         h.last_usable = DISK - 1;
-        assert_eq!(h.parse().unwrap().last_usable, 75_775);
+        assert_eq!(h.parse().unwrap().last_usable, 77_823);
         h.first_usable = DISK - 1; // a one-sector usable area
-        assert_eq!(h.parse().unwrap().first_usable, 75_775);
+        assert_eq!(h.parse().unwrap().first_usable, 77_823);
     }
 
     #[test]
     fn the_same_header_is_refused_on_a_smaller_disk() {
         let s = Hdr::good().sector();
-        // last_usable is 75 742: a disk of 75 743 sectors just holds it.
-        assert!(parse_header(&s, 75_743).is_ok());
-        assert_eq!(parse_header(&s, 75_742), Err(GptError::UsableRange));
+        // last_usable is 77 790: a disk of 77 791 sectors just holds it.
+        assert!(parse_header(&s, 77_791).is_ok());
+        assert_eq!(parse_header(&s, 77_790), Err(GptError::UsableRange));
         assert_eq!(parse_header(&s, 0), Err(GptError::UsableRange));
     }
 
@@ -871,7 +871,7 @@ mod tests {
 
     #[test]
     fn check_entries_over_a_full_array() {
-        let a = array(128, &[(1, ESP, 2048, 71_679), (128, ROOT, 71_680, 73_727)]);
+        let a = array(128, &[(1, ESP, 2048, 71_679), (128, ROOT, 71_680, 75_775)]);
         assert_eq!(a.len(), 16_384);
         assert_eq!(check_entries(&a, &parsed(&a)), Ok(()));
     }
@@ -880,7 +880,7 @@ mod tests {
 
     #[test]
     fn partition_decodes_a_used_entry_and_counts_from_one() {
-        let a = array(4, &[(1, ESP, 2048, 71_679), (2, ROOT, 71_680, 73_727)]);
+        let a = array(4, &[(1, ESP, 2048, 71_679), (2, ROOT, 71_680, 75_775)]);
         let h = parsed(&a);
         assert_eq!(
             partition(&a, &h, 1),
@@ -895,7 +895,7 @@ mod tests {
             Ok(Some(Partition {
                 type_guid: ROOT,
                 first_lba: 71_680,
-                last_lba: 73_727
+                last_lba: 75_775
             }))
         );
     }
@@ -916,7 +916,7 @@ mod tests {
         let a = array(2, &[(1, ESP, 2048, 71_679)]);
         let h = parsed(&a);
         let mut long = a.clone();
-        long.extend_from_slice(&array(1, &[(1, ROOT, 71_680, 73_727)]));
+        long.extend_from_slice(&array(1, &[(1, ROOT, 71_680, 75_775)]));
         assert_eq!(partition(&long, &h, 3), Err(GptError::EntryIndex));
     }
 
@@ -964,8 +964,8 @@ mod tests {
         // Starts one before the first usable LBA (34).
         let a = array(4, &[(1, ESP, 33, 2048)]);
         assert_eq!(partition(&a, &parsed(&a), 1), Err(GptError::EntryRange));
-        // Ends one after the last usable LBA (75 742).
-        let a = array(4, &[(1, ESP, 2048, 75_743)]);
+        // Ends one after the last usable LBA (77 790).
+        let a = array(4, &[(1, ESP, 2048, 77_791)]);
         assert_eq!(partition(&a, &parsed(&a), 1), Err(GptError::EntryRange));
         // Wholly beyond it.
         let a = array(4, &[(1, ESP, 80_000, 90_000)]);
@@ -974,10 +974,10 @@ mod tests {
 
     #[test]
     fn an_entry_filling_the_usable_area_is_accepted() {
-        let a = array(4, &[(1, ESP, 34, 75_742)]);
+        let a = array(4, &[(1, ESP, 34, 77_790)]);
         let p = partition(&a, &parsed(&a), 1).unwrap().unwrap();
-        // 75 742 - 34 + 1 = 75 709.
-        assert_eq!(p.sectors(), Some(75_709));
+        // 77 790 - 34 + 1 = 77 757.
+        assert_eq!(p.sectors(), Some(77_757));
     }
 
     #[test]
@@ -1010,8 +1010,8 @@ mod tests {
         assert_eq!(p(2048, 2048).sectors(), Some(1));
         // The ESP: 71 679 - 2048 + 1 = 69 632 (34 MiB).
         assert_eq!(p(2048, 71_679).sectors(), Some(69_632));
-        // The root: 73 727 - 71 680 + 1 = 2048.
-        assert_eq!(p(71_680, 73_727).sectors(), Some(2048));
+        // The root: 75 775 - 71 680 + 1 = 4096.
+        assert_eq!(p(71_680, 75_775).sectors(), Some(4096));
         // Inverted.
         assert_eq!(p(2, 1).sectors(), None);
         // u64::MAX - 0 + 1 does not fit.
@@ -1025,7 +1025,7 @@ mod tests {
 
     #[test]
     fn find_type_finds_the_one_match() {
-        let a = array(8, &[(1, ESP, 2048, 71_679), (2, ROOT, 71_680, 73_727)]);
+        let a = array(8, &[(1, ESP, 2048, 71_679), (2, ROOT, 71_680, 75_775)]);
         let h = parsed(&a);
         assert_eq!(
             find_type(&a, &h, &ROOT),
@@ -1034,7 +1034,7 @@ mod tests {
                 partition: Partition {
                     type_guid: ROOT,
                     first_lba: 71_680,
-                    last_lba: 73_727
+                    last_lba: 75_775
                 },
             })
         );
@@ -1055,7 +1055,7 @@ mod tests {
     fn find_type_reports_the_slot_not_the_count_of_used_entries() {
         // Slots 1 and 3 used, slot 2 empty: the root is the second partition
         // on the disk and is partition 3.
-        let a = array(8, &[(1, ESP, 2048, 71_679), (3, ROOT, 71_680, 73_727)]);
+        let a = array(8, &[(1, ESP, 2048, 71_679), (3, ROOT, 71_680, 75_775)]);
         let h = parsed(&a);
         assert_eq!(partition(&a, &h, 2), Ok(None));
         assert_eq!(
@@ -1065,7 +1065,7 @@ mod tests {
                 partition: Partition {
                     type_guid: ROOT,
                     first_lba: 71_680,
-                    last_lba: 73_727
+                    last_lba: 75_775
                 },
             })
         );
@@ -1073,7 +1073,7 @@ mod tests {
 
     #[test]
     fn find_type_reaches_the_last_slot() {
-        let a = array(128, &[(128, ROOT, 71_680, 73_727)]);
+        let a = array(128, &[(128, ROOT, 71_680, 75_775)]);
         let h = parsed(&a);
         assert!(matches!(
             find_type(&a, &h, &ROOT),
@@ -1103,8 +1103,8 @@ mod tests {
             8,
             &[
                 (1, ESP, 2048, 71_679),
-                (2, ROOT, 71_680, 73_727),
-                (5, ROOT, 73_728, 73_735),
+                (2, ROOT, 71_680, 75_775),
+                (5, ROOT, 75_776, 75_783),
             ],
         );
         let h = parsed(&a);
@@ -1133,7 +1133,7 @@ mod tests {
     fn find_type_propagates_a_bad_entry_of_another_type() {
         // The root is fine and comes first; a later, unrelated entry is
         // inverted. The table is refused, not searched around.
-        let a = array(8, &[(1, ROOT, 71_680, 73_727), (4, OTHER, 5000, 4000)]);
+        let a = array(8, &[(1, ROOT, 71_680, 75_775), (4, OTHER, 5000, 4000)]);
         let h = parsed(&a);
         assert_eq!(find_type(&a, &h, &ROOT), Err(GptError::EntryRange));
         assert_eq!(find_type(&a, &h, &ESP), Err(GptError::EntryRange));
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn find_type_on_a_short_slice_is_entries_short() {
-        let a = array(8, &[(1, ROOT, 71_680, 73_727)]);
+        let a = array(8, &[(1, ROOT, 71_680, 75_775)]);
         let h = parsed(&a);
         assert_eq!(
             find_type(&a[..1023], &h, &ROOT),
@@ -1192,7 +1192,7 @@ mod tests {
 
     #[test]
     fn a_disk_buffer_from_lba_0_parses_end_to_end() {
-        let a = array(128, &[(1, ESP, 2048, 71_679), (2, ROOT, 71_680, 73_727)]);
+        let a = array(128, &[(1, ESP, 2048, 71_679), (2, ROOT, 71_680, 75_775)]);
         let mut disk = vec![0u8; TABLE_BYTES];
         disk[HEADER_OFFSET..HEADER_OFFSET + 512].copy_from_slice(&Hdr::over(&a).sector());
         disk[ENTRIES_OFFSET..].copy_from_slice(&a);

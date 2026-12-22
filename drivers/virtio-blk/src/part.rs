@@ -333,14 +333,14 @@ mod tests {
     use minixrs_kernel_shared::callnr::BDEV_MAX_IO;
     use minixrs_kernel_shared::rootfs::{IMAGE_LABEL, ROOTFS_IMAGE_BLOCKS};
 
-    /// The disk the slice's plan lays out: 75 776 sectors (37 MiB).
-    const DISK: u64 = 75_776;
+    /// The disk `tools/mkimage` lays out: 77 824 sectors (38 MiB).
+    const DISK: u64 = 77_824;
     /// The ESP: LBA 2048 (1 MiB), 69 632 sectors (34 MiB).
     const ESP_LBA: u64 = 2048;
     const ESP_SECTORS: u64 = 69_632;
-    /// The root: LBA 71 680 (35 MiB), 2048 sectors (the 1 MiB root image).
+    /// The root: LBA 71 680 (35 MiB), 4096 sectors (the 2 MiB root image).
     const ROOT_LBA: u64 = 71_680;
-    const ROOT_SECTORS: u64 = 2048;
+    const ROOT_SECTORS: u64 = 4096;
 
     /// The EFI System Partition type, C12A7328-F81F-11D2-BA4B-00A0C93EC93B, in
     /// its on-disk byte order.
@@ -462,10 +462,10 @@ mod tests {
             partition_extent(&part(ESP_LBA, ESP_LBA + ESP_SECTORS - 1)),
             Some(ext(256, 8704))
         );
-        // The root: 71 680 / 8 = 8960, 2048 / 8 = 256.
+        // The root: 71 680 / 8 = 8960, 4096 / 8 = 512.
         assert_eq!(
             partition_extent(&part(ROOT_LBA, ROOT_LBA + ROOT_SECTORS - 1)),
-            Some(ext(8960, 256))
+            Some(ext(8960, 512))
         );
         // One block, at the start of the disk.
         assert_eq!(partition_extent(&part(0, 7)), Some(ext(0, 1)));
@@ -511,24 +511,24 @@ mod tests {
 
     #[test]
     fn a_block_of_an_extent_is_its_first_block_plus_the_request() {
-        let root = ext(8960, 256);
+        let root = ext(8960, 512);
         // Block 0 is the partition's first sector, not sector 0.
         assert_eq!(root.sector(0), Some(71_680));
         assert_eq!(root.sector(1), Some(71_688));
-        // The last block: (8960 + 255) × 8 = 73 720, whose last sector 73 727
+        // The last block: (8960 + 511) × 8 = 75 768, whose last sector 75 775
         // is the partition's last.
-        assert_eq!(root.sector(255), Some(73_720));
-        assert_eq!(73_720 + 7, ROOT_LBA + ROOT_SECTORS - 1);
+        assert_eq!(root.sector(511), Some(75_768));
+        assert_eq!(75_768 + 7, ROOT_LBA + ROOT_SECTORS - 1);
         // The whole disk: the identity extent.
-        assert_eq!(ext(0, 9472).sector(0), Some(0));
-        assert_eq!(ext(0, 9472).sector(9471), Some(75_768));
+        assert_eq!(ext(0, 9728).sector(0), Some(0));
+        assert_eq!(ext(0, 9728).sector(9727), Some(77_816));
     }
 
     #[test]
     fn a_block_past_the_extent_has_no_sector() {
-        let root = ext(8960, 256);
+        let root = ext(8960, 512);
         // One past the last block would be the first block after the partition.
-        assert_eq!(root.sector(256), None);
+        assert_eq!(root.sector(512), None);
         assert_eq!(root.sector(u64::MAX), None);
         assert_eq!(ext(0, 0).sector(0), None);
     }
@@ -557,16 +557,16 @@ mod tests {
     fn the_disk_image_has_the_root_twice_the_esp_and_the_whole_disk() {
         let t = minors(&disk_image());
         // Minor 0 and minor 1 + 2 are the same blocks.
-        assert_eq!(t.extent(0), Some(ext(8960, 256)));
-        assert_eq!(t.extent(3), Some(ext(8960, 256)));
+        assert_eq!(t.extent(0), Some(ext(8960, 512)));
+        assert_eq!(t.extent(3), Some(ext(8960, 512)));
         assert_eq!(t.extent(0), t.extent(3));
-        assert_eq!(t.root(), ext(8960, 256));
+        assert_eq!(t.root(), ext(8960, 512));
         // The root image's own size.
         assert_eq!(t.root().blocks, u64::from(ROOTFS_IMAGE_BLOCKS));
         // Minor 2 is partition 1, the ESP.
         assert_eq!(t.extent(2), Some(ext(256, 8704)));
-        // Minor 1 is the whole disk: 75 776 / 8 = 9472 blocks from block 0.
-        assert_eq!(t.extent(1), Some(ext(0, 9472)));
+        // Minor 1 is the whole disk: 77 824 / 8 = 9728 blocks from block 0.
+        assert_eq!(t.extent(1), Some(ext(0, 9728)));
         // Partition 3 does not exist.
         assert_eq!(t.extent(4), None);
         // Where the root is, for the marker.
@@ -595,7 +595,7 @@ mod tests {
         ]));
         assert_eq!(t.extent(2), Some(ext(256, 8704)));
         assert_eq!(t.extent(3), None);
-        assert_eq!(t.extent(4), Some(ext(8960, 256)));
+        assert_eq!(t.extent(4), Some(ext(8960, 512)));
         assert_eq!(t.extent(0), t.extent(4));
         assert_eq!((t.root_index(), t.root_lba()), (3, 71_680));
     }
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn the_last_slot_is_minor_129() {
         let t = minors(&table(&[(128, ROOT, ROOT_LBA, ROOT_SECTORS)]));
-        assert_eq!(t.extent(129), Some(ext(8960, 256)));
+        assert_eq!(t.extent(129), Some(ext(8960, 512)));
         assert_eq!(t.extent(0), t.extent(129));
         assert_eq!(t.root_index(), 128);
         assert_eq!(t.extent(128), None);
@@ -617,8 +617,8 @@ mod tests {
             (1, ROOT, ROOT_LBA, ROOT_SECTORS),
             (2, ESP, ESP_LBA, ESP_SECTORS),
         ]));
-        assert_eq!(t.extent(0), Some(ext(8960, 256)));
-        assert_eq!(t.extent(2), Some(ext(8960, 256)));
+        assert_eq!(t.extent(0), Some(ext(8960, 512)));
+        assert_eq!(t.extent(2), Some(ext(8960, 512)));
         assert_eq!(t.extent(3), Some(ext(256, 8704)));
         assert_eq!((t.root_index(), t.root_lba()), (1, 71_680));
     }
@@ -633,7 +633,7 @@ mod tests {
                 (4, ROOT, ROOT_LBA, ROOT_SECTORS),
             ],
         ));
-        assert_eq!(t.extent(5), Some(ext(8960, 256)));
+        assert_eq!(t.extent(5), Some(ext(8960, 512)));
         assert_eq!(t.extent(2), Some(ext(256, 8704)));
         for minor in 6..130 {
             assert_eq!(t.extent(minor), None, "{minor}");
@@ -655,9 +655,9 @@ mod tests {
         assert_eq!(t.extent(5), None);
         // Its aligned neighbour, and everything else, is unaffected.
         assert_eq!(t.extent(6), Some(ext(10, 2)));
-        assert_eq!(t.extent(0), Some(ext(8960, 256)));
+        assert_eq!(t.extent(0), Some(ext(8960, 512)));
         assert_eq!(t.extent(2), Some(ext(256, 8704)));
-        assert_eq!(t.extent(1), Some(ext(0, 9472)));
+        assert_eq!(t.extent(1), Some(ext(0, 9728)));
     }
 
     // ---- refusals ----------------------------------------------------------
@@ -735,7 +735,7 @@ mod tests {
         assert_eq!(why.to_string(), "root FAIL gpt entries crc");
 
         // A table written for a larger disk than this device is.
-        // (Its last usable LBA, 75 742, is past a 75 736-sector device.)
+        // (Its last usable LBA, 77 790, is past a 77 784-sector device.)
         let why = scan(&disk_image(), DISK - 40).unwrap_err();
         assert_eq!(why, RootFail::Gpt(GptError::UsableRange));
         assert_eq!(why.to_string(), "root FAIL gpt usable range");
@@ -763,26 +763,26 @@ mod tests {
     #[test]
     fn a_ragged_or_empty_device_is_refused_before_its_table_is_read() {
         // One sector over the plan's disk.
-        let why = scan(&disk_image(), 75_777).unwrap_err();
-        assert_eq!(why, RootFail::Geometry { capacity: 75_777 });
-        assert_eq!(why.to_string(), "root FAIL geometry capacity=75777");
+        let why = scan(&disk_image(), 77_825).unwrap_err();
+        assert_eq!(why, RootFail::Geometry { capacity: 77_825 });
+        assert_eq!(why.to_string(), "root FAIL geometry capacity=77825");
         // Geometry first, whatever the table is: a blank disk, a good one.
         let blank = vec![0u8; TABLE_BUF_BYTES];
         assert_eq!(
-            scan(&blank, 75_777),
-            Err(RootFail::Geometry { capacity: 75_777 })
+            scan(&blank, 77_825),
+            Err(RootFail::Geometry { capacity: 77_825 })
         );
         assert_eq!(
             scan(&disk_image(), 0),
             Err(RootFail::Geometry { capacity: 0 })
         );
         assert_eq!(scan(&blank, 0), Err(RootFail::Geometry { capacity: 0 }));
-        // A table that is good for 75 784 sectors, on a device one sector short.
-        let b = table_with(75_784, 128, &[(1, ROOT, ROOT_LBA, ROOT_SECTORS)]);
-        assert!(scan(&b, 75_784).is_ok());
+        // A table that is good for 77 832 sectors, on a device one sector short.
+        let b = table_with(77_832, 128, &[(1, ROOT, ROOT_LBA, ROOT_SECTORS)]);
+        assert!(scan(&b, 77_832).is_ok());
         assert_eq!(
-            scan(&b, 75_783),
-            Err(RootFail::Geometry { capacity: 75_783 })
+            scan(&b, 77_831),
+            Err(RootFail::Geometry { capacity: 77_831 })
         );
     }
 
@@ -828,8 +828,8 @@ mod tests {
         assert_eq!(geometry(40), Ok(5));
         let blank = vec![0u8; TABLE_BUF_BYTES];
         assert_eq!(scan(&blank, 40), Err(RootFail::Gpt(GptError::Signature)));
-        // And the plan's disk is its 9472 blocks.
-        assert_eq!(geometry(DISK), Ok(9472));
+        // And the real disk is its 9728 blocks.
+        assert_eq!(geometry(DISK), Ok(9728));
     }
 
     #[test]
@@ -873,13 +873,13 @@ mod tests {
         // The same block through the root's other minor.
         assert_eq!(t.locate(req(3, 4096, 0)), io(71_680, 4096));
         // The root's last block.
-        assert_eq!(t.locate(req(0, 4096, 255)), io(73_720, 4096));
+        assert_eq!(t.locate(req(0, 4096, 511)), io(75_768, 4096));
         // The ESP: block 256 of the disk.
         assert_eq!(t.locate(req(2, 4096, 0)), io(2048, 4096));
         assert_eq!(t.locate(req(2, 4096, 8703)), io(71_672, 4096));
         // The whole disk: block 0 is sector 0, the protective MBR (mutation 11).
         assert_eq!(t.locate(req(1, 512, 0)), io(0, 512));
-        assert_eq!(t.locate(req(1, 4096, 9471)), io(75_768, 4096));
+        assert_eq!(t.locate(req(1, 4096, 9727)), io(77_816, 4096));
         // The whole disk's block 8960 is the root's block 0.
         assert_eq!(t.locate(req(1, 4096, 8960)), t.locate(req(0, 4096, 0)));
         // A partial block keeps its length.
@@ -891,12 +891,12 @@ mod tests {
         let t = minors(&disk_image());
         // One past the root's last block is still on the disk (the backup
         // table follows) — and refused.
-        assert_eq!(t.locate(req(0, 4096, 256)), Err(EINVAL));
-        assert_eq!(t.locate(req(3, 4096, 256)), Err(EINVAL));
+        assert_eq!(t.locate(req(0, 4096, 512)), Err(EINVAL));
+        assert_eq!(t.locate(req(3, 4096, 512)), Err(EINVAL));
         // One past the ESP's last block is the root's first.
         assert_eq!(t.locate(req(2, 4096, 8704)), Err(EINVAL));
         // One past the disk.
-        assert_eq!(t.locate(req(1, 4096, 9472)), Err(EINVAL));
+        assert_eq!(t.locate(req(1, 4096, 9728)), Err(EINVAL));
         assert_eq!(t.locate(req(0, 4096, u64::MAX)), Err(EINVAL));
         // The root's blocks are reachable as whole-disk blocks, but a root
         // block number that large is not a root block.
@@ -1011,7 +1011,7 @@ mod tests {
         let t = minors(&disk_image());
         for minor in [0, 1, 2, 3, 4, -1, 130, BDEV_MINOR_NONE] {
             for len in [-1, 0, 32, 4096, 4097] {
-                for block in [0, 255, 256, u64::MAX] {
+                for block in [0, 511, 512, u64::MAX] {
                     let r = req(minor, len, block);
                     assert_eq!(locate(Some(&t), r), t.locate(r), "{r:?}");
                 }
@@ -1051,7 +1051,7 @@ mod tests {
         let t = minors(&disk_image());
         let blocks = t.root().blocks;
         for len in [-1, 0, 1, 4096, 4097] {
-            for block in [0, 1, 255, 256, 8960, u64::MAX] {
+            for block in [0, 1, 511, 512, 8960, u64::MAX] {
                 for gid in [-1, 0, 7] {
                     let r = ReadRequest {
                         minor: 0,

@@ -8,8 +8,8 @@
 //! LBA 2..=33            primary partition entry array (128 x 128 bytes)
 //! LBA 2048              partition 1: the ESP (FAT32), 34 MiB
 //! LBA 71680             partition 2: the root, exactly ROOTFS_IMAGE_BYTES
-//! LBA 75743..=75774     backup partition entry array
-//! LBA 75775             backup GPT header
+//! LBA 77791..=77822     backup partition entry array
+//! LBA 77823             backup GPT header
 //! ```
 //!
 //! **Every number is derived, none is typed twice.** The inputs are the sector
@@ -17,7 +17,7 @@
 //! `ROOTFS_IMAGE_BYTES`; the rest follows, and the const assertions below hold
 //! the properties the rest of the slice leans on. The literal LBAs in the
 //! diagram above are documentation — a host test pins them once, because the
-//! boot-marker files carry `lba=71680` and `capacity=75776`.
+//! boot-marker files carry `lba=71680` and `capacity=77824`.
 //!
 //! The disk is the same size with or without a root partition: the rootless
 //! image (the ramdisk boot's) leaves the root's range unused, so the driver's

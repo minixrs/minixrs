@@ -617,7 +617,7 @@ fn write_disk_image(out_dir: &std::path::Path, image: &[u8]) {
 
 /// Build the MinixFS v3 root filesystem image (slice 5.7).
 ///
-/// The image is a **fixed** 1 MiB regardless of its contents (see
+/// The image is a **fixed** 2 MiB regardless of its contents (see
 /// `kernel_shared::rootfs::ROOTFS_IMAGE_BLOCKS`), so every size-derived boot
 /// marker is a literal in every build configuration — including the one where
 /// the C programs fell back to the 15 KB `worker` ELF.

@@ -61,7 +61,7 @@ minix.rs battery: persist gen=1
 
 # The two lines that make gen=1 a statement about THE DISK: the root the
 # counter was read from is the GPT partition of the attached image (part=2,
-# first sector 71680, 256 blocks), mounted through `vblk`. Both are
+# first sector 71680, 512 blocks), mounted through `vblk`. Both are
 # tests/qemu-boot.disk.expected's, character for character, and that file
 # explains every field. On a used image `root ok` says one thing more: the image
 # label in the partition's first block and the tail label in its reserved last
@@ -69,5 +69,5 @@ minix.rs battery: persist gen=1
 # inside the filesystem. (A reboot that fell back to the ramdisk would fail on
 # gen=1 regardless -- the ramdisk always reads 0 -- so these two are not what
 # catches the fallback; they are what says where the 1 came from.)
-[diag vblk] root ok blocks=256 tail=1 part=2 lba=71680
+[diag vblk] root ok blocks=512 tail=1 part=2 lba=71680
 [diag mfs] bdev.ds ok name=vblk ep=

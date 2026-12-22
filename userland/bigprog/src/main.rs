@@ -14,7 +14,7 @@
 //! The loader maps `ceil(p_memsz / PAGE_SIZE)` pages either way, so the VA
 //! collision this fixture exists to prove is byte-identical. But `.bss` costs
 //! `p_filesz = 0`, so the packed image stays kilobytes: the boot archive, the
-//! 1 MiB rootfs and the boot budget are all untouched.
+//! 2 MiB rootfs and the boot budget are all untouched.
 //!
 //! The tradeoff, stated rather than discovered: this proves the *VA* ceiling,
 //! not multi-MiB file I/O through MFS. That path is already proven by slice
