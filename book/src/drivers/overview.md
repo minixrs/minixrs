@@ -796,11 +796,11 @@ Bring-up runs once, in eight steps, and prints exactly one verdict line. Steps 1
 6. Lay out queue 0 in the first page of the run, enable it, set `DRIVER_OK`, read it back.
 7. Claim the INTID, then claim `INTID + 1`, which must be refused with `EPERM`: that is the proof
    the allow-list is one line long.
-8. `[diag vblk] virtio ok features=0x100000200 capacity=75776 qsize=8 slot=0`.
+8. `[diag vblk] virtio ok features=0x100000200 capacity=77824 qsize=8 slot=0`.
 
 `features=0x100000200` is `VERSION_1 | FLUSH`, what QEMU accepts for a writable raw drive; attached
 `readonly=on` the same drive gives `0x100000220`. `capacity=` is the whole disk in 512-byte sectors:
-75 776 is the 37 MiB image, with or without a root partition. A failing step prints `virtio FAIL
+77 824 is the 38 MiB image, with or without a root partition. A failing step prints `virtio FAIL
 step=<step> …` and abandons the rest without resetting the device or releasing anything; a failure
 in step 5 or 6 also marks the device `FAILED`. No step waits on a register or a ring. The driver
 still enters its receive loop, with no root to serve. A device brought up without the flush feature
@@ -825,7 +825,7 @@ prints exactly one line, and every read it makes goes through the same function 
 does, so the interrupt path is proved before the first client and by the same code:
 
 ```text
-[diag vblk] root ok blocks=256 tail=1 part=2 lba=71680
+[diag vblk] root ok blocks=512 tail=1 part=2 lba=71680
 [diag vblk] root FAIL no root partition
 ```
 
@@ -2755,7 +2755,7 @@ these same checks to the root partition it reads off the disk. What licenses tha
 test in `tools/mkfs-mfs` asserting the header's three fields equal the real superblock's.
 
 It also reads a **tail label** from the image's reserved last block, whose text differs from the
-header's. That is not decoration: a kernel copy loop that failed to advance would map 256 pages of
+header's. That is not decoration: a kernel copy loop that failed to advance would map 512 pages of
 block 0 and pass every header check. The tail is the only thing in the boot that proves the copy
 reached the end of the blob — confirmed by mutation, where sourcing every page from block 0 moved
 exactly one marker, `ramdisk FAIL tail label`.
@@ -2785,8 +2785,8 @@ kernel-wide one.
 ### What the boot log proves
 
 ```
-[ramdisk] mem va=0x80000000 len=1048576 pages=256
-[diag memory] ramdisk ok blocks=256 tail=1
+[ramdisk] mem va=0x80000000 len=2097152 pages=512
+[diag memory] ramdisk ok blocks=512 tail=1
 [diag mfs] bdev.root vblk rc=-6 fallback=memory
 [diag mfs] bdev.ds ok name=memory ep=3
 [diag mfs] bdev.tail ok match=1
@@ -2803,12 +2803,12 @@ because the ramdisk is built and checked on every boot; the `bdev.root` line is 
 minor=1 mbr=1`. Every other `[diag mfs]` line is the same on both. (With no virtio-mmio disk at all
 — the hand-run `nodisk` boot — the listing is the ramdisk boot's without its `bdev.root` line.)
 
-`blocks=256` cross-checks the header's own block count against the length `GET_RAMDISK` reported —
+`blocks=512` cross-checks the header's own block count against the length `GET_RAMDISK` reported —
 two independently derived numbers, binding the build-time image geometry to the kernel's runtime
 copy.
 
 MFS, not VFS, is this driver's BDEV client — since slice 5.8, when the filesystem server took over
-the band. Its own `mount ok root=1 bs=4096 blocks=256` marker, the superblock decoded out of the
+the band. Its own `mount ok root=1 bs=4096 blocks=512` marker, the superblock decoded out of the
 block it asked for, is what retired the earlier `bdev.read`/`bdev.head` pair: a driver that replied
 `OK` to the wrong page, or returned the header for both, fails to decode there instead of printing a
 marker of its own. `bdev.tail` is the one thing `mount` cannot subsume — it reads the image's
@@ -2842,6 +2842,7 @@ partition minors could grow to reach.
 Every one of those markers is identical with and without the `boot-stubs` feature **and** with and
 without the musl sysroot, and all but the three backend-specific lines — `bdev.root`, the `name=` of
 `bdev.ds`, and the `bdev.minor` verdict — are identical on both root backends. That is what the
-fixed 1 MiB image size buys: in the sysroot-absent build the archive packs a 15 KB `worker` ELF
-under the name `hello`, so a content-sized image would make every size-derived marker
-config-dependent — passing in one configuration and proving nothing in the other.
+fixed image size buys — 2 MiB, 512 blocks, since pre-Phase-7 chunk 7 doubled it: in the
+sysroot-absent build the image holds a 15 KB `worker` ELF under each C program's name, so a
+content-sized image would make every size-derived marker config-dependent — passing in one
+configuration and proving nothing in the other.

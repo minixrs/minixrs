@@ -55,11 +55,13 @@ cargo kernel-aarch64
 # and none of the above describes it: stub C's kernel-call flood shares the CPU
 # with every server, so the same markers arrive many times later (a fed, typed
 # stubs-on disk boot was hand-run under `timeout 600` on 2026-12-20 and reached
-# `minix.rs init: battery ok` 364.6 s in), and what moved a boot's length
-# before chunk 6 moves that one still -- the `hello` flavour (~47 KB with the
-# SDK vs ~236 KB with in-tree musl, all of it read through MFS and VFS) and the
-# root backend (a disk boot completes every block request by a real interrupt
-# instead of a memcpy, and follows every write with a flush).
+# `minix.rs init: battery ok` 364.6 s in; the same boot on 2026-12-22, with
+# pre-Phase-7 chunk 7's fifth rotation program, reached it 421.3 s in), and
+# what moved a boot's length before chunk 6 moves that one still -- the C
+# programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
+# in-tree musl, all of it read through MFS and VFS) and the root backend (a
+# disk boot completes every block request by a real interrupt instead of a
+# memcpy, and follows every write with a flush).
 #
 # QEMU under TCG also advances *guest* time slower than wall-clock, so a
 # `timeout N` run reaches far fewer than N x 100 ticks. For time-based features
@@ -201,7 +203,7 @@ tools/check-boot-log.sh reboot reboot.log
 # nothing) -- the first thing to read when a boot surprises. Extra arguments are
 # appended last, so a later `-global` overrides the default. Both full boots, and
 # the reboot, print `[virtio] slot=0 pa=0xa000000 id=2 ver=2 drv=vblk` and the driver's
-# `[diag vblk] virtio ok features=0x100000200 capacity=75776 ...` line; 75776 is
+# `[diag vblk] virtio ok features=0x100000200 capacity=77824 ...` line; 77824 is
 # the whole disk in sectors (tools/mkimage's `layout::DISK_SECTORS`), the same on
 # both images, and tests/qemu-boot.{disk,ramdisk}.expected are the other holders
 # of that number.
@@ -244,6 +246,13 @@ tools/check-boot-log.sh stubs stubs.log
 # ("the headers are mapped now") must be checked, not assumed:
 "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-readobj --program-headers \
   --elf-output-style=GNU target/minixrs-user/aarch64-unknown-minixrs/release/minixrs-worker
+# A C program has TWO files under target/<name>/ (pre-Phase-7 chunk 7): the
+# linked `<name>`, unstripped, which is the one to hand llvm-nm and
+# llvm-objdump, and `<name>.stripped`, the copy that is installed on the root
+# filesystem and exec'd. Mandatory whenever userland/c-program.ld changes: read
+# the program headers of BOTH, since the strip must leave them as they were --
+"$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-readobj --program-headers \
+  --elf-output-style=GNU target/hello/hello target/hello/hello.stripped
 
 # Largest stack frame in a built server -- the stack-budget check. A server gets
 # exactly `uspace::USER_STACK_BYTES` (64 KiB, 16 pages); overrunning it lands in
@@ -346,18 +355,20 @@ cargo test -p minixrs-fbcheck   # the screen check: decode, the refusals, `send-
 cargo gen-c-headers
 
 # Build the musl fork into target/musl-sysroot (slice 5.6). Needed for the C
-# `hello` program; without it kernel/build.rs warns and packs `worker` under the
-# name `hello`, so boots stay green but the C markers vanish. Cached via a
+# programs (the rows of kernel/build.rs's `C_PROGRAMS`: hello, fileio, args);
+# without it kernel/build.rs warns and packs `worker` under each of their
+# names, so boots stay green but the C markers vanish. Cached via a
 # .stamp of submodule SHA + toolchain; --force rebuilds. Leaves external/musl
 # pristine. Also runs the real D7 errno *value* check against the fork's
 # bits/errno.h. MUSL_SRC=<dir> points it at a local fork checkout instead.
 git submodule update --init --recursive
 tools/build-musl.sh
 
-# The C `hello` program has THREE possible toolchains, in strict preference order
-# (P3c): the minix.rs SDK at $MINIXRS_SDK (default $HOME/toolchains/minixrs, a
-# contractual path from tooling's docs/sysroot-layout.md) -> the in-tree musl
-# sysroot above -> the `worker` ELF packed under the name `hello`. The middle one
+# The C programs have THREE possible toolchains, in strict preference order
+# (P3c), ONE per build for all of them: the minix.rs SDK at $MINIXRS_SDK
+# (default $HOME/toolchains/minixrs, a contractual path from tooling's
+# docs/sysroot-layout.md) -> the in-tree musl sysroot above -> the `worker` ELF
+# packed under every program's name. The middle one
 # is NOT a fallback: no CI job installs an SDK, so it is qemu-smoke's real
 # dependency. Only the third loses markers. A usable SDK that fails to build
 # PANICS rather than demoting -- the boot markers are byte-identical across
@@ -368,7 +379,9 @@ tools/build-musl.sh
 MINIXRS_SDK=/nonexistent cargo kernel-aarch64     # in-tree musl; deletes nothing
 MINIXRS_SDK=~/toolchains/minixrs cargo kernel-aarch64
 # NEVER write inside the SDK prefix -- tooling's build-musl.sh does
-# `rm -rf $SDK/sysroot`. Everything this repo produces goes to target/hello/.
+# `rm -rf $SDK/sysroot`. Everything this repo produces goes to target/<name>/,
+# one directory per C program, in either flavour: the objects (musl flavour),
+# the linked ELF and its `.stripped` copy.
 
 # Reproduce the blocking `c-headers` CI gate locally (hermetic: -nostdlibinc
 # keeps the host libc out, so it cannot validate against wrong errno values):
@@ -790,13 +803,31 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   `minixrs-driver-rt`, `minixrs` — and only those five inherit `[workspace.package]` and carry
   crates.io metadata), and, if its entry point is pure I/O with the testable logic in sibling
   modules, add its `main.rs` to `sonar.coverage.exclusions`.
-- The C `hello` program has three possible toolchains, in strict preference order: the minix.rs SDK
-  at `$MINIXRS_SDK` → the in-tree musl sysroot → the `worker` ELF packed under the name `hello`.
-  Never write inside `$MINIXRS_SDK`; all output this repo produces goes to `target/hello/`. A usable
-  SDK that fails to build **panics rather than demoting** to the next flavor.
-- A C program's linker script ends with `PROVIDE(_end = .)` after `.bss`: lld defines `_end` only
-  for a link with no `SECTIONS` command, so the musl flavour fails with "undefined symbol: _end"
-  without it. `hello.ld` and `fileio.ld` stay identical below their headers (chunk 5).
+- The C programs have three possible toolchains, in strict preference order: the minix.rs SDK at
+  `$MINIXRS_SDK` → the in-tree musl sysroot → the `worker` ELF packed under every program's name.
+  The choice is made once per build and applies to all of them. Never write inside `$MINIXRS_SDK`;
+  all output this repo produces goes to `target/<name>/`. A usable SDK that fails to build **panics
+  rather than demoting** to the next flavor.
+- **Adding a C program is a directory and a table row** (pre-Phase-7 chunk 7): `userland/<name>/`
+  holding its sources, a row in `kernel/build.rs`'s `C_PROGRAMS` (name and install path), and the
+  install path as a `kernel_shared::rootfs` constant. Its sources are every `*.c` directly in the
+  directory, sorted by file name; the directory is watched, so a new or edited `.c` or `.h` re-runs
+  the build, and it is on the include path. Append the row — table order is manifest order, and a
+  row put ahead of an older one renumbers that one's inodes and zones. A program the `worker`
+  fallback can stand in for also needs its name in `worker`'s `ARGV0_NAMES`
+  ([`kernel.md`](./kernel.md)). How the two flavours build a row is in
+  [the book](../../book/src/libc/overview.md#adding-a-c-program).
+- **What is installed is the stripped copy.** Each flavour links `target/<name>/<name>` unstripped —
+  the file for `llvm-nm` and `llvm-objdump` — and `build.rs` writes `target/<name>/<name>.stripped`
+  with the pinned toolchain's `llvm-strip --strip-all`. The stripped bytes are what the brand gate
+  reads, what is measured against `callnr::VFS_EXEC_MAX`, and what goes on the root filesystem, so a
+  boot log's `len=` is the `.stripped` file's size. A program whose stripped file passes the ceiling
+  **fails the build**, naming the constant; one whose memory image (a large `.bss`) passes the
+  kernel's `MAX_IMAGE_BYTES` is still refused only at exec.
+- The musl flavour links every C program with the one script `userland/c-program.ld`, which ends
+  with `PROVIDE(_end = .)` after `.bss`: lld defines `_end` only for a link with no `SECTIONS`
+  command, so the musl flavour fails with "undefined symbol: _end" without it. There was a script
+  per program, kept identical by hand, until chunk 7.
 - The SDK flavour compiles C programs hosted at `-O2`; the in-tree musl flavour is `-ffreestanding`.
   A hosted build may delete a `malloc`/`free` pair whose result is never used, so a probe must make
   the allocation observable (`void *volatile p`).

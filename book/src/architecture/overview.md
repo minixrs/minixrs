@@ -29,7 +29,7 @@ Everything else runs as an ordinary user-space process that communicates only th
 
 ```text
 +------------------------------------------------------------------+
-| User programs (init, battery, worker; musl C: hello, fileio)     |
+| User programs (init, battery, worker; C: hello, fileio, args)    |
 +------------------------------------------------------------------+
         |  SENDREC(server, &msg)  via the SVC IPC trap
         v
@@ -172,7 +172,7 @@ servers/         pm, vfs, vm, rs, ds, sched
 drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, virtio-net, virtio-gpu,
                  driver-rt (real)
 fs/              mfs (real); pfs (stub — planned)
-userland/        init, battery, worker, bigprog (real); hello, fileio (C programs); sh, coreutils (stubs — planned)
+userland/        init, battery, worker, bigprog (real); hello, fileio, args (C programs); sh, coreutils (stubs — planned)
 ```
 
 `kernel-shared` is the glue: it defines the `Message` struct, endpoint encoding, call numbers, and

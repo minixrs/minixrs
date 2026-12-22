@@ -438,7 +438,9 @@ Four things are worth stating:
   `main`-frame local when the stack grew; this is the buffer that is still too big to. Unlike MFS's
   block buffer it needs no capability token and no borrow discipline — **VFS never dereferences the
   staged bytes**. MFS writes into them by safecopy and the kernel reads them through the grant; VFS
-  only ever needs the address.
+  only ever needs the address. The size is `callnr::VFS_EXEC_MAX`, and a file larger than that
+  cannot be exec'd at all; the build checks every C program it installs against it
+  ([Adding a C program](../libc/overview.md#adding-a-c-program)).
 
 Nothing releases the grant afterwards and nothing needs to: each request re-grants the same buffer,
 which bumps the sequence and kills the previous id, and PM serialises exec so two staged images are
@@ -627,7 +629,7 @@ local like the block buffer; it was a `.bss` static when the slice landed) that 
 from the client's grant **before** anything is allocated, so no client-controlled failure can occur
 after an allocation. Note what this is not: it is a *restaging*, not a rollback — the corruption
 case above (an indirect slot's already-existing block) is exactly why rolling back was never the
-right fix. The `fs.leak` boot probe proves the closure directly: 256 writes aimed at an unmapped
+right fix. The `fs.leak` boot probe proves the closure directly: 512 writes aimed at an unmapped
 buffer must all answer `EFAULT` and allocate nothing, and a real write must still succeed
 afterwards.
 
@@ -663,7 +665,7 @@ the zone its growth may need, the only `ENOSPC` a client can provoke here — *b
 claims anything. A reservation that fails has allocated nothing; one that succeeds leaves the
 directory one legitimately grown block larger, which is not a leak because the parent inode names
 that zone. Without that ordering the path would be the 5.10a denial of service one step later: each
-failure would burn one of the image's 128 inodes for good, and unlike a leaked zone — which
+failure would burn one of the image's 256 inodes for good, and unlike a leaked zone — which
 `do_trunc` hands back — no amount of truncating recovers an orphaned inode. `do_trunc` writes the
 zeroed inode back *before* freeing the zones it used to hold — a failure in between merely fails to
 reclaim some zones, where the reverse order could leave a live inode still naming zones the
@@ -772,7 +774,7 @@ battery: `. What it does, in order:
 1. the console write proofs;
 2. two proof children that wait for console input;
 3. the filesystem, device and persistence proofs, and the exec denials;
-4. the rotation — three rounds of four programs;
+4. the rotation — three rounds of five programs;
 5. the end — it waits for the proof children and exits.
 
 The order is deliberate throughout: each proof runs after the ones it depends on, and a battery of
@@ -870,11 +872,12 @@ in VFS's park table when the virtio console's notification arrives, and the retr
 [pass over it](#parking-a-console-read) to answer the other — which is what `[diag vfs] cons.other
 ok` reports. Both children hold a fork-pool slot for as long as they live. The pool begins at slot
 20, which the battery itself holds; the `read(0)` child is in 21, the `/dev/hvc0` child in 22, and
-the rotation's first round runs `worker` in 23, `hello` in 24, `bigprog` in 25 and `fileio` in 26 —
-the fork order the boot trace's `SYS_FORK` and `SYS_EXEC` lines record. Later rounds take whichever
-slots are free by then. Either child can come back whenever its console happens to be fed, so every
-`wait()` in the battery recognises both by pid, and a round of the rotation that reaped one of them
-waits again for a child of its own.
+the rotation's first round runs `worker` in 23, `hello` in 24, `bigprog` in 25, `fileio` in 26 and
+`args` in 27 — the fork order the boot trace's `SYS_FORK` and `SYS_EXEC` lines record, and eight of
+the pool's twelve slots held at once. Later rounds take whichever slots are free by then. Either
+child can come back whenever its console happens to be fed, so every `wait()` in the battery
+recognises both by pid, and a round of the rotation that reaped one of them waits again for a child
+of its own.
 
 The probe the first child replaced asserted the opposite. Until 6.5 there was a `read()` on fd 1
 that expected `ENOSYS`, because TTY had no receive side; with one, that read would park the caller
@@ -887,7 +890,7 @@ with it.
 After its own proofs the battery runs other programs. `PM_FORK`; the child (`m_type == 0`) issues
 `PM_EXEC` naming what it wants to become; the parent (`m_type > 0`) issues `PM_WAIT` to reap it.
 Since slice 5.6 the exec target is the *caller's* choice — `PM_EXEC` carries a name or a path rather
-than PM hardcoding one — and the rotation uses four:
+than PM hardcoding one — and the rotation uses five:
 
 - **`worker`** is slice 5.5's exec-ABI probe, a boot module named by its module name. It validates
   the SysV initial stack against its own `sp` and reports the verdict as its exit status, which the
@@ -899,8 +902,13 @@ than PM hardcoding one — and the rotation uses four:
   address map's regression fixture.
 - **`/bin/fileio`** is the C file-I/O proof, by path like `hello`. See
   [C Library & musl Port](../libc/overview.md).
+- **`/bin/args`** (since pre-Phase-7 chunk 7) is a C program of two source files that prints its
+  argument vector — today `argc=1 argv[0]=args` — and a number only both files together produce. It
+  is there to prove the build can make a program from more than one source
+  ([Adding a C program](../libc/overview.md#adding-a-c-program)), and it is the ready target for
+  arguments to `exec`.
 
-**A round forks all four and then reaps all four, and there are three rounds.** Forking the four
+**A round forks all five and then reaps all five, and there are three rounds.** Forking the five
 together makes them run side by side by construction — `hello` and `fileio` above all, two musl
 programs whose overlap is what proves each process has its own thread pointer. Reaping the whole
 round before the next begins means at most one `fileio` is ever alive, which matters because it
@@ -912,15 +920,15 @@ runs each slot again after a teardown; the third reuses a slot that has already 
 the second round's own teardown is exercised too.
 
 Every child's exit status is checked against what its program exits with — `worker`'s positive
-sentinel, 0 for the other three. If every fork worked, every status was right and twelve children
+sentinel, 0 for the other four. If every fork worked, every status was right and fifteen children
 were reaped, the battery prints
 
 ```text
-minix.rs battery: rotation ok rounds=3 n=12
+minix.rs battery: rotation ok rounds=3 n=15
 ```
 
 and otherwise a `rotation FAIL round=<r> …` line for each thing that went wrong, as it happens — a
-wrong status, a refused fork or exec, a failed wait — and no `ok` line. For the three programs that
+wrong status, a refused fork or exec, a failed wait — and no `ok` line. For the four programs that
 exit 0 the check can catch a wrong exit code but not a death, since a killed process is reaped with
 status 0 too; their own console lines are what prove they ran. A child killed while the battery is
 already blocked in `wait()` gives no line at all, for the reason init's verdict can go missing.

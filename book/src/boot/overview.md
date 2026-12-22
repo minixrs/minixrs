@@ -289,7 +289,7 @@ nothing to boot from, [a display](#the-display) — since slice 6.10 a virtio GP
 Sectors are 512 bytes. Every number below is derived in `tools/mkimage/src/layout.rs` from a handful
 of inputs — the sector size, the shape of the GPT entry array, a 1 MiB alignment, the ESP's size and
 `rootfs::ROOTFS_IMAGE_BYTES` — and a host test pins the literals, because the boot-marker files
-carry two of them (`lba=71680` and `capacity=75776`).
+carry two of them (`lba=71680` and `capacity=77824`).
 
 | LBA         | Sectors | Holds                                                                      |
 | ----------- | ------: | -------------------------------------------------------------------------- |
@@ -297,11 +297,11 @@ carry two of them (`lba=71680` and `capacity=75776`).
 | 1           |       1 | primary GPT header                                                         |
 | 2–33        |      32 | primary partition entry array: 128 entries of 128 bytes                    |
 | 2048–71679  |  69 632 | partition 1: the ESP, FAT32, 34 MiB                                        |
-| 71680–73727 |   2 048 | partition 2: the root, exactly the 1 MiB root image (absent when rootless) |
-| 75743–75774 |      32 | backup partition entry array                                               |
-| 75775       |       1 | backup GPT header                                                          |
+| 71680–75775 |   4 096 | partition 2: the root, exactly the 2 MiB root image (absent when rootless) |
+| 77791–77822 |      32 | backup partition entry array                                               |
+| 77823       |       1 | backup GPT header                                                          |
 
-The disk is 75 776 sectors — 37 MiB, 38 797 312 bytes — rounded up to a whole mebibyte, and it is
+The disk is 77 824 sectors — 38 MiB, 39 845 888 bytes — rounded up to a whole mebibyte, and it is
 the same size **with or without** the root partition: a rootless image leaves entry 2 unused and the
 root's range zero, so the driver's `capacity=` marker reads the same on both. Both partitions start
 on a 1 MiB boundary, which makes each start on a 4096-byte block boundary — a requirement for
@@ -375,7 +375,7 @@ mkimage <out.img> [--root <rootfs.img>] <esp-path>=<host-file>...
 
 Without `--root` the image has no root partition. At least one ESP file is required. The image is
 built in memory (`build_image`) and written sparsely (`write_sparse` seeks over runs of zeros), so
-the 37 MiB file occupies only a few MiB on a filesystem with sparse files.
+the 38 MiB file occupies only a few MiB on a filesystem with sparse files.
 
 **The writer and the driver's parser share no code.** `tools/mkimage/src/gpt.rs` and
 `drivers/driver-rt/src/gpt.rs` each take their field offsets from the UEFI specification, and each

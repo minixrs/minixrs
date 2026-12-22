@@ -761,7 +761,10 @@ follows is the engine and the policy.
   therefore disjoint namespaces, so nothing resolving a *path* can name the `rootfs` blob
 - **`argv[0]` is the path's basename, never the path** — that single choice is what leaves
   `EXEC_NAME_LEN`, `PROC_NAME_LEN`, `execstack::INITIAL_STACK_MAX` and `worker`'s `ARGV0_NAMES` set
-  untouched
+  untouched. That set is `worker` and the basename of every C program the sysroot-absent fallback
+  packs `worker` under — one per row of `kernel/build.rs`'s `C_PROGRAMS` (`args` joined it in
+  pre-Phase-7 chunk 7), and a row added without its name there makes the fallback boot print the
+  forbidden `stack FAIL`
 - **`server-rt::rd_name` cannot express a NUL-padded field's rules**: it reports "no NUL anywhere"
   and "a full-width name" identically, and those are `ENAMETOOLONG` and `EINVAL`. Take the payload's
   whole fixed-width field as **raw bytes** instead (PM's `path::parse` is the precedent), for every

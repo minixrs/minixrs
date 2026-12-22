@@ -1,6 +1,7 @@
 # Pre-Phase-7 chunk 7 — the userland build pipeline
 
-**Status:** approved 2026-12-21 (the design and rulings R1–R6, in chat). **Phase file:**
+**Status:** approved 2026-12-21 (the design and rulings R1–R6, in chat); amended 2026-12-22 with
+what implementation found ([§7](#7-corrections-found-in-implementation)). **Phase file:**
 [`phase-7-prep.md`](../../plans/phase-7-prep.md#chunk-7-userland-build-pipeline). **Branch:**
 `chore/phase-7-prep-chunk-7`.
 
@@ -118,13 +119,17 @@ and the size markers change once. The image stays a constant rather than sized f
 for the reason its doc comment gives: a content-sized image would make every size marker differ by
 flavour.
 
-Budget, stripped musl: `hello` 129 KB + `fileio` 153 KB + `args` ~125 KB + a multi-call coreutils
-236–400 KB + a shell ~250 KB + the fixtures ~80 KB ≈ 1.0–1.2 MiB of 2 MiB.
+Budget, stripped musl: `hello` 129 KB + `fileio` 153 KB + `args` 128 KB (128,280 bytes as built) + a
+multi-call coreutils 236–400 KB + a shell ~250 KB + the fixtures ~80 KB ≈ 1.0–1.2 MiB of 2 MiB.
 
 What follows from the two constants, all in this PR: the disk grows 1 MiB (`capacity=`), every
 `blocks=256` and `len=1048576 pages=256` marker, mkfs's layout tests, the battery's
 `ROOTFS_LEAK_PROBES == 256` assertion (the probe count follows the block count: 512 failing writes),
-and anything else found by grepping the old numbers.
+and anything else found by grepping the old numbers. Three things that grep found: `fileio`'s
+past-end-of-file seek (`1 << 20`, now `1 << 21`), the GPT fixtures of `driver-rt` and `virtio-blk`,
+which model the real disk, and mkfs's `TooBig` test, whose two 600 KB files fit a 2 MiB image and
+are now sized from the constant. The inode table grows from two blocks to four, so every zone number
+in the image moves by two — and no marker moves for it, because none carries a zone or inode number.
 
 *Rejected:* 4 MiB (the ramdisk window's limit, with nothing left over, and four times the leak
 probe); sizing from the manifest.
@@ -142,14 +147,28 @@ holds a table, `main.c` holds the multiplier:
 
 ```text
 minix.rs args: argc=1 argv[0]=args
-minix.rs args: two-file ok sum=<n>
+minix.rs args: two-file ok sum=350
 ```
+
+The program compares the sum with nothing — a comparison would put the table's content in `main.c`
+too — so it has no `FAIL` line: the marker asserts the whole number, and a wrong sum is that marker
+going missing. It makes stdout fully buffered before it prints (`setvbuf(stdout, NULL, _IOFBF, 0)`)
+and flushes once, so both lines leave in one write: line buffered, `printf` sent the first line's
+newline as a second write and another process's text landed between the two.
 
 Installed at `/bin/args` (`ROOTFS_ARGS_PATH`), exits 0, and is the battery's **fifth** `ROTATION`
 entry (`may_be_worker: true`), so it is exec'd three times through the whole exec-from-FS chain like
 `hello`. The rotation's children go from 12 to 15, its `ok` line and the fork-slot markers are
 recomputed, and the live processes at the widest point go from 7 to 8 of 12 fork slots. Chunk 8 has
 a ready program for its three-argument proof.
+
+**The kernel's trace heads.** The fork-cycle markers are printed only inside each trace's head, and
+a fifth child of the round moves two of the three. `EXEC_TRACE_HEAD` stays 6 and is now exactly
+full: the battery's exec and the first round's five. So a boot traces **one** `SYS_EXEC … name=args`
+line, the first round's, not three. `EXIT_TRACE_HEAD` goes **6 → 7**: the first worker's exit is a
+required line, and `args` is a fourth child of the round that can exit ahead of it, with the
+`/dev/hvc0` proof child and, on a stubs boot, stub D. That is a worst case by construction; it was
+not observed.
 
 *Rejected:* a one-off fork outside the rotation — a second code path for the same thing.
 
@@ -158,10 +177,10 @@ a ready program for its three-argument proof.
 | Behaviour                                     | Proof                                                                                                                                                                                 |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Both flavours build every row                 | `MINIXRS_SDK=/nonexistent cargo kernel-aarch64` and the SDK build; the SDK warning lists three names                                                                                  |
-| A two-file program links and runs             | `minix.rs args: two-file ok sum=<n>` required in `tests/qemu-boot.expected`; mutation: drop `print.c`'s table entry → the sum moves                                                   |
-| `args` came off the filesystem, three times   | the rotation's `ok` line at `n=15`; the fork-slot markers                                                                                                                             |
+| A two-file program links and runs             | `minix.rs args: two-file ok sum=350` required in `tests/qemu-boot.expected`; mutation: change one of `print.c`'s table entries → the sum moves and the line is `MISSING`              |
+| `args` came off the filesystem, three times   | `name=args src=grant entry=` and `[ksys SYS_EXEC] target=27 name=args`, traced once (the first round's); the three execs by the rotation's `ok` line at `n=15`                        |
 | The installed file is the stripped one        | the exec'd `len=` in the boot log equals `target/<name>/<name>.stripped`'s size, for each program; `llvm-readobj --sections` shows no `.symtab`; the unstripped file still has one    |
-| The brand survives the strip                  | the pack-time `scan_brand` runs on the stripped bytes; mutation: strip with `--remove-section=.note.minixrs.ident` → build panics                                                     |
+| The brand survives the strip                  | the pack-time `scan_brand` runs on the stripped bytes; mutation: strip with `--remove-section=.note.minixrs.ident` → build panics, naming the table's first row (`hello`)             |
 | An oversized program fails the build          | mutation: a 600 KB initialised array in `args` → the build panics naming `VFS_EXEC_MAX`, in both flavours                                                                             |
 | The builtins rlib is the one cargo used       | with two rlibs in the directory the build links the reported one (print the path once, by hand); mutation: break the message match → panic, not a guess                               |
 | The image is 512 blocks / 256 inodes          | mkfs and mkimage host tests; `blocks=512` in the mount, driver and partition markers; `capacity=` on the disk boots                                                                   |
@@ -200,3 +219,24 @@ a ready program for its three-argument proof.
 
 A Rust `std` port; dynamic linking; a deeper rootfs tree; hard links in `mkfs-mfs`; the streaming
 exec loader; the ramdisk ruling (chunk 9); arguments to `exec` (chunk 8).
+
+## 7. Corrections found in implementation
+
+Added 2026-12-22. Each is also written into the paragraph it corrects, above; this list is what
+changed between the approved text and the code. The plan's ledger has the readings and the rulings.
+
+- **`args` is 128,280 bytes stripped** in the musl flavour, not "~125 KB" (U7's budget).
+- **No marker moved for the inode-table shift.** The table went from two blocks to four and every
+  zone number moved; no marker carries a zone or an inode number (U7).
+- **`mkfs-mfs`'s `TooBig` test broke for a real reason**, which the list of what follows from the
+  two constants did not have: its two 600 KB files fit the larger image (U7). So did `fileio`'s
+  past-end-of-file seek and two crates' GPT fixtures.
+- **One traced `SYS_EXEC … name=args` line a boot, not three.** `EXEC_TRACE_HEAD` is six calls and
+  the battery's exec with the first round's five fill it (U9, §3).
+- **A kernel constant changed**, which the spec did not name: `EXIT_TRACE_HEAD` 6 → 7 (U9). The
+  worst case it covers is argued from construction and was not observed in any boot.
+- **`args` sets its own buffering**, and has no `FAIL` line (U9).
+- **§3's two-file mutation was "change an entry", not "drop the table entry"**: 13 → 14 gave
+  `sum=357`.
+- **§3's brand mutation names `hello`.** The strip is one function for every row, so a strip that
+  loses the note fails on the table's first program; the gate cannot be shown per program that way.

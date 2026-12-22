@@ -35,9 +35,9 @@ kernel-call flood from a busier caller — and a server packed late in the MXBI 
 that flood starts, so its SEF handshake never lands in `TRACE_HEAD` either.
 
 **Zero sampled lines for such a caller is NOT evidence it's stuck.** Verify via its downstream
-head-carved `[ksys …]` traces instead (e.g. `[ksys SYS_FORK]`/`SYS_EXIT` are head-carved at 6, so
-raise the head const temporarily to count real cycles), or add a temporary unconditional `[DBG]`
-trace in `ipc::do_ipc` keyed on the caller nr — remove it before committing.
+head-carved `[ksys …]` traces instead (e.g. `[ksys SYS_FORK]` is head-carved at 6 and `SYS_EXIT` at
+7, so raise the head const temporarily to count real cycles), or add a temporary unconditional
+`[DBG]` trace in `ipc::do_ipc` keyed on the caller nr — remove it before committing.
 
 ## Exit-status probes
 
@@ -347,44 +347,60 @@ A few properties of the checker matter when you're reading its output rather tha
   ok`, `rotation ok rounds=3 n=12`, `kbd wait`, `init: battery ok` — and three forbidden ones —
   `minix.rs init: battery FAIL`, `minix.rs battery: rotation FAIL`, `minix.rs battery: end FAIL` —
   and — for a rotation that no longer overlapped its children and moved nothing — three slot lines,
-  `child_nr=24`, `child_nr=25` and `SYS_EXEC target=26 name=fileio`, so **272** for each full boot,
-  still 7 for the reboot, and **125** for the new stubs kind, which counts the common forbidden file
-  — counted from the files as committed: 146 + 113 common, 8 + 5 per backend, 3 + 4 for the reboot,
-  11 + 1 for the stubs); count the marker files rather than quoting a number from a plan.
+  `child_nr=24`, `child_nr=25` and `SYS_EXEC target=26 name=fileio`, so 272 for each full boot,
+  still 7 for the reboot, and **125** for the new stubs kind, which counts the common forbidden
+  file; pre-Phase-7 chunk 7 added four expected lines for `args` — its slot line `SYS_EXEC target=27
+  name=args`, `name=args src=grant entry=`, and the program's two — so **276** for each full boot,
+  still 7 and still 125 — counted from the files as committed: 150 + 113 common, 8 + 5 per backend,
+  3 + 4 for the reboot, 11 + 1 for the stubs); count the marker files rather than quoting a number
+  from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
   `read(0)` child into slot 21 and the `/dev/hvc0` child into slot 22; and its rotation's first
-  round forks `worker` into **slot 23**, `hello` into 24, `bigprog` into 25 and `fileio` into 26 —
-  all four before any is reaped. The common expected file asserts **ten** lines of that order: six
-  forks (`SYS_FORK parent=i nr=10 child_nr=20`, then `SYS_FORK parent=b nr=20 child_nr=` 21, 22, 23,
-  24 and 25), three execs (`SYS_EXEC target=20 name=battery`, `target=23 name=worker` and `target=26
-  name=fileio`) and one exit (`SYS_EXIT … nr=23`). The last two forks and `fileio`'s exec are there
-  for the round's shape — three more slots held while the first worker holds 23 — and were added
-  when a rotation that reaped each child before forking the next moved no other marker (chunk 6's
-  mutation 4). The order holds with the stubs and without them (their slots, 16–19, lie below the
-  pool), and fed or unfed: an unfed child stays parked in its slot, and a fed one that has already
-  exited is still a zombie holding it when the rotation first forks, because the battery's first
-  `wait()` comes after the first round's four forks. **Only the first round's slots are fixed** —
-  which is all a first-occurrence check needs: PM gives a fork the first free slot of the pool, so a
-  later round's children land wherever the reaps before it left a hole (slot 22, once the
-  `/dev/hvc0` child has been reaped). **Each of the ten has to be inside its trace's six-call head**
-  (`FORK_TRACE_HEAD`, `EXEC_TRACE_HEAD`, `EXIT_TRACE_HEAD`, all 6; past the head only every 100th
-  call is traced), and the margins differ:
-  - **Forks: none.** Seven forks happen before the first round is reaped and the six asserted are
-    the first six — the whole head. `fileio`'s is the seventh and untraced, which is why its slot is
-    asserted by its exec. **A fork added before the first round** — a third proof child, a second
-    fork in `init` — pushes `child_nr=25` out of the head and the line goes `MISSING`; raise
-    `FORK_TRACE_HEAD` in the same change.
-  - **Execs: one call.** Only successful execs count (the battery's eight refused ones never reach
-    the counter): the battery's is the first, the first worker's the second, `hello`'s and
-    `bigprog`'s the third and fourth, and `fileio`'s the fifth.
-  - **The exit: one call on a default boot, none with the stubs on.** The first worker's exit is the
-    second of the boot in every log read, but nothing orders it: the round's other three and the
-    `/dev/hvc0` child (on a host slow enough for the feeder to beat the rotation) can all exit
-    before it, which makes it the fifth at worst — and the sixth on a stubs-on boot, behind stub
-    D's. **A child that can exit before the first worker does** — any early-exiting child forked
-    before the rotation — needs `EXIT_TRACE_HEAD` raised in the same change.
+  round forks `worker` into **slot 23**, `hello` into 24, `bigprog` into 25, `fileio` into 26 and
+  `args` into 27 — all five before any is reaped, which is eight of the pool's twelve slots held at
+  the widest point. The common expected file asserts **eleven** lines of that order: six forks
+  (`SYS_FORK parent=i nr=10 child_nr=20`, then `SYS_FORK parent=b nr=20 child_nr=` 21, 22, 23, 24
+  and 25), four execs (`SYS_EXEC target=20 name=battery`, `target=23 name=worker`, `target=26
+  name=fileio` and `target=27 name=args`) and one exit (`SYS_EXIT … nr=23`). The last two forks and
+  `fileio`'s exec are there for the round's shape — more slots held while the first worker holds 23
+  — and were added when a rotation that reaped each child before forking the next moved no other
+  marker (chunk 6's mutation 4); `args`'s exec joined them with the program (pre-Phase-7 chunk 7).
+  The order holds with the stubs and without them (their slots, 16–19, lie below the pool), and fed
+  or unfed: an unfed child stays parked in its slot, and a fed one that has already exited is still
+  a zombie holding it when the rotation first forks, because the battery's first `wait()` comes
+  after the first round's five forks. **Only the first round's slots are fixed** — which is all a
+  first-occurrence check needs: PM gives a fork the first free slot of the pool, so a later round's
+  children land wherever the reaps before it left a hole (slot 22, once the `/dev/hvc0` child has
+  been reaped). **Each of the eleven has to be inside its trace's head** (`FORK_TRACE_HEAD` and
+  `EXEC_TRACE_HEAD`, 6 each, and `EXIT_TRACE_HEAD`, 7 since chunk 7, in
+  `kernel/src/system/do_{fork,exec,exit}.rs`; past the head only every 100th call is traced), and
+  the margins differ:
+  - **Forks: none.** Eight forks happen before the first round is reaped and the six asserted are
+    the first six — the whole head. `fileio`'s and `args`'s are the seventh and eighth and untraced,
+    which is why each one's slot is asserted by its exec. **A fork added before the first round** —
+    a third proof child, a second fork in `init` — pushes `child_nr=25` out of the head and the line
+    goes `MISSING`; raise `FORK_TRACE_HEAD` in the same change.
+  - **Execs: none, since chunk 7.** Only successful execs count (the battery's eight refused ones
+    never reach the counter): the battery's is the first and the first round's five are the next
+    five — the whole head — in whatever order the round's children reach PM (worker, `hello`,
+    `bigprog`, `fileio`, `args` in every log read). The four asserted are inside it on every boot,
+    because no round forks before the one ahead of it is reaped. **A successful exec added before
+    the first round's last** — a sixth `ROTATION` entry, a proof child that execs — pushes one of
+    the round's out, and which one is the scheduler's choice; raise `EXEC_TRACE_HEAD` in the same
+    change.
+  - **The exit: one call on a default boot, none with the stubs on.** Nothing orders the first
+    worker's exit: the round's other four and the `/dev/hvc0` child (on a host slow enough for the
+    feeder to beat the rotation) can all exit before it, which makes it the sixth at worst — and the
+    seventh on a stubs-on boot, behind stub D's, which is exactly the head. That worst case is an
+    argument from construction and has not been seen: the exit is the second of the boot, behind
+    `bigprog`'s, in every default-boot log read, and was the fourth of the one stubs-on full boot
+    read for chunk 7 (2026-12-22), behind stub D's, the `/dev/hvc0` child's and `bigprog`'s. Chunk 7
+    raised the head from 6 to 7 with `args`, a fourth child of the round that can exit ahead of the
+    worker, which keeps both margins where chunk 6 left them. **A child that can exit before the
+    first worker does** — a rotation entry, or any early-exiting child forked before the rotation —
+    needs `EXIT_TRACE_HEAD` raised in the same change.
 
   **Recompute these lines from the fork order when a slice adds or removes a child that is forked
   before the first round or outlives it, or a boot slot; do not edit the digit, and check the head
