@@ -30,7 +30,8 @@
 //!    [`fork_hvc0_probe`]).
 //! 3. **The filesystem, device and persistence proofs** — [`fs_demo`],
 //!    [`dev_demo`], [`persist_demo`], [`write_demo`] and the probes after it —
-//!    and the exec denials ([`exec_denials`]).
+//!    the exec denials ([`exec_denials`]), and the request PM does not serve
+//!    ([`pm_enosys_probe`]).
 //! 4. **The rotation** ([`rotation`]): [`ROTATION_ROUNDS`] rounds, each forking
 //!    one child per entry of [`ROTATION`] and reaping all of them, with every
 //!    exit status checked. The first `worker`'s status is slice 5.5's
@@ -60,10 +61,11 @@ use minixrs_ipc::ipc_sendrec;
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     BDEV_BLOCK_SIZE, CDEV_MAX_IO, DEV_CONSOLE_PATH, DEV_NULL_PATH, DEV_ZERO_PATH, FS_PATH_MAX,
-    NR_VFS_MSGS, PM_EXEC, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF, PM_FORK, PM_WAIT, VFS_BUF_OFF,
-    VFS_CLOSE, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_OPEN,
-    VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_READ, VFS_RQ_BASE,
-    VFS_WRITE, VM_EXEC, VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
+    NR_PM_MSGS, NR_VFS_MSGS, PM_EXEC, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF, PM_FORK, PM_RQ_BASE,
+    PM_WAIT, PM_WAIT_STATUS_OFF, VFS_BUF_OFF, VFS_CLOSE, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE,
+    VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_OPEN, VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXIT,
+    VFS_PM_EXIT_PROC_OFF, VFS_READ, VFS_RQ_BASE, VFS_WRITE, VM_EXEC, VM_EXEC_IMAGE_END_OFF,
+    VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
 };
 use minixrs_kernel_shared::com::{PM_PROC_NR, VFS_PROC_NR, VM_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE};
@@ -82,6 +84,7 @@ use minixrs_kernel_shared::rootfs::{
     rootfs_scratch_byte,
 };
 use minixrs_kernel_shared::uspace::{USER_DEVICE_WINDOW_BASE, USER_REGION_LIMIT};
+use minixrs_kernel_shared::wstatus::{WaitStatus, decode};
 
 /// `SYS_EXEC` builds the initial stack and sets `SP_EL0` before it resumes the
 /// process here, so `_start` can dive straight into Rust. The battery reads
@@ -217,9 +220,12 @@ struct Target {
 ///
 /// **The exit codes.** `worker` exits with [`EXEC_STACK_PROBE_PASS`] when the
 /// frame it was handed checked out. `hello`, `bigprog`, `fileio` and `args`
-/// exit 0 — which is also what PM's kill path leaves in a signalled child's
-/// status, so for those four the status check catches a wrong exit code and
-/// cannot catch a death. Their console lines are what prove they ran.
+/// exit 0. A child a signal ended is reaped with neither: its status is the
+/// signal's number in the low seven bits and no exit code at all, so the
+/// status check catches a death as surely as a wrong exit code, for all five,
+/// and names it (`rotation FAIL … killed sig=<n>`, [`rotation_fail_line`]).
+/// What the check cannot see is a program that exits 0 having done nothing:
+/// for the four that exit 0, their console lines are what prove they ran.
 ///
 /// **Exactly one `fileio` is alive at a time**, by construction: a round forks
 /// one and reaps all five of its children before the next round forks
@@ -376,6 +382,14 @@ fn main() -> ! {
     // 5.8's and 5.10a's markers with it. Every probe execs *the battery itself*
     // and must fail — see [`exec_denials`].
     exec_denials(pm, vfs);
+    // Pre-Phase-7 chunk 8: the request PM does not serve. After the exec
+    // battery and so the last thing in the prologue, by that same rule: it is
+    // the newest probe, and the one way it fails that is not a `FAIL` line is
+    // a PM that drops the request — a battery blocked here for good — which
+    // then costs `pm.enosys` and what follows it, and none of the proofs
+    // above. It forks nothing, so the rotation's fork slots are where they
+    // were. See [`pm_enosys_probe`].
+    pm_enosys_probe(pm, vfs);
 
     let abandoned = rotation(pm, vfs, &mut proofs);
     finish(pm, vfs, &mut proofs, abandoned)
@@ -526,8 +540,9 @@ fn classify(
     }
 }
 
-/// The `W_EXITCODE` PM encodes for a normal exit with `code`: the code in
-/// bits 8..16 and nothing else set.
+/// The status PM encodes for a normal exit with `code`: the code in bits
+/// 8..16 and nothing else set — what [`decode`] reads back as
+/// `WaitStatus::Exited(code)`.
 const fn wexit(code: i32) -> i32 {
     (code & 0xff) << 8
 }
@@ -553,9 +568,10 @@ fn fork(pm: Endpoint) -> i32 {
     m.m_type
 }
 
-/// `wait()` through PM: block until a child has exited, and return its pid and
-/// its status (the `W_EXITCODE`) — or `Err` with what PM, or the trap, answered
-/// instead of a pid (`ECHILD` with no child left).
+/// `wait()` through PM: block until a child has ended — exited, or been
+/// killed — and return its pid and its status, the word [`decode`] reads; or
+/// `Err` with what PM, or the trap, answered instead of a pid (`ECHILD` with
+/// no child left). The payload is zeroed, which asks for any child.
 #[cfg_attr(test, allow(dead_code))]
 fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
     let mut w = pm_msg(PM_WAIT);
@@ -566,7 +582,7 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
     if w.m_type <= 0 {
         return Err(w.m_type);
     }
-    Ok((w.m_type, rd_i32(&w, 0)))
+    Ok((w.m_type, rd_i32(&w, PM_WAIT_STATUS_OFF)))
 }
 
 /// The fork rotation (chunk 6, spec B7): [`ROTATION_ROUNDS`] rounds of
@@ -608,25 +624,31 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
 /// it happens:
 ///
 /// - `minix.rs battery: rotation FAIL round=<r> pid=<p> status=0x<hex>` — a
-///   child reaped with the wrong status (`0x0` is a child that exited 0
-///   where a sentinel was due, or one killed before the battery reached the
-///   `wait()` that reaped it; `0x4500` one whose exec was refused, which that
+///   child that exited with the wrong status (`0x0` is a child that exited 0
+///   where a sentinel was due; `0x4500` one whose exec was refused, which that
 ///   child has also said itself: `rotation FAIL round=<r> exec rc=-<N>`), or
 ///   a child that was not the round's — one left over from an abandoned
 ///   round, reaped during a later one and reported under the later round's
 ///   number;
+/// - `minix.rs battery: rotation FAIL round=<r> pid=<p> killed sig=<n>` — a
+///   child a signal ended, in place of the `status=` line: the number is the
+///   signal's, in decimal (`sig=11` is `SIGSEGV`, what VM raises for a fault
+///   it will not map);
 /// - `minix.rs battery: rotation FAIL round=<r> fork rc=-<N>` — a refused
 ///   fork;
 /// - `minix.rs battery: rotation FAIL round=<r> wait rc=-<N>` — a `wait()`
 ///   that failed with children of the round outstanding; the round is
 ///   abandoned, its children left to whichever later `wait()` returns them.
 ///
-/// **A child killed while the battery is already blocked in `wait()` gives
-/// none of these lines.** PM's kill path makes the zombie without waking a
-/// parent that is already waiting — only an exit does — so the `wait()` never
-/// returns for it: the round stays where it is, and `rotation ok` simply
-/// never prints. Silence, not a `FAIL` line, until pre-Phase-7 chunk 8 fixes
-/// PM ("a kill wakes a parent already blocked in `wait`").
+/// **A child killed is reaped like one that exited**, whether the kill lands
+/// before the battery's `wait()` or while the battery is blocked in it: PM
+/// wakes a waiting parent for a death as for an exit, and the status it hands
+/// back names the signal. So a death is the `killed sig=` line above and a
+/// round that still ends — never a round that stays where it is. (Until
+/// pre-Phase-7 chunk 8 it was the other thing: a kill during the wait woke
+/// nobody, the round hung, and `rotation ok` went missing with no `FAIL` line
+/// to say why; a kill before the wait was reaped with status 0, which for
+/// four of the five programs read as a clean exit.)
 ///
 /// A failure does not stop the rotation: the remaining rounds run. Returns
 /// whether any round was abandoned — whether a rotation child may still be
@@ -732,23 +754,41 @@ fn rotation_ok_line(line: &mut [u8], rounds: usize, n: usize) -> usize {
     append(line, len, b"\n")
 }
 
-/// Write `minix.rs battery: rotation FAIL round=<round> pid=<pid>
-/// status=0x<hex>` and a newline to the front of `line`, and return the
-/// length. The status is printed whole, not as its exit-code byte: a child
-/// reaped with anything in the low byte did not exit normally.
+/// Write the rotation's line for a child reaped with a status it should not
+/// have, with its newline, to the front of `line`, and return the length:
+///
+/// - `minix.rs battery: rotation FAIL round=<round> pid=<pid> killed
+///   sig=<n>` when `status` says a signal ended the child — the death named
+///   as a death, the number in decimal;
+/// - `minix.rs battery: rotation FAIL round=<round> pid=<pid>
+///   status=0x<hex>` for anything else, the status printed whole and not as
+///   its exit-code byte.
 fn rotation_fail_line(line: &mut [u8], round: usize, pid: i32, status: i32) -> usize {
     let mut len = append(line, 0, b"minix.rs battery: rotation FAIL round=");
     len = append_dec(line, len, round as u64);
     len = append(line, len, b" pid=");
     len = append_dec(line, len, u64::from(pid.unsigned_abs()));
-    len = append(line, len, b" status=0x");
-    len = append_hex(line, len, status as u32);
+    if let WaitStatus::Signaled(sig) = decode(status) {
+        len = append(line, len, b" ");
+        len = append_killed(line, len, sig);
+    } else {
+        len = append(line, len, b" status=0x");
+        len = append_hex(line, len, status as u32);
+    }
     append(line, len, b"\n")
+}
+
+/// Append `killed sig=<sig>` to `line[..n]`, and return the new length: the
+/// words every line here uses for a child whose status names a signal
+/// ([`rotation_fail_line`], [`exec_stack_line`], [`proof_killed_line`]).
+fn append_killed(line: &mut [u8], n: usize, sig: i32) -> usize {
+    let n = append(line, n, b"killed sig=");
+    append_dec(line, n, u64::from(sig.unsigned_abs()))
 }
 
 /// Room for [`rotation_fail_line`]'s longest line: 38 bytes of text before the
 /// round, 20 digits at most for it, ` pid=` and ten digits, ` status=0x` and
-/// eight, and the newline.
+/// eight (the `killed sig=` spelling is no longer), and the newline.
 const ROTATION_FAIL_LEN: usize = 96;
 
 /// Print [`rotation_fail_line`]'s line on fd 2.
@@ -813,7 +853,7 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 ///   rotation or here, or neither was ever forked — the battery exits with
 ///   [`ENDED_EARLY`], and `init` prints `battery FAIL status=0x100`. The
 ///   abandoned round's children may outlive it: PM has no reparenting, so
-///   they become zombies nobody reaps (pre-Phase-7 chunk 8's to change).
+///   they become zombies nobody reaps (pre-Phase-7 chunk 10's to decide).
 ///
 /// **On a boot that is not fed and typed at this never returns and never
 /// exits**: the battery stays blocked in `wait()` behind a child that is
@@ -830,9 +870,11 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 /// only be left over from a round the rotation abandoned, which has already
 /// said so.
 ///
-/// A proof child killed while the battery is blocked here is not reaped at
-/// all — PM does not wake a parent already in `wait()` for a kill (see
-/// [`rotation`]) — so that too is a battery that never exits, and no line.
+/// A proof child killed while the battery is blocked here is reaped like any
+/// other — PM wakes a waiting parent for a death (see [`rotation`]) — and
+/// named: `stdin FAIL killed sig=<n>` or `hvc0 FAIL killed sig=<n>`
+/// ([`report_proof_reap`]). The battery then goes on to its exit; the line
+/// is what fails the boot.
 #[cfg_attr(test, allow(dead_code))]
 fn finish(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren, abandoned: bool) -> ! {
     let mut said = false;
@@ -943,8 +985,9 @@ const _: () = assert!(STDIN_BUF_LEN > KBD_PROBE.len());
 /// children — this slice's and slice 6.6's [`hvc0_probe_child`] — use the pair.
 ///
 /// A **positive sentinel**, not 0, for [`report_exec_stack`]'s reason: 0 is
-/// what a child that never got as far as a verdict leaves behind. The child
-/// prints its own verdict, so the status carries only *that it gave one*.
+/// what a child that exits without having given a verdict leaves behind. The
+/// child prints its own verdict, so the status carries only *that it gave
+/// one*.
 #[cfg_attr(test, allow(dead_code))]
 const PROOF_CHILD_PASS: i32 = 0x53;
 /// ...and when it was not. Also positive: the child printed its `FAIL` line
@@ -1074,8 +1117,9 @@ fn fork_proof_child(
 /// `kbd FAIL` — either way the child printed the failing line itself, so the
 /// parent's reap ([`report_proof_reap`]) prints nothing. A child that dies in
 /// between is reaped with neither sentinel and the parent prints `stdin FAIL
-/// no-verdict`, as before: that line names the CHILD, not the phase, and
-/// `stdin ok` above it in the log says the keyboard read is where it died.
+/// killed sig=<n>` for a signal, `stdin FAIL no-verdict` for an exit: either
+/// line names the CHILD, not the phase, and `stdin ok` above it in the log
+/// says the keyboard read is where it died.
 ///
 /// Three boots, then. **Unfed:** the child never gets past its first read —
 /// no line, no exit, one fork slot held for the whole boot; nothing about
@@ -1199,21 +1243,68 @@ fn probe_fail(pm: Endpoint, vfs: Endpoint, marker: &[u8], r: &ProbeRead) -> ! {
 /// child said nothing. `marker` is [`STDIN_MARKER`] or [`HVC0_MARKER`], as
 /// [`ProofChildren::take`] returned it.
 ///
-/// `status` is the `W_EXITCODE` PM encodes, as in [`report_exec_stack`]. Either
-/// sentinel means the child printed its own line. Anything else — 0 above
-/// all, which is what PM's kill path leaves — means it died before it could,
-/// and that gets a `no-verdict` spelling of the forbidden marker (`stdin FAIL
-/// no-verdict`, `hvc0 FAIL no-verdict`) rather than silence: a missing `ok`
-/// line alone would not say whether the child was never fed or never
-/// survived. The `stdin` child gives two verdicts since slice 6.8 and exits
-/// after the second; `stdin FAIL no-verdict` below a `stdin ok` is that child
-/// dying in its keyboard read ([`stdin_probe_child`]).
+/// `status` is the word PM hands back, as in [`report_exec_stack`]. An exit
+/// with either sentinel means the child printed its own line. Anything else
+/// means it ended before it could, and gets a spelling of the forbidden
+/// marker rather than silence — a missing `ok` line alone would not say
+/// whether the child was never fed or never survived ([`proof_reap`]):
+///
+/// - `minix.rs battery: <marker> FAIL killed sig=<n>` — a signal ended it;
+/// - `minix.rs battery: <marker> FAIL no-verdict` — it exited, with a code
+///   that is neither sentinel (0 above all), or its status is no exit at all.
+///
+/// The `stdin` child gives two verdicts since slice 6.8 and exits after the
+/// second; either line below a `stdin ok` is that child dying in its keyboard
+/// read ([`stdin_probe_child`]).
 #[cfg_attr(test, allow(dead_code))]
 fn report_proof_reap(vfs: Endpoint, marker: &[u8], status: i32) {
-    let code = (status >> 8) & 0xff;
-    if code != PROOF_CHILD_PASS && code != PROOF_CHILD_FAIL {
-        report_step(vfs, marker, b"no-verdict");
+    match proof_reap(status) {
+        ProofReap::Reported => {}
+        ProofReap::Killed(sig) => report_proof_killed(vfs, marker, sig),
+        ProofReap::NoVerdict => report_step(vfs, marker, b"no-verdict"),
     }
+}
+
+/// What a reaped proof child's status leaves the parent to say
+/// ([`report_proof_reap`]).
+#[derive(Debug, PartialEq, Eq)]
+enum ProofReap {
+    /// The child exited with [`PROOF_CHILD_PASS`] or [`PROOF_CHILD_FAIL`]: it
+    /// printed its own line, and the parent adds nothing.
+    Reported,
+    /// A signal ended the child before it gave a verdict; the signal.
+    Killed(i32),
+    /// It exited with neither sentinel, or its status is no exit and no death.
+    NoVerdict,
+}
+
+/// Read a reaped proof child's `status`.
+fn proof_reap(status: i32) -> ProofReap {
+    match decode(status) {
+        WaitStatus::Exited(code) if code == PROOF_CHILD_PASS || code == PROOF_CHILD_FAIL => {
+            ProofReap::Reported
+        }
+        WaitStatus::Signaled(sig) => ProofReap::Killed(sig),
+        WaitStatus::Exited(_) | WaitStatus::Other => ProofReap::NoVerdict,
+    }
+}
+
+/// Write `minix.rs battery: <marker> FAIL killed sig=<sig>` and a newline to
+/// the front of `line`, and return the length.
+fn proof_killed_line(line: &mut [u8], marker: &[u8], sig: i32) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: ");
+    n = append(line, n, marker);
+    n = append(line, n, b" FAIL ");
+    n = append_killed(line, n, sig);
+    append(line, n, b"\n")
+}
+
+/// Print [`proof_killed_line`]'s line on fd 2.
+#[cfg_attr(test, allow(dead_code))]
+fn report_proof_killed(vfs: Endpoint, marker: &[u8], sig: i32) {
+    let mut line = [0u8; 64];
+    let n = proof_killed_line(&mut line, marker, sig);
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
 }
 
 /// [`report_proof_reap`] for a marker [`ProofChildren::take`] handed back.
@@ -2701,6 +2792,89 @@ fn leak_probe(vfs: Endpoint) {
     let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: fs.leak ok n=512\n");
 }
 
+// ----- Pre-Phase-7 chunk 8: the request PM does not serve -------------------
+
+/// A request number in PM's band that PM does not serve, and will not: the
+/// **last number of the band**, one below VFS's base.
+///
+/// Not `PM_RQ_BASE + NR_PM_MSGS`, the first number past the ones assigned. That
+/// spelling is unassigned only until the next request is added — chunk 8
+/// itself took it for `PM_KILL` — and from then on the probe would quietly be
+/// sending a real request with a zeroed payload and reporting whatever *that*
+/// answers. The top of the band is the spelling [`vm_deny_probes`] uses for
+/// VM. It stays unassigned until PM has 256 requests, and it cannot be another
+/// server's number, because the next band starts above it; the two asserts
+/// below fail the build the day either stops being true.
+const PM_UNASSIGNED: i32 = PM_RQ_BASE + 0xFF;
+
+const _: () = assert!(PM_UNASSIGNED == VFS_RQ_BASE - 1);
+const _: () = assert!(PM_UNASSIGNED > PM_RQ_BASE + (NR_PM_MSGS as i32 - 1));
+
+/// The probe's pass line.
+const PM_ENOSYS_OK_LINE: &[u8] = b"minix.rs battery: pm.enosys ok\n";
+
+/// Send PM a request it does not serve ([`PM_UNASSIGNED`], a zeroed payload)
+/// and require the answer `ENOSYS` (pre-Phase-7 chunk 8, spec P6).
+///
+/// **The reply itself is the assertion.** A user process reaches PM by
+/// `SENDREC` and nothing else, so a PM that drops what it does not know leaves
+/// the sender blocked for ever. That is what PM did until chunk 8 — its
+/// dispatch ended `_ => {}` — and **before that chunk this probe would have
+/// hung the battery here for good**: no `FAIL` line, no rotation, no verdict
+/// from `init`. So the failure this guards against shows as this line and
+/// everything after it going missing, not as the `FAIL` line below.
+///
+/// One line:
+///
+/// - `minix.rs battery: pm.enosys ok` ([`PM_ENOSYS_OK_LINE`], fd 1) — PM
+///   answered, and the answer was `ENOSYS`;
+/// - `minix.rs battery: pm.enosys FAIL rc=<N>` (fd 2) — PM answered something
+///   else: `<N>` is the reply's `m_type`, signed (`rc=0` is a PM that took the
+///   number for a request it serves and said `OK`; a positive one is a pid);
+/// - `minix.rs battery: pm.enosys FAIL trap rc=<N>` (fd 2) — the `SENDREC`
+///   itself was refused, and `<N>` is the trap's answer.
+///
+/// It forks nothing and changes nothing in PM: an unknown request touches no
+/// `mproc` slot.
+#[cfg_attr(test, allow(dead_code))]
+fn pm_enosys_probe(pm: Endpoint, vfs: Endpoint) {
+    let mut m = pm_msg(PM_UNASSIGNED);
+    let trap_rc = ipc_sendrec(pm, &mut m);
+    let answer = if trap_rc != OK {
+        Err(trap_rc)
+    } else {
+        Ok(m.m_type)
+    };
+    if answer == Ok(ENOSYS) {
+        let _ = vfs_write(vfs, STDOUT, PM_ENOSYS_OK_LINE);
+        return;
+    }
+    let mut line = [0u8; 64];
+    let n = pm_enosys_fail_line(&mut line, answer);
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
+}
+
+/// Write [`pm_enosys_probe`]'s `FAIL` line for `answer` — `Ok` with PM's reply,
+/// `Err` with the trap's result — and a newline to the front of `line`, and
+/// return the length. The number is signed: a reply that is not an errno at
+/// all (0, a pid) is one of the things this line exists to show.
+fn pm_enosys_fail_line(line: &mut [u8], answer: Result<i32, i32>) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: pm.enosys FAIL ");
+    let rc = match answer {
+        Ok(rc) => rc,
+        Err(rc) => {
+            n = append(line, n, b"trap ");
+            rc
+        }
+    };
+    n = append(line, n, b"rc=");
+    if rc < 0 {
+        n = append(line, n, b"-");
+    }
+    n = append_dec(line, n, u64::from(rc.unsigned_abs()));
+    append(line, n, b"\n")
+}
+
 // ----- Slice 5.9: the exec-from-FS denial battery ---------------------------
 
 /// The `PM_EXEC` requests that must be refused, each valid but for one thing —
@@ -2964,16 +3138,16 @@ fn report_fail(vfs: Endpoint, name: &str) {
 /// The kernel's own `[exec]` trace says only that the kernel *thinks* it
 /// wrote a frame; this line is the EL0 half of the proof.
 ///
-/// `status` is the `W_EXITCODE` PM encodes: the exit code sits in bits 8..16.
+/// `status` is the word PM hands back ([`decode`]): for an exit, the code in
+/// bits 8..16; for a death, the signal in the low seven.
 ///
-/// Success is a **positive sentinel**, not 0, because 0 is what a child that
-/// never got as far as reporting leaves behind: PM's kill path marks a signalled
-/// process a zombie without setting `exit_status`, so a worker that faulted on a
-/// malformed frame — which VM turns into a SIGSEGV, not the unhandled EL0 abort
-/// the forbidden list watches for — would otherwise be reaped as a pass. That
-/// case gets its own `no-verdict` spelling so the log names it. (It is reaped
-/// at all only if the kill came before the battery's `wait()`: see
-/// [`rotation`].)
+/// Success is a **positive sentinel**, not 0, so that a worker which exits
+/// without having checked anything cannot read as a pass: exit 0 is `exec
+/// stack FAIL no-verdict`. A worker that *faulted* on a malformed frame —
+/// which VM turns into a SIGSEGV, not the unhandled EL0 abort the forbidden
+/// list watches for — is reaped with the signal in its status and gets its
+/// own spelling, `exec stack FAIL killed sig=11`. (Until pre-Phase-7 chunk 8
+/// PM left 0 in a killed child's status, and `no-verdict` covered both.)
 ///
 /// A first `worker` that never ran — its `PM_EXEC` was refused, so the forked
 /// copy of the battery exited with [`EXEC_REFUSED`] — is `no-exec`, not a
@@ -2982,8 +3156,8 @@ fn report_fail(vfs: Endpoint, name: &str) {
 /// round=<r> exec rc=-<N>`, this `exec stack FAIL no-exec`, and the parent's
 /// `rotation FAIL round=<r> pid=<p> status=0x4500` (a refused exec of any
 /// other rotation child prints the first and the last). The lines here:
-/// `exec stack ok`, or `exec stack FAIL no-verdict` / `no-exec` / `code=<N>`
-/// ([`exec_stack_line`]).
+/// `exec stack ok`, or `exec stack FAIL no-verdict` / `no-exec` / `code=<N>` /
+/// `killed sig=<n>` / `status=0x<hex>` ([`exec_stack_line`]).
 #[cfg_attr(test, allow(dead_code))]
 fn report_exec_stack(vfs: Endpoint, status: i32) {
     let mut line = [0u8; 64];
@@ -2999,29 +3173,35 @@ fn report_exec_stack(vfs: Endpoint, status: i32) {
     let _ = vfs_write(vfs, fd, &line[..n]);
 }
 
-/// Whether `status` carries `worker`'s pass sentinel in its exit-code byte.
+/// Whether `status` is exactly a normal exit with `worker`'s pass sentinel.
 fn exec_stack_passed(status: i32) -> bool {
-    (status >> 8) & 0xff == EXEC_STACK_PROBE_PASS
+    matches!(decode(status), WaitStatus::Exited(EXEC_STACK_PROBE_PASS))
 }
 
 /// Write [`report_exec_stack`]'s line for `status`, with its newline, to the
-/// front of `line`, and return the length.
+/// front of `line`, and return the length. After `exec stack FAIL `:
+/// `no-verdict` for exit 0, `no-exec` for [`EXEC_REFUSED`], `code=<N>` for
+/// any other exit code, `killed sig=<n>` for a death by signal, and
+/// `status=0x<hex>` for a status that is neither an exit nor a death.
 fn exec_stack_line(line: &mut [u8], status: i32) -> usize {
     if exec_stack_passed(status) {
         return append(line, 0, b"minix.rs battery: exec stack ok\n");
     }
-    let code = (status >> 8) & 0xff;
     let mut n = append(line, 0, b"minix.rs battery: exec stack FAIL ");
-    if code == 0 {
-        n = append(line, n, b"no-verdict\n");
-    } else if code == EXEC_REFUSED {
-        n = append(line, n, b"no-exec\n");
-    } else {
-        n = append(line, n, b"code=");
-        n = append_dec(line, n, code as u64);
-        n = append(line, n, b"\n");
+    match decode(status) {
+        WaitStatus::Exited(0) => n = append(line, n, b"no-verdict"),
+        WaitStatus::Exited(EXEC_REFUSED) => n = append(line, n, b"no-exec"),
+        WaitStatus::Exited(code) => {
+            n = append(line, n, b"code=");
+            n = append_dec(line, n, u64::from(code.unsigned_abs()));
+        }
+        WaitStatus::Signaled(sig) => n = append_killed(line, n, sig),
+        WaitStatus::Other => {
+            n = append(line, n, b"status=0x");
+            n = append_hex(line, n, status as u32);
+        }
     }
-    n
+    append(line, n, b"\n")
 }
 
 /// Append `src` to `line[..n]`, dropping any overflow, and return the new length.
@@ -3140,6 +3320,7 @@ fn vfs_request(vfs: Endpoint, m_type: i32, fd: i32, buf: u64, len: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minixrs_kernel_shared::signal::{SIGKILL, SIGSEGV};
 
     /// The feeder's source, read at compile time. A host test can do this; the
     /// bare-metal build never sees the line.
@@ -3497,11 +3678,23 @@ mod tests {
         let pass = wexit(EXEC_STACK_PROBE_PASS);
         assert!(exec_stack_passed(pass));
         assert_eq!(line_for(pass), b"minix.rs battery: exec stack ok\n");
-        // 0: reaped without a verdict.
+        // 0: exited without a verdict.
         assert!(!exec_stack_passed(0));
         assert_eq!(
             line_for(0),
             b"minix.rs battery: exec stack FAIL no-verdict\n"
+        );
+        // Killed before it could give one: the signal, not `no-verdict`.
+        assert!(!exec_stack_passed(SIGSEGV));
+        assert_eq!(
+            line_for(SIGSEGV),
+            b"minix.rs battery: exec stack FAIL killed sig=11\n"
+        );
+        // The sentinel beside anything else is not a pass, and is no exit.
+        assert!(!exec_stack_passed(pass | 1));
+        assert_eq!(
+            line_for(pass | 1),
+            b"minix.rs battery: exec stack FAIL status=0x5a01\n"
         );
         // The worker never ran: not `code=69`.
         assert_eq!(
@@ -3540,7 +3733,7 @@ mod tests {
         assert_eq!(fileio.path, ROOTFS_FILEIO_PATH);
         assert_eq!(args.path, ROOTFS_ARGS_PATH);
 
-        // `worker`: its sentinel, and never 0 — what a killed child leaves.
+        // `worker`: its sentinel, and never 0.
         assert!(exit_is_expected(worker, pass));
         assert!(!exit_is_expected(worker, 0));
         // The C programs: 0, or `worker`'s when `worker` was packed for them.
@@ -3553,11 +3746,14 @@ mod tests {
         assert!(exit_is_expected(bigprog, 0));
         assert!(!exit_is_expected(bigprog, pass));
         // Nobody is expected to be refused its exec, and a status with
-        // anything in its low byte is not a normal exit.
+        // anything in its low byte is not a normal exit — a death by signal
+        // above all, for the four that exit 0 as much as for `worker`.
         for t in &ROTATION {
             assert!(!exit_is_expected(t, wexit(EXEC_REFUSED)));
             assert!(!exit_is_expected(t, wexit(t.exit) | 1));
             assert!(!exit_is_expected(t, EXEC_STACK_PROBE_PASS));
+            assert!(!exit_is_expected(t, SIGSEGV));
+            assert!(!exit_is_expected(t, SIGKILL));
         }
     }
 
@@ -3595,6 +3791,94 @@ mod tests {
         let n = rotation_fail_line(&mut line, usize::MAX, i32::MIN, -1);
         assert_eq!(line[n - 1], b'\n');
         assert!(line[..n].ends_with(b" status=0xffffffff\n"));
+
+        // A death is named as one, by its signal, and not as `status=0xb`.
+        let n = rotation_fail_line(&mut line, 1, 24, SIGSEGV);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: rotation FAIL round=1 pid=24 killed sig=11\n"
+        );
+        let n = rotation_fail_line(&mut line, usize::MAX, i32::MIN, 0x7f);
+        assert_eq!(line[n - 1], b'\n');
+        assert!(line[..n].ends_with(b" killed sig=127\n"));
+        // Both spellings are the one forbidden family.
+        assert!(
+            FORBIDDEN
+                .lines()
+                .any(|l| l == "minix.rs battery: rotation FAIL")
+        );
+    }
+
+    /// [`proof_reap`] and the line a killed proof child gets.
+    #[test]
+    fn a_proof_child_is_reported_killed_or_without_a_verdict() {
+        assert_eq!(proof_reap(wexit(PROOF_CHILD_PASS)), ProofReap::Reported);
+        assert_eq!(proof_reap(wexit(PROOF_CHILD_FAIL)), ProofReap::Reported);
+        assert_eq!(proof_reap(0), ProofReap::NoVerdict);
+        assert_eq!(proof_reap(wexit(1)), ProofReap::NoVerdict);
+        assert_eq!(proof_reap(SIGSEGV), ProofReap::Killed(SIGSEGV));
+        assert_eq!(proof_reap(SIGKILL), ProofReap::Killed(SIGKILL));
+        // A sentinel is one only as an exit code: in the low seven bits it is
+        // a signal's number, and beside a signal it is nothing.
+        assert_eq!(
+            proof_reap(PROOF_CHILD_PASS),
+            ProofReap::Killed(PROOF_CHILD_PASS)
+        );
+        assert_eq!(
+            proof_reap(wexit(PROOF_CHILD_PASS) | SIGSEGV),
+            ProofReap::NoVerdict
+        );
+
+        let mut line = [0u8; 64];
+        let n = proof_killed_line(&mut line, STDIN_MARKER, SIGSEGV);
+        assert_eq!(&line[..n], b"minix.rs battery: stdin FAIL killed sig=11\n");
+        let n = proof_killed_line(&mut line, HVC0_MARKER, 0x7f);
+        assert_eq!(&line[..n], b"minix.rs battery: hvc0 FAIL killed sig=127\n");
+        // Covered by the unprefixed forbidden lines, like `no-verdict`.
+        assert!(FORBIDDEN.lines().any(|l| l == "hvc0 FAIL"));
+    }
+
+    /// The `ENOSYS` probe's number and its two lines.
+    #[test]
+    fn the_unassigned_pm_request_and_its_lines() {
+        use minixrs_kernel_shared::callnr::{PM_GETPID, PM_KILL};
+        // Past every request PM serves, and still inside PM's band.
+        assert_eq!(PM_UNASSIGNED, 0x7ff);
+        assert_eq!(PM_KILL.max(PM_UNASSIGNED), PM_UNASSIGNED);
+        assert_ne!(PM_UNASSIGNED, PM_KILL);
+        assert_eq!(PM_GETPID.min(PM_UNASSIGNED), PM_GETPID);
+        assert_eq!(PM_UNASSIGNED.min(VFS_RQ_BASE), PM_UNASSIGNED);
+        assert_ne!(PM_UNASSIGNED, VFS_RQ_BASE);
+
+        assert_eq!(PM_ENOSYS_OK_LINE, b"minix.rs battery: pm.enosys ok\n");
+        let line_for = |answer: Result<i32, i32>| {
+            let mut line = [0u8; 64];
+            let n = pm_enosys_fail_line(&mut line, answer);
+            line[..n].to_vec()
+        };
+        // PM took the number for a request it serves.
+        assert_eq!(line_for(Ok(OK)), b"minix.rs battery: pm.enosys FAIL rc=0\n");
+        assert_eq!(
+            line_for(Ok(EINVAL)),
+            b"minix.rs battery: pm.enosys FAIL rc=-22\n"
+        );
+        assert_eq!(line_for(Ok(7)), b"minix.rs battery: pm.enosys FAIL rc=7\n");
+        // The trap refused the SENDREC.
+        assert_eq!(
+            line_for(Err(EPERM)),
+            b"minix.rs battery: pm.enosys FAIL trap rc=-1\n"
+        );
+        // The longest it can be fits and ends in its newline.
+        let longest = line_for(Err(i32::MIN));
+        assert_eq!(
+            longest,
+            b"minix.rs battery: pm.enosys FAIL trap rc=-2147483648\n"
+        );
+        assert!(
+            FORBIDDEN
+                .lines()
+                .any(|l| l == "minix.rs battery: pm.enosys FAIL")
+        );
     }
 
     #[test]

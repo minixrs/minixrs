@@ -446,13 +446,16 @@ minix.rs battery: vm.deny ok n=3
 # return a proof child or another child of the round. A failing check turns
 # this into `exec stack FAIL code=N` (forbidden), naming which property broke;
 # a worker that never ran because its exec was refused is `exec stack FAIL
-# no-exec`. Success is the positive sentinel EXEC_STACK_PROBE_PASS, not 0: PM's
-# kill path zombifies a signalled process without setting exit_status, so a
-# worker that faulted before reporting is reaped with 0 -- which prints `exec
-# stack FAIL no-verdict` rather than passing silently. (Reaped, that is, when
-# the kill lands before the battery's wait(): a child killed while its parent
-# is already blocked in wait() is never handed back -- PM's gap, pre-Phase-7
-# chunk 8's -- and then this line and `rotation ok` are simply missing.)
+# no-exec`. Success is the positive sentinel EXEC_STACK_PROBE_PASS, not 0, so
+# a worker that exits without having checked anything prints `exec stack FAIL
+# no-verdict` rather than passing silently. A worker that FAULTED before
+# reporting is killed by VM's SIGSEGV and reaped with the signal in its
+# status: `exec stack FAIL killed sig=11`, and the rotation's own `rotation
+# FAIL round=<r> pid=<p> killed sig=11` under it -- whether the kill landed
+# before the battery's wait() or while the battery was blocked in it. (Until
+# pre-Phase-7 chunk 8 PM left 0 in a killed child's status and woke no waiting
+# parent for a kill: the first case read `no-verdict`, the second was this
+# line and `rotation ok` simply missing.)
 minix.rs battery: exec stack ok
 
 # --- slice 5.6: the first C program on minix.rs (milestone A) -------------
@@ -899,6 +902,36 @@ minix.rs battery: open.deny ok n=11
 # only exercise of VFS's not-PM guard anywhere). Reported on fd 1, through the
 # write path under test, since a user process has no debug channel.
 minix.rs battery: exec.deny ok n=8
+
+# Pre-Phase-7 chunk 8 (spec P6): PM answers what it does not serve. Straight
+# after the exec denials, and the last thing in its prologue, the battery
+# SENDRECs PM the LAST number of PM's request band (0x7ff, one below VFS's
+# base) with a zeroed payload, and prints this when the reply is ENOSYS. The
+# top of the band rather than the first number past the assigned ones, for
+# `vfs.deny`'s reason turned round: `PM_RQ_BASE + NR_PM_MSGS` is unassigned
+# only until the next request is added (chunk 8 itself took it, for PM_KILL),
+# and the probe would then be sending a real request and reporting its answer.
+# A const assert in the battery fails the build if PM's band ever reaches it.
+#
+# THE REPLY ITSELF IS THE ASSERTION. A user process reaches PM by SENDREC
+# alone, so a PM that drops an unknown request -- which is what it did until
+# this chunk, its dispatch ending `_ => {}` -- leaves the battery blocked
+# there for good: no FAIL line, and this line, the whole rotation, `kbd wait`
+# and init's verdict all MISSING (the fork-slot lines of the first round near
+# the top of this file with them). Mutation-tested exactly so (2026-12-23: the
+# `ENOSYS` arm made `_ => {}` again; the battery printed nothing after
+# `exec.deny ok n=8`, 38 required lines were MISSING and none FORBIDDEN -- the
+# two proof children, forked earlier, still printed `hvc0 ok` and `stdin ok`).
+# A reply that is
+# not ENOSYS is `minix.rs battery: pm.enosys FAIL rc=<N>` (forbidden), the
+# number signed: `rc=0` is a PM that took the number for a request it serves.
+#
+# Common: nothing in it depends on the root backend. It needs no host help,
+# forks nothing and moves no fork slot. What it does not prove: anything about
+# a number PM might one day assign, or about PM_GRANT_TEST's refusal of a
+# sender that is not VFS (EPERM), which no user process can observe as
+# anything but an answer.
+minix.rs battery: pm.enosys ok
 
 # ---------------------------------------------------------------------------
 # Slice 5.10a: the MinixFS write path -- allocation, splicing, and write-back.
@@ -1892,9 +1925,17 @@ minix.rs battery: kbd ok n=14
 # the fork order above: five forks before the first reap), or anything about a
 # fourth round. A wrong status, a refused fork or exec, or a failed wait prints
 # `minix.rs battery: rotation FAIL ...` (forbidden) and this line is withheld.
-# A child KILLED while the battery is already blocked in wait() prints nothing
-# at all and leaves this line missing: PM does not wake a waiting parent for a
-# kill (pre-Phase-7 chunk 8 owns that).
+# So does a child KILLED by a signal: it is reaped like one that exited --
+# before the battery's wait() or during it, PM wakes a waiting parent for a
+# death -- and its status names the signal, so the line is `rotation FAIL
+# round=<r> pid=<p> killed sig=<n>` and the round still ends. Observed by hand
+# (2026-12-23) with round 1's `args` child made to fault before its exec:
+# `rotation FAIL round=1 pid=23 killed sig=11` a few lines under its `[ksys
+# SYS_KILL] target=b nr=27 sig=11`, the other two rounds run, and the boot
+# ending at `init: battery ok` with this line withheld. Until pre-Phase-7
+# chunk 8 a child killed while the battery waited was never handed back -- no
+# line at all, and a rotation that hung -- and one killed before the wait was
+# reaped with status 0, which for the four programs that exit 0 passed.
 #
 # It needs no host help -- an unfed boot prints it, and so does the reboot.
 minix.rs battery: rotation ok rounds=3 n=15
@@ -1928,9 +1969,10 @@ minix.rs battery: kbd wait
 # exits with the positive sentinel BATTERY_PASS (0x42) -- unless its rotation
 # abandoned a round, whose children it never reaped: then 1, never the
 # sentinel; init prints this for
-# that status and `minix.rs init: battery FAIL status=0x<hex>` (forbidden) for
-# any other, 0 included. After it init parks in read(0) and nothing is
-# runnable: the boot is at rest.
+# that status, `minix.rs init: battery FAIL killed sig=<n>` (forbidden) for a
+# battery a signal ended, and `minix.rs init: battery FAIL status=0x<hex>`
+# (forbidden) for any other exit, 0 included. After it init parks in read(0)
+# and nothing is runnable: the boot is at rest.
 #
 # It proves the chain a shell will lean on -- a forked child that itself
 # forked, waited and exited is reaped by PID 1, with its status intact -- and
@@ -1942,5 +1984,7 @@ minix.rs battery: kbd wait
 # A TYPED line: without tools/screendump.sh's keys the read(0) child never
 # finishes and this never prints. Missing with `kbd ok` present, and no
 # `battery FAIL` line: the battery did not exit (a wait() that never returned)
-# or init was not woken for it.
+# or init was not woken for it. A battery that was KILLED is not that case
+# since pre-Phase-7 chunk 8: init is woken for the death and says `battery
+# FAIL killed sig=<n>`.
 minix.rs init: battery ok

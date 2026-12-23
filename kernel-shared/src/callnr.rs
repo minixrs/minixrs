@@ -706,8 +706,9 @@ pub const VMCTL_PROT_EXEC: i32 = 1 << 1;
 // calls. SCHED's `0xF00` block is the last one below the IPC `NOTIFY_MESSAGE`
 // marker (`0x1000`), so PM takes the free gap between the kernel-call range
 // (`0x600..0x618`) and VM (`0xC00`). Numbering is minix.rs-specific — MINIX 3
-// carries PM call numbers in `callnr.h`; those ABI numbers arrive with the
-// musl wrappers in Phase 5.
+// carries its own PM call numbers in `include/minix/callnr.h`, and none of
+// them was adopted. The numbers below are the ABI: the musl fork's wrappers
+// (Phase 5 on) are built against them through the generated `callnr.h`.
 // ---------------------------------------------------------------------------
 
 /// Base for PM server request `m_type` values.
@@ -910,11 +911,13 @@ pub const PM_EXEC_ARGS_MAX: usize = 4096;
 /// here because PM holds `SYS_COPY` / `SYS_SAFECOPY` and its clients do not — a
 /// caller-supplied granter endpoint would let any PM client aim a privileged
 /// copy at a third party's address space through PM (a confused deputy). PM
-/// additionally serves this request only when `m_source` is VFS.
+/// additionally serves this request only when `m_source` is VFS: any other
+/// sender is answered `EPERM` (pre-Phase-7 chunk 8; until then it was dropped,
+/// which left a `SENDREC` caller blocked for ever).
 ///
-/// Sent with `ipc_send`, so the sender blocks until PM's loop picks it up and
-/// the demo is self-synchronizing; PM sends no reply. **Demo-only** — retire it
-/// when a real grant consumer (CDEV, slice 5.3) lands.
+/// VFS sends it with `ipc_send`, so VFS blocks until PM's loop picks it up and
+/// the demo is self-synchronizing; PM sends VFS no reply. **Demo-only** — it
+/// outlived the real grant consumer it was to retire for (CDEV, slice 5.3).
 pub const PM_GRANT_TEST: i32 = PM_RQ_BASE + 5;
 
 /// User → PM: `kill(pid, sig)` (pre-Phase-7 chunk 8). Target pid at

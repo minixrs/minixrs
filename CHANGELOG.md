@@ -9,8 +9,8 @@ for the ABI.
 
 ## Unreleased
 
-One deliberate ABI change so far, which makes the next release at least a minor one, and one
-additive name off the frozen surface:
+One deliberate ABI change so far, which makes the next release at least a minor one, and two
+additive names off the frozen surface:
 
 - **`minixrs-kernel-shared`: the process calls (pre-Phase-7 chunk 8), additive.** A new request,
   `PM_KILL` (`0x706`, `NR_PM_MSGS` 6 → 7), with its pid and signal offsets. `PM_EXEC` gains an
@@ -23,6 +23,11 @@ additive name off the frozen surface:
   block in its own free bytes `48..72`, and `signal` names nine more numbers; neither reaches a C
   header. No existing value moved. Design:
   [the spec](docs/superpowers/specs/2026-12-23-processes-from-c-design.md).
+- **`minixrs-kernel-shared`** gains `wstatus::decode` and `wstatus::WaitStatus` (pre-Phase-7 chunk
+  8): a reader for the status word `PM_WAIT` returns, telling an exit code from a terminating
+  signal. The word's layout is the one `callnr::PM_WAIT` documents, and no part of it moved; the
+  reader is a convenience for Rust parents (`init` and the boot's proof battery use it) and reaches
+  no C header — a C program reads the same word with musl's `W*` macros.
 - **`minixrs-kernel-shared`** gains `execstack::BATTERY_PASS` (pre-Phase-7 chunk 6): the exit status
   by which the boot's proof battery tells `init` it ran to its end. It is a test-only sentinel
   between two userland programs, like `EXEC_STACK_PROBE_PASS` beside it — no part of `Message`, the

@@ -54,6 +54,7 @@ pub mod signal;
 pub mod sys_limits;
 pub mod uspace;
 pub mod virtio;
+pub mod wstatus;
 
 pub use endpoint::{Endpoint, GenNr, PrivId, ProcNr, SysId};
 pub use message::Message;

@@ -17,8 +17,10 @@
 //!    (`userland/battery`), not here.
 //! 3. **Reaps it**: `PM_WAIT` until the pid that comes back is the battery's
 //!    ([`reap`]), then prints one verdict line ([`verdict_line`]) —
-//!    `minix.rs init: battery ok` when the battery's exit status carries
-//!    [`BATTERY_PASS`], `minix.rs init: battery FAIL …` otherwise.
+//!    `minix.rs init: battery ok` when the battery exited with
+//!    [`BATTERY_PASS`], `minix.rs init: battery FAIL …` otherwise: `killed
+//!    sig=<n>` for a battery a signal ended, `status=0x<hex>` for any other
+//!    exit.
 //! 4. **Parks** in `read(0)` for the rest of the boot ([`park`]).
 //!
 //! The battery finishes only on a boot that is fed and typed at
@@ -46,6 +48,7 @@ use minixrs_kernel_shared::com::{PM_PROC_NR, VFS_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::Endpoint;
 use minixrs_kernel_shared::error::OK;
 use minixrs_kernel_shared::execstack::BATTERY_PASS;
+use minixrs_kernel_shared::wstatus::{WaitStatus, decode};
 
 /// The boot loader primes `SP_EL0` before `eret`, so `_start` can dive straight
 /// into Rust without setting up a stack itself.
@@ -85,15 +88,15 @@ const _: () = assert!(!BATTERY.is_empty() && BATTERY.len() < PM_EXEC_PATH_MAX);
 /// ([`verdict_line`]): two lines for the one failure, the errno in the first
 /// and the reap in the second.
 ///
-/// Positive, like every status here that means something: 0 is what a child
-/// PM's kill path took leaves behind.
+/// Positive, like every status here that means something: 0 is what any
+/// program that says nothing in particular exits with.
 const EXEC_REFUSED: i32 = 0x45;
 
 const _: () = assert!(EXEC_REFUSED > 0 && EXEC_REFUSED <= 0xff);
 const _: () = assert!(EXEC_REFUSED != BATTERY_PASS);
 
 /// Room for the longest line here: the `status=` spelling with eight hex
-/// digits is 46 bytes.
+/// digits is 46 bytes, and the `killed sig=` one is shorter.
 const LINE_LEN: usize = 64;
 
 /// Bytes [`park`] asks for on each read. What comes back is thrown away.
@@ -142,11 +145,7 @@ fn main() -> ! {
                     let n = verdict_line(&mut line, status);
                     // The pass on fd 1, a failure on fd 2 — as the battery
                     // reports its own.
-                    let fd = if exited_with(status, BATTERY_PASS) {
-                        STDOUT
-                    } else {
-                        STDERR
-                    };
+                    let fd = if passed(status) { STDOUT } else { STDERR };
                     let _ = vfs_write(vfs, fd, &line[..n]);
                 }
                 Err(rc) => report_rc(vfs, b"wait", rc),
@@ -158,24 +157,25 @@ fn main() -> ! {
     park(vfs)
 }
 
-/// `PM_WAIT` until the child PM hands back is `pid`, and return its status
-/// (the `W_EXITCODE` PM encodes); or `Err` with what PM — or the trap —
-/// answered instead of a pid.
+/// `PM_WAIT` until the child PM hands back is `pid`, and return its status —
+/// the word [`decode`] reads: an exit code, or the signal that ended it; or
+/// `Err` with what PM — or the trap — answered instead of a pid.
 ///
-/// **Keyed on the pid, not on the first reap.** With the kernel's
-/// `boot-stubs` feature on, PM seeds the demo stubs as `init`'s children, and
-/// stub D is killed by its own fault early in the boot: its zombie is what the
-/// first `wait()` returns, with a status that has nothing to do with the
-/// battery. Every child that is not the battery is reaped and ignored.
+/// **Keyed on the pid, not on the first reap.** The request's payload is
+/// zeroed, which asks PM for *any* child. With the kernel's `boot-stubs`
+/// feature on, PM seeds the demo stubs as `init`'s children, and stub D is
+/// killed by its own fault early in the boot: its zombie is what the first
+/// `wait()` returns, with a status — 11, `SIGSEGV`'s — that has nothing to do
+/// with the battery. Every child that is not the battery is reaped and
+/// ignored, whatever its status says.
 ///
 /// Blocks for as long as the battery runs — for the whole boot when nobody
-/// feeds the consoles. **And for good if the battery is killed while `init`
-/// is blocked here**: PM's kill path makes the zombie and does not wake a
-/// parent that is already waiting (only an exit does), so no status comes
-/// back and no verdict line is printed — the `ok` line simply never appears.
-/// That is PM's gap, owned by pre-Phase-7 chunk 8 ("a kill wakes a parent
-/// already blocked in `wait`"); until then a kill reaches this function's
-/// caller as `status=0x0` only when it lands *before* the `PM_WAIT` does.
+/// feeds the consoles. A battery that is **killed** comes back like one that
+/// exited, whether the kill lands before this `PM_WAIT` or while `init` is
+/// blocked in it: PM wakes a waiting parent for a death as for an exit, and
+/// the status names the signal (pre-Phase-7 chunk 8; until then a kill during
+/// the wait woke nobody and the boot ended in silence, and one before it read
+/// as `status=0x0`).
 ///
 /// `Err` carries PM's answer where a pid was due: `ECHILD` — which cannot
 /// happen while the battery is unreaped — or 0, a pid PM never allocates,
@@ -221,28 +221,36 @@ fn park(vfs: Endpoint) -> ! {
     }
 }
 
-/// Whether `status` — a `W_EXITCODE`, the exit code in bits 8..16 — is exactly
-/// a normal exit with `code`.
-fn exited_with(status: i32, code: i32) -> bool {
-    status == (code & 0xff) << 8
+/// Whether `status` is exactly a normal exit with [`BATTERY_PASS`]: the
+/// sentinel in the exit-code byte and nothing else set anywhere.
+fn passed(status: i32) -> bool {
+    matches!(decode(status), WaitStatus::Exited(BATTERY_PASS))
 }
 
 /// Write `init`'s verdict on the reaped battery's `status` to the front of
 /// `line`, and return its length:
 ///
-/// - `minix.rs init: battery ok` — the status is [`BATTERY_PASS`]'s;
-/// - `minix.rs init: battery FAIL status=0x<hex>` — anything else, with the
+/// - `minix.rs init: battery ok` — the battery exited with [`BATTERY_PASS`];
+/// - `minix.rs init: battery FAIL killed sig=<n>` — a signal ended it, and
+///   this is its number in decimal (`sig=11` is `SIGSEGV`, VM's answer to a
+///   fault it will not map). The battery did not run to its end, and whatever
+///   children it had are nobody's now;
+/// - `minix.rs init: battery FAIL status=0x<hex>` — any other exit, with the
 ///   whole status in hex. `status=0x4500` is [`EXEC_REFUSED`]: the battery
 ///   never started, and the line stands under the child's own `battery FAIL
 ///   exec rc=-N`. `status=0x100` is a battery that ended without reaping
 ///   every child it forked: a `wait()` of its own failed, or its rotation
-///   abandoned a round. `status=0x0` is a battery that exited 0, or one killed
-///   before `init` reached its `PM_WAIT`: neither ran to its end. (A battery
-///   killed *while* `init` waits gives no status at all — [`reap`] says why —
-///   so that case is silence, not this line.)
+///   abandoned a round. `status=0x0` is a battery that exited 0. A status
+///   that is neither an exit nor a death — PM writes none — is printed this
+///   way too.
 fn verdict_line(line: &mut [u8], status: i32) -> usize {
-    if exited_with(status, BATTERY_PASS) {
+    if passed(status) {
         return append(line, 0, b"minix.rs init: battery ok\n");
+    }
+    if let WaitStatus::Signaled(sig) = decode(status) {
+        let mut n = append(line, 0, b"minix.rs init: battery FAIL killed sig=");
+        n = append_dec(line, n, sig.unsigned_abs());
+        return append(line, n, b"\n");
     }
     let mut n = append(line, 0, b"minix.rs init: battery FAIL status=0x");
     n = append_hex(line, n, status as u32);
@@ -409,10 +417,15 @@ mod tests {
     #[test]
     fn only_the_sentinel_is_a_pass() {
         assert_eq!(verdict(BATTERY_PASS << 8), b"minix.rs init: battery ok\n");
-        // The sentinel anywhere but the exit-code byte is not an exit with it.
+        // The sentinel in the low seven bits is a death by that signal, not
+        // an exit with it.
         assert_eq!(
             verdict(BATTERY_PASS),
-            b"minix.rs init: battery FAIL status=0x42\n"
+            b"minix.rs init: battery FAIL killed sig=66\n"
+        );
+        assert_eq!(
+            verdict(BATTERY_PASS << 16),
+            b"minix.rs init: battery FAIL status=0x420000\n"
         );
         assert_eq!(
             verdict((BATTERY_PASS << 8) | 1),
@@ -422,9 +435,34 @@ mod tests {
 
     #[test]
     fn status_zero_is_a_failure() {
-        // What `exit(0)` leaves, and what PM's kill path leaves when the kill
-        // lands before the wait.
+        // What `exit(0)` leaves: a battery that ended without its sentinel.
         assert_eq!(verdict(0), b"minix.rs init: battery FAIL status=0x0\n");
+    }
+
+    #[test]
+    fn a_killed_battery_is_named_as_killed() {
+        use minixrs_kernel_shared::signal::{SIGKILL, SIGSEGV, SIGTERM};
+        // The status of a death is the signal's number in the low seven bits.
+        assert_eq!(
+            verdict(SIGSEGV),
+            b"minix.rs init: battery FAIL killed sig=11\n"
+        );
+        assert_eq!(
+            verdict(SIGKILL),
+            b"minix.rs init: battery FAIL killed sig=9\n"
+        );
+        assert_eq!(
+            verdict(SIGTERM),
+            b"minix.rs init: battery FAIL killed sig=15\n"
+        );
+        // Never a pass, whatever the number — the sentinel's own included.
+        assert!(!passed(BATTERY_PASS));
+        assert!(!passed(SIGSEGV));
+        // A death and an exit code in one word is neither, and printed whole.
+        assert_eq!(
+            verdict((BATTERY_PASS << 8) | SIGSEGV),
+            b"minix.rs init: battery FAIL status=0x420b\n"
+        );
     }
 
     #[test]
