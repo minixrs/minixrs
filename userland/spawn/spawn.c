@@ -55,7 +55,7 @@
  *        kill(B, 0)                          ESRCH   B has been reaped
  *        kill(1, SIGTERM)                    EPERM   init is not killable
  *        waitpid(1)                          ECHILD  init is not this process's child
- *        execve("args", ...)                 ENOENT  a relative path
+ *        execve("worker", ...)               ENOENT  a relative path
  *        execve("/bin/args", {.., <4200>})   E2BIG   an argument past the limit
  *
  *        minix.rs spawn: denials ok n=5
@@ -126,10 +126,14 @@
  * because no C header carries the root filesystem's paths. */
 static const char args_path[] = "/bin/args";
 
-/* The same program by a name with no leading slash. PM reads such a target as
- * a boot-module name, which no C caller means, and there is no working
- * directory to resolve it against: the C library refuses it, ENOENT. */
-static const char args_relative[] = "args";
+/* A name with no leading slash. PM reads such a target as a boot-module name,
+ * which no C caller means, and there is no working directory to resolve it
+ * against: the C library refuses it, ENOENT. The name is `worker` because
+ * that IS a boot module: were the library to pass it on, PM would exec it and
+ * this process would become `worker`, so `denials ok` would never print. With
+ * a name PM does not know (`args`), PM's own ENOENT would hide a missing
+ * refusal. */
+static const char args_relative[] = "worker";
 
 /* What A hands `args`. Four arguments, so `args` exits 4. */
 #define PROOF_ARGC 4

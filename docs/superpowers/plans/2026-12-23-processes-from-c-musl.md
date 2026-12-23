@@ -54,7 +54,9 @@ All in `src/minixrs/_syscall.c` unless said otherwise. Follow the file's existin
 2. **`SYS_clone`** → `PM_FORK` **only** when the flags argument is exactly `SIGCHLD` and the stack
    argument is 0 (what `_Fork` passes on aarch64). Anything else returns `-ENOSYS`.
 3. **`SYS_execve(path, argv, envp)`**:
-   - `path[0] != '/'` → `-ENOENT` (PM would read it as a boot-module name; spec P7).
+   - `path[0] != '/'` → `-ENOENT` (PM would read it as a boot-module name; spec P7). `/bin/spawn`
+     proves this with `execve("worker", …)`: `worker` is a real boot module, so without the refusal
+     the caller is replaced by it.
    - `strlen(path) >= PM_EXEC_PATH_MAX` → `-ENAMETOOLONG`.
    - Build the block in a `char buf[PM_EXEC_ARGS_MAX]` **on the stack** (the user stack is eagerly
      mapped; heap pages are not, and the kernel copy answers `EFAULT` for a lazy page). Count `argc`
