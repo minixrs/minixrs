@@ -699,21 +699,62 @@ follows is the engine and the policy.
 
 ## `exec` — the initial stack
 
-(slice 5.5, D13 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
+(slice 5.5, D13 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md); the argument block is
+pre-Phase-7 chunk 8 — see [the spec](../superpowers/specs/2026-12-23-processes-from-c-design.md))
 
 - `SYS_EXEC` does not merely point `sp_el0` at `uspace::USER_STACK_TOP` — it builds the **Linux/SysV
-  initial frame** there first (`[argc][argv…][NULL][envp…][NULL][auxv pairs][AT_NULL]` then the
-  NUL-terminated name, padded so `sp` is 16-aligned; `argc = 1`, empty envp) so musl's
-  crt/`__libc_start_main`/`__init_tls` run **unpatched**. The standing keep-the-musl-diff-minimal
-  principle only holds if the *kernel* supplies the frame
-- The byte layout lives in `kernel-shared/src/execstack.rs` (`build_initial_stack`, pure, zero
-  `unsafe`, host-tested — the `user_va_ok`/`page_chunks` carve-out, since the kernel crate has no
-  `#[cfg(test)]`); `do_exec` stages it in a `[u8; INITIAL_STACK_MAX]` **kernel-stack** buffer and
-  installs it with `copy_to_user_as`, which is address-space-independent by design, so no new copy
-  machinery and the TTBR0 need not be installed
-- Both frame failures (`None` → `E2BIG`, copy error → `ENOMEM`) run `do_exit::teardown_addrspace` on
-  the **fresh** image and return **before the point of no return**, extending `load_exec_image`'s
-  leave-the-target-on-its-old-image invariant rather than weakening it
+  initial frame** there first (`[argc][argv…][NULL][envp…][NULL][auxv pairs][AT_NULL]`, then the
+  strings directly above the auxv, then zero padding up to the stack top so `sp` is 16-aligned) so
+  musl's crt/`__libc_start_main`/`__init_tls` run **unpatched**. The standing
+  keep-the-musl-diff-minimal principle only holds if the *kernel* supplies the frame
+- **`argc`, `argv` and `envp` come from the caller's argument block** (pre-Phase-7 chunk 8): `argc`
+  NUL-terminated argument strings followed by `envc` NUL-terminated environment strings, no
+  pointers, named by `EXEC_ARGS_ADDR_OFF` / `EXEC_ARGS_LEN_OFF` / `EXEC_ARGC_OFF` / `EXEC_ENVC_OFF`
+  (`48..72`), which PM forwards unread from the `PM_EXEC` it is serving. **A zero length is the
+  legacy frame** — `argc = 1`, `argv[0]` the name field, an empty `envp`, the other three fields not
+  read — byte for byte what every exec got before blocks, which is what keeps `init`, the battery
+  and the boot-module execs unchanged. A host test holds the recorded bytes; do not reorder the
+  frame (the padding sits at the very top, *above* the strings, because that is the order the legacy
+  frame already had)
+- The byte layout lives in `kernel-shared/src/execstack.rs` (pure, zero `unsafe`, host-tested — the
+  `user_va_ok`/`page_chunks` carve-out, since the kernel crate has no `#[cfg(test)]`), in two steps
+  so the kernel needs **one** buffer and no staging copy: `plan_initial_stack` judges the counts and
+  the length straight from the payload, reads nothing, and says where in the buffer the strings
+  belong; `do_exec`'s `frame_from_block` copies the block to `buf[layout.strings()]`;
+  `finish_initial_stack` validates the bytes where they lie and writes the vectors beneath them.
+  `build_initial_stack` is the legacy frame — those two steps over the one-string block `argv0\0`.
+  Every count and length is an untrusted process's, so all of the arithmetic there is checked
+- **The block is read by the kernel, from the target's OLD address space, before the point of no
+  return** (`copy_from_user_as(target.ttbr0_pa, …)`; the `ttbr0_pa` swap comes later). PM never
+  holds the bytes. It is not a confused deputy: the address is read only in the address space of the
+  call's target, and PM names as target the kernel-stamped `m_source` of the `PM_EXEC`. **That copy
+  does not demand-fault** — a block in a page VM has not backed yet is `EFAULT` — which is why musl
+  builds its block on the stack it is running on
+- **One page bounds the whole frame.** `INITIAL_STACK_MAX` is 4096 (it was 256 while the frame held
+  one name): `argc`, both vectors, the auxv, the strings and the padding. `do_exec` builds it in a
+  `[u8; INITIAL_STACK_MAX]` local on the **kernel stack** — the 64 KiB asked of Limine, on which
+  traps run — and installs it with `copy_to_user_as`, which is address-space-independent by design,
+  so no new copy machinery and the TTBR0 need not be installed. `PM_EXEC_ARGS_MAX` is the same 4096
+  and is tested first, so an over-long block is refused **unread**; because the vectors always cost
+  something, a block near that size is `E2BIG` from the frame ceiling instead, and a mutation that
+  removes only the block bound moves nothing
+- **`FrameError` → errno** (`FrameError::errno`): `Invalid` → `EINVAL` (`argc < 1`, a negative
+  `envc`, a block that does not end on a NUL or does not hold exactly `argc + envc` NULs, an empty
+  legacy name); `TooBig` → `E2BIG` (a block past `PM_EXEC_ARGS_MAX`, a frame past
+  `INITIAL_STACK_MAX`); `Caller` — the kernel's own half wrong, unreachable from user input — also
+  `E2BIG`, which is what the pre-block builder's one failure answered. A block outside the user
+  range is `EFAULT` from `user_range_ok`, and **a copy error is relayed verbatim**, both the read of
+  the block and the write of the frame — never folded into `ENOMEM`: `EFAULT` there and a genuine
+  allocation failure are different bugs
+- **Every one of those refusals** runs `do_exit::teardown_addrspace` on the **fresh** image and
+  returns **before the point of no return**, extending `load_exec_image`'s
+  leave-the-target-on-its-old-image invariant rather than weakening it. The block is judged *after*
+  `load_exec_image`, so when the image and the block are both bad the image's errno wins
+- **The `[exec] argc=… envc=…` line is sampled, with a second head.** `EXEC_TRACE_HEAD` (6) is spent
+  on the boot's first six execs, none of which has a block; `EXEC_ARGS_TRACE_HEAD` (1) traces the
+  first successful exec that *carries* one wherever it falls in the count — without it the `[exec]
+  argc=4 envc=1` marker would be a line no boot prints. It is 1 on purpose: a shell execs with a
+  block every time, and this must not become a line per command
 - `elf::load_into` returns `LoadedElf { entry, phdr_va: Option<u64>, phnum, phentsize }`, `phdr_va`
   computed in the segment loop from the first `PT_LOAD` whose *file* range covers `[e_phoff,
   e_phoff + phnum*phentsize)`; `ExecImage` carries the three through
@@ -735,8 +776,9 @@ follows is the engine and the policy.
 
 - `SYS_EXEC` carries a **source selector** (`EXEC_SRC_OFF`, 0 invalid — the `SAFECOPY_*` convention)
   plus a grant triple, so one call number covers "a boot-archive module" and "the file VFS staged".
-  `4..20` stays `argv[0]` *and* the proc name in **both** forms; only where the bytes come from
-  changes
+  `4..20` is the proc name in **both** forms, and `argv[0]` as well only when the call carries no
+  argument block (see [the initial stack](#exec--the-initial-stack)); only where the image's bytes
+  come from changes
 - The loader reads through `boot_image::elf::ElfSource` — an **enum, not a `dyn` trait** (no vtable
   per header field) — with `Bytes(&[u8])` and `UserGrant { ttbr0_pa, va, len }`, the granted arm
   delegating to `copy_from_user_as`, so there is **no new copy machinery**; the per-page segment
@@ -759,12 +801,13 @@ follows is the engine and the policy.
 - **A leading `/` is `PM_EXEC`'s only discriminator** between a path and a module name (one field,
   because two can disagree; and it is already the FS band's rule). Module names and paths are
   therefore disjoint namespaces, so nothing resolving a *path* can name the `rootfs` blob
-- **`argv[0]` is the path's basename, never the path** — that single choice is what leaves
-  `EXEC_NAME_LEN`, `PROC_NAME_LEN`, `execstack::INITIAL_STACK_MAX` and `worker`'s `ARGV0_NAMES` set
-  untouched. That set is `worker` and the basename of every C program the sysroot-absent fallback
-  packs `worker` under — one per row of `kernel/build.rs`'s `C_PROGRAMS` (`args` joined it in
-  pre-Phase-7 chunk 7), and a row added without its name there makes the fallback boot print the
-  forbidden `stack FAIL`
+- **The process is named for the path's basename, never the path** — that single choice is what
+  leaves `EXEC_NAME_LEN` and `PROC_NAME_LEN` untouched, and it survived arguments: a caller's own
+  `argv` travels in the argument block, never in the name field. With no block the basename is
+  `argv[0]` too, which is what `worker`'s `ARGV0_NAMES` set checks. That set is `worker` and the
+  basename of every C program the sysroot-absent fallback packs `worker` under — one per row of
+  `kernel/build.rs`'s `C_PROGRAMS` (`args` joined it in pre-Phase-7 chunk 7, `spawn` in chunk 8),
+  and a row added without its name there makes the fallback boot print the forbidden `stack FAIL`
 - **`server-rt::rd_name` cannot express a NUL-padded field's rules**: it reports "no NUL anywhere"
   and "a full-width name" identically, and those are `ENAMETOOLONG` and `EINVAL`. Take the payload's
   whole fixed-width field as **raw bytes** instead (PM's `path::parse` is the precedent), for every

@@ -42,7 +42,7 @@ take; it has to find a home outside that span.
 
 | Base            | Value   | Server / purpose                                                                                 |
 | --------------- | ------- | ------------------------------------------------------------------------------------------------ |
-| `PM_RQ_BASE`    | `0x700` | PM: `PM_GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC`                                              |
+| `PM_RQ_BASE`    | `0x700` | PM: `PM_GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC` / `KILL`                                     |
 | `VFS_RQ_BASE`   | `0x800` | VFS: `VFS_WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE`                                      |
 | `FS_RQ_BASE`    | `0x900` | File systems: `FS_READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC` (MFS)            |
 | `BDEV_RQ_BASE`  | `0xA00` | Block drivers: `BDEV_READ` / `BDEV_WRITE` (`memory`, `virtio-blk`)                               |
@@ -111,16 +111,19 @@ a kernel-originated `NOTIFY` from `CLOCK`, which RS distinguishes from its own S
 
 **PM** (`servers/pm/`) owns the POSIX process lifecycle. Its `mproc` table
 (`servers/pm/src/mproc.rs`, host-tested) records one entry per process — pid, parent, a
-generation-aware endpoint, and flags. Boot servers — and the demo stubs, in a build that has them —
-are seeded at init; forked children are allocated from a pool (`[FORK_POOL_BASE, NR_MPROCS)`) where
-a slot's index is also the child's kernel proc number.
+generation-aware endpoint, the status of a zombie, the pid a blocked parent is waiting for, and
+flags. Every decision PM takes — which child a `wait` reaps, what a signal does to its target, what
+status the parent reads — is made there, in pure functions with no IPC; `main.rs` does the
+messaging. Boot servers — and the demo stubs, in a build that has them — are seeded at init; forked
+children are allocated from a pool (`[FORK_POOL_BASE, NR_MPROCS)`) where a slot's index is also the
+child's kernel proc number.
 
 User processes drive their whole lifecycle through PM — the POSIX shape, *user → server, never user
 → kernel* (the shared user privilege opens `ipc_to` edges to PM, VFS and VM, and nothing else; the
 VM edge is for `brk`/`mmap`, and VM answers `EPERM` to any non-PM caller of its PM-only requests):
 
 - **`PM_GETPID`** replies with the caller's pid (`m_type` *is* the pid, MINIX result-is-pid), parent
-  pid in the payload.
+  pid in the payload — one call serves both `getpid` and `getppid`.
 - **`PM_FORK`** builds a child in a fixed, safety-critical order: allocate the `mproc` slot,
   `SYS_FORK` (the kernel clones a *frozen* child — `RTS_RECEIVING | RTS_NO_PRIV`), `VM_FORK` (VM
   copies the parent's regions), `SCHEDULING_START`, then `SYS_PRIVCTL(PRIVCTL_SET_USER)` to release
@@ -132,24 +135,101 @@ VM edge is for `brk`/`mmap`, and VM answers `EPERM` to any non-PM caller of its 
   discriminator. A path is staged by VFS ([Staging an executable](#staging-an-executable)) and PM
   hands the resulting grant to `SYS_EXEC`, so the kernel reads the ELF from the file system's bytes;
   a bare name is forwarded to `SYS_EXEC` as a boot-embedded module (`battery`, `worker`, `bigprog`).
-  Either way the caller resumes at the new entry, with no reply on success. The payload carries the
-  target only — no arguments and no environment.
-- **`PM_EXIT`** does `SCHEDULING_STOP` then `SYS_EXIT` (full teardown: address space freed, endpoint
-  generation bumped, slot freed) and marks the `mproc` slot a zombie holding the encoded status; the
-  dead child gets no reply.
-- **`PM_WAIT`** reaps a zombie child (reply pid + status, free the slot) or, if a live child exists,
-  suspends the parent until the child's exit wakes it. There is no async `SIGCHLD` — the zombie +
-  wait-reap handshake is the only parent notification, because the kernel signal path
-  default-*terminates* and would kill a handler-less parent.
+  Either way the caller resumes at the new entry, with no reply on success, and the process is named
+  for the path's basename. Since pre-Phase-7 chunk 8 the request may also name an **argument block**
+  in the caller's memory — the argument strings and then the environment strings, back to back — by
+  address, length and two counts. PM is a courier for those four fields and nothing more: it
+  forwards them to the kernel unread, and the kernel copies the block out of the caller's own
+  address space and builds `argv` and `envp` over it
+  ([the initial stack](../reference/syscalls.md#the-sys_exec-initial-stack)). A request without a
+  block — a zero length — gets one argument, the basename, and an empty environment, which is what
+  every exec got before.
+- **`PM_EXIT`** ends the caller with its exit code ([below](#one-way-out)); the dead process gets no
+  reply.
+- **`PM_WAIT`** collects a child. The request names which — a pid, or `-1` or `0` for any child,
+  there being no process groups — and option bits: `WNOHANG`, and `WUNTRACED` and `WCONTINUED`,
+  which are accepted and do nothing because nothing ever stops. A matching zombie is reaped at once
+  (reply its pid and status, free the slot). With a matching child still alive, `WNOHANG` answers 0
+  and anything else suspends the parent — PM simply does not reply — until a child it is waiting for
+  ends; the death of some *other* child does not wake it. No matching child at all is `ECHILD`, an
+  unknown option bit `EINVAL`. A request with a zeroed payload is "any child, block", which is all
+  `PM_WAIT` did before it read its payload. There is no asynchronous `SIGCHLD`: the zombie and the
+  wait that reaps it are the only parent notification.
+- **`PM_KILL`** (pre-Phase-7 chunk 8) sends a signal to a pid ([Signals](#signals)).
 
-### Minimal signals
+A request PM does not know is answered `ENOSYS` — every client reaches PM inside a `SENDREC`, and a
+dropped request would block it for ever. (PM dropped them until chunk 8. DS, SCHED and RS still do:
+no user process can reach any of the three.) A notification is not a request and is never answered;
+PM takes it off ahead of the dispatch, so it cannot reach the `ENOSYS` arm and start two servers
+answering each other. The grant demo's request, `PM_GRANT_TEST`, is VFS's alone, and anyone else who
+sends it hears `EPERM`.
 
-PM is also the signal manager for user processes. The kernel half is a small trio (`SYS_KILL` /
-`SYS_GETKSIG` / `SYS_ENDKSIG`): `SYS_KILL` records a bit in the target's `Proc::sig_pending`, sets
-`RTS_SIGNALED | RTS_SIG_PENDING`, and wakes PM with a kernel-originated `NOTIFY`. PM drains pending
-signals with `SYS_GETKSIG` and disposes of each — `SYS_ENDKSIG` to acknowledge a survivor, or
-`SYS_EXIT` to terminate. There are no handlers (catching, `sigaction`) yet — how far signals go is a
-Phase 7 design decision — so the default action for a user process is termination.
+### One way out
+
+A process ends in one of three ways — it calls `exit`, another process signals it, or the kernel
+does — and all three run the same path in PM, `terminate`:
+
+1. `SCHEDULING_STOP`, while the endpoint is still valid, so SCHED forgets the process however it
+   died;
+2. `SYS_EXIT` — the full teardown: address space freed, endpoint generation bumped, kernel slot
+   freed. The kernel also takes the process off whatever it was blocked on, including a `PM_WAIT`
+   that PM never answered;
+3. and only if that succeeded: `VFS_PM_EXIT` so VFS resets the descriptor row, the `mproc` slot
+   becomes a zombie carrying the status, and a parent blocked in a `wait` this child satisfies is
+   answered on the spot.
+
+**The status tells an exit from a death.** It is one 32-bit word in the layout the C `W*` macros
+read: an exit code in bits 8..16 and nothing else for a process that called `exit`, the signal's
+number in the low seven bits and nothing else for one a signal ended. `WIFEXITED` and `WIFSIGNALED`
+in a C program, and `kernel-shared::wstatus::decode` in a Rust one, read the same word. Until chunk
+8 a killed process was reaped with status 0 — indistinguishable from `exit(0)` — and a kill did not
+wake a parent that was already waiting.
+
+If the kernel refuses the `SYS_EXIT`, nothing in `mproc` changes: the process is still there, PM
+prints `[diag pm] exit FAIL`, and whoever asked hears the kernel's errno. No healthy boot produces
+one.
+
+### Signals
+
+PM is the signal manager for user processes, and there are **no handlers** — no `sigaction`, no
+masks; how far signals go is a Phase 7 design decision. So a signal has only its default
+disposition, with one departure from POSIX:
+
+| Signals                                    | What PM does                    |
+| ------------------------------------------ | ------------------------------- |
+| `SIGCHLD`, `SIGURG`, `SIGWINCH`, `SIGCONT` | ignored, as POSIX defaults them |
+| `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU` | **ignored** — nothing can stop  |
+| every other number below `NSIG` (32)       | terminates the target           |
+
+Terminating on a stop signal would be wrong, and stopping is not built, so the four stop signals do
+nothing. The signal numbers are the ones musl's `<signal.h>` gives them, because a C program's
+`kill(pid, SIGTERM)` puts musl's number on the wire untranslated.
+
+A signal reaches PM by one of two roads, and both consult that table.
+
+**`PM_KILL(pid, sig)`**, from a user process. PM checks, in this order: a signal number outside
+`0..NSIG` is `EINVAL`; a pid of 0 or below is `ESRCH` (it would name a process group, and there are
+none); a pid no live process has — unknown, or a zombie's — is `ESRCH`; a boot server or `init` is
+`EPERM`, whatever the signal. Then signal 0 is the probe: `OK`, nothing delivered. An ignored signal
+is `OK` too. Anything else terminates the target through [the one way out](#one-way-out), and PM
+replies `OK` afterwards — unless the caller killed itself, in which case there is nobody to reply
+to. **There is no permission check between user processes**: there are no uids yet, so any user
+process may signal any other.
+
+**The kernel's queue**, for a signal a system process raises. The kernel half is a small trio
+(`SYS_KILL` / `SYS_GETKSIG` / `SYS_ENDKSIG`): `SYS_KILL` records a bit in the target's
+`Proc::sig_pending`, sets `RTS_SIGNALED | RTS_SIG_PENDING`, and wakes PM with a kernel-originated
+`NOTIFY`. The one sender today is VM, for a page fault outside every region. PM drains the queue
+with `SYS_GETKSIG` and disposes of each target exactly once: an ordinary process with a pending
+signal that terminates goes through the one way out, its status naming the lowest such signal, and
+everything else — a boot server or `init`, a process whose pending signals are all ignored — is
+acknowledged with `SYS_ENDKSIG` and lives. `PM_KILL` does not take this road: PM terminates its
+target directly.
+
+Two limits are worth knowing before leaning on any of it. **Pids are reused at once** — a fork is
+given the highest current pid plus one — so a pid that has been reaped can name a different process
+at the very next fork. And **orphans are not reparented**: a child whose parent has gone still names
+that parent's slot, and is never reaped. Both are Phase 7's to settle.
 
 ## VFS: the write, read, and exec-staging paths
 
@@ -724,13 +804,14 @@ other status does it claim that; init prints
 minix.rs init: battery ok
 ```
 
-for exactly that status and `minix.rs init: battery FAIL status=0x<hex>` for any other — status 0
-included. Zero is deliberately a failure: it is what a plain `exit(0)` leaves and also what PM's
-kill path leaves behind a signalled process, so a pass has to be something a dead battery cannot
-produce by accident. A battery that never started prints differently: `battery FAIL fork rc=-N` if
-PM refused the fork, or the child's own `battery FAIL exec rc=-N` followed by the parent's
-`status=0x4500` for the child that then gave up. `status=0x100` is a battery that ended without
-having reaped every child it forked ([below](#the-end-and-the-keyboards-gate)).
+for exactly that status and `minix.rs init: battery FAIL status=0x<hex>` for any other exit — status
+0 included. Zero is deliberately a failure: it is what a plain `exit(0)` leaves, so a pass has to be
+something a battery cannot produce by accident. A battery that a signal ended is named as that:
+`minix.rs init: battery FAIL killed sig=<n>`. A battery that never started prints differently:
+`battery FAIL fork rc=-N` if PM refused the fork, or the child's own `battery FAIL exec rc=-N`
+followed by the parent's `status=0x4500` for the child that then gave up. `status=0x100` is a
+battery that ended without having reaped every child it forked
+([below](#the-end-and-the-keyboards-gate)).
 
 `battery ok` says the battery **ran to its end** — a forked child that itself forked, waited and
 exited was reaped by PID 1 with its status intact, which is the chain a shell will lean on. It does
@@ -742,10 +823,11 @@ on, PM makes the stubs init's children, and stub D dies of its own designed faul
 its zombie is what the first `PM_WAIT` returns. init reaps and ignores every child that is not the
 battery.
 
-**A battery that is killed while init is already waiting gives no line at all.** PM's kill path
-makes the zombie without waking a parent that is already blocked in `wait` — only an exit does — so
-init's `PM_WAIT` never returns and the verdict simply never appears. That is a gap in PM, to be
-closed before Phase 7; until then silence at the end of a boot can mean a death as well as a hang.
+**A battery that is killed is reaped like one that exited.** PM wakes a waiting parent for a death
+as for an exit ([One way out](#one-way-out)), so whether the signal lands before init's wait or
+during it, init's `PM_WAIT` returns with the signal in the status and the `killed sig=<n>` line is
+printed. (Until pre-Phase-7 chunk 8 it was not so: a kill during the wait woke nobody, and silence
+at the end of a boot could mean a death as well as a hang.)
 
 **The park is a console read because nothing else rests.** A PID 1 with no children cannot park in
 `PM_WAIT`: PM answers `ECHILD` at once, and a loop on that spins. A `read` of an empty console is
@@ -773,13 +855,21 @@ battery: `. What it does, in order:
 
 1. the console write proofs;
 2. two proof children that wait for console input;
-3. the filesystem, device and persistence proofs, and the exec denials;
+3. the filesystem, device and persistence proofs, the exec denials, and one request PM does not
+   serve;
 4. the rotation — three rounds of five programs;
-5. the end — it waits for the proof children and exits.
+5. processes from C — `/bin/spawn`, once;
+6. the end — it waits for the proof children and exits.
 
 The order is deliberate throughout: each proof runs after the ones it depends on, and a battery of
 malformed requests runs after the proofs it could take down with it, so a hang points at the newest
 thing rather than blacking out everything before it.
+
+The last of them is the one request PM does not serve: the battery sends PM a request number at the
+top of PM's band, which nothing is assigned to, and requires `ENOSYS` — `minix.rs battery: pm.enosys
+ok`, or `pm.enosys FAIL rc=<n>` with what came back instead. As with VFS's below, the reply is the
+assertion: a PM that dropped what it did not know would leave the battery blocked there for good,
+which is why the probe runs after every proof that was already passing.
 
 ### The write proofs
 
@@ -836,11 +926,12 @@ along the prompt's row. The script picks the moment instead, and the battery tel
 
 The child's exit status is its last verdict: one positive sentinel after `kbd ok`, another after
 `stdin FAIL` or `kbd FAIL`, each of which it printed itself. The battery — which reaps the child by
-pid whenever it happens to come back — prints `stdin FAIL no-verdict` if it died with neither; that
-line names the child, not the phase, and a `stdin ok` above it in the log says the keyboard read is
-where it died. So there are three boots. **Unfed**, the child never gets past its first read. **Fed
-but not typed at** — the feeder without the screen check beside it — it prints `stdin ok` and stays
-parked on the second read instead. **Fed and typed at**, it prints both lines and exits.
+pid whenever it happens to come back — prints `stdin FAIL no-verdict` if it exited with neither, and
+`stdin FAIL killed sig=<n>` if a signal ended it; either line names the child, not the phase, and a
+`stdin ok` above it in the log says the keyboard read is where it died. So there are three boots.
+**Unfed**, the child never gets past its first read. **Fed but not typed at** — the feeder without
+the screen check beside it — it prints `stdin ok` and stays parked on the second read instead. **Fed
+and typed at**, it prints both lines and exits.
 
 Since slice 6.6 a second child, forked straight after the first, does the same for the virtio
 console — and a little more, because it is also the proof of two things no other process exercises.
@@ -877,9 +968,10 @@ the rotation's first round runs `worker` in 23, `hello` in 24, `bigprog` in 25, 
 order and not all of it: the kernel traces only the first six forks and the first six successful
 execs, so the `SYS_FORK` lines stop at slot 25 (`fileio`'s and `args`'s forks are the seventh and
 eighth), while the `SYS_EXEC` lines name the battery in 20 and all five of the round, 23 to 27.
-Later rounds take whichever slots are free by then. Either child can come back whenever its console
-happens to be fed, so every `wait()` in the battery recognises both by pid, and a round of the
-rotation that reaped one of them waits again for a child of its own.
+Later rounds take whichever slots are free by then, and so do `spawn` and its children after the
+last round. Either child can come back whenever its console happens to be fed, so every `wait()` in
+the battery recognises both by pid, and a round of the rotation that reaped one of them waits again
+for a child of its own.
 
 The probe the first child replaced asserted the opposite. Until 6.5 there was a `read()` on fd 1
 that expected `ENOSYS`, because TTY had no receive side; with one, that read would park the caller
@@ -904,11 +996,12 @@ than PM hardcoding one — and the rotation uses five:
   address map's regression fixture.
 - **`/bin/fileio`** is the C file-I/O proof, by path like `hello`. See
   [C Library & musl Port](../libc/overview.md).
-- **`/bin/args`** (since pre-Phase-7 chunk 7) is a C program of two source files that prints its
-  argument vector — today `argc=1 argv[0]=args` — and a number only both files together produce. It
-  is there to prove the build can make a program from more than one source
-  ([Adding a C program](../libc/overview.md#adding-a-c-program)), and it is the ready target for
-  arguments to `exec`.
+- **`/bin/args`** (since pre-Phase-7 chunk 7) is a C program of two source files that prints every
+  argument and every environment string it was given, and a number only both files together produce.
+  The rotation execs it with no argument block, so here its line is `argc=1 argv[0]=args`. It is
+  there to prove the build can make a program from more than one source
+  ([Adding a C program](../libc/overview.md#adding-a-c-program)), and it is the target
+  [`spawn`](#processes-from-c) execs with arguments.
 
 **A round forks all five and then reaps all five, and there are three rounds.** Forking the five
 together makes them run side by side by construction — `hello`, `fileio` and `args` above all, the
@@ -935,18 +1028,86 @@ minix.rs battery: rotation ok rounds=3 n=15
 ```
 
 and otherwise a `rotation FAIL round=<r> …` line for each thing that went wrong, as it happens — a
-wrong status, a refused fork or exec, a failed wait — and no `ok` line. For the four programs that
-exit 0 the check can catch a wrong exit code but not a death, since a killed process is reaped with
-status 0 too; their own console lines are what prove they ran. A child killed while the battery is
-already blocked in `wait()` gives no line at all, for the reason init's verdict can go missing.
+wrong status, a refused fork or exec, a failed wait — and no `ok` line. A child that a signal ended
+is named as one, `rotation FAIL round=<r> pid=<p> killed sig=<n>`, whether the signal came before
+the battery's `wait()` or during it, and the round still ends. What the status cannot show is a
+program that exited 0 having done nothing: for the four that exit 0, their own console lines are
+what prove they ran.
 
 Until pre-Phase-7 chunk 6 the rotation never ended: init forked one program after another for as
 long as the boot ran. A boot that never stops forking can never be at rest.
 
+### Processes from C
+
+After the rotation's last round has been reaped the battery runs one more program, once:
+**`/bin/spawn`** (`userland/spawn/spawn.c`, pre-Phase-7 chunk 8). It is an ordinary C program —
+`<unistd.h>`, `<sys/wait.h>`, `<signal.h>` and nothing of minix.rs's — and it proves that a C
+program can start another with arguments and an environment, wait for it by pid, and kill it, all
+through [the C library](../libc/overview.md#processes) onto PM. The battery forks, the child execs
+it, and the battery waits for that child **by pid** — the one wait in the battery that is not for
+any child.
+
+`spawn` does four things, and stops at the first that fails:
+
+1. **Exec with arguments.** It forks a child that checks `getppid()` against the `getpid()` its
+   parent took before the fork, then calls `execve("/bin/args", {"args", "one", "two", "three"},
+   {"MINIXRS_PROOF=1"})`. `args` prints what arrived and exits with its `argc`. The parent waits for
+   that pid and requires a normal exit with status 4.
+2. **A wait that does not block.** It forks a second child, which spins for ever, and polls it once
+   with `waitpid(pid, …, WNOHANG)`: the answer must be 0. The poll is on the spinner and not on the
+   first child because the first may already be dead by then, and the right answer would be its pid.
+3. **A kill.** `kill(pid, SIGTERM)` must answer 0, and `waitpid` must then hand that child back with
+   a status that says a signal ended it, signal 15.
+4. **Five refusals**, each `-1` with one errno: `kill` of the pid just reaped (`ESRCH`), `kill` of
+   pid 1 (`EPERM`), `waitpid` for pid 1, which is not its child (`ECHILD`), `execve` of a relative
+   path (`ENOENT`), and `execve` with an argument longer than a whole argument block (`E2BIG`). Both
+   refused execs leave `spawn` running on its own image, and the line that says so is printed after
+   them, by the program that asked to be replaced.
+
+On a boot where all of it works the console and the kernel trace hold, in this order:
+
+```text
+[exec] argc=4 envc=1 …
+minix.rs args: argc=4 argv[0]=args argv[1]=one argv[2]=two argv[3]=three env[0]=MINIXRS_PROOF=1
+minix.rs spawn: ppid ok
+minix.rs spawn: exited status=4
+minix.rs spawn: wnohang ok
+minix.rs spawn: killed sig=15
+minix.rs spawn: denials ok n=5
+minix.rs battery: spawn ok
+```
+
+The first line is the kernel's: the counts in the frame it built for `args`. The kernel traces only
+the first six execs of a boot and every hundredth after, and this one is about the eighteenth, so a
+second, one-line head traces the first exec that carries an argument block wherever it falls.
+
+Three details of the program are deliberate. **The relative path it tries to exec is `worker`**, a
+real boot module: PM reads a name with no leading `/` as a module name, so a C library that failed
+to refuse it would turn `spawn` into `worker` and the denials line would never print — whereas a
+name PM does not know would be refused by PM, hiding the missing check. **The `kill` of the reaped
+pid comes first of the five**, straight after the reap, because PM hands a reaped pid to the very
+next fork. And **every line is one `write` from a buffer on the stack**, with no stdio: a forked
+child is a copy of its parent's memory, unflushed output included, and would print it again.
+
+`spawn` is not one of the rotation's programs because it forks. The rotation's fork slots are named
+by lines of the boot trace, and a child that forked in the middle of a round would move them; after
+the rotation, `spawn` and the one child it has alive at a time take two free slots that nothing
+names.
+
+Every step has its own `FAIL` line (`minix.rs spawn: fork FAIL …`, `exited FAIL …`, and so on), and
+`spawn` exits with the number of the step that failed, which the battery prints as `minix.rs
+battery: spawn FAIL status=0x<hex>`. A failed `spawn` does not change the battery's own exit status:
+its `FAIL` lines are what fail the boot, as with every other proof.
+
+**The pass above needs the musl fork's process calls**, which are a separate commit in the fork's
+repository ([Processes](../libc/overview.md#processes)). Built against a C library that predates
+them, `fork()` returns `ENOSYS` and the whole of `spawn`'s output is `minix.rs spawn: fork FAIL
+child=a errno=38`.
+
 ### The end, and the keyboard's gate
 
-After the last round the battery waits for its two proof children. When the `/dev/hvc0` child has
-been reaped and the `read(0)` child is the only child left, it prints
+After `spawn` the battery waits for its two proof children. When the `/dev/hvc0` child has been
+reaped and the `read(0)` child is the only child left, it prints
 
 ```text
 minix.rs battery: kbd wait
@@ -962,11 +1123,11 @@ When the `read(0)` child has printed `kbd ok` and been reaped, the battery exits
 `BATTERY_PASS`, and [init](#init-pid-1) says `battery ok`.
 
 The sentinel means every child the battery forked was reaped, so a battery that cannot say that
-never exits with it. If a `wait()` of the rotation failed with children outstanding, that round was
-abandoned and its children may still be alive: `kbd wait` is withheld, and once no proof child is
-left to wait for the battery exits with status 1 instead, which init reports as `battery FAIL
-status=0x100`. A `wait()` that fails here, at the end, prints `end FAIL wait rc=-N` and ends the
-same way.
+never exits with it. If a `wait()` of the rotation failed with children outstanding — or the wait
+for `spawn` did — that round was abandoned and its children may still be alive: `kbd wait` is
+withheld, and once no proof child is left to wait for the battery exits with status 1 instead, which
+init reports as `battery FAIL status=0x100`. A `wait()` that fails here, at the end, prints `end
+FAIL wait rc=-N` and ends the same way.
 
 On a boot that is not fed, both children stay parked, the battery stays in `wait()`, and none of
 this happens: no `kbd wait`, no exit, no verdict. Nothing is runnable, so the boot is at rest there
@@ -1014,8 +1175,9 @@ The demo stubs A–D are not the battery's and not init's: they are a second, ol
 battery, hand-written in assembly and installed by the kernel itself: A↔B exercise the raw
 SEND/RECEIVE/SENDREC primitives from a process with no runtime at all, A's bad-pointer probes
 exercise the kernel's `EFAULT` answers, C exercises the kernel→SCHED quantum-delegation round-trip,
-and D exercises the page-fault→VM path and the out-of-region SIGSEGV kill — coverage the battery and
-its programs do not provide. Since pre-Phase-7 chunk 6 they are **off by default**: A, B and C never
-block, so a boot that has them is never at rest. A kernel built with `--features boot-stubs`
-installs them, and CI boots one briefly to keep their lines checked (see
+and D exercises the page-fault→VM path and the out-of-region SIGSEGV kill (PM reaps it with status
+11, and since the stubs are init's children, init's first `wait` collects and discards it) —
+coverage the battery and its programs do not provide. Since pre-Phase-7 chunk 6 they are **off by
+default**: A, B and C never block, so a boot that has them is never at rest. A kernel built with
+`--features boot-stubs` installs them, and CI boots one briefly to keep their lines checked (see
 [Boot stubs](../build.md#boot-stubs-boot-stubs-feature)).

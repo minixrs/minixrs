@@ -16,7 +16,7 @@ steps this repeats.
 
 The fork's shim gains seven syscalls (`getpid`, `getppid`, `clone`-as-`fork`, `execve`, `wait4`,
 `kill`, `tkill`) and `callnr.h` gains `PM_KILL` and a dozen payload offsets. The SDK sysroot's
-`libc.a` and its installed `minixrs/*.h` predate both, so an SDK-built `/spawn` either fails to
+`libc.a` and its installed `minixrs/*.h` predate both, so an SDK-built `/bin/spawn` either fails to
 compile against the old header or answers `-ENOSYS`. Until this plan runs, row 1 of the minixrs
 flavour matrix fails `spawn`'s markers — loudly, not silently.
 

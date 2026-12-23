@@ -920,24 +920,39 @@ point. The rulings made past the spec are in the plan, each with what it costs i
 **Goal:** a C program can start another program with arguments and collect its status. This is the
 "C can reach what the servers already do" chunk, one layer up from the last prep's chunk 5.
 
-**Scope:**
+**Design and plan:** [the spec](../superpowers/specs/2026-12-23-processes-from-c-design.md) (P1–P10,
+rulings R1–R11, and §7 for what the build corrected),
+[the plan](../superpowers/plans/2026-12-23-processes-from-c.md) (its ledger and the rulings made
+during the build), and the two hand-offs neither of which is executed from a minixrs session:
+[the musl fork's](../superpowers/plans/2026-12-23-processes-from-c-musl.md) and
+[the tooling repo's](../superpowers/plans/2026-12-23-processes-from-c-tooling.md).
+
+**Scope** (as written before the design; where the design answered a question, the answer is in the
+spec and is not restated here):
 
 - **`argv` and `envp` through `exec`.** The design question of the chunk. `PM_EXEC` carries a
-  64-byte inline path, and a user process has no grant table (`SYS_SETGRANT` is `EPERM` for the
-  shared USER slot), so the MINIX shape — the caller builds the stack frame and PM copies it — needs
-  either PM reading the caller's memory with `SYS_COPY`, which PM may already do, or user grants.
-  The kernel's exec-stack builder caps the initial stack at `INITIAL_STACK_MAX` 256 bytes; that
-  moves too.
+  64-byte inline path, and a user process has no grant table (a user process calling `SYS_SETGRANT`
+  gets `ECALLDENIED` from the trap — the shared USER slot may not send to `SYSTEM` at all), so the
+  MINIX shape — the caller builds the stack frame and PM copies it — needs either PM reading the
+  caller's memory with `SYS_COPY`, which PM may already do, or user grants. The kernel's exec-stack
+  builder caps the initial stack at `INITIAL_STACK_MAX` 256 bytes; that moves too. (This bullet said
+  `EPERM` until the spec read the trap; the conclusion — no user grants — stood.)
 - **musl cases** for `fork`/`clone`, `execve`, `wait4`, `getpid`/`getppid` and `kill`, onto PM.
 - **PM, where a shell would trip on day one:** `wait` for a specific pid and `WNOHANG`; a killed
   child's status carries its signal (today it reads as exit 0); a kill wakes a parent already
   blocked in `wait` (today it does not — a hang, not a wrong answer); an unknown request is answered
-  `ENOSYS` instead of dropped, which leaves the caller blocked for ever and is the define-and-refuse
-  rule PM alone does not follow; `PM_KILL`.
+  `ENOSYS` instead of dropped, which leaves the caller blocked for ever; `PM_KILL`. (This bullet
+  said PM "alone" did not follow the always-reply rule. It was not alone: DS, SCHED and RS drop
+  unknown requests too. PM was the only one of them a user process can reach, which is why it is the
+  one this chunk changes — [Always reply](../conventions/servers-and-drivers.md#always-reply) says
+  which server does what.)
 - **`fork` duplicates descriptors — or does not, yet.** The last prep's M16 owes it. It needs the
   file-description layer (shared offsets) that pipes and redirects also need, which is Phase 7
   design. This chunk records the ruling: recommended **not here** — a child of this chunk's proof
-  inherits the default row, as today, and chunk 10 slices the descriptor model whole.
+  inherits the default row, as today, and chunk 10 slices the descriptor model whole. **Ruled (spec
+  P8, R8, approved 2026-12-23): not here.** `fork` does not duplicate descriptors in this chunk, and
+  orphans are not reparented; [chunk 10](#chunk-10-phase-7-tracker--slicing-session) owns both, and
+  a shell slice cannot start without the first.
 - **D8.** New PM request numbers and a changed `PM_EXEC` payload are C-reachable, so this is a
   deliberate ABI change with the fork commit and the submodule bump in the same PR, on the rules of
   [`abi.md`](../conventions/abi.md); then the tooling hand-off (SDK sysroot rebuild, the exported
@@ -951,6 +966,19 @@ killed battery and the battery's on a killed rotation child, both silence today.
 
 **Out of scope:** signal handlers, `SIGCHLD`, process groups, sessions, job control, orphan
 reparenting to `init` (decide in chunk 10 whether the last is this cheap; it may belong here).
+
+**Handed to chunk 10 by the build** (the plan's ledger, task 3, and the spec's P7):
+
+- **A process forked into a dead parent's slot inherits that parent's orphans.** PM keys children on
+  the parent's *slot*, not its pid, and has no reparenting; a characterisation test in `mproc` pins
+  the behaviour so the fix is a visible edit.
+- **Pids are reused at once.** A fork takes the highest current pid plus one, so a pid that has been
+  reaped names a new process at the very next fork. "`kill` of a reaped pid is `ESRCH`" holds only
+  until then — `spawn` orders its probes around it — and a shell that remembers a background job's
+  pid can signal a stranger.
+- **`posix_spawn` and `system` still fail, at `pipe2`.** The day pipes land they reach `__clone`,
+  which in the fork is still a raw Linux trap past the shim (`src/thread/aarch64/clone.s`). Whoever
+  slices pipes owns that file too.
 
 ## Chunk 9: The ramdisk ruling (H7), and the firmware-framebuffer boot
 
@@ -996,7 +1024,12 @@ found" above and the debt list's Phase 7 group.
 **Decisions the session must lock** (each with the alternative recorded):
 
 - **The descriptor model.** A file-description (filp) layer in VFS with shared offsets, `fork`
-  inheritance, `dup`/`dup2`, `O_CLOEXEC`, an exec notification to VFS, and `NR_FDS` (8 today).
+  inheritance, `dup`/`dup2`, `O_CLOEXEC`, an exec notification to VFS, and `NR_FDS` (8 today). Chunk
+  8 ruled that `fork` does not duplicate descriptors until this is sliced.
+- **Process identity in PM** — the three things [chunk 8](#chunk-8-processes-from-c) handed over:
+  orphan reparenting to `init` (and with it the slot-keyed child table, which hands a dead parent's
+  orphans to the slot's next occupant), pid reuse (a reaped pid is given out at the next fork), and
+  `__clone`'s raw trap in the fork, live for `posix_spawn` and `system` the day `pipe2` exists.
 - **Pipes: PFS or VFS.** MINIX-authentic PFS in the reserved slot 8, or pipes inside VFS. PFS is a
   new boot server, a DS publisher (DS's margin is three keys), and a second FS-band peer for VFS.
 - **The working directory.** In VFS (a per-process inode, `chdir`, relative lookup) or in libc (a
@@ -1093,9 +1126,9 @@ required marker.
 | VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                                                      |
 | `VFS_EXEC_MAX`                           | 512 KiB           | Bounds the installed, stripped file since chunk 7; the largest (`fileio`) is 152,872 B                                  |
 | `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                                                     |
-| `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 8                                                                   |
+| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B (one page) | The whole exec frame — `argc`, `argv`, `envp`, auxv and the strings; `E2BIG` past it. 256 B until chunk 8               |
 | `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                                                 |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 (2 MiB) / 256 | Since chunk 7; 379 zones and 180 inodes free (musl); 62 inodes are the `/full` fixture                                  |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 (2 MiB) / 256 | Since chunk 7; 344 zones and 179 inodes free (musl, four C programs, chunk 8); 62 inodes are the `/full` fixture        |
 | MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                                                               |
 | `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread; `init` drains it once the battery has ended                                       |
 | DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                                                         |

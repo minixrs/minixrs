@@ -19,7 +19,7 @@ P1, P4, P5, P7 and P9 are the ones this plan implements the C side of.\
 1. minixrs branch carries the ABI names   — done: bd0ee983 on chore/phase-7-prep-chunk-8 (plan task 1)
 2. this plan                              — the fork commit, built against that branch's generated headers
 3. the user pushes the fork branch        — and merges it to `minixrs`
-4. minixrs bumps external/musl            — plan task 7, then the C proof boots
+4. minixrs bumps external/musl            — plan task 6, then the C proof boots
 5. the tooling hand-off                   — the SDK sysroot rebuild
 ```
 
@@ -102,7 +102,9 @@ MUSL_SRC=~/src/minixrs-forks/musl-minixrs tools/build-musl.sh --force
 `--force` is required: the script's stamp keys on the musl SHA and the toolchain, so neither an
 uncommitted edit nor a header-only ABI change invalidates it. The build must be warning-clean and
 the errno value check at its end must pass. That is as far as this session can prove it — the boot
-that exercises these cases is `/spawn`, in the minixrs half (plan task 8).
+that exercises these cases is `/bin/spawn`, in the minixrs half (plan tasks 6 and 8). It is already
+built and installed on that branch: against the fork as it is before this plan, its whole output is
+`minix.rs spawn: fork FAIL child=a errno=38`.
 
 ## Commit and hand back
 

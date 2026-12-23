@@ -550,7 +550,12 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   selector never reaches the sysroot, so moving it aside alone re-runs the SDK row — 5.10a nearly
   recorded that as a passing fourth row.
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
-  name of every C program (`hello`, `fileio`, `args`), so the C programs' own markers cannot appear.
+  name of every C program (`hello`, `fileio`, `args`, `spawn`), so the C programs' own markers
+  cannot appear. **The counts and the list below are pre-Phase-7 chunk 7's, taken before `spawn`
+  existed, and have not been re-observed**: by construction chunk 8 adds seven to the missing set —
+  `spawn`'s five lines (`ppid ok`, `exited status=4`, `wnohang ok`, `killed sig=15`, `denials ok
+  n=5`), `args`'s four-argument line and the kernel's `[exec] argc=4 envc=1` — while `battery: spawn
+  ok` still prints, because the battery accepts the stand-in's exit code there as the rotation does.
   Exactly eighteen expected markers go missing and nothing else — on a
   [fed](./build-and-boot.md#fed-boots), typed boot; one that lacks its feeder or its dumper loses
   the host-helped lines of [Markers](./testing-and-markers.md#markers) on top — `hello`'s five
@@ -573,16 +578,22 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   Chunk 6 saw the same shape on 2026-12-20 with two C programs: 256 of 272, the sixteen of then,
   `len=14856`.) Any *other* missing marker is a real regression — and a **full `PASS` on row 3
   (every check of the common and backend sets, none missing) means the fallback did not engage**, so
-  what you measured was the musl row again. Rows 1 and 2 must be fully clean.
+  what you measured was the musl row again. Rows 1 and 2 must be fully clean — **with one standing
+  exception for row 1 after an ABI change the C library has to follow**: the SDK's sysroot is built
+  by the tooling repo, so until that repo's hand-off rebuilds it, an SDK-built program calls a libc
+  that predates the change. After pre-Phase-7 chunk 8 that means `spawn` built with the SDK fails at
+  its first `fork()` (`spawn: fork FAIL child=a errno=38`, `battery: spawn FAIL status=0xa00`) until
+  [the tooling hand-off](../superpowers/plans/2026-12-23-processes-from-c-tooling.md) is executed.
+  Run the row and record its result as it is.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.
 
-| Flavour               | Warning on the build                                                                                                         |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `HelloFlavor::Sdk`    | `hello, fileio, args: built with the minix.rs SDK at <prefix> (<stamp>)`                                                     |
-| `HelloFlavor::Musl`   | **none** — silent by design                                                                                                  |
-| `HelloFlavor::Worker` | ``no C toolchain for the C programs (hello, fileio, args); packing `worker` under each name. …`` (grep for `no C toolchain`) |
+| Flavour               | Warning on the build                                                                                                                |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `HelloFlavor::Sdk`    | `hello, fileio, args, spawn: built with the minix.rs SDK at <prefix> (<stamp>)`                                                     |
+| `HelloFlavor::Musl`   | **none** — silent by design                                                                                                         |
+| `HelloFlavor::Worker` | ``no C toolchain for the C programs (hello, fileio, args, spawn); packing `worker` under each name. …`` (grep for `no C toolchain`) |
 
 `Musl` is silent on purpose (the comment over the flavour `match` at the end of `kernel/build.rs`'s
 `build_boot_image`): it is what every CI job builds, and warning on the norm is how people learn to

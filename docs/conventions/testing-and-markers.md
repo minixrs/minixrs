@@ -45,12 +45,22 @@ A process that cannot print at all — not even through a driver, e.g. `worker`'
 running before a console exists — reports its verdict through its own exit status. **Encode the
 pass, never the absence of a failure.** `execstack::EXEC_STACK_PROBE_PASS` (`0x5A`) is the positive
 sentinel a passing probe returns; status `0` prints `FAIL no-verdict` rather than being read as
-success, because two other paths can produce a `0` that means nothing:
+success, because `0` is what a program that exits without having checked anything leaves behind.
 
-- `mproc::handle_kill_in` zombifies a signalled process without touching `exit_status`, so a probe
-  that died before it could report is reaped with status `0`.
-- A frame bad enough to fault the probe lands it in VM's SIGSEGV arm, which prints no `!!! EL0 data
-  abort` for the forbidden-marker list to catch — a silent, verdict-free death.
+**A death is not that case, and is named as a death** (pre-Phase-7 chunk 8). PM's one termination
+path records the signal: a child a signal ended is reaped with the signal's number in the low seven
+bits of its status and no exit code at all, so a frame bad enough to fault the probe — which lands
+it in VM's SIGSEGV arm and prints no `!!! EL0 data abort` for the forbidden list to catch — reads
+`exec stack FAIL killed sig=11`, not `no-verdict`. Read a status with
+`kernel-shared::wstatus::decode` and never with a bare `(status >> 8) & 0xff`: the decode is strict
+(`Exited(code)` only when nothing but the exit-code byte is set, `Signaled(sig)` only when nothing
+but the low seven bits is, `Other` — printed whole, in hex — for anything else), and the bare shift
+is what reads SIGSEGV's status, 11, as "exit code 0". Every parent that is not C uses it: `init`
+(`battery FAIL killed sig=<n>`) and the battery (`rotation FAIL … killed sig=<n>`, `exec stack FAIL
+killed sig=<n>`, `stdin FAIL killed sig=<n>`, `hvc0 FAIL killed sig=<n>`, `spawn FAIL killed
+sig=<n>`). Each is a spelling of a family already forbidden, so none added a line to the forbidden
+files. (Until chunk 8 PM's kill path left `0` in a killed child's status and woke no waiting parent,
+and the sentinel was the only thing telling a death from a pass.)
 
 Companion rule: key any reap-derived marker on the child's **pid**, not on "the first reap" —
 `alloc_pid` never returns `0`, so `0` is the correct "not yet" sentinel, and pid-keying is what
@@ -264,6 +274,29 @@ execs) and begins `minix.rs battery: `.
   order, so either order passes. The serial lines say what the driver saw; that the frames crossed
   the wire, and whose they were, is [the capture's](#the-network-capture) to say. The reboot's pair
   holds none of the seven.
+- **The process lines are common, need no host's help, and all but one come after the rotation**
+  (pre-Phase-7 chunk 8). Required, in the order a boot prints them: `minix.rs battery: pm.enosys ok`
+  — the last line of the battery's prologue, before the rotation, PM answering a request it does not
+  serve; then, after `rotation ok`, `spawn`'s own — the kernel's `[exec] argc=4 envc=1` and `args`'s
+  `argc=4 argv[0]=args argv[1]=one argv[2]=two argv[3]=three env[0]=MINIXRS_PROOF=1` (the arguments
+  and the environment arrived, seen from both sides), `spawn: ppid ok` and `spawn: exited status=4`
+  (a wait by pid, and an exit status that is the child's `argc`), `spawn: wnohang ok` (a live child
+  polled, answer 0), `spawn: killed sig=15` (a kill, then a status that names the signal), `spawn:
+  denials ok n=5` (five refusals, printed by the image that asked to be replaced twice and was not)
+  — and the battery's `spawn ok`. `ppid ok` is inferred, soundly: the child becomes `args` only
+  after its `getppid()` check passed. **`spawn: wnohang ok` polls the spinning child, not the exec'd
+  one**, because the exec'd one may already be dead and then the right answer is its pid — a race no
+  marker can sit on. **`denials ok`'s `E2BIG` proves the C library's bound, not the kernel's**: the
+  over-long argument is refused in the shim before `PM_EXEC` is sent, and the kernel's refusals are
+  `execstack`'s host tests'. Forbidden: `minix.rs battery: pm.enosys FAIL`, `minix.rs battery: spawn
+  FAIL`, `[diag pm] exit FAIL` (PM's line for a `SYS_EXIT` the kernel refused), and one family per
+  step of `spawn` — `minix.rs spawn: fork FAIL`, `ppid FAIL`, `exec FAIL`, `exited FAIL`, `wnohang
+  FAIL`, `kill FAIL`, `killed FAIL`, `denials FAIL`. `spawn` stops at its first failed step and
+  exits with that step's number, which the battery prints, so one cause gives two forbidden lines.
+  **These lines need the musl fork's process calls**: against a C library without them the whole of
+  `spawn` is `spawn: fork FAIL child=a errno=38` and `battery: spawn FAIL status=0xa00`, and the
+  boot still reaches `init: battery ok`. In the worker-fallback flavour `battery: spawn ok` prints
+  without `spawn` having run ([`ci.md`](./ci.md)).
 - **A new marker goes in the common pair unless it exists because of one backend.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required of both drivers. A marker moved into a per-backend file stops being
@@ -373,10 +406,14 @@ A few properties of the checker matter when you're reading its output rather tha
   after the first round's five forks. **Only the first round's slots are fixed** — which is all a
   first-occurrence check needs: PM gives a fork the first free slot of the pool, so a later round's
   children land wherever the reaps before it left a hole (slot 22, once the `/dev/hvc0` child has
-  been reaped). **Each of the eleven has to be inside its trace's head** (`FORK_TRACE_HEAD` and
-  `EXEC_TRACE_HEAD`, 6 each, and `EXIT_TRACE_HEAD`, 7 since chunk 7, in
-  `kernel/src/system/do_{fork,exec,exit}.rs`; past the head only every 100th call is traced), and
-  the margins differ:
+  been reaped). **`spawn`'s forks are after all of it and name nothing** (pre-Phase-7 chunk 8): the
+  battery forks `/bin/spawn` once the last round has been reaped, and `spawn` forks its two children
+  one at a time, so they take whichever slots are free — two at a time on top of the battery's
+  three, five of the twelve — far past every trace head, and no marker names a slot of theirs. That
+  is the reason `spawn` is a step after the rotation and not a `ROTATION` entry. **Each of the
+  eleven has to be inside its trace's head** (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and
+  `EXIT_TRACE_HEAD`, 7 since chunk 7, in `kernel/src/system/do_{fork,exec,exit}.rs`; past the head
+  only every 100th call is traced), and the margins differ:
   - **Forks: none.** Eight forks happen before the first round is reaped and the six asserted are
     the first six — the whole head. `fileio`'s and `args`'s are the seventh and eighth and untraced,
     which is why each one's slot is asserted by its exec. **A fork added before the first round** —
@@ -389,7 +426,13 @@ A few properties of the checker matter when you're reading its output rather tha
     because no round forks before the one ahead of it is reaped. **A successful exec added before
     the first round's last** — a sixth `ROTATION` entry, a proof child that execs — pushes one of
     the round's out, and which one is the scheduler's choice; raise `EXEC_TRACE_HEAD` in the same
-    change.
+    change. **One exec is traced outside the head**: the first successful exec that carries an
+    argument block, by `EXEC_ARGS_TRACE_HEAD` (1, chunk 8), wherever it falls in the count. That is
+    `spawn`'s child becoming `/bin/args`, about the eighteenth exec of the boot — past the head and
+    short of the hundredth — and its `[exec] argc=4 envc=1` line is the kernel's half of "the
+    arguments arrived". The second head is counted only for execs with a block, so the legacy execs
+    do not use it up; an exec with a block added *ahead of* `spawn`'s takes the line and changes its
+    numbers.
   - **The exit: one call on a default boot, none with the stubs on.** Nothing orders the first
     worker's exit: the round's other four and the `/dev/hvc0` child (on a host slow enough for the
     feeder to beat the rotation) can all exit before it, which makes it the sixth at worst — and the
@@ -964,13 +1007,17 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   that paid for it are under [Prologue ordering](./servers-and-drivers.md#prologue-ordering)). A
   stubs-on boot is for that, and for a mutation of what only the stubs exercise — the eleven lines
   of `tests/qemu-boot.stubs.expected`, judged by `check-boot-log.sh stubs` on the short stubs boot.
-- **A mutation that makes a child die by a signal can show as silence, not as a `FAIL` line.** PM's
-  kill path makes the zombie without waking a parent that is already blocked in `wait()`, so a
-  rotation child or proof child killed while the battery waits is never reaped: `rotation ok`, `kbd
-  wait` or `init: battery ok` simply goes missing, and the same holds for a battery killed while
-  `init` waits. Read a missing line there as a possible death before reading it as a hang
-  (pre-Phase-7 chunk 8 owns the gap, in
-  [`phase-7-prep.md`](../plans/phase-7-prep.md#chunk-8-processes-from-c)).
+- **A mutation that makes a child die by a signal shows as a `killed sig=<n>` line.** PM wakes a
+  parent blocked in `wait()` for a death as for an exit, and the status names the signal, so a
+  rotation child, a proof child, `spawn` or the battery itself killed by a mutation is reaped and
+  named by its parent ([Exit-status probes](#exit-status-probes)), and the boot runs on. Both
+  hand-runs of pre-Phase-7 chunk 8 saw it: a rotation child made to fault gave `rotation FAIL
+  round=1 pid=23 killed sig=11` with the battery running to its end, and the battery made to fault
+  gave `init: battery FAIL killed sig=11`. (Until that chunk a kill during the parent's wait woke
+  nobody and the line simply went missing.) **What still shows as silence is a server that drops a
+  request**: a PM that stops answering unknown requests leaves the battery blocked in its
+  `pm.enosys` probe, and everything from `pm.enosys ok` on goes `MISSING` with no `FAIL` line — the
+  mutation chunk 8 ran.
 - **A mutation of what TTY draws or echoes is judged by the screen check, with every look's message
   read.** No serial marker moves when a pixel is wrong, or when the echo is off: the battery's `kbd
   ok` prints either way. Run `tools/screendump.sh` beside the fed default boot, as for any checked

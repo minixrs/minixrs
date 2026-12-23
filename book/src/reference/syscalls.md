@@ -22,8 +22,9 @@ user program → SENDREC(server_endpoint, &msg) → kernel IPC → server → re
 The kernel routes the message but does not interpret the call. Rust programs drive this path
 directly through the `minixrs-ipc` crate (`init`, `battery` and `worker`, using the live PM request
 numbers below). C programs reach it through the musl fork, which constructs the message for a
-`read(fd, buf, n)` — for the file and memory calls and `exit` so far, not the other process calls
-(see [The C toolchain and the musl port](../libc/overview.md)).
+`read(fd, buf, n)` — for the file calls, the memory calls and the process calls (`fork`, `execve`,
+`waitpid`, `kill`, `getpid`, `exit`); see [The C toolchain and the musl port](../libc/overview.md)
+for the list and for what is still `ENOSYS`.
 
 **Kernel calls (server → kernel).** A privileged server asks the kernel for a low-level operation by
 sending a `SENDREC` to the `SYSTEM` task (`m_type` = the call number). Each call is gated by the
@@ -143,24 +144,51 @@ crt being taught a new shape.
 The layout, upward from `sp` (16-byte aligned, as the AAPCS64 requires at entry — `SCTLR_EL1.SA0`
 turns a violation into an EL0 alignment abort):
 
-| Offset | Contents                                                 |
-| -----: | -------------------------------------------------------- |
-|   `+0` | `argc` (`u64`)                                           |
-|   `+8` | `argv[0]` — a VA pointing at the name string below       |
-|  `+16` | `argv` NULL terminator                                   |
-|  `+24` | `envp` NULL terminator (the environment is empty)        |
-|  `+32` | auxiliary vector: `(a_type, a_val)` pairs, 16 bytes each |
-|      … | `(AT_NULL, 0)` — auxv terminator                         |
-|      … | the NUL-terminated name string                           |
-|      … | zero padding up to `uspace::USER_STACK_TOP`              |
+| Offset | Contents                                                       |
+| -----: | -------------------------------------------------------------- |
+|   `+0` | `argc` (`u64`)                                                 |
+|   `+8` | `argv[0]` … `argv[argc-1]` — VAs pointing at the strings below |
+|      … | `argv` NULL terminator                                         |
+|      … | `envp[0]` … `envp[envc-1]`                                     |
+|      … | `envp` NULL terminator                                         |
+|      … | auxiliary vector: `(a_type, a_val)` pairs, 16 bytes each       |
+|      … | `(AT_NULL, 0)` — auxv terminator                               |
+|      … | the strings: `argc` arguments, then `envc` environment strings |
+|      … | zero padding up to `uspace::USER_STACK_TOP`                    |
 
-There is exactly one argument (`argc == 1`, `argv[0]` the exec name) and no environment. Slice 5.9
-added exec-from-FS and deliberately **did not** add user-supplied `argv`/`envp`: the kernel keeps
-synthesising `argc = 1` with `argv[0]` set to the path's *basename*, which is what leaves
-`EXEC_NAME_LEN`, `PROC_NAME_LEN`, and this frame's whole geometry untouched by that slice. Real
-`argv`/`envp` need a place to carry an unbounded vector, which is a separate design rather than a
-field. The auxiliary vector is emitted in a fixed order rather than Linux's incidental one, so
-traces and tests are deterministic:
+**Where the strings come from.** The process that calls `exec` lays out an **argument block** in its
+own memory: `argc` NUL-terminated argument strings followed by `envc` NUL-terminated environment
+strings, back to back, with no pointers in it. It names the block to PM by address, length and the
+two counts ([`PM_EXEC`](#the-pm-band)); PM forwards those four fields unread; and the kernel copies
+the block out of the caller's *old* address space — which is still whole, since nothing has been
+swapped yet — straight to its place in the frame, checks it there, and writes the pointer vectors
+beneath it. A flat block needs only one check: it must end on a NUL and hold exactly `argc + envc`
+of them. The bytes never pass through PM, the shape the image itself has had since slice 5.9.
+(Arguments arrived in pre-Phase-7 chunk 8.)
+
+**An exec with no block** — a zero length, which is every exec before chunk 8 and still every exec
+`init` and the battery's rotation make — gets the frame it always got: `argc == 1`, `argv[0]` the
+exec name (a path's *basename*), and an empty environment. It is the same layout with one string,
+and it is byte for byte what the kernel built before blocks existed; a host test holds the recorded
+bytes. With a block, `argv[0]` is whatever the caller's first string says, as POSIX has it, and the
+process is still *named* for the basename.
+
+**One page bounds the whole frame** — `argc`, both vectors, the auxv, the strings and the padding:
+`INITIAL_STACK_MAX`, 4096 bytes. A frame that would be longer is refused, not truncated. Every
+refusal happens before the point of no return, so the caller carries on, on its old image:
+
+| Errno    | When                                                                                          |
+| -------- | --------------------------------------------------------------------------------------------- |
+| `EINVAL` | `argc` below 1, a negative `envc`, a NUL count that is not `argc + envc`, a last byte not NUL |
+| `E2BIG`  | a block longer than `PM_EXEC_ARGS_MAX` (4096, refused unread), or a frame longer than a page  |
+| `EFAULT` | a block that is not mapped in the caller                                                      |
+
+The kernel's copy **does not demand-fault**: a block in a page VM has not backed yet is `EFAULT`
+like one that is not mapped at all. That is why the C library builds its block
+[on the stack](../libc/overview.md#processes), which is mapped eagerly.
+
+The auxiliary vector is emitted in a fixed order rather than Linux's incidental one, so traces and
+tests are deterministic:
 
 | Entry           | Value                                  | Emitted                         |
 | --------------- | -------------------------------------- | ------------------------------- |
@@ -178,14 +206,24 @@ boot-archive module and loading a file the filesystem staged.
 |   Offset | Field                                                                       |
 | -------: | --------------------------------------------------------------------------- |
 |   `0..4` | target endpoint (`i32`)                                                     |
-|  `4..20` | `argv[0]` / the new proc name, NUL-padded (`EXEC_NAME_LEN` = 16)            |
+|  `4..20` | the new proc name, NUL-padded (`EXEC_NAME_LEN` = 16)                        |
 | `20..24` | source selector — `EXEC_SRC_NAME` (1) or `EXEC_SRC_GRANT` (2); 0 is invalid |
 | `24..28` | granter endpoint (`i32`, grant form only)                                   |
 | `28..32` | grant id (`i32`, grant form only)                                           |
 | `32..40` | image length (`u64`, grant form only)                                       |
+| `40..48` | **reply:** the loaded image's page-aligned end (`u64`)                      |
+| `48..56` | argument block address in the target (`u64`)                                |
+| `56..64` | argument block length in bytes (`u64`); 0 means no block                    |
+| `64..68` | `argc` (`i32`, read only with a block)                                      |
+| `68..72` | `envc` (`i32`, read only with a block)                                      |
 
-`4..20` is `argv[0]` and the proc's new name in **both** forms; only where the image's bytes come
-from changes. In the name form that field doubles as the MXBI module name.
+`4..20` is the proc's new name in **both** forms, and `argv[0]` as well when the call carries no
+argument block; only where the image's bytes come from changes. In the name form that field doubles
+as the MXBI module name. The last four fields are [the argument block](#the-sys_exec-initial-stack),
+forwarded by PM from the `PM_EXEC` it is serving. The address is read only in the address space of
+the call's *target* — which PM sets to the kernel-stamped sender of that `PM_EXEC` — so a caller can
+only ever point at its own memory. The one reply field is what PM passes to VM as the new image's
+heap origin.
 
 The grant form is decision D6: the kernel keeps ELF authority, and PM/VFS do the staging. VFS reads
 the whole file into its own buffer and direct-grants it to PM; PM names that grant here; the kernel
@@ -206,13 +244,18 @@ there would fault `__init_tls`. `userland/worker/user.ld` uses the `FILEHDR PHDR
 headers. Boot servers are loaded by a different path (`load_boot_server`), get no frame at all, and
 start with `sp` at the page top — their `_start` reads nothing.
 
-The byte layout lives in `kernel-shared/src/execstack.rs` (`build_initial_stack`), which is pure and
-host-tested; `do_exec` stages the frame in a kernel-stack buffer and installs it with
-`mm::uaccess::copy_to_user_as` against the new address space's `ttbr0_pa` — that primitive is
-address-space-independent, so the frame lands before the AS is ever installed. A frame that cannot
-be built (`E2BIG`) or copied (`ENOMEM`) tears the fresh image back down and leaves the target on its
-old one. The `AT_*` values are the Linux/SysV ones and are deliberately **not** emitted by
-`gen-c-headers`: musl defines them itself.
+The byte layout lives in `kernel-shared/src/execstack.rs`, which is pure and host-tested, in two
+steps so the kernel needs one buffer and no second copy of the block: `plan_initial_stack` decides
+the geometry from the counts and the length alone and says where the strings belong;
+`finish_initial_stack` checks the strings where the kernel put them and writes the vectors.
+(`build_initial_stack` is the no-block frame: those two steps over one string.) `do_exec` builds the
+frame in a one-page buffer on the kernel stack and installs it with `mm::uaccess::copy_to_user_as`
+against the new address space's `ttbr0_pa` — that primitive is address-space-independent, so the
+frame lands before the AS is ever installed. A frame that cannot be built (`EINVAL`, `E2BIG`), a
+block that cannot be read (`EFAULT`) or a frame that cannot be written (the copy's own errno,
+relayed as it is) tears the fresh image back down and leaves the target on its old one. The `AT_*`
+values are the Linux/SysV ones and are deliberately **not** emitted by `gen-c-headers`: musl defines
+them itself.
 
 ### `SYS_IRQCTL` subcodes
 
@@ -284,7 +327,7 @@ band below `NOTIFY_MESSAGE` (`0x1000`), const-asserted disjoint in `kernel-share
 
 | Base            | Value   | Server / requests                                                             |
 | --------------- | ------- | ----------------------------------------------------------------------------- |
-| `PM_RQ_BASE`    | `0x700` | PM: `GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC`                              |
+| `PM_RQ_BASE`    | `0x700` | PM: `GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC` / `KILL`                     |
 | `VFS_RQ_BASE`   | `0x800` | VFS: `WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE` / `LSEEK` / `PM_EXIT` |
 | `FS_RQ_BASE`    | `0x900` | MFS: `READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC`           |
 | `BDEV_RQ_BASE`  | `0xA00` | block drivers: `READ` / `WRITE` (slice 5.7)                                   |
@@ -297,6 +340,31 @@ band below `NOTIFY_MESSAGE` (`0x1000`), const-asserted disjoint in `kernel-share
 The [Servers](../servers/overview.md) chapter documents each request. These minix.rs-specific
 numbers are what actually travels on the wire today — distinct from the MINIX 3 POSIX ABI numbers
 catalogued below.
+
+### The PM band
+
+The requests a user process sends PM, with their payloads (offsets within `Message::payload`; every
+reply's verdict is `m_type`, negative for an errno). The offsets have names in `callnr.rs` and in
+the generated `minixrs/callnr.h`.
+
+| Number  | Request         | Request payload                                                  | Reply                                                          |
+| ------- | --------------- | ---------------------------------------------------------------- | -------------------------------------------------------------- |
+| `0x700` | `PM_GETPID`     | none                                                             | `m_type` = pid; `0..4` the parent's pid                        |
+| `0x701` | `PM_FORK`       | none                                                             | `m_type` = the child's pid in the parent, 0 in the child       |
+| `0x702` | `PM_EXIT`       | `0..4` exit code                                                 | none — the caller is gone                                      |
+| `0x703` | `PM_WAIT`       | `0..4` pid (`-1` or `0`: any child); `4..8` option bits          | `m_type` = the reaped pid, or 0 (`WNOHANG`); `0..4` the status |
+| `0x704` | `PM_EXEC`       | `0..64` path or module name; `64..88` the argument block (below) | none on success — the caller restarts in the new image         |
+| `0x705` | `PM_GRANT_TEST` | VFS's start-up grant demo; `EPERM` to anyone else                | none to VFS                                                    |
+| `0x706` | `PM_KILL`       | `0..4` pid; `4..8` signal (0 probes)                             | `m_type` = 0; none if the caller killed itself                 |
+
+`PM_EXEC`'s argument block is four fields after the path: `64..72` the block's address in the caller
+(`u64`), `72..80` its length in bytes (`u64`, at most `PM_EXEC_ARGS_MAX` = 4096; 0 means no block),
+`80..84` `argc` and `84..88` `envc` (`i32` each). `PM_WAIT`'s option bits are `WNOHANG` (1),
+`WUNTRACED` (2) and `WCONTINUED` (8) — musl's values, so the C library passes them through — and its
+status word is the one the C `W*` macros read: `(code & 0xff) << 8` for an exit, the signal's number
+in the low seven bits for a death. A request number PM does not serve is answered `ENOSYS`.
+`PM_KILL`, the argument block and `PM_WAIT`'s pid and options are pre-Phase-7 chunk 8's, added
+without moving anything: the bytes they use were unread before, and every sender zeroed them.
 
 ## The MINIX ABI catalog (target)
 
