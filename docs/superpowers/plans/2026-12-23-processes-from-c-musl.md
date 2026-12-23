@@ -16,7 +16,7 @@ P1, P4, P5, P7 and P9 are the ones this plan implements the C side of.\
 ## Ordering
 
 ```
-1. minixrs branch carries the ABI names   — chore/phase-7-prep-chunk-8, plan task 1 (callnr.rs + gen-c-headers)
+1. minixrs branch carries the ABI names   — done: bd0ee983 on chore/phase-7-prep-chunk-8 (plan task 1)
 2. this plan                              — the fork commit, built against that branch's generated headers
 3. the user pushes the fork branch        — and merges it to `minixrs`
 4. minixrs bumps external/musl            — plan task 7, then the C proof boots
@@ -70,8 +70,9 @@ All in `src/minixrs/_syscall.c` unless said otherwise. Follow the file's existin
 7. **`_Static_assert`s** beside the kill case pinning the eight numbers PM's disposition table uses,
    so `<signal.h>` and `kernel-shared::signal` cannot drift silently: `SIGCHLD == 17`, `SIGCONT ==
    18`, `SIGSTOP == 19`, `SIGTSTP == 20`, `SIGTTIN == 21`, `SIGTTOU == 22`, `SIGURG == 23`,
-   `SIGWINCH == 28`; and `SIGKILL == 9`, `SIGSEGV == 11`, `SIGTERM == 15`, which were already
-   shared. Likewise `WNOHANG == 1`, `WUNTRACED == 2`, `WCONTINUED == 8`.
+   `SIGWINCH == 28`; and `SIGABRT == 6` (what `abort` raises), `SIGKILL == 9`, `SIGSEGV == 11`,
+   `SIGTERM == 15`, which were already shared. Likewise `WNOHANG == 1`, `WUNTRACED == 2`,
+   `WCONTINUED == 8`.
 8. **`src/minixrs/minixrs_internal.h`**: delete the hand-spelled `#define PM_EXIT_STATUS_OFF 0` and
    its comment — the generated `callnr.h` now emits it. The VM offsets stay.
 9. **Delete `src/process/aarch64/vfork.s`.** It traps raw Linux `svc` past the shim; with it gone
