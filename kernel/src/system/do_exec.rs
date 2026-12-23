@@ -10,9 +10,11 @@
 //!   ([`BootImage::module_by_name`]) or through a grant PM names;
 //! - build a brand-new address space and load the ELF into it
 //!   ([`userland::load_exec_image`] — the same helper that boots the servers);
-//! - write the SysV/Linux initial stack frame into it
-//!   ([`execstack::build_initial_stack`]) so a C runtime finds `argc`/`argv`/
-//!   `envp`/auxv where it expects them;
+//! - write the SysV/Linux initial stack frame into it ([`execstack`]) so a C
+//!   runtime finds `argc`/`argv`/`envp`/auxv where it expects them — from the
+//!   caller's argument block when it sent one ([`frame_from_block`]), which the
+//!   kernel reads out of the target's *old* address space, and otherwise the
+//!   one-argument legacy frame;
 //! - reset the target's register frame to the new entry point with `sp` pointing
 //!   at that frame (exec starts clean — no register carries over);
 //! - swap in the new `(ttbr0_pa, asid)` and tear down the *old* address space
@@ -59,32 +61,54 @@
 //! | offset             | field                                  | direction |
 //! |--------------------|----------------------------------------|-----------|
 //! |  0..4              | target endpoint (i32)                  | in        |
-//! |  4..4+EXEC_NAME_LEN| `argv[0]` / proc name (NUL-padded)     | in        |
+//! |  4..4+EXEC_NAME_LEN| proc name; `argv[0]` with no block     | in        |
 //! | 20..24             | source selector (`EXEC_SRC_*`)         | in        |
 //! | 24..28             | granter endpoint (i32, grant form)     | in        |
 //! | 28..32             | grant id (i32, grant form)             | in        |
 //! | 32..40             | image length (u64, grant form)         | in        |
 //! | 40..48             | page-aligned image end (u64)           | out       |
+//! | 48..56             | argument block address (u64)           | in        |
+//! | 56..64             | argument block length (u64); 0 = none  | in        |
+//! | 64..68             | `argc` (i32, read only with a block)   | in        |
+//! | 68..72             | `envc` (i32, read only with a block)   | in        |
 //!
-//! The one `out` field is written on every success and sits past `32..40`, the
-//! last request field, so it aliases nothing the caller wrote. PM forwards it to
-//! VM as the exec'd process's heap origin.
+//! The one `out` field is written on every success and sits between the grant
+//! triple and the argument block's fields, so it aliases nothing the caller
+//! wrote. PM forwards it to VM as the exec'd process's heap origin.
+//!
+//! ## The argument block (pre-Phase-7 chunk 8, spec P1)
+//!
+//! `argc` NUL-terminated strings and then `envc` more, back to back, in the
+//! **target's** memory. PM forwards the address and the counts from the
+//! `PM_EXEC` it is serving and never holds the bytes; the address is read only
+//! in the target's address space, so a caller can only ever point at its own
+//! memory. A zero length is the call as it was before blocks: `argc = 1`,
+//! `argv[0]` the name field, no environment, and the other three fields unread.
+//!
+//! The block is copied **once**, from the old address space straight to its
+//! final place in the frame buffer, and validated there. Every refusal comes
+//! before the point of no return and tears down the fresh image: `EINVAL` for
+//! `argc < 1`, a negative `envc`, or a block that is not exactly `argc + envc`
+//! NUL-terminated strings; `E2BIG` for a block past `PM_EXEC_ARGS_MAX` (refused
+//! unread) or a frame past `INITIAL_STACK_MAX`, one page; `EFAULT` for a block
+//! that is not mapped. The process name is the name field either way.
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use minixrs_kernel_shared::ProcNr;
 use minixrs_kernel_shared::callnr::{
-    EXEC_GRANT_OFF, EXEC_GRANTER_OFF, EXEC_IMAGE_END_OFF, EXEC_LEN_OFF, EXEC_NAME_LEN,
-    EXEC_SRC_GRANT, EXEC_SRC_NAME, EXEC_SRC_OFF,
+    EXEC_ARGC_OFF, EXEC_ARGS_ADDR_OFF, EXEC_ARGS_LEN_OFF, EXEC_ENVC_OFF, EXEC_GRANT_OFF,
+    EXEC_GRANTER_OFF, EXEC_IMAGE_END_OFF, EXEC_LEN_OFF, EXEC_NAME_LEN, EXEC_SRC_GRANT,
+    EXEC_SRC_NAME, EXEC_SRC_OFF,
 };
 use minixrs_kernel_shared::com::{HARDWARE, NR_SYS_PROCS};
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE, SELF};
-use minixrs_kernel_shared::error::{E2BIG, EINVAL, ENOENT, OK};
+use minixrs_kernel_shared::error::{EFAULT, EINVAL, ENOENT, OK};
 use minixrs_kernel_shared::execimage::MAX_IMAGE_BYTES;
 use minixrs_kernel_shared::execstack;
 use minixrs_kernel_shared::grant::CPF_READ;
-use minixrs_kernel_shared::message::{Message, USER_PAGE_SIZE};
+use minixrs_kernel_shared::message::{Message, USER_PAGE_SIZE, user_range_ok};
 
 use crate::arch::aarch64::context::ArchRegisterFrame;
 use crate::arch::aarch64::userland;
@@ -115,8 +139,8 @@ const EXEC_TRACE_HEAD: u64 = 6;
 const EXEC_TRACE_EVERY: u64 = 100;
 static EXEC_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// `SYS_EXEC` — load the named boot-embedded binary into a fresh address space
-/// for the target, discard its old image, and resume it at the new entry point.
+/// `SYS_EXEC` — load the named image into a fresh address space for the
+/// target, discard its old image, and resume it at the new entry point.
 pub(super) fn do_exec(
     proc_table: &mut [Proc; N_PROC_SLOTS],
     priv_table: &mut [Priv; NR_SYS_PROCS],
@@ -146,10 +170,12 @@ pub(super) fn do_exec(
         return EINVAL;
     }
 
-    // `argv[0]` / the new proc name: payload `4..4+EXEC_NAME_LEN`, NUL-padded.
-    // Copied into a proc-name-sized buffer so a successful exec adopts it as the
-    // proc name. In the grant form PM sends the path's *basename* here, which is
-    // what keeps this field — and `execstack`'s geometry — unchanged by 5.9.
+    // The new proc name, and `argv[0]` when the caller sent no argument block:
+    // payload `4..4+EXEC_NAME_LEN`, NUL-padded. Copied into a proc-name-sized
+    // buffer so a successful exec adopts it as the proc name. In the grant form
+    // PM sends the path's *basename* here, which is what kept this field
+    // unchanged by 5.9; a block changes what the program sees as `argv[0]` and
+    // leaves the name alone.
     let mut name_buf = [0u8; PROC_NAME_LEN];
     name_buf[..EXEC_NAME_LEN].copy_from_slice(&msg.payload[4..4 + EXEC_NAME_LEN]);
     let nul = name_buf
@@ -206,10 +232,10 @@ pub(super) fn do_exec(
     };
 
     // Hand the new image a real SysV/Linux initial stack (slice 5.5, D13):
-    // `[argc][argv…][NULL][envp…][NULL][auxv][AT_NULL]` with the name string
-    // above it, so musl's crt runs unpatched. Still before the point of no
-    // return — either failure below tears the *fresh* image down and leaves the
-    // target on its old one, exactly like the `load_exec_image` failure above.
+    // `[argc][argv…][NULL][envp…][NULL][auxv][AT_NULL]` with the strings above
+    // it, so musl's crt runs unpatched. Still before the point of no return —
+    // every failure below tears the *fresh* image down and leaves the target on
+    // its old one, exactly like the `load_exec_image` failure above.
     let mut auxv = [(0u64, 0u64); execstack::MAX_AUXV];
     let mut n_auxv = 0;
     // `AT_PHDR` only when a PT_LOAD actually maps the header table — an image
@@ -224,12 +250,38 @@ pub(super) fn do_exec(
     auxv[n_auxv] = (execstack::AT_PAGESZ, USER_PAGE_SIZE);
     n_auxv += 1;
 
+    // One page, a local on the kernel stack (spec P2): the 64 KiB Limine is
+    // asked for in `limine.rs` holds it many times over, and nothing below this
+    // call recurses.
+    //
+    // With no block (`args_len == 0`) this is the frame every exec had before
+    // chunk 8, byte for byte, and the three other fields are not read. With
+    // one, the block is read out of the target's **old** address space, which
+    // is still whole: `target.ttbr0_pa` is not swapped until the point of no
+    // return below.
     let mut frame_buf = [0u8; execstack::INITIAL_STACK_MAX];
-    let Some(frame) =
+    let args_len = read_u64(msg, EXEC_ARGS_LEN_OFF);
+    let built = if args_len == 0 {
         execstack::build_initial_stack(&mut frame_buf, img.sp_top, name, &auxv[..n_auxv])
-    else {
-        super::do_exit::teardown_addrspace(img.ttbr0_pa, img.asid);
-        return E2BIG;
+            .map_err(execstack::FrameError::errno)
+    } else {
+        frame_from_block(
+            &mut frame_buf,
+            img.sp_top,
+            &auxv[..n_auxv],
+            target.ttbr0_pa,
+            read_u64(msg, EXEC_ARGS_ADDR_OFF),
+            args_len,
+            read_i32(msg, EXEC_ARGC_OFF),
+            read_i32(msg, EXEC_ENVC_OFF),
+        )
+    };
+    let frame = match built {
+        Ok(frame) => frame,
+        Err(e) => {
+            super::do_exit::teardown_addrspace(img.ttbr0_pa, img.asid);
+            return e;
+        }
     };
     // `copy_to_user_as` is address-space-independent by design (slice 5.1): it
     // walks `ttbr0_pa` and copies through each frame's HHDM alias, so it works
@@ -345,14 +397,17 @@ pub(super) fn do_exec(
             img.asid,
             img.image_end,
         );
-        // The initial stack the new image will read. `auxv` counts real pairs,
-        // excluding the `AT_NULL` terminator — which is what makes the
-        // conditional `AT_PHDR` arm observable rather than quietly dead. `sp`
-        // goes last: it is derived from the name length and auxv count, so the
-        // asserted marker substring stops before it.
+        // The initial stack the new image will read: the counts the frame
+        // carries (`argc=1 envc=0` for an exec with no argument block). `auxv`
+        // counts real pairs, excluding the `AT_NULL` terminator — which is what
+        // makes the conditional `AT_PHDR` arm observable rather than quietly
+        // dead. `sp` goes last: it is derived from the strings' length and the
+        // counts, so the asserted marker substring stops before it.
         let _ = writeln!(
             Uart::new(),
-            "[exec] argc=1 envc=0 auxv={n_auxv} sp={:#x}",
+            "[exec] argc={} envc={} auxv={n_auxv} sp={:#x}",
+            frame.argc,
+            frame.envc,
             frame.sp,
         );
     }
@@ -366,6 +421,55 @@ pub(super) fn do_exec(
     // thing a sampled trace hides.
     write_u64(msg, EXEC_IMAGE_END_OFF, img.image_end);
     OK
+}
+
+/// Build the initial stack frame from the caller's argument block (spec P1).
+///
+/// `frame_buf` is the whole frame's buffer. [`execstack::plan_initial_stack`]
+/// judges the counts and the length — all three straight from the payload,
+/// untrusted — and says where in `frame_buf` the strings belong; the block is
+/// copied from `old_ttbr0`, the target's still-live old address space, directly
+/// to that spot (one copy, no second buffer); and
+/// [`execstack::finish_initial_stack`] validates it where it lies and writes the
+/// pointer vectors beneath it.
+///
+/// The plan comes first, so an over-long block is refused **unread** and the
+/// copy below is never asked for more than `PM_EXEC_ARGS_MAX` bytes.
+///
+/// Errors are the errno to answer: `EINVAL` / `E2BIG` from the two `execstack`
+/// steps ([`execstack::FrameError::errno`]), and `EFAULT` for a block outside
+/// the user range or — `copy_from_user_as`'s own answer, relayed verbatim — not
+/// mapped. The copy does not demand-fault, so a block in a page VM has not
+/// backed yet is `EFAULT` too; musl builds its block on the stack it is running
+/// on. Nothing here allocates or touches the target: the caller owns the fresh
+/// image's teardown.
+#[allow(clippy::too_many_arguments)]
+fn frame_from_block(
+    frame_buf: &mut [u8],
+    stack_top: u64,
+    auxv: &[(u64, u64)],
+    old_ttbr0: u64,
+    args_addr: u64,
+    args_len: u64,
+    argc: i32,
+    envc: i32,
+) -> Result<execstack::InitialStack, i32> {
+    let layout =
+        execstack::plan_initial_stack(frame_buf.len(), stack_top, args_len, argc, envc, auxv.len())
+            .map_err(execstack::FrameError::errno)?;
+
+    // The cheap range gate in front of the page walk (`uaccess`'s convention):
+    // a null, wrapping or kernel-half address never reaches it.
+    if !user_range_ok(args_addr, args_len) {
+        return Err(EFAULT);
+    }
+    let dst = layout
+        .strings()
+        .and_then(|r| frame_buf.get_mut(r))
+        .ok_or(execstack::FrameError::Caller.errno())?;
+    crate::mm::uaccess::copy_from_user_as(old_ttbr0, args_addr, dst)?;
+
+    execstack::finish_initial_stack(frame_buf, &layout, auxv).map_err(execstack::FrameError::errno)
 }
 
 /// Work out where the image's bytes are, and hand back what the trace needs to
