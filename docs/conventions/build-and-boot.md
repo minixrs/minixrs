@@ -445,6 +445,11 @@ wait "$dumper"
   or they share one console. Something that is not a FIFO at either path is refused, by the runner
   (exit 73) and by the feeder (exit 1), never replaced. Nobody has to be on either end: QEMU starts
   with no peer, and a guest write with no reader completes, so an unfed boot is unaffected.
+- **No boot starts while another QEMU is alive.** Run `pgrep -fl qemu-system` first. A host that
+  sleeps mid-boot leaves QEMU and its `timeout` running for hours (the timer does not count the
+  sleep), and that QEMU still holds the FIFO pair and the QMP socket: the next boot's feeder and
+  dumper then wait out their ceilings and the boot is never fed (pre-Phase-7 chunk 7). Stop the old
+  boot, wait for it to be gone, and only then start the next.
 - **One feeder per FIFO pair.** A fed boot whose build fails never starts QEMU, so nothing closes
   the FIFO under its feeder, which then waits out its ceiling. Two readers on one FIFO split the
   guest's line, and the old feeder could take the next boot's. Each feeder therefore writes its pid
