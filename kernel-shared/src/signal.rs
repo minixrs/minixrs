@@ -85,7 +85,7 @@ mod tests {
     fn the_disposition_signals_carry_musl_numbers() {
         // Pre-Phase-7 chunk 8. These are musl's aarch64 `<signal.h>` values —
         // what a C `kill()` puts on the wire — and deliberately not modern
-        // MINIX 3's (`SIGCHLD` is 20 there). The fork's shim asserts the same eight.
+        // MINIX 3's (`SIGCHLD` is 20 there). The fork's shim pins them, and `SIGABRT` with them.
         assert_eq!(SIGABRT, 6);
         assert_eq!(SIGCHLD, 17);
         assert_eq!(SIGCONT, 18);
