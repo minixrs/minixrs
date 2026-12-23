@@ -527,3 +527,43 @@ minix.rs battery: pm.enosys FAIL
 # endpoint the kernel itself issued; no way to provoke one was found, so this
 # line has never been seen and no boot proves it can print.
 [diag pm] exit FAIL
+# `spawn` (userland/spawn, the C process proof; tests/qemu-boot.expected has
+# its `ok` lines and what each step does) found something wrong and stopped at
+# that step. Every spelling carries what the call returned and the errno it
+# left; `status=` is the raw word waitpid stored.
+#   fork FAIL child=<a|b> errno=<n>   fork() refused. `errno=38` (ENOSYS) is a
+#                                     C library that does not implement it.
+#   ppid FAIL ppid=<n> want=<n>       printed by child A: getppid() was not
+#                                     the parent's getpid(). A then exits 101.
+#   exec FAIL errno=<n>               printed by child A: its execve of
+#                                     /bin/args with arguments came back. 102.
+#   exited FAIL rc= errno= status=    the wait for A: not A's pid, not a
+#                                     normal exit, or not code 4 (0x6500 and
+#                                     0x6600 are the two lines above).
+#   wnohang FAIL rc= errno= status=   the WNOHANG poll of the spinning child
+#                                     did not answer 0.
+#   kill FAIL rc= errno=              kill(B, SIGTERM) was refused.
+#   killed FAIL rc= errno= status=    the wait for B: not B's pid, or a status
+#                                     that does not say SIGTERM ended it.
+#   denials FAIL <name> rc= errno=    one of the five refusals answered
+#                                     something else: kill-reaped, kill-init,
+#                                     wait-stranger, exec-relative,
+#                                     exec-too-big.
+minix.rs spawn: fork FAIL
+minix.rs spawn: ppid FAIL
+minix.rs spawn: exec FAIL
+minix.rs spawn: exited FAIL
+minix.rs spawn: wnohang FAIL
+minix.rs spawn: kill FAIL
+minix.rs spawn: killed FAIL
+minix.rs spawn: denials FAIL
+# The battery's verdict on `spawn`, the program it execs once after its
+# rotation: `spawn FAIL status=0x<hex>` is an exit that is not 0 -- the code
+# is the number of `spawn`'s first failed step (`0xa00` its first fork), and
+# `0x4500` a child whose exec of /bin/spawn was refused, which that child has
+# also said as `spawn FAIL exec rc=-<N>`; `spawn FAIL killed sig=<n>` a
+# signal; `spawn FAIL fork rc=-<N>` the battery's own fork refused; `spawn
+# FAIL wait rc=-<N>` or `wait pid=<p>` a wait by pid that failed or returned
+# another child -- after which the battery exits with a status init reports
+# as `battery FAIL status=0x100`, the child being unreaped.
+minix.rs battery: spawn FAIL

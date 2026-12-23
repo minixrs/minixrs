@@ -36,13 +36,17 @@
 //!    one child per entry of [`ROTATION`] and reaping all of them, with every
 //!    exit status checked. The first `worker`'s status is slice 5.5's
 //!    exec-stack verdict ([`report_exec_stack`]).
-//! 5. **The end** ([`finish`]): wait for the two proof children, then exit
+//! 5. **Processes from C** (pre-Phase-7 chunk 8, [`spawn_proof`]): `/bin/spawn`
+//!    exec'd once and waited for by pid — the C program that forks, `execve`s
+//!    with arguments, waits and kills through musl. After the rotation and
+//!    not in it, so the rotation's fork slots are where they were.
+//! 6. **The end** ([`finish`]): wait for the two proof children, then exit
 //!    with [`BATTERY_PASS`], which `init` reports as `battery ok`.
 //!
 //! **The battery ends only on a boot that is fed and typed at.** The proof
 //! children exit when their consoles have been fed and the keyboard typed at;
 //! on any other boot at least one stays parked for good, the battery stays
-//! blocked in step 5's `wait()`, and nothing is runnable — which is a boot at
+//! blocked in step 6's `wait()`, and nothing is runnable — which is a boot at
 //! rest all the same.
 //!
 //! Built as a freestanding aarch64 ELF (`userland/battery/user.ld`) and packed
@@ -62,10 +66,10 @@ use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     BDEV_BLOCK_SIZE, CDEV_MAX_IO, DEV_CONSOLE_PATH, DEV_NULL_PATH, DEV_ZERO_PATH, FS_PATH_MAX,
     NR_PM_MSGS, NR_VFS_MSGS, PM_EXEC, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF, PM_FORK, PM_RQ_BASE,
-    PM_WAIT, PM_WAIT_STATUS_OFF, VFS_BUF_OFF, VFS_CLOSE, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE,
-    VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_OPEN, VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXIT,
-    VFS_PM_EXIT_PROC_OFF, VFS_READ, VFS_RQ_BASE, VFS_WRITE, VM_EXEC, VM_EXEC_IMAGE_END_OFF,
-    VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
+    PM_WAIT, PM_WAIT_PID_OFF, PM_WAIT_STATUS_OFF, VFS_BUF_OFF, VFS_CLOSE, VFS_EXEC_PATH_OFF,
+    VFS_EXEC_STAGE, VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_OPEN, VFS_PATH_LEN_OFF,
+    VFS_PATH_OFF, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_READ, VFS_RQ_BASE, VFS_WRITE, VM_EXEC,
+    VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
 };
 use minixrs_kernel_shared::com::{PM_PROC_NR, VFS_PROC_NR, VM_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE};
@@ -80,8 +84,8 @@ use minixrs_kernel_shared::rootfs::{
     ROOTFS_CREATE_TEXT, ROOTFS_DIRGROW_TEXT, ROOTFS_FILEIO_PATH, ROOTFS_FULL_NEW_PATH,
     ROOTFS_HELLO_PATH, ROOTFS_HOLEY_LEN, ROOTFS_HOLEY_PATH, ROOTFS_HOLEY_TEXT, ROOTFS_LEAK_PATH,
     ROOTFS_LEAK_PROBES, ROOTFS_LEAK_TEXT, ROOTFS_MOTD, ROOTFS_MOTD_PATH, ROOTFS_SCRATCH_LEN,
-    ROOTFS_SCRATCH_PATH, ROOTFS_SCRATCH_PERIOD, boots_generation, boots_next, rootfs_holey_byte,
-    rootfs_scratch_byte,
+    ROOTFS_SCRATCH_PATH, ROOTFS_SCRATCH_PERIOD, ROOTFS_SPAWN_PATH, boots_generation, boots_next,
+    rootfs_holey_byte, rootfs_scratch_byte,
 };
 use minixrs_kernel_shared::uspace::{USER_DEVICE_WINDOW_BASE, USER_REGION_LIMIT};
 use minixrs_kernel_shared::wstatus::{WaitStatus, decode};
@@ -392,7 +396,14 @@ fn main() -> ! {
     pm_enosys_probe(pm, vfs);
 
     let abandoned = rotation(pm, vfs, &mut proofs);
-    finish(pm, vfs, &mut proofs, abandoned)
+    // Pre-Phase-7 chunk 8: the C process proof, once, **after** the rotation
+    // has forked and reaped its last round (spec R9). Not a rotation entry:
+    // `spawn` forks, and a forking child inside a round would move the fork
+    // slots the boot's markers name and spend the pool's headroom at its
+    // widest point. Here the rotation's children are gone, so the slots it
+    // and its one child take are ones nothing names. See [`spawn_proof`].
+    let unreaped = spawn_proof(pm, vfs);
+    finish(pm, vfs, &mut proofs, abandoned || unreaped)
 }
 
 /// The pids of the two proof children that are still alive, 0 for one that
@@ -583,6 +594,171 @@ fn wait_child(pm: Endpoint) -> Result<(i32, i32), i32> {
         return Err(w.m_type);
     }
     Ok((w.m_type, rd_i32(&w, PM_WAIT_STATUS_OFF)))
+}
+
+/// `waitpid(pid, …, 0)` through PM (pre-Phase-7 chunk 8, spec P4): block until
+/// the child `pid` has ended, and return what PM answered — the pid it reaped,
+/// which is `pid` or PM is wrong, and the status word [`decode`] reads; or
+/// `Err` with what PM, or the trap, answered instead of a pid (`ECHILD` when
+/// `pid` is not a child of the caller).
+///
+/// [`wait_child`] with one field set: the pid at [`PM_WAIT_PID_OFF`], and the
+/// options beside it left zero, which is a blocking wait. **Only that child's
+/// end completes it** — a proof child that exits meanwhile stays a zombie for
+/// a later `wait()` to return, so a caller of this has no reaped pid to
+/// classify.
+#[cfg_attr(test, allow(dead_code))]
+fn wait_pid(pm: Endpoint, pid: i32) -> Result<(i32, i32), i32> {
+    let mut w = pm_msg(PM_WAIT);
+    w.payload[PM_WAIT_PID_OFF..PM_WAIT_PID_OFF + 4].copy_from_slice(&pid.to_ne_bytes());
+    let trap_rc = ipc_sendrec(pm, &mut w);
+    if trap_rc != OK {
+        return Err(trap_rc);
+    }
+    if w.m_type <= 0 {
+        return Err(w.m_type);
+    }
+    Ok((w.m_type, rd_i32(&w, PM_WAIT_STATUS_OFF)))
+}
+
+// ----- Pre-Phase-7 chunk 8: processes from C --------------------------------
+
+/// The C process proof, `userland/spawn`: what [`spawn_proof`] execs and what
+/// it exits with when every step it makes passed.
+///
+/// A [`Target`] like the rotation's, and for the one thing the rotation's
+/// have: `kernel/build.rs` packs the `worker` ELF under this path too when the
+/// build has no C toolchain, that stand-in exits with `worker`'s code, and
+/// [`exit_is_expected`] accepts it — a boot built without a C toolchain must
+/// not fail here, and `spawn`'s own lines are what say the real one ran.
+const SPAWN: Target = Target {
+    path: ROOTFS_SPAWN_PATH,
+    exit: 0,
+    may_be_worker: true,
+};
+
+const _: () = assert!(!SPAWN.path.is_empty() && SPAWN.path.len() < PM_EXEC_PATH_MAX);
+
+/// The word that names this step in its `FAIL` lines.
+const SPAWN_MARKER: &[u8] = b"spawn";
+
+/// The step's pass line.
+const SPAWN_OK_LINE: &[u8] = b"minix.rs battery: spawn ok\n";
+
+/// Run `/bin/spawn` once and report how it ended (pre-Phase-7 chunk 8, spec
+/// P10 and R9): fork, exec it in the child with no argument block, wait for
+/// that child **by pid** ([`wait_pid`]) and check its status.
+///
+/// `spawn` is the C program that proves processes from C — `fork`, `execve`
+/// with arguments and an environment, `waitpid` and `kill` through musl — and
+/// it prints its own lines (`minix.rs spawn: …`); the proofs are those. This
+/// step adds the parent's half: that the program was exec'd off the root
+/// filesystem, ran, and exited 0, which it does only when every one of its
+/// steps passed. It is also the battery's own use of a wait by pid — every
+/// other `wait()` here asks for any child.
+///
+/// **By pid, so the proof children are not in the way.** One of them exiting
+/// while `spawn` runs does not complete this wait; it stays a zombie and
+/// [`finish`] reaps it. That is why this step, unlike a round of the
+/// rotation, asks [`ProofChildren`] nothing.
+///
+/// **Fork slots.** The rotation's children have all been reaped (or, after an
+/// abandoned round, already reported), so `spawn` and the one child it has
+/// alive at a time take two slots on top of the battery's and its proof
+/// children's three: five of the pool's twelve, under the rotation's eight.
+/// The slots are whichever are free, and no marker names them.
+///
+/// One line:
+///
+/// - `minix.rs battery: spawn ok` ([`SPAWN_OK_LINE`], fd 1) — it exited 0 (or
+///   with `worker`'s code, when `worker` was packed in its place);
+/// - `minix.rs battery: spawn FAIL status=0x<hex>` (fd 2) — any other exit,
+///   the status printed whole: `spawn` exits with the number of its first
+///   failed step (`0xa00` is its first `fork()` failing), and `0x4500` is a
+///   child whose exec was refused, which that child has also said itself:
+///   `spawn FAIL exec rc=-<N>`;
+/// - `minix.rs battery: spawn FAIL killed sig=<n>` (fd 2) — a signal ended it;
+/// - `minix.rs battery: spawn FAIL fork rc=-<N>` (fd 2) — the battery's fork
+///   was refused, and nothing ran;
+/// - `minix.rs battery: spawn FAIL wait rc=-<N>` or `… wait pid=<p>` (fd 2) —
+///   the wait failed, or PM handed back a child that was not asked for.
+///
+/// **A failure here does not change the battery's exit status**, with one
+/// exception. The battery's verdict is "ran to its end, every child reaped"
+/// ([`BATTERY_PASS`]), not "every proof passed": a `spawn` that failed
+/// printed forbidden lines, its own and the one above, and those are what
+/// fail the boot — the rule every proof here follows. The exception is the
+/// wait: returns whether the child was forked and **not reaped**, which
+/// [`finish`] treats as it treats an abandoned round — the child may be alive
+/// and still printing, so no `kbd wait` and no [`BATTERY_PASS`].
+#[cfg_attr(test, allow(dead_code))]
+fn spawn_proof(pm: Endpoint, vfs: Endpoint) -> bool {
+    let pid = match fork(pm) {
+        0 => {
+            // The child, as in the rotation: on success this never returns.
+            let rc = exec_request(pm, SPAWN.path.as_bytes());
+            report_rc(vfs, SPAWN_MARKER, b"exec", rc);
+            exit_request(pm, EXEC_REFUSED)
+        }
+        pid if pid > 0 => pid,
+        rc => {
+            report_rc(vfs, SPAWN_MARKER, b"fork", rc);
+            return false;
+        }
+    };
+    match wait_pid(pm, pid) {
+        Ok((got, status)) if got == pid => {
+            if exit_is_expected(&SPAWN, status) {
+                let _ = vfs_write(vfs, STDOUT, SPAWN_OK_LINE);
+            } else {
+                let mut line = [0u8; SPAWN_FAIL_LEN];
+                let n = spawn_fail_line(&mut line, status);
+                let _ = vfs_write(vfs, STDERR, &line[..n]);
+            }
+            false
+        }
+        Ok((got, _)) => {
+            let mut line = [0u8; SPAWN_FAIL_LEN];
+            let n = spawn_wrong_pid_line(&mut line, got);
+            let _ = vfs_write(vfs, STDERR, &line[..n]);
+            true
+        }
+        Err(rc) => {
+            report_rc(vfs, SPAWN_MARKER, b"wait", rc);
+            true
+        }
+    }
+}
+
+/// Room for the longest line [`spawn_fail_line`] and [`spawn_wrong_pid_line`]
+/// write: the 29 bytes up to and including `FAIL `, then `killed sig=` and
+/// ten digits at most (51 with the newline; `status=0x` and eight is 47,
+/// `wait pid=` and ten is 49).
+const SPAWN_FAIL_LEN: usize = 64;
+
+/// Write [`spawn_proof`]'s line for a `spawn` reaped with a status it should
+/// not have, with its newline, to the front of `line`, and return the length:
+/// `minix.rs battery: spawn FAIL killed sig=<n>` when a signal ended it,
+/// `minix.rs battery: spawn FAIL status=0x<hex>` for anything else — the
+/// spellings [`rotation_fail_line`] uses.
+fn spawn_fail_line(line: &mut [u8], status: i32) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: spawn FAIL ");
+    if let WaitStatus::Signaled(sig) = decode(status) {
+        n = append_killed(line, n, sig);
+    } else {
+        n = append(line, n, b"status=0x");
+        n = append_hex(line, n, status as u32);
+    }
+    append(line, n, b"\n")
+}
+
+/// Write `minix.rs battery: spawn FAIL wait pid=<got>` and a newline to the
+/// front of `line`, and return the length: a wait by pid that PM answered
+/// with another child's.
+fn spawn_wrong_pid_line(line: &mut [u8], got: i32) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: spawn FAIL wait pid=");
+    n = append_dec(line, n, u64::from(got.unsigned_abs()));
+    append(line, n, b"\n")
 }
 
 /// The fork rotation (chunk 6, spec B7): [`ROTATION_ROUNDS`] rounds of
@@ -839,7 +1015,8 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 ///
 /// **After an abandoned round** (`abandoned`: a `wait()` of the rotation
 /// failed with children outstanding, and `rotation FAIL … wait` has already
-/// failed the boot) a round's children were never reaped and may be alive and
+/// failed the boot — or [`spawn_proof`]'s wait for `spawn` failed, and `spawn
+/// FAIL wait` has) a round's children were never reaped and may be alive and
 /// still printing; nothing here can tell when the last of them is gone, since
 /// a `wait()` that failed once cannot be trusted to count them. Two things
 /// follow, and between them **the battery never exits with [`BATTERY_PASS`]
@@ -1013,7 +1190,9 @@ const _: () = assert!(PROOF_CHILD_PASS != PROOF_CHILD_FAIL);
 /// the whole boot when unfed, or when fed and never typed at. Slice 6.6's
 /// [`fork_hvc0_probe`] costs a second, on the same terms; the battery itself
 /// holds a third, and a round of the rotation five more while it runs — eight
-/// of the fork pool's twelve at the widest point.
+/// of the fork pool's twelve at the widest point. ([`spawn_proof`], after the
+/// rotation, takes two — `spawn` and its one live child — where the round's
+/// five were: five of the twelve.)
 #[cfg_attr(test, allow(dead_code))]
 fn fork_stdin_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
     fork_proof_child(pm, vfs, STDIN_MARKER, stdin_probe_child)
@@ -3806,6 +3985,56 @@ mod tests {
             FORBIDDEN
                 .lines()
                 .any(|l| l == "minix.rs battery: rotation FAIL")
+        );
+    }
+
+    /// [`spawn_proof`]'s target, the statuses it accepts and its lines.
+    #[test]
+    fn the_spawn_step_and_its_lines() {
+        use minixrs_kernel_shared::signal::SIGTERM;
+        // An absolute path off the root filesystem, and not a rotation entry:
+        // the rotation's fork slots are named by boot markers (spec R9).
+        assert_eq!(SPAWN.path, ROOTFS_SPAWN_PATH);
+        assert!(SPAWN.path.starts_with('/'));
+        assert!(ROTATION.iter().all(|t| t.path != SPAWN.path));
+        // 0, or `worker`'s code when `worker` was packed in its place.
+        assert!(exit_is_expected(&SPAWN, 0));
+        assert!(exit_is_expected(&SPAWN, wexit(EXEC_STACK_PROBE_PASS)));
+        // Not the code of any of its failed steps, not a refused exec, and
+        // not a death -- a status of 0 in the exit byte with a signal under it.
+        for code in [1, 10, 11, 12, 13, 14, 15, 16, EXEC_REFUSED] {
+            assert!(!exit_is_expected(&SPAWN, wexit(code)), "exit {code}");
+        }
+        assert!(!exit_is_expected(&SPAWN, SIGTERM));
+        assert!(!exit_is_expected(&SPAWN, SIGSEGV));
+
+        assert_eq!(SPAWN_OK_LINE, b"minix.rs battery: spawn ok\n");
+        let mut line = [0u8; SPAWN_FAIL_LEN];
+        // `spawn`'s first fork failing: its EXIT_FORK_A.
+        let n = spawn_fail_line(&mut line, wexit(10));
+        assert_eq!(&line[..n], b"minix.rs battery: spawn FAIL status=0xa00\n");
+        let n = spawn_fail_line(&mut line, wexit(EXEC_REFUSED));
+        assert_eq!(&line[..n], b"minix.rs battery: spawn FAIL status=0x4500\n");
+        let n = spawn_fail_line(&mut line, SIGSEGV);
+        assert_eq!(&line[..n], b"minix.rs battery: spawn FAIL killed sig=11\n");
+        // The longest of each spelling fits and ends in its newline.
+        let n = spawn_fail_line(&mut line, -1);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: spawn FAIL status=0xffffffff\n"
+        );
+        let n = spawn_fail_line(&mut line, 0x7f);
+        assert_eq!(&line[..n], b"minix.rs battery: spawn FAIL killed sig=127\n");
+        let n = spawn_wrong_pid_line(&mut line, i32::MIN);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: spawn FAIL wait pid=2147483648\n"
+        );
+        // One forbidden family covers every spelling, `report_rc`'s too.
+        assert!(
+            FORBIDDEN
+                .lines()
+                .any(|l| l == "minix.rs battery: spawn FAIL")
         );
     }
 

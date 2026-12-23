@@ -113,13 +113,18 @@ pub const STACK_ALIGN: usize = 16;
 /// here only because `kernel-shared` is the one crate both already depend on.
 ///
 /// It is a distinctive non-zero value rather than the obvious `0` because
-/// *silence must not read as success*. PM's kill path (`mproc::handle_kill_in`)
-/// marks a signalled process a zombie **without touching `exit_status`**, so a
-/// worker that died before reporting — say it faulted dereferencing a pointer
-/// out of a malformed frame, which VM turns into a SIGSEGV rather than an
-/// unhandled EL0 abort — is reaped with status 0. With `0` meaning "pass", that
-/// is a boot log cheerfully announcing that the frame it never managed to read
-/// was fine.
+/// *silence must not read as success*: `0` is what a worker that exits without
+/// having checked anything leaves behind, and with `0` meaning "pass" that is
+/// a boot log cheerfully announcing that a frame nobody read was fine.
+///
+/// A worker that *died* before reporting — say it faulted dereferencing a
+/// pointer out of a malformed frame, which VM turns into a SIGSEGV rather than
+/// an unhandled EL0 abort — is not that case since pre-Phase-7 chunk 8: PM's
+/// one termination path records the signal, so the child is reaped with the
+/// signal's number in the low seven bits of its status and no exit code at
+/// all ([`crate::wstatus`]), and the battery names it (`exec stack FAIL killed
+/// sig=11`). Until then PM's kill path left `0` in a killed child's status,
+/// and the sentinel was the only thing telling that death from a pass.
 pub const EXEC_STACK_PROBE_PASS: i32 = 0x5A;
 
 // The status round-trips through MINIX's `W_EXITCODE` (`(s & 0xff) << 8`), so it
@@ -140,8 +145,11 @@ const _: () = assert!(EXEC_STACK_PROBE_PASS > 0 && EXEC_STACK_PROBE_PASS <= 0xff
 /// (`Message`, call numbers, endpoints, errnos); no generated C header carries
 /// it. It is a handshake between two userland programs, kept here for the
 /// same reason as its sibling: `kernel-shared` is the one crate both already
-/// depend on. And it is positive for the same reason: a battery that PM's kill
-/// path took is reaped with status 0, which must not read as a pass.
+/// depend on. And it is positive for the same reason: 0 is what a battery that
+/// exits without having run to its end leaves behind, and must not read as a
+/// pass. (A battery a signal ended is reaped with the signal in its status,
+/// since pre-Phase-7 chunk 8, and `init` names it: `battery FAIL killed
+/// sig=<n>`. Until then PM's kill path left 0 there too.)
 pub const BATTERY_PASS: i32 = 0x42;
 
 const _: () = assert!(BATTERY_PASS > 0 && BATTERY_PASS <= 0xff);

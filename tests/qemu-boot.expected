@@ -193,7 +193,21 @@ minix.rs booting on aarch64
 
 # (Stub D's designed SIGSEGV chain -- `[pf] proc=D`, `SYS_KILL ... sig=11`,
 # `SYS_EXIT target=D` -- is tests/qemu-boot.stubs.expected's since pre-Phase-7
-# chunk 6. No process of this boot is killed by a signal.)
+# chunk 6. No process of this boot is killed by a signal THE KERNEL RAISES.
+# One is killed: `spawn`'s spinning child, by its parent's kill(SIGTERM)
+# (pre-Phase-7 chunk 8, near the end of this file). That is PM_KILL, which PM
+# carries out itself without SYS_KILL, so it prints no `[ksys SYS_KILL]` line.)
+#
+# NONE OF `spawn`'s FORKS, EXECS OR EXITS IS IN THESE HEADS, and none moves a
+# line above (pre-Phase-7 chunk 8, spec R9). The battery execs /bin/spawn once
+# AFTER its rotation's third round is reaped: by then the boot has made 16
+# successful execs and more forks and exits than that, so `spawn`'s own exec,
+# its two forks and its children's exits are past every head and short of the
+# hundredth call. It holds two fork slots at its widest (itself and one child
+# at a time) where a round held five, in whichever slots are free. The one
+# kernel line it does cause is its child's exec of /bin/args WITH ARGUMENTS,
+# traced by a head of its own (EXEC_ARGS_TRACE_HEAD, kernel/src/system/
+# do_exec.rs) -- the `[exec] argc=4 envc=1` line in that block.
 
 # RS's periodic kernel alarm: assert only the FIRST fire (always inside the
 # head carve-out) -- timing-robust under slow CI TCG, unlike a fire count
@@ -1181,7 +1195,8 @@ minix.rs fileio: malloc ok
 # makes from more than one source (spec U2 -- an object per source and one
 # link in the in-tree musl flavour, one driver call over both sources in the
 # SDK one). It is the third row of kernel/build.rs's C_PROGRAMS and the fifth
-# entry of the battery's ROTATION, so it is exec'd three times, once a round.
+# entry of the battery's ROTATION, so it is exec'd three times, once a round
+# -- and a fourth time, with arguments, by `spawn` (pre-Phase-7 chunk 8).
 # In the sysroot-absent fallback `worker` is packed as /bin/args too, so the
 # exec line below stays and the two after it go missing -- the same way
 # hello's and fileio's do.
@@ -1195,10 +1210,16 @@ name=args src=grant entry=
 
 # The argument vector the kernel's exec built, read by ordinary C through
 # main's parameters and printed by a function DEFINED IN print.c. One argument
-# today, the basename of the exec'd path -- what PM hands the kernel as the
-# exec name, and what do_exec writes as argv[0]. (Arguments to exec are
-# pre-Phase-7 chunk 8's; this program is its ready target, and this line is
-# the one that will grow.) The program makes stdout fully buffered before it
+# here, the basename of the exec'd path -- what PM hands the kernel as the
+# exec name, and what do_exec writes as argv[0] for an exec that carries no
+# argument block, which is every exec the battery's rotation makes. (Since
+# pre-Phase-7 chunk 8 an exec CAN carry arguments and an environment, and the
+# program prints all of both on this one line: `spawn` execs it with four
+# arguments and one environment string, and that longer line is required in
+# the chunk 8 block near the end of this file. This line is a prefix of
+# nothing there -- `argc=4` differs at the count -- and with no environment
+# nothing follows the last argument, so the rotation's line is byte for byte
+# what it was before the program grew.) The program makes stdout fully buffered before it
 # prints, so this line and the next reach the console together, in the one
 # write of main's fflush: left line buffered, printf sent this line's newline
 # as a second write, and another process's text stood between the two (seen
@@ -1215,7 +1236,9 @@ minix.rs args: argc=1 argv[0]=args
 # BEGAN `350` would pass; no three-digit sum but 350 does.) Mutation-tested:
 # one table entry changed (13 -> 14) prints `sum=357` and this line is MISSING
 # with every other marker in place. A failed fflush is exit status 1, which
-# the battery reports as `rotation FAIL`.
+# the battery reports as `rotation FAIL`. (Exit status 0 is for argc == 1, the
+# rotation's exec; with more arguments the program exits with argc, which is
+# what `spawn` reads back.)
 minix.rs args: two-file ok sum=350
 
 # ---------------------------------------------------------------------------
@@ -1896,6 +1919,117 @@ minix.rs battery: kbd ok n=14
 [diag vgpu] flush ok n=1
 
 # ---------------------------------------------------------------------------
+# Pre-Phase-7 chunk 8: processes from C -- /bin/spawn, and /bin/args with
+# arguments.
+# ---------------------------------------------------------------------------
+#
+# `userland/spawn` is plain POSIX C: fork, execve with an argument vector and
+# an environment, waitpid by pid and with WNOHANG, kill, getpid and getppid,
+# each through the musl fork's shim onto PM (PM_FORK, PM_EXEC with an argument
+# block, PM_WAIT with a pid and options, PM_KILL, PM_GETPID). It is the fourth
+# row of kernel/build.rs's C_PROGRAMS, installed as /bin/spawn, and the
+# battery execs it ONCE, after its rotation's last round has been reaped and
+# before it waits for its proof children -- not a rotation entry, so no
+# fork-slot line above moves (spec R9). Every line it prints is one write(2)
+# of a whole line; it keeps no stdio buffer, so nothing is printed twice by a
+# forked child.
+#
+# All eight lines hold on both root backends and need no host help: an unfed
+# boot prints them. In the sysroot-absent fallback `worker` is packed as
+# /bin/spawn too, so the seven that `spawn` and its child cause go missing --
+# the same way hello's, fileio's and args's do -- and the battery's own
+# `spawn ok` stays (it accepts `worker`'s exit code from the stand-in, as the
+# rotation does).
+#
+# WHAT THE PROGRAM DOES NOT PROVE: the wake of a parent ALREADY BLOCKED in
+# waitpid when the kill lands (its kill comes before its wait; that order is
+# PM's host tests'), descriptors across fork (none are inherited yet), and
+# anything about a signal with a handler (there are none).
+
+# Step 1, the child's half. `spawn` forks child A, and A -- having checked
+# getppid() against the getpid() its parent took before the fork -- execve()s
+# /bin/args with argv = {"args", "one", "two", "three"} and envp =
+# {"MINIXRS_PROOF=1"}. The C library flattens the two vectors into one
+# argument block on its own stack and PM_EXEC names it; the kernel copies the
+# block out of A's old address space and builds the frame. This is the
+# kernel's line for that exec: four arguments and one environment string were
+# counted and validated (the block's NUL count must equal argc + envc). Every
+# other `[exec]` line of the boot reads `argc=1 envc=0`.
+#
+# IT IS PRINTED BY A TRACE HEAD OF ITS OWN. This exec is about the eighteenth
+# successful one of the boot -- past EXEC_TRACE_HEAD's six and short of the
+# hundredth -- so do_exec also traces the first exec that CARRIES A BLOCK
+# (EXEC_ARGS_TRACE_HEAD = 1), wherever it falls. `spawn`'s is the only exec
+# with a block that any boot makes, so the first is this one. Cut before
+# `auxv=`: the count of auxv pairs is the linked image's, not the arguments'.
+[exec] argc=4 envc=1
+
+# ...and the EL0 half, which is the one that proves the bytes: `args` reads
+# main's three parameters and prints every argument and every environment
+# string on one line, in one write. THE WHOLE LINE IS ASSERTED -- the count,
+# each argument in its place with its index, and the environment string with
+# its `=` and value -- so a block that arrived short, reordered, or with the
+# environment run into the arguments does not match. argv[0] is `args` because
+# the caller said so (its first string), not because the path's basename is:
+# with a block the kernel no longer writes the name there.
+minix.rs args: argc=4 argv[0]=args argv[1]=one argv[2]=two argv[3]=three env[0]=MINIXRS_PROOF=1
+
+# Step 1, the parent's half. waitpid(A, &status, 0) -- BY PID -- returned A,
+# and the status says a normal exit with code 4: `args` exits with its argc
+# when it has more than one argument. `ppid ok` is printed with it and is
+# inferred from it: A exits 4 only by becoming `args`, and it execs only after
+# its getppid() equalled the parent's getpid() (a mismatch is A's own `ppid
+# FAIL ppid=<n> want=<n>` and exit 101; a refused exec, `exec FAIL errno=<n>`
+# and 102 -- both forbidden, and the parent then prints `exited FAIL rc=<pid>
+# errno=<n> status=0x<hex>`). The 4 is formatted from WEXITSTATUS, not typed.
+minix.rs spawn: ppid ok
+minix.rs spawn: exited status=4
+
+# Step 2. `spawn` forks child B, which spins for ever, and polls it ONCE with
+# waitpid(B, &status, WNOHANG): the answer must be 0 -- a live child, nothing
+# to reap, and the call did not block (a PM that ignored the option would
+# leave `spawn` waiting for a child that never exits, and this line and
+# everything after it missing). THE POLL IS ON B, NOT ON A as spec P10 has
+# it: A may already be dead when its parent polls, and then the right answer
+# is A's pid -- a race. B cannot have exited.
+minix.rs spawn: wnohang ok
+
+# Step 3. kill(B, SIGTERM) answered 0, and waitpid(B) then handed back B with
+# a status for which WIFSIGNALED holds and WTERMSIG is SIGTERM: PM terminated
+# B itself, recorded the signal in the low seven bits of its status, and woke
+# (or, here, simply answered) the parent. 15 is formatted from WTERMSIG. The
+# kill precedes the wait, so B is a zombie -- or still being torn down -- when
+# its parent asks.
+minix.rs spawn: killed sig=15
+
+# Step 4, straight after reaping B with no fork in between: five requests
+# that must each answer -1 with one errno. kill(B, 0) is ESRCH (the reaped
+# pid names nobody -- true only until the next fork, since PM hands a new
+# process the highest live pid plus one, which is why no fork may come
+# first); kill(1, SIGTERM) is EPERM (init is not killable); waitpid(1) is
+# ECHILD (init is not this process's child); execve("args", ...) is ENOENT (a
+# path with no leading `/`, refused in the C library: PM would read it as a
+# boot-module name); and execve("/bin/args") with one 4200-byte argument is
+# E2BIG (past the 4096-byte block). n=5 is the count of probes that passed,
+# formatted, and the line is printed only when it is five. THE LINE ITSELF IS
+# THE ROLLBACK PROOF for the two execs: it is printed, after both, by the
+# program that asked to be replaced. A wrong one prints `denials FAIL <name>
+# rc=<n> errno=<n>` (forbidden), once per probe that was wrong.
+minix.rs spawn: denials ok n=5
+
+# The battery's verdict on the program: it forked, the child exec'd
+# /bin/spawn, the battery waited for THAT pid (its one wait by pid -- every
+# other wait() it makes is for any child, and a proof child that exits
+# meanwhile stays a zombie for the end to reap) and the status was a normal
+# exit with code 0, which `spawn` returns only when all four steps passed.
+# Any other end is `minix.rs battery: spawn FAIL ...` (forbidden): `status=
+# 0x<hex>` with the exit code of the first step that failed, `killed sig=<n>`,
+# or `fork|exec|wait rc=-<N>`. Like every proof here, a failure does not
+# change what the battery exits with -- unless the wait itself failed, which
+# leaves a child unreaped and is treated as an abandoned round is.
+minix.rs battery: spawn ok
+
+# ---------------------------------------------------------------------------
 # Pre-Phase-7 chunk 6: the proof battery out of init -- a rotation that ends,
 # a battery that exits, and a PID 1 that reaps it.
 # ---------------------------------------------------------------------------
@@ -1905,6 +2039,9 @@ minix.rs battery: kbd ok n=14
 # (near the top) are this chunk's too. The three lines here are what the split
 # added to the END of a boot. All three hold on both root backends -- nothing
 # in them depends on which driver serves the root -- so they are common.
+# (Pre-Phase-7 chunk 8's block, above, comes between the first of them and the
+# second in the log: the battery runs `spawn` after its rotation and before
+# it waits for its proof children.)
 
 # The rotation is finite now, and it checks itself (spec B7). The battery runs
 # ROTATION_ROUNDS = 3 rounds; a round forks `worker`, `/bin/hello`, `bigprog`,

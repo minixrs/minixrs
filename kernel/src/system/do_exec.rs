@@ -127,7 +127,8 @@ const _: () = assert!(EXEC_NAME_LEN <= PROC_NAME_LEN);
 /// Leading `SYS_EXEC` calls traced explicitly, plus an every-100th steady
 /// sample — the shape `do_fork`'s and `do_exit`'s traces have, with
 /// `do_fork`'s head; `do_exit`'s is one longer (7, since pre-Phase-7 chunk 7).
-/// Only successful execs are counted.
+/// Only successful execs are counted. (One more is traced outside this shape:
+/// the first that carries an argument block, [`EXEC_ARGS_TRACE_HEAD`].)
 ///
 /// The head is exactly full for the required boot markers: the battery's
 /// exec and the five of its first round (`worker`, `hello`, `bigprog`,
@@ -138,6 +139,19 @@ const _: () = assert!(EXEC_NAME_LEN <= PROC_NAME_LEN);
 const EXEC_TRACE_HEAD: u64 = 6;
 const EXEC_TRACE_EVERY: u64 = 100;
 static EXEC_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Leading successful `SYS_EXEC` calls **that carry an argument block** traced
+/// wherever they fall in the count above (pre-Phase-7 chunk 8).
+///
+/// The head above is spent on the boot's first six execs, none of which has a
+/// block, and the first exec that has one — `spawn`'s of `/bin/args`, after
+/// the battery's rotation, about the eighteenth of the boot — is past it and
+/// short of the hundredth. Without this its `[exec] argc=4 envc=1` line, the
+/// kernel's half of "the arguments arrived", would be a line no boot prints.
+/// One, because one is what the marker needs: a shell will exec with a block
+/// every time, and this must not turn into a line per command.
+const EXEC_ARGS_TRACE_HEAD: u64 = 1;
+static EXEC_ARGS_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// `SYS_EXEC` — load the named image into a fresh address space for the
 /// target, discard its old image, and resume it at the new entry point.
@@ -379,7 +393,11 @@ pub(super) fn do_exec(
     unsafe { sched::rts_unset(&mut proc_table[target_idx], RTS_RECEIVING) };
 
     let n = EXEC_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    if n <= EXEC_TRACE_HEAD || n.is_multiple_of(EXEC_TRACE_EVERY) {
+    // Counted only for an exec with a block, so the legacy execs do not use
+    // the second head up; see [`EXEC_ARGS_TRACE_HEAD`].
+    let first_with_block =
+        args_len != 0 && EXEC_ARGS_COUNT.fetch_add(1, Ordering::Relaxed) < EXEC_ARGS_TRACE_HEAD;
+    if n <= EXEC_TRACE_HEAD || n.is_multiple_of(EXEC_TRACE_EVERY) || first_with_block {
         // `name=… src=… entry=` keeps the two asserted substrings adjacent, so
         // one marker proves *program and form together* — which is what makes
         // "the C program came out of the filesystem" assertable at all, since

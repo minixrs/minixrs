@@ -3,7 +3,9 @@
 //! `SYS_EXIT` — terminate a target process and free its slot.
 //!
 //! PM's kill and exit paths end here: once PM decides a process is done —
-//! signal disposition terminate, or a voluntary `PM_EXIT` — it issues
+//! signal disposition terminate, whether the kernel raised the signal (VM's
+//! `SIGSEGV`) or another process sent it with `PM_KILL`, or a voluntary
+//! `PM_EXIT` — it issues
 //! `SYS_EXIT` on the target, exactly MINIX 3's `pm_exit → sys_clear →
 //! clear_proc` shape (`kernel/system/do_clear.c`). Slice 4.6 completes the
 //! 4.5 "exit-lite" into full teardown, in MINIX's order:

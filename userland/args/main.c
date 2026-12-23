@@ -12,15 +12,25 @@
  * in the SDK one. Exec'd by the proof battery (userland/battery) out of the
  * filesystem (/bin/args), exactly as hello is, once per round of its rotation.
  *
- * Two lines, both on stdout:
+ * Two lines, both on stdout. As the battery's rotation execs it -- no argument
+ * block, so the kernel builds the one-argument frame and an empty
+ * environment -- they are:
  *
  *   minix.rs args: argc=1 argv[0]=args
  *   minix.rs args: two-file ok sum=350
  *
- * The first is the argument vector the kernel's exec built, read by ordinary
- * C through main's own parameters and printed by a function in print.c: one
- * argument today, the program's name. (Arguments to exec are pre-Phase-7 chunk
- * 8's, and this program is its ready target.)
+ * The first is the whole of what the kernel's exec built, read by ordinary C
+ * through main's own three parameters and printed by a function in print.c:
+ * EVERY argument, then EVERY environment string, on the one line. Since
+ * pre-Phase-7 chunk 8 an exec can carry arguments and an environment, and
+ * this program is the target `spawn` (userland/spawn) proves that with:
+ * execve("/bin/args", {"args", "one", "two", "three"}, {"MINIXRS_PROOF=1"})
+ * prints
+ *
+ *   minix.rs args: argc=4 argv[0]=args argv[1]=one argv[2]=two argv[3]=three env[0]=MINIXRS_PROOF=1
+ *
+ * With no environment nothing follows the last argument, which is what keeps
+ * the rotation's line byte for byte what it was before the program grew.
  *
  * The second is a number neither file holds: print.c has a table, this file
  * has the multiplier. There is deliberately NO check of it here -- a
@@ -30,12 +40,24 @@
  * either half changes.
  *
  * Both lines leave in ONE write, at the fflush that ends main: stdout is made
- * fully buffered first. The reason is in main.
+ * fully buffered first. The reason is in main. (One write as long as the two
+ * lines fit stdio's buffer, BUFSIZ, 1024 bytes: every exec the boot makes of
+ * this program is far inside it. An argument block near the exec limit, 4096
+ * bytes, would leave in several.)
  *
  * No line here says FAIL. The one thing that can go wrong without the kernel
- * or the battery saying so is the output not reaching the console, and that is
- * the exit status: 0 only when the flush succeeded, so anything else is the
- * battery's `rotation FAIL ... status=0x100`.
+ * or whoever exec'd it saying so is the output not reaching the console, and
+ * that is the exit status:
+ *
+ *   0        argc == 1 and the flush succeeded -- the rotation's exec, and the
+ *            status the battery checks it for;
+ *   argc     argc > 1 and the flush succeeded: the count itself, so the
+ *            parent that passed the arguments can read back how many arrived
+ *            (`spawn` expects 4). Capped at EXIT_ARGC_MAX, since an exit
+ *            status keeps eight bits;
+ *   1        setvbuf or the flush failed -- the battery's `rotation FAIL ...
+ *            status=0x100`. It cannot be taken for a count: a count is only
+ *            reported when it is 2 or more.
  */
 
 #include <stdio.h>
@@ -45,7 +67,12 @@
 /* What print.c's table is multiplied by. 50 x 7 = 350. */
 #define MULTIPLIER 7
 
-int main(int argc, char **argv)
+/* The largest argument count the exit status reports as itself: the status
+ * PM keeps is one byte, so 256 arguments would exit 0 and 257 would exit 1 --
+ * the two statuses that mean something else here. */
+#define EXIT_ARGC_MAX 255
+
+int main(int argc, char **argv, char **envp)
 {
 	/*
 	 * Fully buffered from the first byte, so that a line is never sent in
@@ -62,7 +89,7 @@ int main(int argc, char **argv)
 	if (setvbuf(stdout, NULL, _IOFBF, 0) != 0)
 		return 1;
 
-	args_print(argc, argv);
+	args_print(argc, argv, envp);
 	printf("minix.rs args: two-file ok sum=%ld\n",
 	       args_weighted_sum(MULTIPLIER));
 
@@ -71,5 +98,9 @@ int main(int argc, char **argv)
 	 * came. One write: everything buffered, and nothing beside it. */
 	if (fflush(stdout) != 0)
 		return 1;
-	return 0;
+
+	/* The header comment has the three statuses. */
+	if (argc <= 1)
+		return 0;
+	return argc > EXIT_ARGC_MAX ? EXIT_ARGC_MAX : argc;
 }

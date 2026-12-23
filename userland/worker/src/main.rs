@@ -65,16 +65,17 @@ const STDERR: i32 = 2;
 /// under. The kernel copies the `SYS_EXEC` name field into the frame, so this
 /// checks the exact bytes it wrote, which is the point of the probe.
 ///
-/// Four entries, not one, and the others are not hypothetical. Since slice 5.6
+/// Five entries, not one, and the others are not hypothetical. Since slice 5.6
 /// the exec target is named by the caller (the battery's `ROTATION`), and when
 /// the musl sysroot is absent `kernel/build.rs` packs **this** ELF under the
-/// names of the C programs — `hello`, `fileio` (since pre-Phase-6 chunk 5) and
-/// `args` (since pre-Phase-7 chunk 7) — as its fallback, so the same binary
-/// really does run under any of the four.
+/// names of the C programs — `hello`, `fileio` (since pre-Phase-6 chunk 5),
+/// `args` (since pre-Phase-7 chunk 7) and `spawn` (since pre-Phase-7 chunk 8,
+/// exec'd by the battery once, after its rotation) — as its fallback, so the
+/// same binary really does run under any of the five.
 /// Hardcoding `worker` made that fallback print `stack FAIL`, which is on the
 /// forbidden list: a missing sysroot would have looked like a broken exec ABI.
 /// Every row of `kernel/build.rs`'s `C_PROGRAMS` needs its name here.
-const ARGV0_NAMES: [&[u8]; 4] = [b"worker", b"hello", b"fileio", b"args"];
+const ARGV0_NAMES: [&[u8]; 5] = [b"worker", b"hello", b"fileio", b"args", b"spawn"];
 
 /// Link base of this image (`user.ld`). `AT_PHDR` must point into the first
 /// `PT_LOAD`, whose `p_vaddr` is exactly this.

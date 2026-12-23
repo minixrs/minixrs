@@ -22,13 +22,18 @@
  */
 static const long table[] = { 3, 5, 8, 13, 21 };
 
-void args_print(int argc, char **argv)
+void args_print(int argc, char **argv, char **envp)
 {
 	int i;
 
 	printf("minix.rs args: argc=%d", argc);
 	for (i = 0; i < argc; i++)
 		printf(" argv[%d]=%s", i, argv[i]);
+	/* The environment is a NULL-terminated vector with no count of its
+	 * own: the kernel's frame ends it with the NULL this loop stops at,
+	 * and an exec without an environment leaves that NULL first. */
+	for (i = 0; envp != NULL && envp[i] != NULL; i++)
+		printf(" env[%d]=%s", i, envp[i]);
 	printf("\n");
 }
 
