@@ -1,6 +1,7 @@
 # Pre-Phase-7 chunk 8 — processes from C
 
-**Status:** draft 2026-12-23, awaiting approval. **Phase file:**
+**Status:** approved 2026-12-23 in chat, with R10 amended (the fork is edited by a separate session,
+from a hand-off plan). **Phase file:**
 [`phase-7-prep.md`](../../plans/phase-7-prep.md#chunk-8-processes-from-c). **Branch:**
 `chore/phase-7-prep-chunk-8`.
 
@@ -167,10 +168,15 @@ for offsets that existed only in doc comments (`PM_GETPID_PPID_OFF`, `PM_EXIT_ST
 `PM_WAIT_*`, `PM_KILL_*`, `PM_EXEC_ARGS_*`, `PM_EXEC_ARGS_MAX`), all emitted to `callnr.h`; the
 fork's hand-spelled `PM_EXIT_STATUS_OFF` is deleted. No existing value moves. The fork commit and
 the `external/musl` bump land in this PR; `CHANGELOG.md` gets an Unreleased line (this is `0.3.0`'s
-content; no crate version is bumped). The fork is committed in its own checkout, signed, and pushed
-by the user before this PR is. A tooling hand-off plan (`…-processes-from-c-tooling.md`) lists the
-SDK sysroot rebuild, the exported patch, and the carried image-base correction; this session does
-not edit the tooling repo.
+content; no crate version is bumped). **Nothing in the fork is edited from this session.** Its half
+is a hand-off plan,
+[`2026-12-23-processes-from-c-musl.md`](../plans/2026-12-23-processes-from-c-musl.md), executed by a
+separate session in the fork's checkout once this branch carries the ABI names; that session signs
+its own commit and the user pushes it before this PR is pushed. This session then bumps the
+submodule to that commit. A second hand-off,
+[`2026-12-23-processes-from-c-tooling.md`](../plans/2026-12-23-processes-from-c-tooling.md), lists
+the SDK sysroot rebuild, the exported patch and the carried image-base correction for the tooling
+repo.
 
 ### P10 — the proof: `spawn`, and `args` grown
 
@@ -229,19 +235,19 @@ marker files' commentary. PM's "one page" stack comment is corrected in passing.
 
 ## 5. Rulings to check
 
-| #   | Ruling                                                                                 | If wrong                                                                 |
-| --- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| R1  | The kernel reads the argument block from the caller; PM forwards address and counts    | An ABI change to move it: the `PM_EXEC` fields stay, `SYS_EXEC`'s change |
-| R2  | One page bounds the whole frame; `E2BIG` past it; the buffer stays on the kernel stack | One constant, and a static buffer if the stack proves tight              |
-| R3  | `waitpid(0)` means any child; `WUNTRACED`/`WCONTINUED` are accepted no-ops             | A PM-only change when process groups arrive; no wire change              |
-| R4  | Any user process may kill any other; boot servers and `init` are `EPERM`               | A check added in PM with uids; no wire change                            |
-| R5  | Stop signals are ignored, not terminating; PM kills directly, not through `SYS_KILL`   | The disposition table is one function; job control rewrites it anyway    |
-| R6  | `clone` is `fork` only; `vfork` becomes `fork`; `posix_spawn`/`system` stay broken     | Threads and pipes are Phase 7 design; nothing here to undo               |
-| R7  | `execve` of a relative path is `ENOENT` in the shim; `tkill`-to-self is in scope       | Two shim cases                                                           |
-| R8  | `fork` does not duplicate descriptors; no reparenting (P8)                             | Chunk 10 owns both; a shell slice cannot start without the first         |
-| R9  | `spawn` runs once after the rotation, not in it                                        | One battery step moved; markers recomputed                               |
-| R10 | The fork is committed locally by this session; the tooling repo gets a plan, not edits | Hand the fork commit to a separate session as a plan instead             |
-| R11 | SCHED's silent drop of unknown requests is left alone                                  | Three lines in SCHED                                                     |
+| #   | Ruling                                                                                                          | If wrong                                                                 |
+| --- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| R1  | The kernel reads the argument block from the caller; PM forwards address and counts                             | An ABI change to move it: the `PM_EXEC` fields stay, `SYS_EXEC`'s change |
+| R2  | One page bounds the whole frame; `E2BIG` past it; the buffer stays on the kernel stack                          | One constant, and a static buffer if the stack proves tight              |
+| R3  | `waitpid(0)` means any child; `WUNTRACED`/`WCONTINUED` are accepted no-ops                                      | A PM-only change when process groups arrive; no wire change              |
+| R4  | Any user process may kill any other; boot servers and `init` are `EPERM`                                        | A check added in PM with uids; no wire change                            |
+| R5  | Stop signals are ignored, not terminating; PM kills directly, not through `SYS_KILL`                            | The disposition table is one function; job control rewrites it anyway    |
+| R6  | `clone` is `fork` only; `vfork` becomes `fork`; `posix_spawn`/`system` stay broken                              | Threads and pipes are Phase 7 design; nothing here to undo               |
+| R7  | `execve` of a relative path is `ENOENT` in the shim; `tkill`-to-self is in scope                                | Two shim cases                                                           |
+| R8  | `fork` does not duplicate descriptors; no reparenting (P8)                                                      | Chunk 10 owns both; a shell slice cannot start without the first         |
+| R9  | `spawn` runs once after the rotation, not in it                                                                 | One battery step moved; markers recomputed                               |
+| R10 | The fork and the tooling repo each get a hand-off plan; neither is edited from this session (the user's ruling) | A wait on the other session before the C proof can boot                  |
+| R11 | SCHED's silent drop of unknown requests is left alone                                                           | Three lines in SCHED                                                     |
 
 ## 6. Out of scope
 
