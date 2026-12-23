@@ -12,10 +12,11 @@
 //! Seeding (mirrors MINIX `pm_init`): PM is pid 0 and its own parent; INIT is
 //! pid 1; every other boot server takes the next free pid in slot order with
 //! RS as parent (RS itself is parented to PM so no server is its own
-//! ancestor); the Phase-4 demo stubs, when the opt-in `boot-stubs` feature
-//! installs them, are ordinary user processes parented to INIT. Boot servers carry [`MF_PRIV_PROC`], which the kill path refuses to
-//! terminate — delivering signals *to* system processes (MINIX's sig2mess)
-//! waits for a consumer (RS restarts).
+//! ancestor); the demo stubs, when the opt-in `boot-stubs` feature installs
+//! them, are ordinary user processes parented to INIT. Boot servers and INIT
+//! carry [`MF_PRIV_PROC`], which both kill paths refuse to terminate —
+//! delivering signals *to* system processes (MINIX's sig2mess) waits for a
+//! consumer (RS restarts).
 //!
 //! Table shape follows `vm/region.rs` / `ds/registry.rs`: a fixed-capacity
 //! `UnsafeCell` static behind a `#[repr(transparent)]` newtype, with all
@@ -33,12 +34,6 @@
 //! shared reference and change nothing: the slot becomes a zombie
 //! ([`set_zombie_in`]) only after the caller's `SYS_EXIT` succeeded, so a
 //! refused exit leaves a live `mproc` entry beside the live kernel proc.
-
-// Forward declarations for pre-Phase-7 chunk 8, task 4 (PM's `terminate`,
-// `PM_WAIT` by pid and `PM_KILL`), which wires the chunk-8 helpers below into
-// `main.rs` and retires the pre-chunk-8 ones they replace. Remove this allow
-// in that task so whatever is left unused shows up.
-#![allow(dead_code)]
 
 use core::cell::UnsafeCell;
 
@@ -84,10 +79,6 @@ pub const MF_PRIV_PROC: u8 = 1 << 1;
 /// its parent `wait()`s and reaps it. Set by [`set_zombie_in`], which every
 /// termination reaches *after* its `SYS_EXIT` succeeded, with the status of an
 /// exit ([`status_exited`]) or of a death by signal ([`status_signaled`]).
-///
-/// The one exception is the pre-chunk-8 [`handle_kill_in`], which sets it ahead
-/// of the caller's `SYS_EXIT` and records no status; it stays only until
-/// `main.rs` moves to the deciders.
 pub const MF_DEAD: u8 = 1 << 2;
 /// This process is a parent blocked in `wait()` with no reapable child yet
 /// ([`wait_in`] answered [`WaitAction::Block`]); [`MProc::wait_pid`] says which
@@ -205,18 +196,6 @@ pub enum KsigDecision {
     Acknowledge,
 }
 
-/// Disposition of a kill request against a slot — the pre-chunk-8 shape, kept
-/// while `main.rs`'s `drain_ksigs` still calls [`handle_kill`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KillAction {
-    /// Ordinary user process: caller should terminate it (`SYS_EXIT`).
-    Terminate,
-    /// Boot system process: refuse — sig2mess is a later slice.
-    SkipPrivileged,
-    /// Unknown, unused, or already-dead slot: nothing to do.
-    NotFound,
-}
-
 /// Seed the table with the boot image and, when `stubs` is set, the demo
 /// stubs. Pure; called once from PM's SEF init via [`seed`], which passes the
 /// `boot-stubs` feature's state. `stubs` is a parameter rather than a `cfg` on
@@ -310,29 +289,6 @@ fn getpid_in(t: &[MProc; NR_MPROCS], slot: usize) -> Option<(i32, i32)> {
     Some((e.pid, t[e.parent_slot].pid))
 }
 
-/// Decide the kill disposition for `slot` and, when it is an ordinary live
-/// user process, mark it dead. The caller performs the actual `SYS_EXIT`.
-///
-/// **The pre-chunk-8 path, and defective in the way spec P3 names:** it marks
-/// the slot dead *before* that `SYS_EXIT`, so a refused exit leaves a dead
-/// `mproc` entry over a live kernel proc; it records no status; and it leaves
-/// an `MF_WAITING` the victim held in place. [`ksig_decide_in`] followed by
-/// [`set_zombie_in`] is the replacement. Kept unchanged so `main.rs` behaves
-/// as it did until it is moved over.
-fn handle_kill_in(t: &mut [MProc; NR_MPROCS], slot: usize) -> KillAction {
-    let Some(e) = t.get_mut(slot) else {
-        return KillAction::NotFound;
-    };
-    if e.flags & MF_IN_USE == 0 || e.flags & MF_DEAD != 0 {
-        return KillAction::NotFound;
-    }
-    if e.flags & MF_PRIV_PROC != 0 {
-        return KillAction::SkipPrivileged;
-    }
-    e.flags |= MF_DEAD;
-    KillAction::Terminate
-}
-
 // ---------------------------------------------------------------------------
 // Fork / exit / wait table management (slice 4.6b). All pure `*_in` helpers.
 // ---------------------------------------------------------------------------
@@ -340,18 +296,6 @@ fn handle_kill_in(t: &mut [MProc; NR_MPROCS], slot: usize) -> KillAction {
 /// True if `slot` holds a live (in-use, not-yet-reaped) process.
 fn in_use_in(t: &[MProc; NR_MPROCS], slot: usize) -> bool {
     t.get(slot).is_some_and(|e| e.flags & MF_IN_USE != 0)
-}
-
-/// The parent slot of `slot`, or `None` if the slot is not in use.
-fn parent_of_in(t: &[MProc; NR_MPROCS], slot: usize) -> Option<usize> {
-    let e = t.get(slot)?;
-    (e.flags & MF_IN_USE != 0).then_some(e.parent_slot)
-}
-
-/// The stored endpoint of `slot`, or `None` if the slot is not in use.
-fn endpoint_of_in(t: &[MProc; NR_MPROCS], slot: usize) -> Option<Endpoint> {
-    let e = t.get(slot)?;
-    (e.flags & MF_IN_USE != 0).then_some(e.endpoint)
 }
 
 /// First free slot in the fork pool `[FORK_POOL_BASE, NR_MPROCS)`, or `None`
@@ -420,44 +364,6 @@ fn set_zombie_in(t: &mut [MProc; NR_MPROCS], slot: usize, status: i32) -> bool {
     e.flags = (e.flags | MF_DEAD) & !MF_WAITING;
     e.wait_pid = WAIT_NONE;
     true
-}
-
-/// Set or clear `slot`'s `MF_WAITING` (parent blocked in `wait()`). Setting it
-/// records a wait for [`WAIT_ANY`] — all the pre-chunk-8 `PM_WAIT` could ask
-/// for; [`wait_in`] is what records a specific pid.
-fn set_waiting_in(t: &mut [MProc; NR_MPROCS], slot: usize, waiting: bool) {
-    if let Some(e) = t.get_mut(slot) {
-        if waiting {
-            e.flags |= MF_WAITING;
-            e.wait_pid = WAIT_ANY;
-        } else {
-            e.flags &= !MF_WAITING;
-            e.wait_pid = WAIT_NONE;
-        }
-    }
-}
-
-/// True if `slot` is a parent blocked in `wait()`.
-fn is_waiting_in(t: &[MProc; NR_MPROCS], slot: usize) -> bool {
-    t.get(slot).is_some_and(|e| e.flags & MF_WAITING != 0)
-}
-
-/// First zombie child of `parent_slot`, as `(slot, pid, exit_status)`, or `None`.
-fn find_zombie_child_in(t: &[MProc; NR_MPROCS], parent_slot: usize) -> Option<(usize, i32, i32)> {
-    t.iter().enumerate().find_map(|(slot, e)| {
-        (e.flags & MF_IN_USE != 0 && e.flags & MF_DEAD != 0 && e.parent_slot == parent_slot)
-            .then_some((slot, e.pid, e.exit_status))
-    })
-}
-
-/// True if `parent_slot` has at least one still-live (non-zombie) child.
-fn has_live_child_in(t: &[MProc; NR_MPROCS], parent_slot: usize) -> bool {
-    t.iter().enumerate().any(|(slot, e)| {
-        slot != parent_slot
-            && e.flags & MF_IN_USE != 0
-            && e.flags & MF_DEAD == 0
-            && e.parent_slot == parent_slot
-    })
 }
 
 /// Release `slot` back to the free pool (fork rollback, or reaping a zombie).
@@ -726,14 +632,6 @@ pub fn getpid(slot: usize) -> Option<(i32, i32)> {
     getpid_in(t, slot)
 }
 
-/// Decide (and record) the kill disposition for `slot` in the global table.
-pub fn handle_kill(slot: usize) -> KillAction {
-    // SAFETY: single-mutator invariant (module note); no other reference into
-    // the table is live during PM's straight-line loop.
-    let t = unsafe { &mut *TABLE.0.get() };
-    handle_kill_in(t, slot)
-}
-
 // Fork / exit / wait wrappers over the global table. Each is the only `unsafe`
 // touching the static; the logic lives in the host-tested `*_in` helpers above.
 // SAFETY (all): single-mutator invariant (module note); PM's straight-line loop
@@ -742,16 +640,6 @@ pub fn handle_kill(slot: usize) -> KillAction {
 /// True if `slot` holds a live process.
 pub fn in_use(slot: usize) -> bool {
     in_use_in(unsafe { &*TABLE.0.get() }, slot)
-}
-
-/// The parent slot of `slot`, or `None` if not in use.
-pub fn parent_of(slot: usize) -> Option<usize> {
-    parent_of_in(unsafe { &*TABLE.0.get() }, slot)
-}
-
-/// The stored endpoint of `slot`, or `None` if not in use.
-pub fn endpoint_of(slot: usize) -> Option<Endpoint> {
-    endpoint_of_in(unsafe { &*TABLE.0.get() }, slot)
 }
 
 /// Allocate a free fork-pool slot, or `None` if the table is full.
@@ -768,11 +656,6 @@ pub fn set_child(slot: usize, parent_slot: usize, endpoint: Endpoint) -> i32 {
 /// slot held no live process. See [`set_zombie_in`].
 pub fn set_zombie(slot: usize, status: i32) -> bool {
     set_zombie_in(unsafe { &mut *TABLE.0.get() }, slot, status)
-}
-
-/// The slot of the live process with `pid`.
-pub fn slot_of_pid(pid: i32) -> Option<usize> {
-    slot_of_pid_in(unsafe { &*TABLE.0.get() }, pid)
 }
 
 /// Serve `PM_WAIT(pid, options)` for `parent_slot`: reap, block, or refuse.
@@ -797,26 +680,6 @@ pub fn kill_decide(pid: i32, sig: i32) -> KillDecision {
 /// table. See [`ksig_decide_in`].
 pub fn ksig_decide(slot: usize, bitmap: u32) -> KsigDecision {
     ksig_decide_in(unsafe { &*TABLE.0.get() }, slot, bitmap)
-}
-
-/// Set or clear `slot`'s waiting flag.
-pub fn set_waiting(slot: usize, waiting: bool) {
-    set_waiting_in(unsafe { &mut *TABLE.0.get() }, slot, waiting)
-}
-
-/// True if `slot` is a parent blocked in `wait()`.
-pub fn is_waiting(slot: usize) -> bool {
-    is_waiting_in(unsafe { &*TABLE.0.get() }, slot)
-}
-
-/// First zombie child of `parent_slot`, as `(slot, pid, exit_status)`.
-pub fn find_zombie_child(parent_slot: usize) -> Option<(usize, i32, i32)> {
-    find_zombie_child_in(unsafe { &*TABLE.0.get() }, parent_slot)
-}
-
-/// True if `parent_slot` has at least one still-live child.
-pub fn has_live_child(parent_slot: usize) -> bool {
-    has_live_child_in(unsafe { &*TABLE.0.get() }, parent_slot)
 }
 
 /// Release `slot` back to the free pool.
@@ -934,35 +797,8 @@ mod tests {
     fn getpid_dead_slot_is_none() {
         let mut t = seeded();
         let d = STUB_D_PROC_NR.get() as usize;
-        assert_eq!(handle_kill_in(&mut t, d), KillAction::Terminate);
+        assert!(set_zombie_in(&mut t, d, status_signaled(SIGSEGV)));
         assert_eq!(getpid_in(&t, d), None, "terminated proc has no pid");
-    }
-
-    #[test]
-    fn kill_user_proc_terminates_and_marks_dead() {
-        let mut t = seeded();
-        let d = STUB_D_PROC_NR.get() as usize;
-        assert_eq!(handle_kill_in(&mut t, d), KillAction::Terminate);
-        assert_ne!(t[d].flags & MF_DEAD, 0);
-    }
-
-    #[test]
-    fn kill_priv_proc_is_skipped() {
-        let mut t = seeded();
-        let vm = VM_PROC_NR.get() as usize;
-        assert_eq!(handle_kill_in(&mut t, vm), KillAction::SkipPrivileged);
-        assert_eq!(t[vm].flags & MF_DEAD, 0, "server must not be marked dead");
-    }
-
-    #[test]
-    fn kill_dead_or_unknown_is_notfound() {
-        let mut t = seeded();
-        let d = STUB_D_PROC_NR.get() as usize;
-        assert_eq!(handle_kill_in(&mut t, d), KillAction::Terminate);
-        // A second kill on the same (now dead) slot finds nothing to do.
-        assert_eq!(handle_kill_in(&mut t, d), KillAction::NotFound);
-        assert_eq!(handle_kill_in(&mut t, 20), KillAction::NotFound);
-        assert_eq!(handle_kill_in(&mut t, NR_MPROCS), KillAction::NotFound);
     }
 
     // --- Fork / exit / wait helpers (slice 4.6b) ---------------------------
@@ -973,7 +809,6 @@ mod tests {
         // Seeded procs are generation 0, so endpoint == boot_endpoint(slot).
         let e = STUB_D_PROC_NR.get() as usize;
         assert_eq!(t[e].endpoint, boot_endpoint(ProcNr::new(e as i32)));
-        assert_eq!(endpoint_of_in(&t, e), Some(t[e].endpoint));
     }
 
     #[test]
@@ -1009,63 +844,21 @@ mod tests {
         // Highest seeded pid is 19 (stub D) → child gets 20.
         assert_eq!(pid, 20);
         assert!(in_use_in(&t, slot));
-        assert_eq!(parent_of_in(&t, slot), Some(parent));
-        assert_eq!(endpoint_of_in(&t, slot), Some(0xABCD));
+        assert_eq!(t[slot].parent_slot, parent);
+        assert_eq!(t[slot].endpoint, 0xABCD);
         // A live child is getpid-visible: (child pid, parent pid).
         assert_eq!(getpid_in(&t, slot), Some((20, 19)));
     }
 
     #[test]
-    fn zombie_child_is_found_and_reaped() {
-        let mut t = seeded();
-        let parent = STUB_D_PROC_NR.get() as usize; // childless seeded proc
-        let slot = alloc_slot_in(&t).unwrap();
-        let pid = set_child_in(&mut t, slot, parent, 0xABCD);
-
-        // Before exit: a live child, no zombie.
-        assert!(has_live_child_in(&t, parent));
-        assert_eq!(find_zombie_child_in(&t, parent), None);
-
-        set_zombie_in(&mut t, slot, 0x0500);
-        // Now a zombie, no longer counted as a live child.
-        assert!(!has_live_child_in(&t, parent));
-        assert_eq!(find_zombie_child_in(&t, parent), Some((slot, pid, 0x0500)));
-
-        // Reap frees the slot.
-        cleanup_in(&mut t, slot);
-        assert_eq!(find_zombie_child_in(&t, parent), None);
-        assert!(!in_use_in(&t, slot));
-        assert_eq!(alloc_slot_in(&t), Some(slot)); // slot is reusable again
-    }
-
-    #[test]
-    fn waiting_flag_round_trips() {
-        let mut t = seeded();
-        let parent = STUB_D_PROC_NR.get() as usize;
-        assert!(!is_waiting_in(&t, parent));
-        set_waiting_in(&mut t, parent, true);
-        assert!(is_waiting_in(&t, parent));
-        set_waiting_in(&mut t, parent, false);
-        assert!(!is_waiting_in(&t, parent));
-    }
-
-    #[test]
-    fn has_live_child_is_false_without_children() {
-        let t = seeded();
-        // Stub A has no children (parents are INIT-parented, none point at A).
-        assert!(!has_live_child_in(&t, STUB_A_PROC_NR.get() as usize));
-    }
-
-    #[test]
     fn out_of_range_slots_are_inert() {
         let mut t = seeded();
+        let before = t;
         assert!(!in_use_in(&t, NR_MPROCS));
-        assert_eq!(parent_of_in(&t, NR_MPROCS), None);
-        assert_eq!(endpoint_of_in(&t, NR_MPROCS), None);
         // Mutators on an out-of-range slot are no-ops, not panics.
-        set_zombie_in(&mut t, NR_MPROCS, 0);
-        set_waiting_in(&mut t, NR_MPROCS, true);
+        assert!(!set_zombie_in(&mut t, NR_MPROCS, 0));
         cleanup_in(&mut t, NR_MPROCS);
+        assert_eq!(t, before);
     }
 
     // --- Statuses, dispositions, wait by pid, kill (pre-Phase-7 chunk 8) ----
@@ -1113,6 +906,11 @@ mod tests {
     /// An ordinary user process with no children of its own to borrow.
     fn user() -> usize {
         STUB_D_PROC_NR.get() as usize
+    }
+
+    /// True if `slot` is a parent blocked in `wait()`.
+    fn is_waiting_in(t: &[MProc; NR_MPROCS], slot: usize) -> bool {
+        t.get(slot).is_some_and(|e| e.flags & MF_WAITING != 0)
     }
 
     #[test]
@@ -1453,7 +1251,11 @@ mod tests {
             WaitAction::NoHang
         );
         assert_eq!(wait_in(&mut t, p, pid, noops), WaitAction::Block);
-        set_waiting_in(&mut t, p, false);
+        // A fresh table, so the reaps below start from a parent that is not
+        // waiting.
+        let mut t = seeded();
+        let (c2, pid2) = fork_in(&mut t, p);
+        assert_eq!((c2, pid2), (c, pid));
         set_zombie_in(&mut t, c, status_exited(4));
         for opts in [PM_WAIT_WUNTRACED, PM_WAIT_WCONTINUED] {
             let mut t = t;
@@ -1718,18 +1520,6 @@ mod tests {
         assert_eq!(t[free], MProc::EMPTY);
         assert_eq!(alloc_slot_in(&t), Some(free));
         assert!(!set_zombie_in(&mut t, NR_MPROCS, 0));
-    }
-
-    #[test]
-    fn set_waiting_keeps_the_awaited_pid_in_step() {
-        // The pre-chunk-8 entry point means "any child".
-        let mut t = seeded();
-        let p = user();
-        set_waiting_in(&mut t, p, true);
-        assert_eq!(t[p].wait_pid, WAIT_ANY);
-        set_waiting_in(&mut t, p, false);
-        assert_eq!(t[p].wait_pid, WAIT_NONE);
-        assert_eq!(t[p], seeded()[p]);
     }
 
     // --- PM_KILL ----------------------------------------------------------
