@@ -2007,9 +2007,11 @@ minix.rs spawn: killed sig=15
 # pid names nobody -- true only until the next fork, since PM hands a new
 # process the highest live pid plus one, which is why no fork may come
 # first); kill(1, SIGTERM) is EPERM (init is not killable); waitpid(1) is
-# ECHILD (init is not this process's child); execve("args", ...) is ENOENT (a
-# path with no leading `/`, refused in the C library: PM would read it as a
-# boot-module name); and execve("/bin/args") with one 4200-byte argument is
+# ECHILD (init is not this process's child); execve("worker", ...) is ENOENT
+# (a path with no leading `/`, refused in the C library: PM would read it as a
+# boot-module name -- and `worker` IS one, so a library that passed it on
+# would turn this process into `worker` and the line would never print; a name
+# PM does not know would get PM's own ENOENT and prove nothing); and execve("/bin/args") with one 4200-byte argument is
 # E2BIG (past the 4096-byte block). n=5 is the count of probes that passed,
 # formatted, and the line is printed only when it is five. THE LINE ITSELF IS
 # THE ROLLBACK PROOF for the two execs: it is printed, after both, by the

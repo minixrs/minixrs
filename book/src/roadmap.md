@@ -32,7 +32,7 @@ pointer rather than panicking the kernel (slices 5.1–5.2; see
 which have no consumer, and a grant table for an ordinary user process — today only servers and
 drivers have one.
 
-## musl C library (landed in Phase 5; process calls ahead)
+## musl C library (landed in Phase 5; process calls before Phase 7)
 
 User C programs link against a fork of [musl](https://musl.libc.org/) (MIT-licensed) whose Linux
 syscall layer is replaced with MINIX IPC. A POSIX call becomes a message to a server rather than a

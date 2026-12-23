@@ -29,8 +29,9 @@ they land in `target/gen-c-headers/include/minixrs/`.
 
 ## The wire, as the generated header names it
 
-Every offset is into the 96-byte payload. Use the existing `put_i32`/`get_i32` helpers and their
-`u64` siblings; zero the message first.
+Every offset is into the 96-byte payload. Use the existing `put_i32`, `put_u64` and `get_u64`
+helpers, and **add a `get_i32`** beside them (there is none yet; it is `get_u64`'s mirror over four
+bytes — do not read an `i32` field with `get_u64`). Zero the message first.
 
 | Request     | Request payload                                                                                                                                                                               | Reply                                                                                         |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |

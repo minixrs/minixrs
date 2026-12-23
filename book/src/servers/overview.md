@@ -186,8 +186,10 @@ in a C program, and `kernel-shared::wstatus::decode` in a Rust one, read the sam
 wake a parent that was already waiting.
 
 If the kernel refuses the `SYS_EXIT`, nothing in `mproc` changes: the process is still there, PM
-prints `[diag pm] exit FAIL`, and whoever asked hears the kernel's errno. No healthy boot produces
-one.
+prints `[diag pm] exit FAIL`. A `PM_KILL` caller hears the kernel's errno, and a kernel-raised
+signal is acknowledged with `SYS_ENDKSIG`; a process whose own `PM_EXIT` was refused gets no reply
+and stays blocked in the call, since there is nothing it could do with an answer. No healthy boot
+produces one.
 
 ### Signals
 

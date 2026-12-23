@@ -184,8 +184,9 @@ unmapped range is not reused.
 **What stays `-ENOSYS`.** Everything not in the table. The ones a real program will notice are
 `mprotect` (mallocng tolerates its `ENOSYS`), `mremap` (`realloc` falls back to malloc, copy, free),
 `fstat`/`stat` (no FS-band request exists), `dup`/`pipe`/`fcntl`, `getdents`, the time calls, and
-every signal call but `kill` — `sigaction` and `sigprocmask` included ([Processes](#processes)).
-`madvise` is never issued: mallocng's `USE_MADV_FREE` is 0.
+every signal call but `kill` and `tkill` (which is how `raise` and `abort` arrive) — `sigaction` and
+`sigprocmask` included ([Processes](#processes)). `madvise` is never issued: mallocng's
+`USE_MADV_FREE` is 0.
 
 **Every buffer is pre-faulted.** VM backs heap and mmap pages lazily, on the owner's first touch,
 but VFS reaches a caller's buffer through the kernel's copy engine, which answers `EFAULT` for an
