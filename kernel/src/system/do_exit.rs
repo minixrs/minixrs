@@ -65,7 +65,14 @@ use crate::uart::Uart;
 /// Leading `SYS_EXIT` calls traced explicitly, plus an every-100th steady
 /// sample — fork/exit churn makes exits steady-state as of 4.6, so a
 /// head-only trace (the 4.5 shape) would go silent seconds into boot.
-const EXIT_TRACE_HEAD: u64 = 6;
+///
+/// Seven, one more than `do_fork`'s and `do_exec`'s heads, since pre-Phase-7
+/// chunk 7: the boot markers require the first `worker`'s exit, and six
+/// processes can exit ahead of it — the other four of the battery's first
+/// round, the `/dev/hvc0` proof child, and stub D on a boot with the demo
+/// stubs. `tests/qemu-boot.expected` has the count; a child added that can
+/// exit before that worker raises this in the same change.
+const EXIT_TRACE_HEAD: u64 = 7;
 const EXIT_TRACE_EVERY: u64 = 100;
 static EXIT_COUNT: AtomicU64 = AtomicU64::new(0);
 

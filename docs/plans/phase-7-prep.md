@@ -36,7 +36,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [x] **Chunk 5** — read the CI runner: the measurements every slice left owed
 - [x] **Chunk 6** — the proof battery out of `init`; the default boot idles
-- [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
+- [x] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
 - [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
 - [ ] **Chunk 10** — Phase 7 tracker + slicing session
@@ -88,8 +88,9 @@ Done in one PR, that is the flag day the last prep's sequencing rule existed to 
 the two hard-coded names `hello` and `fileio`; the rootfs manifest is a function body, with paths
 one level deep, on a 1 MiB / 128-inode image. And `VFS_EXEC_MAX` was 256 KiB against a musl-flavour
 `hello` of 234,280 bytes — the smallest stdio program there is already used 89 % of the largest
-executable the system could run. (Chunk 2 has since doubled the cap as a stopgap; its record has
-why.)
+executable the system could run. (Chunk 2 has since doubled the cap, and chunk 7 has paid the whole
+paragraph — a table of programs built from directories, a 2 MiB / 256-inode image, and a stripped
+install that leaves the largest program at 29 % of the cap; their records have the detail.)
 
 ---
 
@@ -268,7 +269,8 @@ What the refresh found that the scope above did not say:
 - **Unfixed, for chunk 7:** `find_compiler_builtins` in `kernel/build.rs` takes the rlib whose hash
   sorts last, not the newest. After a nightly bump the old toolchain's rlib sits beside the new one
   in `target/`; this time the new one happened to sort last. A wrong pick links and boots, and
-  reports the old sizes.
+  reports the old sizes. (Paid in [chunk 7](#chunk-7-userland-build-pipeline): the rlib is read out
+  of the nested cargo's own report, and the glob is gone.)
 
 **Measured** (2026-12-13, one dev machine, QEMU 11.0.3, musl flavour confirmed from `len=`, fed and
 typed 600 s boots, the baseline at the merge base `6206690` the same day):
@@ -614,7 +616,9 @@ are in [`servers-and-drivers.md`](../conventions/servers-and-drivers.md#init-pid
   the one status that is a pass (`BATTERY_PASS`, a positive sentinel — 0 is what a kill leaves) or a
   forbidden `battery FAIL`, and parks in `read(0)`. The battery is exec-only like `worker` and not
   on the root filesystem, so `/etc/rc` cannot name it by path until chunk 7's manifest installs it.
-  It is the first forked process that itself forks, waits and exits.
+  (Chunk 7 did not install it — its table is of C programs, and the battery is still a boot module;
+  how `/etc/rc` names it is [chunk 10](#chunk-10-phase-7-tracker--slicing-session)'s to decide.) It
+  is the first forked process that itself forks, waits and exits.
 - **Every line moved once.** Twenty-one of the twenty-two required `minix.rs init:` lines are
   `minix.rs battery:` now, with every forbidden `FAIL` line of the proofs and the reboot pair's
   `persist` lines; `hello via VFS write` stays `init`'s. `dev.null ok n=35` became `n=33`, since the
@@ -801,14 +805,14 @@ plan's ledger has every ruling made past the spec.
   ~230–260 KB each plus the `/full` fixture's 62 files. A shell plus coreutils does not fit. Size
   the image from the manifest with headroom, and check what a larger blob costs the ramdisk backend
   — it is packed into the kernel ELF Limine reads from the ESP (chunk 9 may remove that cost).
-- **`VFS_EXEC_MAX` (512 KiB since chunk 2, as a stopgap; 256 KiB before).** The nightly bump alone
-  took `fileio` past the old cap — see chunk 2's record — so the constant was doubled to keep the
-  build green and the decision left here. Three ways out, cheapest first: strip the on-disk ELFs
-  (~110 KB of `fileio` is `.symtab`/`.strtab`; keep the unstripped file in `target/` for `llvm-nm`);
-  raise the stage buffer toward the kernel's own `MAX_IMAGE_BYTES` (4 MiB) at a `.bss` cost in VFS;
-  or a streaming loader that reads the ELF from the file through grants in chunks, which is the real
-  fix the last prep's Deferred table already names. The chunk measures a multi-call coreutils build
-  before choosing — the right answer depends on that number.
+- **`VFS_EXEC_MAX` (512 KiB since chunk 2 — a stopgap until this chunk; 256 KiB before).** The
+  nightly bump alone took `fileio` past the old cap — see chunk 2's record — so the constant was
+  doubled to keep the build green and the decision left here. Three ways out, cheapest first: strip
+  the on-disk ELFs (~110 KB of `fileio` is `.symtab`/`.strtab`; keep the unstripped file in
+  `target/` for `llvm-nm`); raise the stage buffer toward the kernel's own `MAX_IMAGE_BYTES` (4 MiB)
+  at a `.bss` cost in VFS; or a streaming loader that reads the ELF from the file through grants in
+  chunks, which is the real fix the last prep's Deferred table already names. The chunk measures a
+  multi-call coreutils build before choosing — the right answer depends on that number.
 - **One libc per process image, or one per program?** Every static binary carries its own stdio.
   Twenty-odd coreutils as one multi-call binary (the plan's stated choice) makes this moot; confirm
   it survives contact with the ceiling this chunk settles on.
@@ -818,6 +822,98 @@ and run by the battery; a deliberately oversized program fails the **build** wit
 not the boot. Three-boot matrix, since both flavours' build paths change.
 
 **Out of scope:** a Rust `std` port; dynamic linking.
+
+**Done (2026-12-22).** Spec:
+[`2026-12-21-userland-build-pipeline-design.md`](../superpowers/specs/2026-12-21-userland-build-pipeline-design.md)
+(decisions `U1`–`U9`, amended with what implementation found); plan and ledger:
+[`2026-12-21-userland-build-pipeline.md`](../superpowers/plans/2026-12-21-userland-build-pipeline.md).
+The working rules are in [`build-and-boot.md`](../conventions/build-and-boot.md) (adding a C
+program, the stripped install), [`servers-and-drivers.md`](../conventions/servers-and-drivers.md)
+and [`testing-and-markers.md`](../conventions/testing-and-markers.md) (the rotation of five, the
+trace heads); how it works is in [the book](../../book/src/libc/overview.md#adding-a-c-program).
+
+- **Programs are a table, and a program's sources are its directory.** `kernel/build.rs`'s
+  `C_PROGRAMS` holds a name and an install path per program; the sources are every `*.c` directly in
+  `userland/<name>/`, sorted. The flavour is decided once a build, and the warnings, the brand gate,
+  the ceiling check, the `worker` fallback and the image's manifest all iterate the table. A
+  checked-in manifest file was rejected: `build.rs` has no parser for one. The musl flavour compiles
+  an object per source and links once; the SDK flavour is still one driver call. The two linker
+  scripts, which were copies, are one: `userland/c-program.ld`.
+- **The exec ceiling: measured, then strip.** A 37-applet multi-call stand-in written for the
+  measurement links at 374,056 bytes in the musl flavour and strips to 236,208 — 45 % of
+  `VFS_EXEC_MAX` — against roughly 130 KB an applet as separate binaries, so the plan's multi-call
+  choice survives the ceiling with room. The installed file is therefore the **stripped** one
+  (`target/<name>/<name>.stripped`, by the pinned toolchain's `llvm-strip`, in both flavours); the
+  linked file stays beside it for `llvm-nm`. `VFS_EXEC_MAX` stays 512 KiB and is no longer a
+  stopgap. Raising the buffer was rejected (VFS `.bss` for the whole run, to hold symbol tables
+  nothing reads).
+- **An oversized program fails the build.** The check is over every row's installed bytes and names
+  the program, both sizes and `callnr::VFS_EXEC_MAX`; a 600 KiB array added to `args` stopped the
+  build in both flavours.
+- **The image is 512 blocks (2 MiB) and 256 inodes, still fixed.** Not sized from the manifest, for
+  the reason the constant's comment gives: a content-sized image makes every size marker differ by
+  flavour. The disk is 38 MiB (`capacity=77824`); the leak probe follows the block count, 512
+  failing writes; the ramdisk blob grows the kernel ELF by the same 1 MiB. 4 MiB was rejected — it
+  is the ramdisk window's limit with nothing left over.
+- **The third program is `args`**, `main.c`, `print.c` and `print.h`, at `/bin/args`: it prints its
+  argument vector and a number only both files together produce (`two-file ok sum=350`). It is the
+  rotation's fifth entry, so a round is five programs and the battery prints `rotation ok rounds=3
+  n=15`. Chunk 8 has its target for the three-argument proof.
+- **The builtins rlib is the one cargo names** — chunk 2's unfixed item. With a decoy sorting last
+  in the directory the link still took the reported file.
+- **The rootfs stays one level deep.** `split_path` is unchanged; Phase 7's layout is `/bin` and
+  `/etc`.
+
+**Measured** (2026-12-22, one dev machine, QEMU 11.0.3, `nightly-2026-12-13`; bytes):
+
+| Program                       | Linked, musl | Installed, musl | Linked, SDK | Installed, SDK |
+| ----------------------------- | -----------: | --------------: | ----------: | -------------: |
+| `hello`                       |      236,472 |         128,536 |      46,696 |         34,048 |
+| `fileio`                      |      266,048 |         152,872 |      52,224 |         37,904 |
+| `args`                        |      235,984 |         128,280 |      50,176 |         37,904 |
+| `cu`, 37 applets (2026-12-21) |      374,056 |         236,208 |     187,320 |        140,808 |
+
+The musl image has 379 free zones and 180 free inodes of its 512 blocks and 256. Before `args` was
+added the three flavours left 412 (musl), 463 (SDK) and 476 (fallback) zones free and 181 inodes;
+with `args` the fallback's image has 472 free zones and 180 free inodes (recounted 2026-12-22); the
+SDK's was not recounted. The kernel ELF went from 4,254,384 bytes to 5,302,944.
+
+**Observed.** Musl flavour, fed and typed where a full boot: disk and ramdisk 276 of 276 each with
+both screen verdicts, the reboot 7 of 7, the stubs boot 125 of 125; an SDK-flavour disk boot 276
+of 276. Marker totals, counted from the files: 150 expected and 113 forbidden in the common pair, 8
+and 5 per backend. **The budget did not move**: `minix.rs init: battery ok` at 24.9, 25.0, 25.4 and
+24.6 s into four disk boots and 24.7 s into a ramdisk boot, against 24.6 s three times at the merge
+base `32db592`; no timeout changed. A hand-run stubs-on full boot reached the same line at 421.3 s
+(364.6 s in chunk 6's record). The sysroot-absent fallback was built and, in the review's fix round
+(2026-12-22), booted fed and typed: 258 of 276, exactly the eighteen `MISSING` lines
+[`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage) lists and no `FORBIDDEN` one,
+`len=14904` on the three `src=grant` exec lines, `rotation ok rounds=3 n=15`, both screen verdicts.
+The plan's ledger has the eight mutations — two of them honest "nothing moves" or "cannot show it
+per program" rows.
+
+**What it found that the scope above did not say:**
+
+- **A fifth child moved a kernel constant.** `EXIT_TRACE_HEAD` is 7 (was 6): the first worker's exit
+  is a required line and `args` is one more child that can exit ahead of it. The case is argued from
+  construction — that exit was second in every default boot and fourth in the stubs-on full boot.
+  `EXEC_TRACE_HEAD` stays 6 and is now exactly full, so the next exec added ahead of the rotation
+  owes a raised constant, as the next fork already did
+  ([`testing-and-markers.md`](../conventions/testing-and-markers.md#markers)).
+- **`args`'s first line arrived in two writes**, with another process's text between them, in five
+  boots of six, until the program made stdout fully buffered. A C program that prints a line from
+  several conversions beside other writers will meet the same thing; `fileio` avoids it with one
+  `write` a line.
+- **Doubling the image broke a test that had stopped testing**: mkfs's two 600 KB files fit.
+
+**Left for later chunks.** The **streaming exec loader** stays deferred, with a named trigger: a
+stripped program within sight of `VFS_EXEC_MAX`. A program whose *memory* image passes the kernel's
+`MAX_IMAGE_BYTES` (a large `.bss`) is refused at exec, at boot, not at build (ruling R6). The
+**rootfs depth** is one function and its tests when a slice needs a deeper tree. **Hard links** in
+`mkfs-mfs` — what a multi-call binary's applet names would be — were out of scope and are
+[chunk 10](#chunk-10-phase-7-tracker--slicing-session)'s to place. **The battery is still a boot
+module**, not on the root filesystem: this chunk's table installs C programs, so `/etc/rc` naming
+the battery is also chunk 10's. Eight of the twelve fork slots are held at the battery's widest
+point. The rulings made past the spec are in the plan, each with what it costs if wrong.
 
 ## Chunk 8: Processes from C
 
@@ -864,7 +960,7 @@ costs.
 
 **What keeping it costs.** The third CI boot (180 s of the job's 540 s of boots since chunk 6, which
 made every boot short — it was 1200 s, about 20 of the job's then 90 minutes), its screen and
-capture checks, `tools/diff-backends.sh` (272 lines), the ramdisk marker pair, MFS's fallback in
+capture checks, `tools/diff-backends.sh` (275 lines), the ramdisk marker pair, MFS's fallback in
 `root_device`, `qemu-run.sh`'s rootless image, the blob in the kernel ELF, the kernel's ramdisk map
 and `GET_RAMDISK`, and `memory`'s BDEV half. Every Phase 7 slice that changes the root's contents
 changes two backends, and the blob grows with the root.
@@ -941,7 +1037,8 @@ found" above and the debt list's Phase 7 group.
 
 The battery chunk 6 produces runs from `/etc/rc` throughout, so each slice adds markers rather than
 replacing them. It is a boot module today, exec'd by module name; `/etc/rc` naming it needs it on
-the root filesystem (chunk 7's manifest) or a rule that a bare name is a module.
+the root filesystem or a rule that a bare name is a module. Chunk 7 did neither — its table installs
+C programs — so the choice is this chunk's.
 
 ## Chunk 11: Limine, `v9.x` to the current major
 
@@ -989,21 +1086,21 @@ required marker.
 
 ## Capacity: what is already raised, and what is not
 
-| Limit                                    | Value             | Note                                                                                   |
-| ---------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
-| `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stub slots leave **12** fork slots   |
-| VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                            |
-| VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                     |
-| `VFS_EXEC_MAX`                           | 512 KiB           | A stopgap since chunk 2: musl-flavour `hello` is 236,472 B, `fileio` 266,048 — chunk 7 |
-| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                    |
-| `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 8                                  |
-| `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 256 (1 MiB) / 128 | Chunk 7; 62 inodes are the `/full` fixture                                             |
-| MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                              |
-| `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread; `init` drains it once the battery has ended      |
-| DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                        |
-| virtqueue depth                          | 8                 | One request in flight per driver; first felt by a `cp` of a large file                 |
-| qemu-smoke                               | 4 boots, 60 min   | 180 + 90 + 180 + 90 s since chunk 6; a full boot rests ~25 s in locally. Chunk 9       |
+| Limit                                    | Value             | Note                                                                                                                    |
+| ---------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stub slots leave **12** fork slots; the battery holds 8 at its widest |
+| VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                                                             |
+| VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                                                      |
+| `VFS_EXEC_MAX`                           | 512 KiB           | Bounds the installed, stripped file since chunk 7; the largest (`fileio`) is 152,872 B                                  |
+| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                                                     |
+| `INITIAL_STACK_MAX`                      | 256 B             | The whole of `argv` + `envp` + auxv at exec — chunk 8                                                                   |
+| `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                                                 |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 (2 MiB) / 256 | Since chunk 7; 379 zones and 180 inodes free (musl); 62 inodes are the `/full` fixture                                  |
+| MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                                                               |
+| `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread; `init` drains it once the battery has ended                                       |
+| DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                                                         |
+| virtqueue depth                          | 8                 | One request in flight per driver; first felt by a `cp` of a large file                                                  |
+| qemu-smoke                               | 4 boots, 60 min   | 180 + 90 + 180 + 90 s since chunk 6; a full boot rests ~25 s in locally. Chunk 9                                        |
 
 ## Carried, still unpaid
 
@@ -1017,9 +1114,18 @@ required marker.
   Chunks 2, 6, 7 and 8 are each a mandatory local three-boot matrix because of it.
 - **Chunk 5's cheap fixes** in [`phase-6-prep.md`](phase-6-prep.md)'s Deferred tables. Phase 7 makes
   three of them due: M16 (`fork` duplicates descriptors — slice 7.1), `SEEK_END` (an FS-band stat —
-  slice 7.3), and the exec ceiling (chunk 7 here; 512 KiB since chunk 2). `set_brk` crossing live
-  `mmap` regions and `munmap`'s per-page sweep become reachable by any user at a shell prompt; M17's
-  per-process memory cap likewise. Chunk 10 assigns or defers each by name.
+  slice 7.3), and the exec ceiling — **paid in chunk 7**: the installed ELFs are stripped, the cap
+  stays 512 KiB, and the streaming loader stays deferred until a stripped program nears it.
+  `set_brk` crossing live `mmap` regions and `munmap`'s per-page sweep become reachable by any user
+  at a shell prompt; M17's per-process memory cap likewise. Chunk 10 assigns or defers each by name.
+- **The SDK's image base, as documented, is not what the installed SDK does** (found by chunk 7's
+  whole-branch review, 2026-12-22). `build_c_sdk`'s comment in `kernel/build.rs` and the
+  [C library chapter](../../book/src/libc/overview.md) say the SDK's driver forces
+  `--image-base=0x100000`; chunk 7's SDK-flavour disk boot traced `name=hello src=grant
+  entry=0x201000 … len=34048 image_end=0x209000`, where the musl flavour's `hello` enters at
+  `0x101000`. The boot passed 276 of 276, so nothing is broken, but the chapter's SDK paragraphs and
+  that comment describe a driver that is not the one installed and need re-deriving against it.
+  Owner: the tooling hand-off of chunk 8.
 
 ## Explicit non-goals for the pre-7 window
 

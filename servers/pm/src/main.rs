@@ -29,8 +29,8 @@
 //! init (PID 1), a real boot process the kernel loader makes runnable, forks
 //! one child, which execs the proof battery (`userland/battery`), and `wait`s
 //! for it. The battery is the live process-lifecycle exercise: it forks its
-//! proof children and three rounds of `worker`, `hello`, `bigprog` and
-//! `fileio`, each child execs its program, and the battery `wait`s to reap
+//! proof children and three rounds of `worker`, `hello`, `bigprog`, `fileio`
+//! and `args`, each child execs its program, and the battery `wait`s to reap
 //! them — driving `PM_FORK` / `PM_EXEC` / `PM_WAIT` over the PM ↔
 //! shared-USER-priv edge opened by `populate_user_priv`, from a parent that is
 //! itself in the fork pool. (init did all of this itself from slice 4.8 until

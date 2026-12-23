@@ -511,7 +511,7 @@ the prep.
 - [x] **Chunk 4** — marker-file pass, and the per-tick byte off the console
 - [x] **Chunk 5** — read the CI runner: the measurements every slice left owed
 - [x] **Chunk 6** — the proof battery out of `init`; the default boot idles
-- [ ] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
+- [x] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
 - [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
 - [ ] **Chunk 10** — Phase 7 tracker + slicing session

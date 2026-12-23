@@ -34,7 +34,7 @@ whole-project picture.
   underscore-bearing anchors, a link reflowed across two lines, headings inside fences. A gate
   nobody has watched fail reads as coverage without being any, so the assertion is that it breaks,
   not that it passes. `tools/check-netdump.py --self-test` runs in the same step, right after it
-  (slice 6.9), for the same reason: its 19 capture cases build captures in memory, and each wrong
+  (slice 6.9), for the same reason: its 20 capture cases build captures in memory, and each wrong
   one must fail *for its own reason* — the case checks the `FAIL` line's `tx:`, `rx:` or `capture:`
   prefix, so a check that fails for the wrong reason is caught too. In `fmt` rather than
   `qemu-smoke`, it also runs on docs-only PRs, which skip the boot
@@ -300,7 +300,7 @@ whole-project picture.
 - **`mkimage`'s host tests run in `coverage`, and nowhere else.** There is no `cargo test` job:
   `coverage` runs `cargo llvm-cov --workspace --exclude minixrs-kernel`, which executes every host
   test in the workspace, the image writer's included. `minixrs-mkimage` is deliberately not in the
-  `miri` list — it has no `unsafe` for Miri to check, and its tests build whole 37 MiB images.
+  `miri` list — it has no `unsafe` for Miri to check, and its tests build whole 38 MiB images.
   `minixrs-driver-rt` is in the advisory `miri` job's `-p` list, so the GPT *parser* is among what
   that job is configured to check. As of slice 6.4 that is a configuration and a local result, not a
   CI one: `cargo miri test -p minixrs-driver-rt` was run locally on the parser's commit and again on
@@ -428,7 +428,14 @@ whole-project picture.
   boot; the timeouts stand on the local readings alone. The runner's reading is owed after the
   branch's first runs, and it is taken from the artifact's logs together with the feeder's and the
   dumper's own `after <n>s` lines in the step's output and in `fb-*.verdict`, since the byte
-  fraction no longer tells the time. **The signature of a timeout that is too tight**: a full boot
+  fraction no longer tells the time. **Pre-Phase-7 chunk 7 did not move it** (2026-12-22, the same
+  machine and method; the load average was 1.0–2.7 over the merge-base boots and was not noted for
+  the branch's): the root image doubled to 2 MiB, the leak probe went from 256 failing writes to
+  512, and the rotation gained a fifth program, and `minix.rs init: battery ok` came at **24.9,
+  25.0, 25.4 and 24.6 s** into four disk boots of the branch and **24.7 s** into one ramdisk boot,
+  against **24.6 s**, three times, at the merge base. The `fs.leak` phase roughly doubled, from
+  about 0.05 s to about 0.11 s by the host's arrival times, which is lost in a boot that is mostly
+  the host's clock. No timeout moved. **The signature of a timeout that is too tight**: a full boot
   whose markers are missing from some point to the end, with `minix.rs battery: kbd wait` present,
   `minix.rs init: battery ok` missing, and the dumper "still running when the boot ended" — a boot
   stopped in the middle of its typing. Suspect the budget before a regression, and raise the boot's
@@ -441,11 +448,13 @@ whole-project picture.
   rebuild lands inside the timeout and is counted in the seconds read. A third, which has already
   cost one silently-wrong measurement: **`$MINIXRS_SDK` does not persist across separate shell
   invocations**, so setting it in one command and booting in another measures the **SDK** flavour,
-  not the musl one the number is defined against. Confirm the flavour from the embedded `hello` size
-  — ~236 KB musl, ~47 KB SDK, ~15 KB fallback — rather than trusting the build warning. A boot-time
-  selftest that reads a **configuration-dependent** file is the usual culprit: prefer `/etc/pattern`
-  (40 KiB in every config, so its count is assertable too) over `/bin/hello`, which is ~46 KB with
-  the SDK, ~236 KB with in-tree musl, and ~15 KB in the sysroot-absent fallback
+  not the musl one the number is defined against. Confirm the flavour from the installed `hello`'s
+  size, the `len=` on the log's `name=hello` line — 128,536 musl and 34,048 SDK as read on
+  2026-12-22, and in the fallback whatever `len=` the same log's `name=worker` line carries (14,904
+  that day); the installed file is the stripped one since pre-Phase-7 chunk 7, and the numbers move
+  with the toolchain — rather than trusting the build warning. A boot-time selftest that reads a
+  **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in every
+  config, so its count is assertable too) over `/bin/hello`, whose size is a property of the flavour
 - **Check the host before believing a budget reading.** A wall-clock reading moves with the host's
   load directly, so note the load average beside it and read each boot twice. A byte fraction — the
   method until pre-Phase-7 chunk 6, and still the one for a stubs-on full boot — is a position in a
@@ -541,34 +550,39 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   selector never reaches the sysroot, so moving it aside alone re-runs the SDK row — 5.10a nearly
   recorded that as a passing fourth row.
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
-  names `hello` and `fileio`, so the C programs' own markers cannot appear. Exactly sixteen expected
-  markers go missing and nothing else — on a [fed](./build-and-boot.md#fed-boots), typed boot; one
-  that lacks its feeder or its dumper loses the host-helped lines of
-  [Markers](./testing-and-markers.md#markers) on top — `hello`'s five (`hello: Hello from C!`,
-  `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten
-  (`fileio: read`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk
-  ok`, `stdio ok`, `mmap ok`, `malloc ok`), and VFS's `[diag vfs] pm-exit reset closed=1`, since
-  `worker` leaves no descriptor open for the exit reset to close. The three exec-trace markers that
-  name the C programs still match — `name=hello src=grant entry=`, `name=fileio src=grant entry=`
-  and `[ksys SYS_EXEC] target=26 name=fileio` — because `worker` is exec'd under those names, off
-  the root filesystem. So does everything the battery says about its rotation and its end: `rotation
-  ok rounds=3 n=12` (the rotation accepts `worker`'s exit code from the two stand-ins, for exactly
-  this build), the two slot lines `child_nr=24` and `child_nr=25`, `exec stack ok`, `kbd wait` and
-  `init: battery ok`; no forbidden line fires, and the screen check still gives both verdicts, the
-  shorter console scrolling all the same. (Re-observed in pre-Phase-7 chunk 6, 2026-12-20: 256 of
-  272, the sixteen and no others, `len=14856` on both `name=` lines.) Any *other* missing marker is
-  a real regression — and a **full `PASS` on row 3 (every check of the common and backend sets, none
-  missing) means the fallback did not engage**, so what you measured was the musl row again. Rows 1
-  and 2 must be fully clean.
+  name of every C program (`hello`, `fileio`, `args`), so the C programs' own markers cannot appear.
+  Exactly eighteen expected markers go missing and nothing else — on a
+  [fed](./build-and-boot.md#fed-boots), typed boot; one that lacks its feeder or its dumper loses
+  the host-helped lines of [Markers](./testing-and-markers.md#markers) on top — `hello`'s five
+  (`hello: Hello from C!`, `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok
+  match=1`), `fileio`'s ten (`fileio: read`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf
+  ok`, `seek-hole ok`, `brk ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two (`args: argc=1
+  argv[0]=args`, `args: two-file ok sum=350`), and VFS's `[diag vfs] pm-exit reset closed=1`, since
+  `worker` leaves no descriptor open for the exit reset to close. The five exec-trace markers that
+  name the C programs still match — `name=hello src=grant entry=`, `name=fileio src=grant entry=`,
+  `name=args src=grant entry=`, `[ksys SYS_EXEC] target=26 name=fileio` and `[ksys SYS_EXEC]
+  target=27 name=args` — because `worker` is exec'd under those names, off the root filesystem. So
+  does everything the battery says about its rotation and its end: `rotation ok rounds=3 n=15` (the
+  rotation accepts `worker`'s exit code from the three stand-ins, for exactly this build), the two
+  slot lines `child_nr=24` and `child_nr=25`, `exec stack ok`, `kbd wait` and `init: battery ok`; no
+  forbidden line fires, and the screen check still gives both verdicts, the shorter console
+  scrolling all the same. (Last observed in pre-Phase-7 chunk 7's review round, 2026-12-22, fed and
+  typed on a disk boot: 258 of 276, these eighteen `MISSING` and no others, no `FORBIDDEN` line,
+  `len=14904` on all three `src=grant` lines, `rotation ok rounds=3 n=15`, `fs.leak ok n=512`
+  against 472 free zones in the built image, and the dumper's exit 0 with both verdicts at look 1.
+  Chunk 6 saw the same shape on 2026-12-20 with two C programs: 256 of 272, the sixteen of then,
+  `len=14856`.) Any *other* missing marker is a real regression — and a **full `PASS` on row 3
+  (every check of the common and backend sets, none missing) means the fallback did not engage**, so
+  what you measured was the musl row again. Rows 1 and 2 must be fully clean.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.
 
-| Flavour               | Warning on the build                                                                |
-| --------------------- | ----------------------------------------------------------------------------------- |
-| `HelloFlavor::Sdk`    | `hello, fileio: built with the minix.rs SDK at <prefix> (<stamp>)`                  |
-| `HelloFlavor::Musl`   | **none** — silent by design                                                         |
-| `HelloFlavor::Worker` | "no C toolchain for hello or fileio; packing worker under both names" (grep for it) |
+| Flavour               | Warning on the build                                                                                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `HelloFlavor::Sdk`    | `hello, fileio, args: built with the minix.rs SDK at <prefix> (<stamp>)`                                                     |
+| `HelloFlavor::Musl`   | **none** — silent by design                                                                                                  |
+| `HelloFlavor::Worker` | ``no C toolchain for the C programs (hello, fileio, args); packing `worker` under each name. …`` (grep for `no C toolchain`) |
 
 `Musl` is silent on purpose (the comment over the flavour `match` at the end of `kernel/build.rs`'s
 `build_boot_image`): it is what every CI job builds, and warning on the norm is how people learn to

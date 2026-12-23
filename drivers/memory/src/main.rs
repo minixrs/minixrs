@@ -223,7 +223,7 @@ fn ramdisk_geometry() -> (u64, u64) {
 ///
 /// The **tail** read is the one that earns its keep. It reads the reserved last
 /// block, whose label deliberately differs from the header's, so a kernel copy
-/// loop that failed to advance — mapping 256 pages of block 0 — fails here while
+/// loop that failed to advance — mapping 512 pages of block 0 — fails here while
 /// every header check still passes. Nothing else in the boot proves the copy
 /// reached the end of the blob.
 ///

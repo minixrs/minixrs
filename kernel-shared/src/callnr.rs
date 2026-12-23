@@ -968,17 +968,35 @@ pub const VFS_EXEC_GRANT_OFF: usize = 0;
 ///
 /// 512 KiB — a cap on a `.bss` buffer VFS carries for the whole run, so it is
 /// sized against the largest thing that has to fit rather than against what would
-/// be convenient. That is the **musl-flavour** `fileio` at ~266 KB, not the SDK
-/// one at ~52 KB: no CI job installs the SDK, so the musl flavour is what
-/// `qemu-smoke` actually builds and the only one this number may be tuned to.
-/// `kernel/build.rs` asserts the built bytes fit and names this constant when
-/// they do not, the `ROOTFS_IMAGE_BLOCKS` precedent.
+/// be convenient. What has to fit is the **installed** file, and since
+/// phase-7-prep chunk 7 that is the **stripped** one: `kernel/build.rs` links
+/// each C program unstripped, writes a copy through `llvm-strip --strip-all`,
+/// and installs the copy, so the symbol tables nothing reads at run time no
+/// longer count against this buffer. It is tuned to the **musl flavour**, not
+/// the SDK's much smaller files: no CI job installs the SDK, so the musl
+/// flavour is what `qemu-smoke` actually builds. `kernel/build.rs` asserts that
+/// every C program's installed bytes fit and names this constant when one does
+/// not, the `ROOTFS_IMAGE_BLOCKS` precedent.
 ///
-/// It was 256 KiB until phase-7-prep chunk 2, when a toolchain bump alone —
-/// the new nightly's `compiler_builtins`, 6,296 bytes larger once linked — took
-/// `fileio` from 259,752 bytes to 266,048 and past it. Doubling is a stopgap that
-/// keeps the build green: whether on-disk ELFs are stripped, the buffer grows
-/// again or the loader streams is chunk 7's decision.
+/// Measured for that chunk (2026-12-21, `nightly-2026-12-13`, in bytes; `cu` is
+/// a 37-applet multi-call coreutils stand-in written for the measurement):
+///
+/// | Program           | Unstripped | Stripped |
+/// | ----------------- | ---------- | -------- |
+/// | `hello`           | 236,472    | 128,536  |
+/// | `fileio`          | 266,048    | 152,872  |
+/// | `cu`              | 374,056    | 236,208  |
+/// | `cu`, SDK flavour | 187,320    | 140,808  |
+///
+/// So the largest program in sight is 45% of the cap, and the cap is a bound
+/// with room in it rather than the stopgap it was. It was 256 KiB until
+/// phase-7-prep chunk 2, when a toolchain bump alone — the new nightly's
+/// `compiler_builtins`, 6,296 bytes larger once linked — took the then-installed
+/// unstripped `fileio` from 259,752 bytes to 266,048 and past it; doubling kept
+/// the build green until chunk 7 decided between stripping, a larger buffer and
+/// a streaming loader. It chose stripping. The **streaming loader stays
+/// deferred**, and its trigger is named: a stripped program within sight of
+/// this ceiling. Raising the number instead costs VFS `.bss` for the whole run.
 ///
 /// Sits beside [`CDEV_MAX_IO`] / [`BDEV_MAX_IO`] / [`FS_MAX_IO`] as the fourth
 /// transfer cap in this file, and is the only one that is not a staging chunk: a
@@ -2695,16 +2713,20 @@ mod tests {
 
     #[test]
     fn the_exec_staging_cap_clears_the_musl_fileio() {
-        // Sized against the flavour CI actually builds. The musl `fileio` is
-        // ~266 KB and the SDK one ~52 KB, and no CI job installs an SDK — so a
-        // cap tuned to the smaller number would pass locally and fail
-        // `qemu-smoke`. `kernel/build.rs` asserts the built bytes fit; this is
-        // the standing headroom claim beside it.
+        // Sized against the flavour CI actually builds: the musl files are
+        // several times the SDK's, and no CI job installs an SDK — so a cap
+        // tuned to the smaller number would pass locally and fail
+        // `qemu-smoke`. `kernel/build.rs` asserts the installed bytes fit; this
+        // is the standing headroom claim beside it.
         //
         // 512 KiB since phase-7-prep chunk 2: under nightly-2026-12-13 the
-        // musl `fileio` is 266,048 bytes, past the 256 KiB this was.
+        // musl `fileio` links at 266,048 bytes, past the 256 KiB this was, and
+        // that unstripped file was what was installed then. Since chunk 7 the
+        // installed file is the stripped one, 152,872 bytes; the cap clears
+        // both, so it holds the linked file too should stripping ever go.
         assert_eq!(VFS_EXEC_MAX, 512 * 1024);
         assert_eq!(VFS_EXEC_MAX.max(266_048), VFS_EXEC_MAX);
+        assert_eq!(VFS_EXEC_MAX.max(152_872), VFS_EXEC_MAX);
 
         // The count comes back as the reply `m_type`, so it must stay positive
         // in an i32; and the kernel must be willing to map what VFS will stage,

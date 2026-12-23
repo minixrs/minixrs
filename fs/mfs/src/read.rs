@@ -20,8 +20,8 @@
 //!
 //! Seven direct zones plus one single-indirect block of `block_size / 4` pointers
 //! is `7 + 1024` zones at a 4 KiB block size — **4.03 MiB**, which is larger than
-//! any image this filesystem holds (the slice-5.7 root image is 1 MiB, and the VA
-//! window reserved for it is 4 MiB). A double-indirect reader would therefore be
+//! any image this filesystem holds (the root image is 2 MiB, and the VA window
+//! reserved for it is 4 MiB). A double-indirect reader would therefore be
 //! code no test could reach with a real image. [`ZoneLookup::OutOfRange`] is the
 //! honest answer until an image needs one.
 

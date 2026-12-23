@@ -27,9 +27,9 @@
 //! [`IMAGE_TAIL_LABEL`] is written into the image's **last** zone, which mkfs
 //! reserves (its zone-bitmap bit is set, so no file can be allocated there). It
 //! exists to make one specific bug visible: a kernel copy loop that failed to
-//! advance would map 256 pages of *block 0*, and every header check would still
+//! advance would map 512 pages of *block 0*, and every header check would still
 //! pass. Reading a different label from the far end is what distinguishes "the
-//! blob was copied" from "the blob's first page was copied 256 times".
+//! blob was copied" from "the blob's first page was copied 512 times".
 //!
 //! Both labels are 16 bytes and differ from each other, so a 32-byte read of
 //! either end is self-identifying.
@@ -44,24 +44,26 @@
 use crate::callnr::BDEV_BLOCK_SIZE;
 use crate::uspace::RAMDISK_WINDOW_SIZE;
 
-/// Blocks in the root filesystem image: 256 × 4 KiB = 1 MiB.
+/// Blocks in the root filesystem image: 512 × 4 KiB = 2 MiB.
 ///
 /// **Fixed, not derived from the content.** When the musl sysroot is absent
-/// `kernel/build.rs` packs the 15 KB `worker` ELF under the name `hello`, so a
-/// content-sized image would make every size-derived boot marker
+/// `kernel/build.rs` packs the 15 KB `worker` ELF under every C program's
+/// name, so a content-sized image would make every size-derived boot marker
 /// config-dependent — the slice-5.5/5.6 "right in one config, vacuous in the
 /// other" trap. An image that outgrows this is a *build* failure naming this
 /// constant (`MkfsError::TooBig`), with a one-constant fix.
-pub const ROOTFS_IMAGE_BLOCKS: u32 = 256;
+pub const ROOTFS_IMAGE_BLOCKS: u32 = 512;
 
 /// Inodes in the root filesystem image.
 ///
-/// **128, i.e. two inode-table blocks.** 64 was one block and ample through
+/// **256, i.e. four inode-table blocks.** 64 was one block and ample through
 /// slice 5.9; slice 5.10b's `/full` directory (see [`ROOTFS_FULL_ENTRIES`]) costs
-/// 62 inodes on its own. Raising it shifts `first_data_zone` by one block, which
-/// moves every zone number in the image — the layout unit tests and mkfs's
-/// fixtures move with it.
-pub const ROOTFS_NINODES: u32 = 128;
+/// 62 inodes on its own and took it to 128; pre-Phase-7 chunk 7 doubled it with
+/// the image, for Phase 7's `/bin` and `/etc`. Raising it shifts
+/// `first_data_zone` by one block per 64 inodes (6 at 128, 8 now), which moves
+/// every zone number in the image — the layout unit tests and mkfs's fixtures
+/// move with it.
+pub const ROOTFS_NINODES: u32 = 256;
 
 /// Size of the root filesystem image in bytes.
 pub const ROOTFS_IMAGE_BYTES: usize = ROOTFS_IMAGE_BLOCKS as usize * BDEV_BLOCK_SIZE;
@@ -97,6 +99,14 @@ pub const ROOTFS_HELLO_PATH: &str = "/bin/hello";
 /// name — and exec'd out of the filesystem by the battery in the same rotation.
 pub const ROOTFS_FILEIO_PATH: &str = "/bin/fileio";
 
+/// Path of the two-source-file C program inside the root image (pre-Phase-7
+/// chunk 7): `userland/args`, which prints its argument vector.
+///
+/// Built, packed and exec'd exactly like [`ROOTFS_HELLO_PATH`] — the same
+/// toolchain flavour, the same `worker` ELF under this name in the
+/// sysroot-absent fallback, the same rotation in the battery.
+pub const ROOTFS_ARGS_PATH: &str = "/bin/args";
+
 /// Path of the greppable message-of-the-day file.
 pub const ROOTFS_MOTD_PATH: &str = "/etc/motd";
 
@@ -116,8 +126,9 @@ pub const ROOTFS_PATTERN_PATH: &str = "/etc/pattern";
 ///
 /// **Mandatory rather than filler.** Seven direct zones cover 28 KiB, so a file
 /// past that boundary is what keeps the single-indirect arm (and mkfs's indirect
-/// writer) live. `/bin/hello` cannot serve: it is ~200 KB with a real C
-/// toolchain but the 15 KB `worker` ELF in the musl-sysroot-absent fallback,
+/// writer) live. `/bin/hello` cannot serve: it is ~129 KB as installed by the
+/// in-tree musl flavour (~34 KB by the SDK's) but the 15 KB `worker` ELF in
+/// the musl-sysroot-absent fallback,
 /// which fits inside the direct zones — so an indirect proof keyed on it would be
 /// dead in exactly the configuration CI's non-QEMU jobs build. This length is
 /// constant in every configuration.
@@ -434,9 +445,9 @@ pub const ROOTFS_LEAK_PROBES: usize = ROOTFS_IMAGE_BLOCKS as usize;
 /// ([`ROOTFS_SEEKHOLE_ZONES`] — one zone, since its first block is a hole; it is
 /// truncated and rewritten every `fileio` exec, so it never holds more). Checked
 /// against the *built* image by `kernel/build.rs`, for the reason that check
-/// already carries: the image's largest files are `/bin/hello` and
-/// `/bin/fileio`, whose sizes are a property of the toolchain flavour, so no unit
-/// test over a fixture measures this image.
+/// already carries: the image's largest files are the C programs (`/bin/hello`,
+/// `/bin/fileio`, `/bin/args`), whose sizes are a property of the toolchain
+/// flavour, so no unit test over a fixture measures this image.
 pub const ROOTFS_RUNTIME_ZONES: usize = ROOTFS_SCRATCH_GROWTH_ZONES + 5 + ROOTFS_SEEKHOLE_ZONES;
 
 /// Inodes the boot-time probes allocate at runtime: `/etc/new`, `/full/new` and
@@ -468,7 +479,7 @@ const _: () = assert!(ROOTFS_LEAK_TEXT.len() <= BDEV_BLOCK_SIZE);
 // toolchain flavour. `kernel/build.rs` checks it against the bytes it just built,
 // beside the two headroom asserts. An `assert!(ROOTFS_LEAK_PROBES >=
 // ROOTFS_IMAGE_BLOCKS)` here would restate the definition above and hold whether
-// the image left 1 free zone or 250.
+// the image left 1 free zone or 500.
 
 // Necessary conditions only — the sufficient checks are `kernel/build.rs`'s,
 // against the bytes it just built.
@@ -555,13 +566,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_image_is_one_mebibyte_of_four_kib_blocks() {
-        assert_eq!(ROOTFS_IMAGE_BLOCKS, 256);
-        assert_eq!(ROOTFS_IMAGE_BYTES, 1024 * 1024);
-        assert_eq!(ROOTFS_IMAGE_BYTES / BDEV_BLOCK_SIZE, 256);
-        assert_eq!(ROOTFS_TAIL_BLOCK, 255);
-        // The `[ramdisk] … len=1048576 pages=256` boot marker is these numbers.
-        assert_eq!(ROOTFS_IMAGE_BYTES / 4096, 256);
+    fn the_image_is_two_mebibytes_of_four_kib_blocks() {
+        assert_eq!(ROOTFS_IMAGE_BLOCKS, 512);
+        assert_eq!(ROOTFS_IMAGE_BYTES, 2 * 1024 * 1024);
+        assert_eq!(ROOTFS_IMAGE_BYTES / BDEV_BLOCK_SIZE, 512);
+        assert_eq!(ROOTFS_TAIL_BLOCK, 511);
+        // The `[ramdisk] … len=2097152 pages=512` boot marker is these numbers.
+        assert_eq!(ROOTFS_IMAGE_BYTES / 4096, 512);
+        // Four inode-table blocks: 64 inodes of 64 bytes to a 4 KiB block.
+        assert_eq!(ROOTFS_NINODES, 256);
     }
 
     #[test]
@@ -702,6 +715,7 @@ mod tests {
         let paths = [
             ROOTFS_HELLO_PATH,
             ROOTFS_FILEIO_PATH,
+            ROOTFS_ARGS_PATH,
             ROOTFS_MOTD_PATH,
             ROOTFS_PATTERN_PATH,
             ROOTFS_SCRATCH_PATH,

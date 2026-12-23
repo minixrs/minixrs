@@ -328,7 +328,7 @@ jobs:
       # DMA region on host pages its helper frees. Its 33 tests took 3.5 s
       # under Miri on a dev machine (2026-12-06).
       # `minixrs-mkimage` is pure and still NOT here: it has no `unsafe` for
-      # Miri to check, and its integration tests build whole 37 MiB disk images,
+      # Miri to check, and its integration tests build whole 38 MiB disk images,
       # which under an interpreter would take a very long time. Its tests run
       # in the `coverage` job, which is workspace-wide.
       - run: >
@@ -439,8 +439,8 @@ jobs:
     timeout-minutes: 60
     steps:
       # submodules: external/musl is the musl fork (slice 5.6). Without it
-      # kernel/build.rs falls back to packing `worker` as `hello` and the C
-      # markers go missing — so the checkout must be recursive or this job
+      # kernel/build.rs falls back to packing `worker` under every C program's
+      # name and the C markers go missing — so the checkout must be recursive or this job
       # silently stops testing the thing it exists to test.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

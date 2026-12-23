@@ -62,7 +62,15 @@ use crate::proc::{PageFaultState, Proc};
 use crate::uart::Uart;
 
 /// Leading `SYS_FORK` calls traced explicitly, plus an every-100th steady
-/// sample — same cadence as `do_exit`'s trace, its lifecycle twin.
+/// sample — the shape `do_exit`'s trace has, its lifecycle twin, with a head
+/// one shorter than `do_exit`'s 7 (since pre-Phase-7 chunk 7).
+///
+/// The head is exactly full for the required boot markers: the six forks
+/// into slots 20–25 (`init`'s of the battery, the battery's two proof
+/// children, and the first three of its first round). A new fork ahead of
+/// the round's third pushes a required line out, so it raises this in the
+/// same change — `tests/qemu-boot.expected` has the lines, and "Markers" in
+/// `docs/conventions/testing-and-markers.md` the margins.
 const FORK_TRACE_HEAD: u64 = 6;
 const FORK_TRACE_EVERY: u64 = 100;
 static FORK_COUNT: AtomicU64 = AtomicU64::new(0);

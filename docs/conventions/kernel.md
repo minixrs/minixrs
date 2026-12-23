@@ -480,7 +480,7 @@ follows is the engine and the policy.
 - This is **not** the TTY device-page problem: RAM mapped non-device takes the ordinary `free_frame`
   path in all five leaf sweeps
 - **Every step `.expect()`s.** A `let _ = map_page_in(..)` would turn a non-advancing loop into a
-  1-page ramdisk with 255 leaked frames instead of an `AlreadyMapped` panic
+  1-page ramdisk with 511 leaked frames instead of an `AlreadyMapped` panic
 - The selector **`GET_RAMDISK = 64`** returns `(va, len)` and is **gated on `caller.nr ==
   MEM_PROC_NR` → `EPERM`** (the VA is meaningless in any other address space). It adds no kernel
   call and no kernel statics — the VA is a const and the length is `module_by_name("rootfs")`'s
@@ -761,7 +761,10 @@ follows is the engine and the policy.
   therefore disjoint namespaces, so nothing resolving a *path* can name the `rootfs` blob
 - **`argv[0]` is the path's basename, never the path** — that single choice is what leaves
   `EXEC_NAME_LEN`, `PROC_NAME_LEN`, `execstack::INITIAL_STACK_MAX` and `worker`'s `ARGV0_NAMES` set
-  untouched
+  untouched. That set is `worker` and the basename of every C program the sysroot-absent fallback
+  packs `worker` under — one per row of `kernel/build.rs`'s `C_PROGRAMS` (`args` joined it in
+  pre-Phase-7 chunk 7), and a row added without its name there makes the fallback boot print the
+  forbidden `stack FAIL`
 - **`server-rt::rd_name` cannot express a NUL-padded field's rules**: it reports "no NUL anywhere"
   and "a full-width name" identically, and those are `ENAMETOOLONG` and `EINVAL`. Take the payload's
   whole fixed-width field as **raw bytes** instead (PM's `path::parse` is the precedent), for every

@@ -308,9 +308,9 @@ mod tests {
     use minixrs_kernel_shared::callnr::BDEV_MAX_IO;
     use minixrs_kernel_shared::rootfs::{ROOTFS_IMAGE_BLOCKS, ROOTFS_IMAGE_BYTES};
 
-    /// The root image's size in sectors (2048): the size of the root
-    /// *partition*, and of 6.3's raw disk. The disk boot's device is the whole
-    /// GPT image and reports 75 776.
+    /// The root image's size in sectors (4096): the size of the root
+    /// *partition*. (6.3's raw disk was the image of its day, 2048.) The disk
+    /// boot's device is the whole GPT image and reports 77 824.
     const ROOT_SECTORS: u64 = (ROOTFS_IMAGE_BYTES / SECTOR_SIZE) as u64;
 
     /// A well-formed block-0 header for a device of `blocks` blocks.
@@ -423,10 +423,10 @@ mod tests {
                 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // sector, little-endian
             ]
         );
-        // A read of sector 2040 (block 255 of the root image).
+        // A read of sector 4088 (block 511 of the root image).
         assert_eq!(
-            encode_header(VIRTIO_BLK_T_IN, 2040),
-            [0, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0x07, 0, 0, 0, 0, 0, 0]
+            encode_header(VIRTIO_BLK_T_IN, 4088),
+            [0, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0x0F, 0, 0, 0, 0, 0, 0]
         );
     }
 
@@ -550,8 +550,8 @@ mod tests {
     fn every_verdict_renders_its_marker_line() {
         let cases: [(RootFail, &str); 14] = [
             (
-                RootFail::Geometry { capacity: 75_777 },
-                "root FAIL geometry capacity=75777",
+                RootFail::Geometry { capacity: 77_825 },
+                "root FAIL geometry capacity=77825",
             ),
             (
                 RootFail::Geometry { capacity: 0 },
@@ -574,8 +574,8 @@ mod tests {
             (RootFail::HeadIo { rc: -5 }, "root FAIL head rc=-5"),
             (RootFail::Label, "root FAIL label"),
             (
-                RootFail::Blocks { hdr: 256, dev: 320 },
-                "root FAIL blocks hdr=256 dev=320",
+                RootFail::Blocks { hdr: 512, dev: 640 },
+                "root FAIL blocks hdr=512 dev=640",
             ),
             (RootFail::TailIo { rc: -5 }, "root FAIL tail rc=-5"),
         ];

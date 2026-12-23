@@ -5,7 +5,7 @@
 //! ```text
 //! mkfs-mfs <out.img> <fspath>=<hostfile> ...
 //!
-//!   mkfs-mfs rootfs.img /bin/hello=target/hello/hello /etc/motd=etc/motd
+//!   mkfs-mfs rootfs.img /bin/hello=target/hello/hello.stripped /etc/motd=etc/motd
 //! ```
 //!
 //! `kernel/build.rs` does not run this binary — it calls the library directly, so

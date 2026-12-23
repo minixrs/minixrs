@@ -421,14 +421,15 @@ verdict it gave. Extending the first child rather than forking a third keeps the
 the price is that the two proofs share one reap. A fed boot nobody types at leaves the child parked
 in its second read for the rest of the boot, exactly as an unfed one leaves it in its first.
 
-**The rotation is three rounds of four, forked together and reaped together** (`ROTATION_ROUNDS`,
-`ROTATION`). A round forks `worker`, `/bin/hello`, `bigprog` and `/bin/fileio` — two module names
-and two paths, so both exec forms run — and then reaps all four before the next round forks
-anything. Three things follow, each by construction:
+**The rotation is three rounds of five, forked together and reaped together** (`ROTATION_ROUNDS`,
+`ROTATION`). A round forks `worker`, `/bin/hello`, `bigprog`, `/bin/fileio` and `/bin/args` — two
+module names and three paths, so both exec forms run — and then reaps all five before the next round
+forks anything. (Four until pre-Phase-7 chunk 7 added `args`, the C program of two source files.)
+Three things follow, each by construction:
 
-- **The four overlap.** `hello` and `fileio` running side by side is what proves per-process
-  `TPIDR_EL0`; until this chunk that overlap existed only because stub D's zombie left the endless
-  rotation one child deep.
+- **The five overlap.** The C programs running side by side — `hello` and `fileio` above all — is
+  what proves per-process `TPIDR_EL0`; until chunk 6 that overlap existed only because stub D's
+  zombie left the endless rotation one child deep.
 - **At most one `fileio` is alive**, which matters because it truncates and rewrites the one
   `/etc/seekhole` ([Writing probes and denial batteries](#writing-probes-and-denial-batteries)).
 - **Each round reuses the fork slots of the one before** under an advanced endpoint generation. The
@@ -438,18 +439,21 @@ anything. Three things follow, each by construction:
   causes.
 
 **`worker` must stay first in `ROTATION`**: slice 5.5's `exec stack ok` is keyed on the pid of the
-first child forked from slot 0, so reordering the array silently retires that marker.
+first child forked from slot 0, so reordering the array silently retires that marker. **And a new
+entry goes last**: the fork-slot markers name the first round's slots in array order, and each entry
+is one more fork, exec and exit ahead of lines the kernel's trace heads have to hold — the count and
+the constants are under the fork-cycle bullet of [Markers](./testing-and-markers.md#markers).
 
 **Every child's exit status is checked**, not only the first `worker`'s: `worker` exits with
-`EXEC_STACK_PROBE_PASS`, the other three with 0 (a C program replaced by the `worker` fallback may
+`EXEC_STACK_PROBE_PASS`, the other four with 0 (a C program replaced by the `worker` fallback may
 exit with `worker`'s code). After the last round, if every fork worked, every status was right and
-the children reaped number rounds × 4, the battery prints **`minix.rs battery: rotation ok rounds=3
-n=12`**, both numbers formatted from the constant and the count. Anything else is a forbidden
-`rotation FAIL round=<r> …` line as it happens — a wrong status, a refused fork or exec, a failed
-`wait` — and no `ok` line; a failure does not stop the remaining rounds. For the three programs that
-exit 0 the status check catches a wrong exit code and cannot catch a death, since PM's kill path
-leaves 0 too: their console lines are what prove they ran. And a child killed while the battery is
-already blocked in `wait()` gives no line at all — the same PM gap as init's.
+the children reaped number rounds × `ROTATION.len()`, the battery prints **`minix.rs battery:
+rotation ok rounds=3 n=15`**, both numbers formatted from the constant and the count. Anything else
+is a forbidden `rotation FAIL round=<r> …` line as it happens — a wrong status, a refused fork or
+exec, a failed `wait` — and no `ok` line; a failure does not stop the remaining rounds. For the four
+programs that exit 0 the status check catches a wrong exit code and cannot catch a death, since PM's
+kill path leaves 0 too: their console lines are what prove they ran. And a child killed while the
+battery is already blocked in `wait()` gives no line at all — the same PM gap as init's.
 
 **The end is a line and an exit.** After the rotation the battery waits for its proof children. When
 the `/dev/hvc0` child has been reaped and the `read(0)` child is the only child left, it prints
@@ -1557,9 +1561,13 @@ load it by grant. Four rules:
   [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
 - **The cap was 256 KiB until phase-7-prep chunk 2, and a toolchain bump filled it**: `/bin/fileio`
   (stdio + malloc) was 259,752 B, about 2.3 KB under, and the `compiler_builtins` of
-  nightly-2026-12-13 made it 266,048 B with no source change. It is 512 KiB as a stopgap; what
-  replaces it is [chunk 7](../plans/phase-7-prep.md#chunk-7-userland-build-pipeline)'s decision.
-  Check `ls -l target/fileio/fileio` before a C program grows, and after a nightly bump.
+  nightly-2026-12-13 made it 266,048 B with no source change, so it went to 512 KiB.
+  [Chunk 7](../plans/phase-7-prep.md#chunk-7-userland-build-pipeline) kept that number and changed
+  what it bounds: the **installed** file is the stripped copy (`/bin/fileio` is 152,872 B of the
+  266,048 linked), and `kernel/build.rs` fails the build, naming `VFS_EXEC_MAX`, for any C program
+  whose installed bytes do not fit. Check `ls -l target/<name>/<name>.stripped` before a C program
+  grows, and after a nightly bump. The streaming loader stays deferred until a stripped program
+  comes within sight of the cap.
 
 ### Prologue ordering
 

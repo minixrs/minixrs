@@ -72,8 +72,10 @@ four more (`book/`'s `insert_entry`, two `/etc/deny` comments in VFS, and the ex
 commentary on a probe that had been re-aimed). There are ten marker files under `tests/` since
 pre-Phase-7 chunk 6 (eight from slice 6.4 until then) — five pairs: a common pair, one per root
 backend, the reboot's and the stubs boot's — and all ten carry commentary. Run `grep -rn '<old
-name>' --include='*.rs' --include='*.md' .` before committing, every time something is renamed or
-relocated.
+name>' --include='*.rs' --include='*.md' --exclude-dir=target --exclude-dir=external .` before
+committing, every time something is renamed or relocated. The two `--exclude-dir`s are not optional:
+unbounded, the walk of `target/` takes hours (pre-Phase-7 chunk 7 — a subagent's sweep ran for nine
+and its result was never read).
 
 A review fix that **rewords a claim** owes the same sweep as a rename: 5.11 corrected "the first
 `CPF_WRITE`-required refusal" in four files and left the fifth copy in `tests/qemu-boot.expected`'s
@@ -85,6 +87,10 @@ remaining defects were self-contradictions 190 and 24 lines apart in the same ch
 account — a handback can describe prose the agent did not write and cite a report file it never
 created. This is also why work dispatched in parallel needs a dedupe pass: two agents given
 overlapping source will each write the shared rules, and the duplicates drift immediately.
+
+**A subagent's hand-back does not end its background jobs.** Look for its leftover processes before
+trusting the report or starting a boot: a job still running is a result the report cannot have read,
+and a leftover QEMU breaks the next boot ([Fed boots](./build-and-boot.md#fed-boots)).
 
 **Agents sharing one worktree need three rules.** Each commits with an explicit pathspec (`git
 commit -- <paths>`), never `git add -A`. Only one agent boots at a time, and nobody edits a `.rs`

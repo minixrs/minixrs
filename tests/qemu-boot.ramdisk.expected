@@ -21,12 +21,12 @@
 # lines are tests/qemu-boot.disk.expected's, character for character, and that
 # file explains each field. They are required here so that this boot cannot
 # quietly turn back into a device-less one (which would also satisfy `name=
-# memory` below), and capacity= is the same 75776 because the rootless image
+# memory` below), and capacity= is the same 77824 because the rootless image
 # keeps the disk's size and leaves the root's range unused.
 [virtio] slot=0 pa=0xa000000 id=2 ver=2 drv=vblk
 [devmap] vblk va=0x40001000 pa=0xa000000 intid=48
 [dma] vblk va=0xc0000000 pages=16
-[diag vblk] virtio ok features=0x100000200 capacity=75776 qsize=8
+[diag vblk] virtio ok features=0x100000200 capacity=77824 qsize=8
 
 # The driver read the GPT through the queue, found it well-formed, and found no
 # entry carrying the root partition type GUID. Asserted whole: every other

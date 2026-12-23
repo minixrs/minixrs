@@ -51,7 +51,7 @@
 
 # Stub D's designed SIGSEGV chain: page fault -> VM -> SYS_KILL sig=11 -> PM
 # tears the stub down with SYS_EXIT. D's is the first exit of this boot, so it
-# is inside SYS_EXIT's six-call trace head whatever else happens.
+# is inside SYS_EXIT's seven-call trace head whatever else happens.
 [pf] proc=D far=
 [ksys SYS_KILL] target=D nr=19 sig=11 -> pm
 [ksys SYS_EXIT] target=D nr=19 freed=

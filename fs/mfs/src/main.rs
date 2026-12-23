@@ -663,7 +663,7 @@ fn do_read(
 /// corruption the allocation ordering exists to prevent. Staging first removes
 /// the question rather than answering it three times.
 ///
-/// The battery's `fs.leak` boot marker is the proof: 256 failing writes, then one that
+/// The battery's `fs.leak` boot marker is the proof: 512 failing writes, then one that
 /// must succeed. Before this change the failures leaked more zones than the image
 /// has free and the final write answered `ENOSPC`.
 ///
@@ -909,7 +909,7 @@ fn do_trunc(msg: &Message, blocks: &mut Blocks<'_>, mount: &Option<Mount>) -> i3
 /// unreachable.
 ///
 /// Without that ordering this path would be the 5.10a denial of service one step
-/// later: each `ENOSPC` from directory growth burns one of the image's 128
+/// later: each `ENOSPC` from directory growth burns one of the image's 256
 /// inodes for good, and — unlike a leaked zone, which `do_trunc` can hand back —
 /// no amount of truncating recovers an orphaned inode.
 #[cfg_attr(test, allow(dead_code))]
@@ -1301,7 +1301,7 @@ fn free_zone(blocks: &mut Blocks<'_>, mount: &Mount, zone: u32) -> Result<(), i3
         return Err(EIO);
     }
     // Spelled against the mounted device rather than as the constant, so a
-    // differently sized image reserves *its* tail rather than block 255. For the
+    // differently sized image reserves *its* tail rather than block 511. For the
     // root filesystem `mount.blocks` is `ROOTFS_IMAGE_BLOCKS`, so the zone
     // refused here is exactly the `ROOTFS_TAIL_BLOCK` that `tail_probe` reads —
     // that equality is a property of the image, not something checked here.
@@ -1773,7 +1773,8 @@ const PROBE_LEN: usize = 32;
 /// **`/etc/pattern` at [`INDIRECT_POS`]** is the single-indirect case, and it is
 /// **the only thing in the whole boot that reaches that arm** — which is why slice
 /// 5.7 made that file mandatory rather than filler. Keyed on `/etc/pattern` and
-/// not on `/bin/hello`: `hello` is ~200 KB with a real C toolchain but the 15 KB
+/// not on `/bin/hello`: `hello` is ~129 KB as installed by the in-tree musl
+/// flavour (~34 KB by the SDK's) but the 15 KB
 /// `worker` ELF in the sysroot-absent fallback, which fits inside the seven direct
 /// zones, so a proof keyed on it would be vacuous in exactly the configuration
 /// CI's non-QEMU jobs build. This file's size is constant in both.
@@ -1817,7 +1818,7 @@ fn pattern_matches(got: &[u8], pos: u64) -> bool {
 /// relocated here now that MFS is the block device's real client.
 ///
 /// The label deliberately differs from the header's, which is what distinguishes
-/// "the blob was copied" from "the blob's first page was copied 256 times", and
+/// "the blob was copied" from "the blob's first page was copied 512 times", and
 /// what proves the `block` field reaches the right page: the driver's own `tail=1`
 /// check proves only the kernel's copy loop, not BDEV indexing.
 #[cfg_attr(test, allow(dead_code))]

@@ -19,30 +19,38 @@ minix.rs hello: Hello from C!
 
 ## Where the pieces live
 
-| Piece                   | Location                                                                                             |
-| ----------------------- | ---------------------------------------------------------------------------------------------------- |
-| The libc fork           | `external/musl` (submodule → `minixrs/musl-minixrs`, branch `minixrs`)                               |
-| In-tree sysroot builder | `tools/build-musl.sh` → `target/musl-sysroot`                                                        |
-| SDK prefix              | `$MINIXRS_SDK`, default `$HOME/toolchains/minixrs`                                                   |
-| SDK compiler            | `$MINIXRS_SDK/bin/clang` (the `minixrs/llvm-minixrs` fork)                                           |
-| SDK sysroot             | `$MINIXRS_SDK/sysroot/usr/{include,lib}` + `sysroot/.stamp`                                          |
-| The C programs          | `userland/hello/hello.c`, `userland/fileio/fileio.c` (each with its own `.ld`, **musl flavor only**) |
-| Flavor selection        | `kernel/build.rs`'s `build_c_program`                                                                |
-| Compile + link          | `build_c_sdk` / `build_c_musl`                                                                       |
-| Generated ABI headers   | `cargo gen-c-headers` → `target/gen-c-headers/include/minixrs/`                                      |
+| Piece                   | Location                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------- |
+| The libc fork           | `external/musl` (submodule → `minixrs/musl-minixrs`, branch `minixrs`)                          |
+| In-tree sysroot builder | `tools/build-musl.sh` → `target/musl-sysroot`                                                   |
+| SDK prefix              | `$MINIXRS_SDK`, default `$HOME/toolchains/minixrs`                                              |
+| SDK compiler            | `$MINIXRS_SDK/bin/clang` (the `minixrs/llvm-minixrs` fork)                                      |
+| SDK sysroot             | `$MINIXRS_SDK/sysroot/usr/{include,lib}` + `sysroot/.stamp`                                     |
+| The C programs          | `userland/hello/`, `userland/fileio/`, `userland/args/` — one directory each, every `*.c` in it |
+| The table of them       | `kernel/build.rs`'s `C_PROGRAMS` (name, install path)                                           |
+| Linker script           | `userland/c-program.ld`, shared by all of them (**musl flavor only**)                           |
+| Flavor selection        | `kernel/build.rs`'s `select_c_flavor`, once per build                                           |
+| Compile + link          | `build_c_sdk` / `build_c_musl`                                                                  |
+| The installed copy      | `strip_c_program` → `target/<name>/<name>.stripped`                                             |
+| Generated ABI headers   | `cargo gen-c-headers` → `target/gen-c-headers/include/minixrs/`                                 |
 
 ## Two toolchains, one program
 
-`hello.c` is built by whichever C toolchain is available, in a strict preference order:
+The C programs are built by whichever C toolchain is available, in a strict preference order:
 
 1. **`Sdk`** — the minix.rs SDK at `$MINIXRS_SDK` (default `$HOME/toolchains/minixrs`).
    Toolchain-program milestone M3.
 2. **`Musl`** — the in-tree sysroot from `tools/build-musl.sh`. Slice 5.6.
-3. **`Worker`** — no C toolchain: the `worker` ELF is packed *under the name* `hello`.
+3. **`Worker`** — no C toolchain: the `worker` ELF is packed *under the name* of every C program.
+
+**One flavor per build.** The choice is made once, by what is present, before any program is built,
+and every program is then built by it: a build never mixes an SDK-built `hello` with a musl-built
+`fileio`.
 
 `Musl` is **not** a fallback. CI's blocking `qemu-smoke` job cannot install an SDK — an LLVM build
-is hours — while `tests/qemu-boot.expected` *requires* the C programs' markers (`hello`'s and
-`fileio`'s), so the in-tree sysroot is that gate's real dependency. Only `Worker` loses markers.
+is hours — while `tests/qemu-boot.expected` *requires* the C programs' markers (`hello`'s,
+`fileio`'s and `args`'s), so the in-tree sysroot is that gate's real dependency. Only `Worker` loses
+markers.
 
 An SDK is "usable" when exactly three files exist:
 
@@ -55,22 +63,23 @@ $MINIXRS_SDK/sysroot/usr/lib/libc.a
 The crt objects, `libclang_rt.builtins.a`, and the `lib/clang/<ver>` resource dir are deliberately
 **not** probed: the driver names those itself, and nothing in this repo may hard-code the version
 component. From that follows the governing rule — **a present toolchain that fails is a build
-failure; an absent one is a fall-through.** A usable SDK that cannot build `hello` panics, carrying
-the prefix, the stamp, a `clang -###` reproduce line, and the escape hatch. It never demotes to
-`Musl`, because the boot markers are byte-identical across flavors, so a silent demotion would
-report a regressed toolchain as a healthy build.
+failure; an absent one is a fall-through.** A usable SDK that cannot build a program panics,
+carrying the prefix, the stamp, a `clang -###` reproduce line, and the escape hatch. It never
+demotes to `Musl`, because the boot markers are byte-identical across flavors, so a silent demotion
+would report a regressed toolchain as a healthy build.
 
 ### The SDK command line
 
 ```sh
 $MINIXRS_SDK/bin/clang --target=aarch64-unknown-minixrs \
-    -O2 -Wall -Wextra -Werror -o target/hello/hello userland/hello/hello.c
+    -O2 -Wall -Wextra -Werror -I userland/hello -o target/hello/hello userland/hello/hello.c
 ```
 
-That is the whole build, and the **absences are the milestone**. There is no `-T`, `-nostdinc`,
-`-isystem`, `--sysroot`, `-L`, `-static`, `-ffreestanding`, no explicit crt object, no
-`compiler_builtins` glob, and no separate `rust-lld` step. From the triple alone the patched driver
-supplies:
+That is the whole compile and link, and the **absences are the milestone**. There is no `-T`,
+`-nostdinc`, `-isystem`, `--sysroot`, `-L`, `-static`, `-ffreestanding`, no explicit crt object, no
+`compiler_builtins` rlib, and no separate `rust-lld` step. A program of several source files is
+still **one** driver call, with every source on the line; `-I` is the program's own directory, for
+its own headers. From the triple alone the patched driver supplies:
 
 | Supplied                            | Why it matters                                                          |
 | ----------------------------------- | ----------------------------------------------------------------------- |
@@ -122,7 +131,7 @@ exactly **one** of them, because musl's startup path avoids the rest: with
 `AT_UID`/`AT_GID`/`AT_SECURE` absent from the auxv, `__init_libc` takes an early return that skips
 its `ppoll`; `__init_ssp(NULL)` derives the stack canary arithmetically; and `__init_tls` uses its
 static `builtin_tls` because the program has no `PT_TLS` (a program whose `PT_TLS` outgrew
-`builtin_tls` would reach the `mmap` arm before `main`; neither C program here has one). The shim's
+`builtin_tls` would reach the `mmap` arm before `main`; no C program here has one). The shim's
 header comment in `src/minixrs/_syscall.c` records each of those facts, re-derived against v1.2.6
 rather than assumed.
 
@@ -196,8 +205,8 @@ descriptor deliberately left open at exit so that VFS's `VFS_PM_EXIT` row reset 
 vfs] pm-exit reset closed=1`). Each step prints its own `minix.rs fileio: … ok` marker; the list
 lives in `tests/qemu-boot.expected`. Every run truncates and rewrites `/etc/seekhole`, so the
 battery keeps at most one `fileio` alive at a time — each round of its rotation forks one and reaps
-the whole round before the next — while still running `hello` and `fileio` side by side within a
-round.
+the whole round before the next — while still running `hello`, `fileio` and `args` side by side
+within a round.
 
 Two kernel defects surfaced while building it, and both were fixed in this chunk because they hit
 every user process, not just fileio. The kernel never saved the user **thread pointer**
@@ -208,9 +217,11 @@ its loop-carried vectors overwritten by whatever ran in between: `memset`/`memcp
 silently produced wrong bytes after the first fault. Both are now part of the per-process register
 frame, saved on every EL0 entry — see `docs/conventions/kernel.md`.
 
-**Size.** `/bin/fileio` links all of stdio and mallocng and is about 266 KB against the 512 KiB
-`VFS_EXEC_MAX` ceiling that VFS stages an exec image through; around 110 KB of it is the symbol
-table. The build asserts the ceiling, so growth fails loudly.
+**Size.** `fileio` links all of stdio and mallocng and comes out of the musl-flavor link at about
+266 KB, of which some 113 KB is symbol and string tables nothing reads at run time. What is
+installed as `/bin/fileio` is the stripped copy, about 153 KB, against the 512 KiB `VFS_EXEC_MAX`
+ceiling that VFS stages an exec image through. The build asserts the ceiling on the installed bytes,
+so growth fails loudly — see [Adding a C program](#adding-a-c-program).
 
 ## What a `write` actually does
 
@@ -231,7 +242,7 @@ and its clients do not.
 
 ```sh
 tools/build-musl.sh     # configure + make into target/musl-sysroot
-cargo kernel-aarch64    # build.rs picks a flavor, compiles and links userland/hello
+cargo kernel-aarch64    # build.rs picks a flavor, then compiles, links and strips each C program
 
 # force a flavor
 MINIXRS_SDK=/nonexistent cargo kernel-aarch64   # in-tree musl, deletes nothing
@@ -240,7 +251,8 @@ MINIXRS_SDK=~/toolchains/minixrs cargo kernel-aarch64
 
 **Never write inside `$MINIXRS_SDK`.** Tooling's `build-musl.sh` does `rm -rf $SDK/sysroot`, so
 anything the OS tree left there would vanish without warning. Every artifact this repo produces goes
-to `target/hello/`.
+to `target/<name>/`, one directory per program — the strip included, which is why both flavors use
+the pinned Rust toolchain's `llvm-strip` and never the SDK's.
 
 The in-tree sysroot build uses `clang --target=aarch64-unknown-linux-musl` with `AR` and `RANLIB`
 from the pinned Rust toolchain (`llvm-ar`, and `llvm-ar s` in place of `llvm-ranlib`, which that
@@ -256,13 +268,13 @@ macro spellings.
 
 `kernel/build.rs` presence-checks the *sysroots*, and the three cases differ:
 
-| Case                                             | Result                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------ |
-| No `$MINIXRS_SDK` (unset, default prefix absent) | silent; try the in-tree musl sysroot                               |
-| `MINIXRS_SDK` **set** but unusable               | one `cargo::warning` naming the missing file, then try musl        |
-| Neither sysroot                                  | `cargo::warning`; pack the `worker` ELF **under the name `hello`** |
+| Case                                             | Result                                                                 |
+| ------------------------------------------------ | ---------------------------------------------------------------------- |
+| No `$MINIXRS_SDK` (unset, default prefix absent) | silent; try the in-tree musl sysroot                                   |
+| `MINIXRS_SDK` **set** but unusable               | one `cargo::warning` naming the missing file, then try musl            |
+| Neither sysroot                                  | `cargo::warning`; pack the `worker` ELF **under every program's name** |
 
-In the last case a fresh clone still boots green and only the hello-specific markers go missing.
+In the last case a fresh clone still boots green and only the C programs' own markers go missing.
 Neither builder builds its own sysroot — a multi-minute libc build launched from a cargo build
 script would turn a first `cargo kernel-aarch64` into a mystery, and an LLVM build would be far
 worse.
@@ -274,11 +286,84 @@ Reporting is host-side only, and `Musl` stays **silent** — it is what every CI
 warning on the norm is how people learn to ignore build-script warnings. So: SDK warning ⇒ `sdk`;
 fallback warning ⇒ `worker`; neither ⇒ `musl`.
 
-## `hello.ld` — the musl flavor only
+## Adding a C program
+
+Until pre-Phase-7 chunk 7 `kernel/build.rs` named its two C programs, `hello` and `fileio`, and
+built exactly `userland/<name>/<name>.c` for each. Now the programs are data, and adding one is a
+directory and a table row:
+
+```rust
+const C_PROGRAMS: &[CProgram] = &[
+    CProgram { name: "hello",  install: rootfs::ROOTFS_HELLO_PATH },
+    CProgram { name: "fileio", install: rootfs::ROOTFS_FILEIO_PATH },
+    CProgram { name: "args",   install: rootfs::ROOTFS_ARGS_PATH },
+];
+```
+
+A row is a name and an install path. The name is the program's directory under `userland/`, its
+output directory under `target/` and the name its ELF is linked under; the install path is a
+`kernel_shared::rootfs` constant, so the image that holds the program and the battery that execs it
+cannot name two different paths. Everything that used to name the two programs iterates the table:
+the flavor decision, the host-side warnings (which list the table's names), the brand gate, the
+ceiling check and the root filesystem's manifest. Table order is manifest order, so a new row is
+appended. Because the name is a directory directly under `target/`, the build refuses one that cargo
+or the build already owns there — `debug`, `release`, `doc`, `musl-sysroot` and the rest of
+`RESERVED_TARGET_DIRS`, or anything beginning `aarch64-` or `x86_64-` — along with an empty name,
+one holding a `/` and one beginning with `.`.
+
+**Sources are the directory.** A program's sources are every `*.c` directly in `userland/<name>/`,
+sorted by file name so the link does not depend on the order a filesystem lists a directory in. The
+directory is what cargo is told to watch, so a new, removed or edited `.c` or `.h` re-runs the
+build, and it is on the include path, so a program may carry its own headers. A file whose name
+begins with `.` is not a source whatever it ends in — macOS's AppleDouble `._main.c`, an editor's
+temporary. A directory with no `.c` is a build failure naming it, in every flavor.
+
+**Each flavor builds a row its own way.** The SDK flavor is one driver call with every source on it
+([above](#the-sdk-command-line)). The musl flavor compiles an object per source into
+`target/<name>/<stem>.o` and links them once, with `userland/c-program.ld`; the link line is built
+from the sources found in this run, never from the objects lying in the directory, so the `.o` of a
+source since deleted is not linked. `userland/args` — `main.c`, `print.c` and `print.h` — is the
+program that exists to prove this: its second line, `minix.rs args: two-file ok sum=350`, is a
+number neither source file holds, the product of a table in `print.c` and a multiplier in `main.c`.
+
+**What is installed is a stripped copy.** Either flavor leaves the linked ELF at
+`target/<name>/<name>`, unstripped, for `llvm-nm` and `llvm-objdump`. `build.rs` then writes
+`target/<name>/<name>.stripped` with `llvm-strip --strip-all` from the pinned Rust toolchain, and it
+is those bytes that are brand-checked, measured and put on the root filesystem. The strip removes
+`.symtab` and `.strtab`, which sit in no `PT_LOAD`; the program headers and the brand note are
+untouched, and the brand gate would refuse a strip that lost the note. Measured on 2026-12-22 with
+`nightly-2026-12-13`, in bytes:
+
+| Program  | Linked, musl | Installed, musl | Linked, SDK | Installed, SDK |
+| -------- | ------------ | --------------- | ----------- | -------------- |
+| `hello`  | 236,472      | 128,536         | 46,696      | 34,048         |
+| `fileio` | 266,048      | 152,872         | 52,224      | 37,904         |
+| `args`   | 235,984      | 128,280         | 50,176      | 37,904         |
+
+In the `worker` fallback every row is the same `worker` ELF (14,904 bytes on that day's tree),
+installed as cargo built it, unstripped. A boot log's `len=` on a `[ksys SYS_EXEC] … src=grant` line
+is the installed size, which is the way to tell from a log which flavor built the image.
+
+**The ceiling is checked at build time.** VFS stages an exec image whole in a 512 KiB buffer,
+`callnr::VFS_EXEC_MAX`, so a file larger than that cannot be exec'd at all. `build.rs` compares
+every row's installed bytes with the constant and panics, naming the program, both of its sizes and
+the constant, when one does not fit. The largest installed program is 29% of the ceiling; a
+37-applet multi-call binary written to measure it came to 236,208 bytes stripped in the musl flavor,
+45%. Only the file's size is checked there: a program whose *memory* image is too large — a big
+`.bss` — is still refused by the kernel at exec. A loader that streams the file instead of staging
+it is deferred until a stripped program comes within sight of the ceiling.
+
+**The `worker` fallback needs the name too.** `worker` checks the `argv[0]` it was exec'd under
+against a list of its own, `ARGV0_NAMES`, so a row added to the table without its name there makes
+the sysroot-absent boot print a forbidden `stack FAIL`.
+
+## `c-program.ld` — the musl flavor only
 
 The **SDK flavor has no linker script**, because everything this one exists to say is in the driver:
 the image base is pinned by LLVM patch 0006, and the two `-z` flags come from the triple. The script
 below applies to the in-tree musl flavor, which links with a stock `rust-lld` that knows none of it.
+Every C program shares the one file, `userland/c-program.ld`; there was a copy per program until
+chunk 7.
 
 The linker script starts from `userland/worker/user.ld` and keeps the parts that are load-bearing
 there: page-aligned `PT_LOAD`s, no dynamic sections, a 1 MiB load base, and the `FILEHDR PHDRS`
@@ -291,13 +376,16 @@ What it adds is everything a musl link brings that a Rust one does not, all of i
 `__libc_start_main`), `.init_array` / `.fini_array` with their bracketing symbols, `.got`, and
 `.data.rel.ro`. Every input section gets an explicit home, because an orphan placed past the last
 `PT_LOAD` is a **silent** load failure — the kernel maps what the program headers describe and never
-sees it.
+sees it. The script ends by providing `_end` after `.bss`, the image end `fileio`'s `brk` probe
+compares the heap origin with: lld defines that symbol itself only for a link with no `SECTIONS`
+command, which is the SDK's.
 
-Verify any change with:
+Verify any change on the linked file and on the installed copy, whose program headers the strip must
+leave as they were:
 
 ```sh
 "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-readobj --program-headers \
-  --elf-output-style=GNU target/hello/hello
+  --elf-output-style=GNU target/hello/hello target/hello/hello.stripped
 ```
 
 ## Quad-float builtins
@@ -309,8 +397,12 @@ library on this host, so those symbols would be undefined at link time.
 In the **musl flavor** they come from the pinned Rust toolchain's own `compiler_builtins`, built for
 the custom `aarch64-unknown-minixrs` target by the server builds that run first. Note that the
 *prebuilt* `aarch64-unknown-none` rlib in the rustup sysroot does **not** export the C-ABI names —
-only the `-Zbuild-std` one does, which is why `build_c_musl` globs the nested target dir rather than
-the sysroot.
+only the `-Zbuild-std` one does, which is why `build_c_musl` links the rlib from the nested target
+directory rather than the sysroot's. Which rlib is not a guess: that directory holds one per
+toolchain it has ever been built with, so each nested server build is run with
+`--message-format=json-render-diagnostics` and the path is read out of cargo's own
+`compiler-artifact` message for `compiler_builtins`. No such message, or a path that is not a file,
+fails the build; nothing falls back to looking in the directory.
 
 In the **SDK flavor** the driver links `libclang_rt.builtins.a` from its own resource dir and the
 problem simply does not arise. That archive lives under
@@ -341,7 +433,9 @@ last entry is injected by the fork's driver itself and is **not** an environment
 
 ## Measured shapes
 
-Same source, same libc, two toolchains:
+Same source, same libc, two toolchains — `hello` as it was linked when the SDK flavor first built it
+(P3c). The sizes have moved with the toolchain since, and the installed file is now a stripped copy;
+[Adding a C program](#adding-a-c-program) has today's. The shapes are what this table is for:
 
 |                  | SDK                | in-tree musl         |
 | ---------------- | ------------------ | -------------------- |
@@ -367,11 +461,11 @@ that already lets every server share one base.
 The size gap is mostly `-z separate-loadable-segments` splitting RO/RX/RW/relro across four segments
 in the SDK build versus three, plus differing section merging — not a libc difference.
 
-This closes a loop from slice 5.7. At 4096 bytes per MFS block, 46,664 bytes is **12 blocks** —
-still past the seven direct zones, so `hello` continues to exercise MinixFS's single-indirect arm in
-the SDK flavor exactly as it does in the musl one. `/etc/pattern`'s 40 KiB mandate is therefore
-unchanged: it is still what keeps that arm live in the `worker`-fallback configuration, where
-`hello` is 4 blocks and fits inside the direct zones.
+This closes a loop from slice 5.7. At 4096 bytes per MFS block, the SDK flavor's installed `hello`
+(34,048 bytes) is **9 blocks** — still past the seven direct zones, so `hello` continues to exercise
+MinixFS's single-indirect arm in the SDK flavor exactly as it does in the musl one. `/etc/pattern`'s
+40 KiB mandate is therefore unchanged: it is still what keeps that arm live in the `worker`-fallback
+configuration, where `hello` is 4 blocks and fits inside the direct zones.
 
 ### Verifying a build
 
@@ -386,8 +480,10 @@ strings target/hello/hello | grep llvm-minixrs   # provenance: the fork's clang 
 ```
 
 Read `target/hello/hello` only after a **successful** build, and remember that both flavors write
-that one path: a panic — or a run with a different `MINIXRS_SDK` — leaves the other flavor's binary
-there. For the musl flavor use the SDK-free reader, since a musl-only developer has no
+that one path (and `target/hello/hello.stripped` beside it): a panic — or a run with a different
+`MINIXRS_SDK` — leaves the other flavor's binary there. These commands read the linked file; the one
+that boots is the `.stripped` copy, which keeps the program headers and the note and has no symbol
+table. For the musl flavor use the SDK-free reader, since a musl-only developer has no
 `$MINIXRS_SDK/bin`:
 
 ```sh
@@ -418,7 +514,8 @@ explicitly rather than pulled from an archive, so — unlike a `libc.a` member �
 dropped by archive-member selection.
 
 Regressing it fails the **kernel build**, not the boot: `kernel/build.rs` runs the same `scan_brand`
-check when it packs the boot archive.
+check on every server it packs into the boot archive and on every C program's installed, stripped
+bytes before they go into the root filesystem image.
 
 ## The ABI freeze
 

@@ -1848,10 +1848,12 @@ const FS_DENIAL_PROBES: usize = 14;
 /// **`/etc/pattern`, not `/bin/hello`, and both halves matter.** Its size is a
 /// constant in *every* configuration — that is what slice 5.7 made it mandatory
 /// for — so `n=40960` is an assertable number rather than a run-variable one
-/// (`hello` is ~46 KB with the SDK, ~200 KB with in-tree musl, and ~15 KB in the
-/// sysroot-absent fallback, so a marker keyed on it would be vacuous in two
-/// configurations out of three: the slice-5.5/5.6 lesson). And it is ~5× cheaper
-/// to read, which is not a micro-optimization — VFS's whole prologue runs before
+/// (`hello` installs at ~34 KB with the SDK, ~129 KB with in-tree musl, and
+/// ~15 KB in the sysroot-absent fallback — stripped since pre-Phase-7 chunk 7,
+/// ~46 KB and ~200 KB when this was written — so a marker keyed on it would be
+/// vacuous in two configurations out of three: the slice-5.5/5.6 lesson). And
+/// it is several times cheaper to read (~5× against that 200 KB `hello`), which
+/// is not a micro-optimization — VFS's whole prologue runs before
 /// it reaches its receive loop, so every client, init included, waits behind this.
 /// Under CI's TCG the 200 KB version cost enough wall clock to put `qemu-smoke`'s
 /// 45-second budget at risk.

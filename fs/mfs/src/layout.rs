@@ -131,6 +131,7 @@ pub fn zmap_bit(zone: u32, first_data_zone: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minixrs_kernel_shared::rootfs::{ROOTFS_IMAGE_BLOCKS, ROOTFS_NINODES};
 
     const BS: usize = crate::MFS_BLOCK_SIZE;
 
@@ -156,25 +157,28 @@ mod tests {
         assert_eq!(bitmap_blocks(8193, 4096), 1);
     }
 
-    /// The geometry of the slice-5.10b root image (128 inodes, since `/full`'s
-    /// 62-entry directory alone costs that many), computed by hand:
+    /// The geometry of the root image since pre-Phase-7 chunk 7 (256 inodes in
+    /// 512 blocks), computed by hand:
     ///
-    /// * imap: `1 + 128 = 129` bits → 1 block, at 2
-    /// * zmap: `1 + 256 = 257` bits → 1 block, at 3
-    /// * inodes: `128 / (4096/64) = 2` blocks, at 4
-    /// * first data zone: 6
+    /// * imap: `1 + 256 = 257` bits → 1 block, at 2
+    /// * zmap: `1 + 512 = 513` bits → 1 block, at 3
+    /// * inodes: `256 / (4096/64) = 4` blocks, at 4
+    /// * first data zone: 8
+    ///
+    /// The inputs are the constants and the expected layout is literal, so a
+    /// constant that moves fails here until the hand computation is redone.
     #[test]
     fn the_rootfs_geometry_matches_the_hand_computation() {
         assert_eq!(
-            layout(128, 256, BS),
+            layout(ROOTFS_NINODES, ROOTFS_IMAGE_BLOCKS, BS),
             Layout {
                 imap_start: 2,
                 imap_blocks: 1,
                 zmap_start: 3,
                 zmap_blocks: 1,
                 inode_start: 4,
-                inode_blocks: 2,
-                first_data_zone: 6,
+                inode_blocks: 4,
+                first_data_zone: 8,
             }
         );
     }
