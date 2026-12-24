@@ -988,10 +988,14 @@ is in the book's [servers chapter](../../book/src/servers/overview.md#processes-
   and the battery print a `FAIL … killed sig=<n>` line where they were silent.
 - **musl: seven cases onto PM** — `getpid`, `getppid`, `fork` (`clone` in `_Fork`'s shape),
   `execve`, `wait4`, `kill`, `tkill` — written by a separate session in the fork's checkout from the
-  hand-off, as commit `24afbf01`, which `external/musl` pins in this PR. Its reported deviations
-  from the hand-off: a `NULL` path is `EFAULT`; `wait4`'s `rusage` is zero-filled on any
-  non-negative reply, `WNOHANG`'s 0 included; `execve` checks the path, then `E2BIG`, then `argc ==
-  0` as `EINVAL`; the fork's `MINIXRS.md` gained a `vfork.s` row.
+  hand-off, as commit `24afbf01`, with two commits after it on the same branch; `external/musl` pins
+  the last, `85289675`, in this PR. Its reported deviations from the hand-off: a `NULL` path is
+  `EFAULT`; `wait4`'s `rusage` is zero-filled only for a reaped child (`24afbf01` filled it on any
+  non-negative reply, `WNOHANG`'s 0 included; `8be55fd4` changed that); `execve` checks the path,
+  then `E2BIG`, then `argc == 0` as `EINVAL`; the fork's `MINIXRS.md` gained a `vfork.s` row.
+  `85289675` is comments and `MINIXRS.md` only, from an outside review of the fork's PR: which raw
+  Linux `svc` sites a program links and which it runs (`pthread_create` and `clone()` do run
+  `clone.s`'s, and fail only because the kernel refuses the malformed IPC call with `EBADCALL`).
 - **The proof is `/bin/spawn`**, a fourth C program, run once by the battery after the rotation: it
   forks, checks `getppid`, `execve`s `/bin/args` with three arguments and one environment variable,
   waits for it by pid, polls a spinning child with `WNOHANG`, kills it and reads the signal from its
@@ -1089,11 +1093,11 @@ Each count includes the four lines an untyped boot lacks. What the probes do not
 block is read from the *old* address space: none of their addresses holds the block in the new one
 either.
 
-**Left open when this record was written.** The fork's commit `24afbf01` is on the fork's
-`feature/chunk8-processes` and was not yet on the fork's remote: CI cannot fetch the submodule pin
-until that branch is pushed and merged. The tooling hand-off (the SDK sysroot rebuild, the exported
-musl patch) is unexecuted, which is row 1 above. The thirty-six rulings made past the spec are in
-the plan, each with what it costs if wrong.
+**Left open when this record was written.** The fork's `feature/chunk8-processes` is pushed and has
+its own pull request, not yet merged into the fork's `minixrs` branch: a merge commit there keeps
+the pinned commit reachable. The tooling hand-off (the SDK sysroot rebuild, the exported musl patch)
+is unexecuted, which is row 1 above. The thirty-six rulings made past the spec are in the plan, each
+with what it costs if wrong.
 
 **Handed to chunk 10 by the build** (the plan's ledger, task 3, and the spec's P7):
 
