@@ -5,9 +5,14 @@
 //!
 //! Two questions, both pure, both answered here so they carry unit tests:
 //! **which form is this** (a filesystem path or a boot-image module name), and
-//! **what is `argv[0]`**. `main.rs` is Sonar-coverage-excluded and a sibling
-//! module is not — the `servers/vfs` `rw.rs` / `open.rs` split, and the reason
-//! `mproc.rs` already exists beside it.
+//! **what is the program's name** — the basename PM hands the kernel as the
+//! exec name. That name is the new process's name always, and its `argv[0]`
+//! only when the caller sent no argument block (pre-Phase-7 chunk 8: with a
+//! block, `argv[0]` is the caller's first string, as POSIX has it, and the
+//! name is the process name and nothing else). `main.rs` is
+//! Sonar-coverage-excluded and a sibling module is not — the `servers/vfs`
+//! `rw.rs` / `open.rs` split, and the reason `mproc.rs` already exists beside
+//! it.
 //!
 //! ## The discriminator is the leading `/`
 //!
@@ -30,7 +35,10 @@ use minixrs_kernel_shared::error::{EINVAL, ENAMETOOLONG};
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Target<'a> {
     /// An absolute filesystem path, to be staged through VFS. Carries the path
-    /// and its basename, which becomes `argv[0]` and the exec'd proc's name.
+    /// and its basename, which becomes the exec'd proc's name — and its
+    /// `argv[0]` too when the caller sent no argument block, which is where the
+    /// field's name comes from; with a block, `argv[0]` is the caller's own
+    /// first string.
     Path { path: &'a str, argv0: &'a str },
     /// A boot-image module name, forwarded to `SYS_EXEC` as it has been since
     /// slice 4.7.
@@ -57,9 +65,13 @@ pub enum Target<'a> {
 ///    different module).
 /// 5. Otherwise a path, whose **basename** must be non-empty — a path ending in
 ///    `/` names a directory and therefore no program — and must fit
-///    `EXEC_NAME_LEN`, because it becomes `argv[0]`. Slice 5.9 deliberately
-///    passes the basename rather than the whole path, which is what leaves
-///    `EXEC_NAME_LEN`, `PROC_NAME_LEN`, and the initial stack's geometry alone.
+///    `EXEC_NAME_LEN`, because it is the exec name: the process's name, and
+///    `argv[0]` of an exec that carries no argument block. Slice 5.9
+///    deliberately passes the basename rather than the whole path, which is
+///    what leaves `EXEC_NAME_LEN` and `PROC_NAME_LEN` alone — and, for an exec
+///    without a block, the initial stack's geometry. (An argument block is the
+///    caller's and sets that geometry itself, within one page: pre-Phase-7
+///    chunk 8.)
 pub fn parse(field: &[u8]) -> Result<Target<'_>, i32> {
     let Some(end) = field.iter().position(|&b| b == 0) else {
         return Err(ENAMETOOLONG);

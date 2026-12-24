@@ -87,6 +87,7 @@ fn bands() -> [Band; 9] {
                 ("PM_WAIT", callnr::PM_WAIT),
                 ("PM_EXEC", callnr::PM_EXEC),
                 ("PM_GRANT_TEST", callnr::PM_GRANT_TEST),
+                ("PM_KILL", callnr::PM_KILL),
             ],
         },
         Band {
@@ -373,6 +374,12 @@ pub fn render() -> String {
         "way: the grant carries CPF_WRITE and the driver fills the client's buffer.",
         "CDEV_MINOR_NULL / CDEV_MINOR_ZERO are minors of the memory driver, not TTY:",
         "minors are a per-driver namespace.",
+        "",
+        "The PM offsets (pre-Phase-7 chunk 8) are for the fork's process calls:",
+        "getppid, exit, waitpid, execve and kill. PM_EXEC names an argument block",
+        "by RAW ADDRESS in the caller, as VFS_OPEN names its path; a zero length at",
+        "PM_EXEC_ARGS_LEN_OFF is the request as it was before the block existed.",
+        "The PM_WAIT_W* bits equal musl's WNOHANG / WUNTRACED / WCONTINUED.",
     ]);
     f.define_dec("VFS_FD_OFF", callnr::VFS_FD_OFF as i64);
     f.define_dec("VFS_LEN_OFF", callnr::VFS_LEN_OFF as i64);
@@ -384,8 +391,26 @@ pub fn render() -> String {
     f.define_dec("VFS_OFFSET_OFF", callnr::VFS_OFFSET_OFF as i64);
     f.define_dec("VFS_POS_OFF", callnr::VFS_POS_OFF as i64);
     f.blank();
+    f.define_dec("PM_GETPID_PPID_OFF", callnr::PM_GETPID_PPID_OFF as i64);
+    f.define_dec("PM_EXIT_STATUS_OFF", callnr::PM_EXIT_STATUS_OFF as i64);
+    f.define_dec("PM_WAIT_PID_OFF", callnr::PM_WAIT_PID_OFF as i64);
+    f.define_dec("PM_WAIT_OPTIONS_OFF", callnr::PM_WAIT_OPTIONS_OFF as i64);
+    f.define_dec("PM_WAIT_STATUS_OFF", callnr::PM_WAIT_STATUS_OFF as i64);
+    f.define_dec("PM_WAIT_WNOHANG", callnr::PM_WAIT_WNOHANG.into());
+    f.define_dec("PM_WAIT_WUNTRACED", callnr::PM_WAIT_WUNTRACED.into());
+    f.define_dec("PM_WAIT_WCONTINUED", callnr::PM_WAIT_WCONTINUED.into());
     f.define_dec("PM_EXEC_PATH_OFF", callnr::PM_EXEC_PATH_OFF as i64);
     f.define_dec("PM_EXEC_PATH_MAX", callnr::PM_EXEC_PATH_MAX as i64);
+    f.define_dec(
+        "PM_EXEC_ARGS_ADDR_OFF",
+        callnr::PM_EXEC_ARGS_ADDR_OFF as i64,
+    );
+    f.define_dec("PM_EXEC_ARGS_LEN_OFF", callnr::PM_EXEC_ARGS_LEN_OFF as i64);
+    f.define_dec("PM_EXEC_ARGC_OFF", callnr::PM_EXEC_ARGC_OFF as i64);
+    f.define_dec("PM_EXEC_ENVC_OFF", callnr::PM_EXEC_ENVC_OFF as i64);
+    f.define_dec("PM_EXEC_ARGS_MAX", callnr::PM_EXEC_ARGS_MAX as i64);
+    f.define_dec("PM_KILL_PID_OFF", callnr::PM_KILL_PID_OFF as i64);
+    f.define_dec("PM_KILL_SIG_OFF", callnr::PM_KILL_SIG_OFF as i64);
     f.blank();
     f.define_dec("CDEV_MINOR_OFF", callnr::CDEV_MINOR_OFF as i64);
     f.define_dec("CDEV_GRANT_OFF", callnr::CDEV_GRANT_OFF as i64);
@@ -573,7 +598,7 @@ mod tests {
                 "{request} itself must be emitted"
             );
         }
-        let offsets: [(&str, i64); 19] = [
+        let offsets: [(&str, i64); 34] = [
             ("VFS_FD_OFF", callnr::VFS_FD_OFF as i64),
             ("VFS_LEN_OFF", callnr::VFS_LEN_OFF as i64),
             ("VFS_BUF_OFF", callnr::VFS_BUF_OFF as i64),
@@ -583,8 +608,26 @@ mod tests {
             ("VFS_WHENCE_OFF", callnr::VFS_WHENCE_OFF as i64),
             ("VFS_OFFSET_OFF", callnr::VFS_OFFSET_OFF as i64),
             ("VFS_POS_OFF", callnr::VFS_POS_OFF as i64),
+            ("PM_GETPID_PPID_OFF", callnr::PM_GETPID_PPID_OFF as i64),
+            ("PM_EXIT_STATUS_OFF", callnr::PM_EXIT_STATUS_OFF as i64),
+            ("PM_WAIT_PID_OFF", callnr::PM_WAIT_PID_OFF as i64),
+            ("PM_WAIT_OPTIONS_OFF", callnr::PM_WAIT_OPTIONS_OFF as i64),
+            ("PM_WAIT_STATUS_OFF", callnr::PM_WAIT_STATUS_OFF as i64),
+            ("PM_WAIT_WNOHANG", callnr::PM_WAIT_WNOHANG as i64),
+            ("PM_WAIT_WUNTRACED", callnr::PM_WAIT_WUNTRACED as i64),
+            ("PM_WAIT_WCONTINUED", callnr::PM_WAIT_WCONTINUED as i64),
             ("PM_EXEC_PATH_OFF", callnr::PM_EXEC_PATH_OFF as i64),
             ("PM_EXEC_PATH_MAX", callnr::PM_EXEC_PATH_MAX as i64),
+            (
+                "PM_EXEC_ARGS_ADDR_OFF",
+                callnr::PM_EXEC_ARGS_ADDR_OFF as i64,
+            ),
+            ("PM_EXEC_ARGS_LEN_OFF", callnr::PM_EXEC_ARGS_LEN_OFF as i64),
+            ("PM_EXEC_ARGC_OFF", callnr::PM_EXEC_ARGC_OFF as i64),
+            ("PM_EXEC_ENVC_OFF", callnr::PM_EXEC_ENVC_OFF as i64),
+            ("PM_EXEC_ARGS_MAX", callnr::PM_EXEC_ARGS_MAX as i64),
+            ("PM_KILL_PID_OFF", callnr::PM_KILL_PID_OFF as i64),
+            ("PM_KILL_SIG_OFF", callnr::PM_KILL_SIG_OFF as i64),
             ("CDEV_MINOR_OFF", callnr::CDEV_MINOR_OFF as i64),
             ("CDEV_GRANT_OFF", callnr::CDEV_GRANT_OFF as i64),
             ("CDEV_LEN_OFF", callnr::CDEV_LEN_OFF as i64),
@@ -803,6 +846,37 @@ mod tests {
         let text = render();
         assert!(!text.contains("cp_grant_entry"));
         assert!(!text.contains("struct "));
+    }
+
+    /// Pre-Phase-7 chunk 8 emitted the `PM_EXEC` argument-block offsets, which C
+    /// in the musl fork fills in. Their `SYS_EXEC` twins are held back, with the
+    /// rest of that kernel call's payload offsets (only `EXEC_NAME_LEN` has ever
+    /// been emitted): PM alone may call `SYS_EXEC`, PM is Rust, and a constant no
+    /// C reads is better absent than frozen under D8.
+    #[test]
+    fn the_sys_exec_payload_offsets_are_not_emitted() {
+        let text = render();
+        assert!(
+            builder::define_value(&text, "PM_EXEC_ARGS_ADDR_OFF").is_some(),
+            "the PM_EXEC half is emitted; only the SYS_EXEC half is held back"
+        );
+        for name in [
+            "EXEC_SRC_OFF",
+            "EXEC_GRANTER_OFF",
+            "EXEC_GRANT_OFF",
+            "EXEC_LEN_OFF",
+            "EXEC_IMAGE_END_OFF",
+            "EXEC_ARGS_ADDR_OFF",
+            "EXEC_ARGS_LEN_OFF",
+            "EXEC_ARGC_OFF",
+            "EXEC_ENVC_OFF",
+        ] {
+            assert_eq!(
+                builder::define_value(&text, name),
+                None,
+                "{name} is a PM-to-kernel payload offset and must not be frozen into the C ABI"
+            );
+        }
     }
 
     /// The C name and the Rust name must stay identical. The Rust constant was

@@ -56,7 +56,11 @@ cargo kernel-aarch64
 # with every server, so the same markers arrive many times later (a fed, typed
 # stubs-on disk boot was hand-run under `timeout 600` on 2026-12-20 and reached
 # `minix.rs init: battery ok` 364.6 s in; the same boot on 2026-12-22, with
-# pre-Phase-7 chunk 7's fifth rotation program, reached it 421.3 s in), and
+# pre-Phase-7 chunk 7's fifth rotation program, reached it 421.3 s in; on
+# 2026-12-23, with chunk 8's `spawn` run after the rotation, it was given
+# `timeout 720` and printed the line, which was not timed -- the screen
+# check's first look, which follows the typing at `kbd wait`, passed 495 s
+# in), and
 # what moved a boot's length before chunk 6 moves that one still -- the C
 # programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
 # in-tree musl, all of it read through MFS and VFS) and the root backend (a
@@ -355,7 +359,8 @@ cargo test -p minixrs-fbcheck   # the screen check: decode, the refusals, `send-
 cargo gen-c-headers
 
 # Build the musl fork into target/musl-sysroot (slice 5.6). Needed for the C
-# programs (the rows of kernel/build.rs's `C_PROGRAMS`: hello, fileio, args);
+# programs (the rows of kernel/build.rs's `C_PROGRAMS`: hello, fileio, args,
+# spawn);
 # without it kernel/build.rs warns and packs `worker` under each of their
 # names, so boots stay green but the C markers vanish. Cached via a
 # .stamp of submodule SHA + toolchain; --force rebuilds. Leaves external/musl
@@ -819,9 +824,11 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   directory, sorted by file name; the directory is watched, so a new or edited `.c` or `.h` re-runs
   the build, and it is on the include path. Append the row — table order is manifest order, and a
   row put ahead of an older one renumbers that one's inodes and zones. A program the `worker`
-  fallback can stand in for also needs its name in `worker`'s `ARGV0_NAMES`
-  ([`kernel.md`](./kernel.md)). How the two flavours build a row is in
-  [the book](../../book/src/libc/overview.md#adding-a-c-program).
+  fallback can stand in for also needs its name in `worker`'s `ARGV0_NAMES` — five names since
+  pre-Phase-7 chunk 8: `worker`, `hello`, `fileio`, `args`, `spawn` ([`kernel.md`](./kernel.md)).
+  **A row is not necessarily a rotation entry**: `spawn` is exec'd by the battery once, after the
+  rotation, because it forks ([the battery](./servers-and-drivers.md#the-battery)). How the two
+  flavours build a row is in [the book](../../book/src/libc/overview.md#adding-a-c-program).
 - **What is installed is the stripped copy.** Each flavour links `target/<name>/<name>` unstripped —
   the file for `llvm-nm` and `llvm-objdump` — and `build.rs` writes `target/<name>/<name>.stripped`
   with the pinned toolchain's `llvm-strip --strip-all`. The stripped bytes are what the brand gate

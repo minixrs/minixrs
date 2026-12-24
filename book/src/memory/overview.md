@@ -280,8 +280,9 @@ VM consults the table, and on a hit issues `SYS_VMCTL(VMCTL_PT_MAP)` then
 `SYS_VMCTL(VMCTL_CLEAR_PAGEFAULT)`. A fault outside every region is a segmentation fault: VM raises
 `SYS_KILL(faulter, SIGSEGV)`, and the faulter stays blocked on `RTS_PAGEFAULT` until PM terminates
 it (the minimal-signals path that made this a real kill landed in Phase 4; before that VM could only
-leave the process wedged). VM runs at EL0 with no console, so it is silent from the server's side —
-the kill surfaces in the kernel signal trace.
+leave the process wedged). Its parent's `wait` then reports a death by signal 11
+([One way out](../servers/overview.md#one-way-out)). VM runs at EL0 with no console, so it is silent
+from the server's side — the kill surfaces in the kernel signal trace.
 
 ### `brk`
 

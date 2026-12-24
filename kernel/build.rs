@@ -137,6 +137,13 @@ const C_PROGRAMS: &[CProgram] = &[
         name: "args",
         install: minixrs_kernel_shared::rootfs::ROOTFS_ARGS_PATH,
     },
+    // The process proof (pre-Phase-7 chunk 8, spec P10): `fork`, `execve`
+    // with arguments, `waitpid` and `kill` from C. The battery execs it once,
+    // after its rotation.
+    CProgram {
+        name: "spawn",
+        install: minixrs_kernel_shared::rootfs::ROOTFS_SPAWN_PATH,
+    },
 ];
 
 /// A [`C_PROGRAMS`] row as built: the bytes that go into the image.
@@ -695,7 +702,9 @@ fn write_disk_image(out_dir: &std::path::Path, image: &[u8]) {
 ///     `/bin/fileio` is the C file-I/O proof (pre-Phase-6 chunk 5), which
 ///     *creates* `/etc/seekhole` at runtime — why that file is not in the
 ///     manifest but is in `ROOTFS_RUNTIME_ZONES` / `ROOTFS_RUNTIME_INODES`;
-///     `/bin/args` is the program of two source files (pre-Phase-7 chunk 7).
+///     `/bin/args` is the program of two source files (pre-Phase-7 chunk 7);
+///     `/bin/spawn` is the process proof (pre-Phase-7 chunk 8), which execs
+///     `/bin/args` with arguments.
 ///   * `/etc/motd` — a greppable line for slice 5.8's read proof, which needs a
 ///     file whose *contents* it can assert on rather than just its length.
 ///   * `/etc/pattern` — 40 KiB, and **mandatory rather than filler**. It is what
@@ -772,7 +781,8 @@ fn build_rootfs(programs: &[BuiltC]) -> Vec<u8> {
     // programs, whose installed (stripped) sizes are a property of the
     // toolchain flavour (`hello` ~129 KB with in-tree musl and ~34 KB with the
     // SDK; `fileio` ~153 KB with in-tree musl, stdio and mallocng linked in,
-    // and ~38 KB with the SDK; `args` ~128 KB and ~38 KB; all three ~15 KB in
+    // and ~38 KB with the SDK; `args` ~132 KB and ~38 KB; `spawn` ~136 KB
+    // with in-tree musl, not yet measured with the SDK; all four ~15 KB in
     // the sysroot-absent fallback), so
     // a unit test over a fixture manifest would be measuring something that is
     // not this image.

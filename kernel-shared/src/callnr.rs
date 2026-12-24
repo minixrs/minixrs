@@ -15,9 +15,12 @@ pub const SYS_GETINFO: i32 = KERNEL_CALL + 0;
 pub const SYS_PRIVCTL: i32 = KERNEL_CALL + 1;
 pub const SYS_FORK: i32 = KERNEL_CALL + 2;
 /// PM → kernel: replace a target proc's program image (slice 4.7, extended in
-/// 5.9). Target endpoint in payload `0..4` (i32); `argv[0]` / the new proc name
-/// (NUL-padded, [`EXEC_NAME_LEN`] bytes) in `4..4+EXEC_NAME_LEN`; a source
-/// selector in [`EXEC_SRC_OFF`]`..+4`.
+/// 5.9 and in pre-Phase-7 chunk 8). Target endpoint in payload `0..4` (i32); the
+/// new proc name (NUL-padded, [`EXEC_NAME_LEN`] bytes) in `4..4+EXEC_NAME_LEN`; a
+/// source selector in [`EXEC_SRC_OFF`]`..+4`; and the caller's **argument block**
+/// in [`EXEC_ARGS_ADDR_OFF`] / [`EXEC_ARGS_LEN_OFF`] / [`EXEC_ARGC_OFF`] /
+/// [`EXEC_ENVC_OFF`], which PM forwards unchanged from the [`PM_EXEC`] it is
+/// serving.
 ///
 /// Two source forms, and the selector is what tells them apart:
 ///
@@ -30,10 +33,20 @@ pub const SYS_FORK: i32 = KERNEL_CALL + 2;
 ///   filesystem: VFS stages the file and grants it to PM, PM names the grant here
 ///   (decision D6 — the kernel keeps ELF authority, PM/VFS do the staging).
 ///
-/// In **both** forms `4..20` is `argv[0]` and the proc's new name; only where the
-/// image's bytes come from changes. That is what keeps [`EXEC_NAME_LEN`],
-/// `PROC_NAME_LEN`, and the initial stack's geometry untouched by 5.9 — PM passes
-/// the path's *basename*, never the path.
+/// In **both** forms `4..20` is the proc's new name; only where the image's bytes
+/// come from changes. PM passes the path's *basename*, never the path, which is
+/// what keeps [`EXEC_NAME_LEN`] and `PROC_NAME_LEN` from having to grow.
+///
+/// **The argument block** (chunk 8) is the flat run of `argc` NUL-terminated
+/// argument strings followed by `envc` NUL-terminated environment strings that
+/// [`PM_EXEC`] describes. The kernel reads it itself, out of the **target's** old
+/// address space, before the point of no return — PM never holds the bytes, the
+/// shape the image already has. A zero [`EXEC_ARGS_LEN_OFF`] is the call as it
+/// was before chunk 8: `argc` is 1, `argv[0]` is the name field, `envp` is empty,
+/// and the address and both counts are ignored. With a block, `argv[0]` is the
+/// block's first string and the name field is only the proc name. The refusals
+/// are [`PM_EXEC`]'s — `EINVAL`, `E2BIG`, `EFAULT` — and all of them leave the
+/// target on its old image.
 ///
 /// Target-taking (like `SYS_FORK`). On success the target is resumed at the new
 /// image with no reply; failures return a negative errno to PM.
@@ -172,15 +185,16 @@ pub const SAFECOPY_FROM: i32 = 1;
 /// `CPF_WRITE` on the grant.
 pub const SAFECOPY_TO: i32 = 2;
 
-/// Length of the `argv[0]` / proc-name field carried in the `SYS_EXEC` payload
+/// Length of the proc-name field carried in the `SYS_EXEC` payload
 /// (`4..4+EXEC_NAME_LEN`), NUL-padded. Sized to fit the MXBI record name field
 /// (`< 20` bytes); a short name like `"worker"` fits with room to spare.
 ///
 /// In the [`EXEC_SRC_NAME`] form this field is *also* the module name the kernel
-/// resolves. In the [`EXEC_SRC_GRANT`] form it is only the name — slice 5.9's
-/// deliberate choice not to carry a user `argv`, which is what leaves this width,
-/// `PROC_NAME_LEN`, and `execstack::INITIAL_STACK_MAX` all unchanged by
-/// exec-from-FS.
+/// resolves. In the [`EXEC_SRC_GRANT`] form it is only the name. It is `argv[0]`
+/// as well when the call carries no argument block (a zero
+/// [`EXEC_ARGS_LEN_OFF`]); a caller's own `argv` travels in that block, never
+/// here, which is why neither this width nor `PROC_NAME_LEN` grew when arguments
+/// arrived (pre-Phase-7 chunk 8).
 pub const EXEC_NAME_LEN: usize = 16;
 
 // ---------------------------------------------------------------------------
@@ -225,10 +239,30 @@ pub const EXEC_LEN_OFF: usize = 32;
 
 /// `SYS_EXEC` **reply**: the loader's page-aligned image end (u64, `40..48`).
 ///
-/// Reply-only, and deliberately past [`EXEC_LEN_OFF`] (`32..40`) — the last
-/// request field — so it aliases nothing the caller wrote. PM forwards the value
-/// to VM as [`VM_EXEC_IMAGE_END_OFF`].
+/// Reply-only, and in bytes no request field uses — past [`EXEC_LEN_OFF`]
+/// (`32..40`) and before [`EXEC_ARGS_ADDR_OFF`] (`48..56`) — so it aliases
+/// nothing the caller wrote. PM forwards the value to VM as
+/// [`VM_EXEC_IMAGE_END_OFF`].
 pub const EXEC_IMAGE_END_OFF: usize = 40;
+
+/// Offset of the argument block's address **in the target's address space** in
+/// a `SYS_EXEC` request (u64). Read only when [`EXEC_ARGS_LEN_OFF`] is nonzero.
+///
+/// The address is PM's client's own, forwarded from [`PM_EXEC_ARGS_ADDR_OFF`],
+/// and that is not a confused deputy: the kernel reads it in the address space
+/// of the call's *target*, and PM names as target the kernel-stamped `m_source`
+/// of the `PM_EXEC` — so a caller can only ever point at its own memory.
+pub const EXEC_ARGS_ADDR_OFF: usize = 48;
+/// Offset of the argument block's length in bytes in a `SYS_EXEC` request (u64).
+/// Zero means "no block": the pre-chunk-8 frame, `argv[0]` taken from the name
+/// field. More than [`PM_EXEC_ARGS_MAX`] is `E2BIG`, refused unread.
+pub const EXEC_ARGS_LEN_OFF: usize = 56;
+/// Offset of `argc`, the number of argument strings at the head of the block, in
+/// a `SYS_EXEC` request (i32). Less than 1 with a block is `EINVAL`.
+pub const EXEC_ARGC_OFF: usize = 64;
+/// Offset of `envc`, the number of environment strings that follow the
+/// arguments in the block, in a `SYS_EXEC` request (i32). Negative is `EINVAL`.
+pub const EXEC_ENVC_OFF: usize = 68;
 
 // The `SYS_EXEC` payload fields are ordered, non-overlapping, and fit the 96-byte
 // payload. `EXEC_LEN_OFF` is 8 wide (u64); the rest are 4 (i32), except the name
@@ -243,6 +277,18 @@ const _: () = assert!((8 + EXEC_LEN_OFF).is_multiple_of(8));
 // alias anything the caller wrote.
 const _: () = assert!(EXEC_LEN_OFF + 8 <= EXEC_IMAGE_END_OFF);
 const _: () = assert!(EXEC_IMAGE_END_OFF + 8 <= 96);
+// The argument-block fields (chunk 8) start at or after the end of the reply's
+// image-end field, are ordered and disjoint, fit the payload, and the two u64s
+// are 8-aligned within the message (whose payload starts at byte 8).
+const _: () = assert!(EXEC_IMAGE_END_OFF + 8 <= EXEC_ARGS_ADDR_OFF);
+const _: () = assert!(EXEC_ARGS_ADDR_OFF + 8 <= EXEC_ARGS_LEN_OFF);
+const _: () = assert!(EXEC_ARGS_LEN_OFF + 8 <= EXEC_ARGC_OFF);
+const _: () = assert!(EXEC_ARGC_OFF + 4 <= EXEC_ENVC_OFF);
+const _: () = assert!(EXEC_ENVC_OFF + 4 <= 96);
+const _: () = assert!((8 + EXEC_ARGS_ADDR_OFF).is_multiple_of(8));
+const _: () = assert!((8 + EXEC_ARGS_LEN_OFF).is_multiple_of(8));
+const _: () = assert!((8 + EXEC_ARGC_OFF).is_multiple_of(4));
+const _: () = assert!((8 + EXEC_ENVC_OFF).is_multiple_of(4));
 // Selector 0 must stay invalid, so neither form may take it.
 const _: () = assert!(EXEC_SRC_NAME != 0 && EXEC_SRC_GRANT != 0);
 const _: () = assert!(EXEC_SRC_NAME != EXEC_SRC_GRANT);
@@ -660,8 +706,9 @@ pub const VMCTL_PROT_EXEC: i32 = 1 << 1;
 // calls. SCHED's `0xF00` block is the last one below the IPC `NOTIFY_MESSAGE`
 // marker (`0x1000`), so PM takes the free gap between the kernel-call range
 // (`0x600..0x618`) and VM (`0xC00`). Numbering is minix.rs-specific — MINIX 3
-// carries PM call numbers in `callnr.h`; those ABI numbers arrive with the
-// musl wrappers in Phase 5.
+// carries its own PM call numbers in `include/minix/callnr.h`, and none of
+// them was adopted. The numbers below are the ABI: the musl fork's wrappers
+// (Phase 5 on) are built against them through the generated `callnr.h`.
 // ---------------------------------------------------------------------------
 
 /// Base for PM server request `m_type` values.
@@ -671,8 +718,11 @@ pub const PM_RQ_BASE: i32 = 0x700;
 /// kernel-stamped `m_source` names the caller. Reply: `m_type` *is* the pid
 /// (MINIX convention: the result is the pid, >= 0; errors are negative, e.g.
 /// `ESRCH` for a caller unknown to PM's mproc table), with the parent's pid
-/// in payload `0..4` (i32) so `getppid` needs no second call.
+/// at [`PM_GETPID_PPID_OFF`] (i32) so `getppid` needs no second call.
 pub const PM_GETPID: i32 = PM_RQ_BASE;
+
+/// Offset of the parent's pid in a [`PM_GETPID`] **reply** (i32).
+pub const PM_GETPID_PPID_OFF: usize = 0;
 
 /// User → PM: `fork()`. No request payload — the kernel-stamped `m_source` names
 /// the parent. PM allocates a child slot, drives `SYS_FORK` + `VM_FORK` +
@@ -683,19 +733,68 @@ pub const PM_GETPID: i32 = PM_RQ_BASE;
 /// is full). (slice 4.6b)
 pub const PM_FORK: i32 = PM_RQ_BASE + 1;
 
-/// User → PM: `exit(status)`. Exit status in payload `0..4` (i32). PM tears the
-/// caller down (`SCHEDULING_STOP` + `SYS_EXIT`) and either wakes a `wait()`ing
-/// parent or leaves a zombie for the parent's next `wait()`. The caller is dead
-/// after `SYS_EXIT`, so PM sends **no** reply. (slice 4.6b)
+/// User → PM: `exit(status)`. Exit status at [`PM_EXIT_STATUS_OFF`] (i32). PM
+/// tears the caller down (`SCHEDULING_STOP` + `SYS_EXIT`) and either wakes a
+/// parent that is waiting for it or leaves a zombie for the parent's next
+/// [`PM_WAIT`]. The caller is dead after `SYS_EXIT`, so PM sends **no** reply.
+/// (slice 4.6b)
 pub const PM_EXIT: i32 = PM_RQ_BASE + 2;
 
-/// User → PM: `wait()` for any child. No request payload — `m_source` names the
-/// parent. If a zombie child exists PM reaps it and replies immediately;
-/// otherwise, with a live child, PM suspends the caller (no reply) until the
-/// child exits. Reply: `m_type` *is* the reaped child's pid (>= 0), with the
-/// encoded exit status in payload `0..4` (i32, `(status & 0xff) << 8`), or
-/// `ECHILD` in `m_type` if the caller has no children. (slice 4.6b)
+/// Offset of the exit status in a [`PM_EXIT`] request (i32).
+pub const PM_EXIT_STATUS_OFF: usize = 0;
+
+/// User → PM: `waitpid(pid, &status, options)`. `m_source` names the parent.
+/// (slice 4.6b; the pid and the options are pre-Phase-7 chunk 8's.)
+///
+/// | request offset | type | constant | meaning |
+/// |---|---|---|---|
+/// | `0..4` | i32 | [`PM_WAIT_PID_OFF`] | which child |
+/// | `4..8` | i32 | [`PM_WAIT_OPTIONS_OFF`] | `PM_WAIT_W*` bits |
+///
+/// **The pid.** A pid above 0 waits for that child alone, and is `ECHILD` if it
+/// is not a child of the caller. `-1` and `0` both mean *any* child: there are no
+/// process groups, so every child is in the caller's. That makes a zeroed
+/// payload — the whole request before chunk 8 — mean what it always did. A pid
+/// below `-1` names a process group, none exists, and it is `ECHILD`. So is a
+/// caller with no children at all.
+///
+/// **The options.** [`PM_WAIT_WNOHANG`]: when a matching child is alive and none
+/// is a zombie, PM replies at once with `m_type` 0 instead of suspending the
+/// caller. [`PM_WAIT_WUNTRACED`] and [`PM_WAIT_WCONTINUED`] are accepted and do
+/// nothing, since nothing ever stops. Any other bit is `EINVAL`.
+///
+/// If a matching zombie exists PM reaps it and replies immediately; otherwise,
+/// with a matching live child and no `WNOHANG`, PM suspends the caller (no
+/// reply) until a child it is waiting for terminates — the death of another
+/// child does not wake it.
+///
+/// Reply: `m_type` *is* the reaped child's pid (> 0), 0 for the `WNOHANG` case
+/// above, or a negative errno (`ECHILD`, `EINVAL`). With a pid, the encoded
+/// status is at [`PM_WAIT_STATUS_OFF`] (i32), in the layout the C `W*` macros
+/// read: `(status & 0xff) << 8` for a child that exited, and the terminating
+/// signal's number in the low seven bits for one that was killed.
 pub const PM_WAIT: i32 = PM_RQ_BASE + 3;
+
+/// Offset of the awaited pid in a [`PM_WAIT`] request (i32): above 0 for one
+/// child, `-1` or `0` for any.
+pub const PM_WAIT_PID_OFF: usize = 0;
+/// Offset of the option bits in a [`PM_WAIT`] request (i32): an OR of
+/// [`PM_WAIT_WNOHANG`], [`PM_WAIT_WUNTRACED`] and [`PM_WAIT_WCONTINUED`].
+pub const PM_WAIT_OPTIONS_OFF: usize = 4;
+/// Offset of the encoded status in a [`PM_WAIT`] **reply** (i32). A separate
+/// message from the request, so sharing byte 0 with [`PM_WAIT_PID_OFF`] aliases
+/// nothing.
+pub const PM_WAIT_STATUS_OFF: usize = 0;
+
+/// [`PM_WAIT`] option: do not block. With a matching live child and no zombie
+/// the reply is 0. The value is POSIX `WNOHANG` as Linux and musl number it.
+pub const PM_WAIT_WNOHANG: i32 = 1;
+/// [`PM_WAIT`] option: also report stopped children. Accepted and ignored —
+/// nothing stops. The value is musl's `WUNTRACED`.
+pub const PM_WAIT_WUNTRACED: i32 = 2;
+/// [`PM_WAIT`] option: also report continued children. Accepted and ignored.
+/// The value is musl's `WCONTINUED`.
+pub const PM_WAIT_WCONTINUED: i32 = 8;
 
 /// User → PM: `execve()`. The caller names its own target inline, at
 /// [`PM_EXEC_PATH_OFF`]`..+`[`PM_EXEC_PATH_MAX`], NUL-padded. An all-NUL field is
@@ -713,8 +812,38 @@ pub const PM_WAIT: i32 = PM_RQ_BASE + 3;
 ///
 /// For a path, PM asks VFS to stage the file ([`VFS_EXEC_STAGE`]) and then hands
 /// the kernel the resulting grant; for a module name it forwards the name as it
-/// has since 4.7. Either way `argv[0]` is the **basename**, which is why the
-/// kernel's [`EXEC_NAME_LEN`] field does not have to grow.
+/// has since 4.7. Either way the process is named for the **basename**, which is
+/// why the kernel's [`EXEC_NAME_LEN`] field does not have to grow.
+///
+/// **The argument block** (pre-Phase-7 chunk 8). The caller lays out, in its own
+/// memory, `argc` NUL-terminated argument strings followed by `envc`
+/// NUL-terminated environment strings — bytes only, no pointers — and names the
+/// block here:
+///
+/// | request offset | type | constant | meaning |
+/// |---|---|---|---|
+/// | `0..64` | bytes | [`PM_EXEC_PATH_OFF`] | the path or module name |
+/// | `64..72` | u64 | [`PM_EXEC_ARGS_ADDR_OFF`] | the block's address in the caller |
+/// | `72..80` | u64 | [`PM_EXEC_ARGS_LEN_OFF`] | the block's length in bytes |
+/// | `80..84` | i32 | [`PM_EXEC_ARGC_OFF`] | number of argument strings |
+/// | `84..88` | i32 | [`PM_EXEC_ENVC_OFF`] | number of environment strings |
+///
+/// PM forwards the four fields to the kernel in `SYS_EXEC` and never reads the
+/// block; the kernel copies it out of the caller's old address space and builds
+/// `argv` and `envp` over it. **A zero length is the call as it was before chunk
+/// 8** — those bytes were unused and every sender zeroed them — and gives
+/// `argc` 1, `argv[0]` the basename and an empty `envp`; the address and the two
+/// counts are then ignored. With a block, `argv[0]` is the caller's first
+/// string, as POSIX has it, and the process name is still the basename.
+///
+/// A block is refused, with the caller left running on its old image, as:
+///
+/// * `EINVAL` — `argc` below 1, a negative `envc`, a block whose count of NUL
+///   bytes is not `argc + envc`, or one whose last byte is not NUL;
+/// * `E2BIG` — a block longer than [`PM_EXEC_ARGS_MAX`], refused without being
+///   read, or a frame (the strings, both pointer vectors and the auxv) that does
+///   not fit the one page the initial stack frame is bounded by;
+/// * `EFAULT` — a block that is not mapped in the caller.
 ///
 /// PM sends **no** reply on success (the kernel resumes the caller at the new
 /// image's entry point); on failure the reply `m_type` carries a negative errno
@@ -723,7 +852,7 @@ pub const PM_WAIT: i32 = PM_RQ_BASE + 3;
 ///
 /// Slice 4.7 had no payload at all (PM hardcoded `"worker"`); 5.6 moved the
 /// choice to the caller as a 16-byte module name; 5.9 widened that field to a
-/// path. (slice 5.9)
+/// path; chunk 8 added the argument block. (slice 5.9, pre-Phase-7 chunk 8)
 pub const PM_EXEC: i32 = PM_RQ_BASE + 4;
 
 /// Offset of the target's path or module name in a [`PM_EXEC`] payload.
@@ -737,6 +866,33 @@ pub const PM_EXEC_PATH_OFF: usize = 0;
 /// field of exactly that width, so a path that fits here fits the whole way down
 /// and PM never has to refuse one the filesystem would have accepted.
 pub const PM_EXEC_PATH_MAX: usize = FS_PATH_MAX;
+
+/// Offset of the argument block's address, in the caller's own address space,
+/// in a [`PM_EXEC`] payload (u64). Read only when the length is nonzero.
+///
+/// A raw address rather than a grant, as [`VFS_PATH_OFF`] is: the caller is an
+/// ordinary user process with no grant table. There is no owner field beside it
+/// — the block is read in the address space of the kernel-stamped `m_source`
+/// and nowhere else.
+pub const PM_EXEC_ARGS_ADDR_OFF: usize = 64;
+/// Offset of the argument block's length in bytes in a [`PM_EXEC`] payload
+/// (u64). Zero means no block; at most [`PM_EXEC_ARGS_MAX`].
+pub const PM_EXEC_ARGS_LEN_OFF: usize = 72;
+/// Offset of `argc` in a [`PM_EXEC`] payload (i32): how many of the block's
+/// strings, from its start, are arguments. At least 1 when there is a block.
+pub const PM_EXEC_ARGC_OFF: usize = 80;
+/// Offset of `envc` in a [`PM_EXEC`] payload (i32): how many strings after the
+/// arguments are environment strings. Never negative.
+pub const PM_EXEC_ENVC_OFF: usize = 84;
+
+/// Longest argument block a [`PM_EXEC`] may name, in bytes: one page. A longer
+/// one is `E2BIG` before a byte of it is read.
+///
+/// It bounds what the kernel will copy, not what will fit: the frame built from
+/// the block — strings, `argv`, `envp` and the auxv together — has its own
+/// one-page ceiling, so a block near this size is `E2BIG` for that reason
+/// instead.
+pub const PM_EXEC_ARGS_MAX: usize = 4096;
 
 /// VFS → PM: the slice-5.2 grant demo. Carries a grant id in-band, which is how
 /// grant ids really travel — slice 5.3's [`CDEV_WRITE`] `{minor, grant_id, len,
@@ -755,16 +911,51 @@ pub const PM_EXEC_PATH_MAX: usize = FS_PATH_MAX;
 /// here because PM holds `SYS_COPY` / `SYS_SAFECOPY` and its clients do not — a
 /// caller-supplied granter endpoint would let any PM client aim a privileged
 /// copy at a third party's address space through PM (a confused deputy). PM
-/// additionally serves this request only when `m_source` is VFS.
+/// additionally serves this request only when `m_source` is VFS: any other
+/// sender is answered `EPERM` (pre-Phase-7 chunk 8; until then it was dropped,
+/// which left a `SENDREC` caller blocked for ever).
 ///
-/// Sent with `ipc_send`, so the sender blocks until PM's loop picks it up and
-/// the demo is self-synchronizing; PM sends no reply. **Demo-only** — retire it
-/// when a real grant consumer (CDEV, slice 5.3) lands.
+/// VFS sends it with `ipc_send`, so VFS blocks until PM's loop picks it up and
+/// the demo is self-synchronizing; PM sends VFS no reply. **Demo-only** — it
+/// outlived the real grant consumer it was to retire for (CDEV, slice 5.3).
 pub const PM_GRANT_TEST: i32 = PM_RQ_BASE + 5;
+
+/// User → PM: `kill(pid, sig)` (pre-Phase-7 chunk 8). Target pid at
+/// [`PM_KILL_PID_OFF`] (i32), signal number at [`PM_KILL_SIG_OFF`] (i32).
+///
+/// Reply: `m_type` is `OK` or a negative errno —
+///
+/// * `EINVAL` — a signal number outside `0..NSIG` (`signal::NSIG`);
+/// * `ESRCH` — a pid of 0 or below (a process group, or "everyone": no such
+///   group exists), a pid PM does not know, or a zombie;
+/// * `EPERM` — the target is a boot server or `init`.
+///
+/// Signal 0 is the probe: `OK` if the pid names a live process, and nothing is
+/// delivered. There is **no permission check between user processes** — there
+/// are no uids yet — so any user process may signal any other.
+///
+/// There are no handlers, so every signal takes its default disposition, with
+/// one departure. `SIGCHLD`, `SIGURG`, `SIGWINCH` and `SIGCONT` are ignored, as
+/// POSIX defaults them; `SIGSTOP`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` are
+/// **ignored too**, because nothing can stop and terminating on a stop signal
+/// would be wrong. An ignored signal replies `OK`. Every other signal
+/// terminates the target: PM tears it down itself, as [`PM_EXIT`] does, records
+/// the signal in the status its parent's [`PM_WAIT`] collects, and then replies
+/// `OK`.
+///
+/// **No reply to a caller that killed itself**: it is dead, exactly as after a
+/// [`PM_EXIT`].
+pub const PM_KILL: i32 = PM_RQ_BASE + 6;
+
+/// Offset of the target pid in a [`PM_KILL`] request (i32).
+pub const PM_KILL_PID_OFF: usize = 0;
+/// Offset of the signal number in a [`PM_KILL`] request (i32, `0..NSIG`; 0
+/// probes).
+pub const PM_KILL_SIG_OFF: usize = 4;
 
 /// Number of PM server requests defined so far. Locks the PM server's
 /// dispatch coverage the way `NR_DS_REQUESTS` locks the DS server.
-pub const NR_PM_MSGS: usize = 6;
+pub const NR_PM_MSGS: usize = 7;
 
 // The PM range sits strictly above the kernel-call range and strictly below
 // VFS's (and therefore every other) server request range and the NOTIFY marker.
@@ -780,6 +971,46 @@ const _: () = assert!(PM_EXEC_PATH_MAX == FS_PATH_MAX);
 // A module name still has to fit the kernel's `SYS_EXEC` field, and so does a
 // path's basename — PM refuses a longer one rather than truncating it.
 const _: () = assert!(EXEC_NAME_LEN <= PM_EXEC_PATH_MAX);
+
+// The argument-block fields (chunk 8) start at or after the end of the path
+// field — bytes no sender used before — and are ordered, disjoint, inside the
+// payload, and naturally aligned within the message (payload at byte 8).
+const _: () = assert!(PM_EXEC_PATH_OFF + PM_EXEC_PATH_MAX <= PM_EXEC_ARGS_ADDR_OFF);
+const _: () = assert!(PM_EXEC_ARGS_ADDR_OFF + 8 <= PM_EXEC_ARGS_LEN_OFF);
+const _: () = assert!(PM_EXEC_ARGS_LEN_OFF + 8 <= PM_EXEC_ARGC_OFF);
+const _: () = assert!(PM_EXEC_ARGC_OFF + 4 <= PM_EXEC_ENVC_OFF);
+const _: () = assert!(PM_EXEC_ENVC_OFF + 4 <= 96);
+const _: () = assert!((8 + PM_EXEC_ARGS_ADDR_OFF).is_multiple_of(8));
+const _: () = assert!((8 + PM_EXEC_ARGS_LEN_OFF).is_multiple_of(8));
+const _: () = assert!((8 + PM_EXEC_ARGC_OFF).is_multiple_of(4));
+const _: () = assert!((8 + PM_EXEC_ENVC_OFF).is_multiple_of(4));
+// PM forwards the four fields to `SYS_EXEC` as they are, so the two calls must
+// agree on each one's width: the gaps between them are the same.
+const _: () =
+    assert!(PM_EXEC_ARGS_LEN_OFF - PM_EXEC_ARGS_ADDR_OFF == EXEC_ARGS_LEN_OFF - EXEC_ARGS_ADDR_OFF);
+const _: () =
+    assert!(PM_EXEC_ARGC_OFF - PM_EXEC_ARGS_ADDR_OFF == EXEC_ARGC_OFF - EXEC_ARGS_ADDR_OFF);
+const _: () =
+    assert!(PM_EXEC_ENVC_OFF - PM_EXEC_ARGS_ADDR_OFF == EXEC_ENVC_OFF - EXEC_ARGS_ADDR_OFF);
+// One page, and a positive i32 so a length can be compared without a cast trap.
+const _: () = assert!(PM_EXEC_ARGS_MAX == 4096);
+
+// The small PM payloads: each field fits the 96-byte payload, and the two
+// fields of a `PM_WAIT` and of a `PM_KILL` request do not overlap.
+const _: () = assert!(PM_GETPID_PPID_OFF + 4 <= 96);
+const _: () = assert!(PM_EXIT_STATUS_OFF + 4 <= 96);
+const _: () = assert!(PM_WAIT_PID_OFF + 4 <= PM_WAIT_OPTIONS_OFF);
+const _: () = assert!(PM_WAIT_OPTIONS_OFF + 4 <= 96);
+const _: () = assert!(PM_WAIT_STATUS_OFF + 4 <= 96);
+const _: () = assert!(PM_KILL_PID_OFF + 4 <= PM_KILL_SIG_OFF);
+const _: () = assert!(PM_KILL_SIG_OFF + 4 <= 96);
+// The wait options are distinct single bits, so they can be OR-ed and masked.
+const _: () = assert!(PM_WAIT_WNOHANG.count_ones() == 1);
+const _: () = assert!(PM_WAIT_WUNTRACED.count_ones() == 1);
+const _: () = assert!(PM_WAIT_WCONTINUED.count_ones() == 1);
+const _: () = assert!(PM_WAIT_WNOHANG & PM_WAIT_WUNTRACED == 0);
+const _: () = assert!(PM_WAIT_WNOHANG & PM_WAIT_WCONTINUED == 0);
+const _: () = assert!(PM_WAIT_WUNTRACED & PM_WAIT_WCONTINUED == 0);
 
 // ---------------------------------------------------------------------------
 // VFS (virtual file system) request numbers — `m_type` values for messages
@@ -1922,10 +2153,14 @@ mod tests {
     #[test]
     fn sys_exec_payload_offsets_are_ordered_and_disjoint() {
         // Every field the request defines, in declaration order, with its width.
-        // The `fields.len()` assertion is the point: slice 5.9 added three, and a
-        // fourth must be a *visible* edit rather than a quiet one — this payload
-        // is past the slice-5.6 ABI freeze and there is C in another repository
-        // reading the same numbers.
+        // The `fields.len()` assertion is the point: slice 5.9 added three,
+        // pre-Phase-7 chunk 8 added the four of the argument block, and the next
+        // must be a *visible* edit rather than a quiet one — this payload is past
+        // the slice-5.6 ABI freeze.
+        //
+        // `image_end` is the one **reply** field (`EXEC_IMAGE_END_OFF`). It is in
+        // the table because the argument block was placed after it on purpose:
+        // listing it is what makes a request field moved onto `40..48` a failure.
         let fields = [
             ("target", 0usize, 4usize),
             ("name", 4, EXEC_NAME_LEN),
@@ -1933,13 +2168,47 @@ mod tests {
             ("granter", EXEC_GRANTER_OFF, 4),
             ("grant", EXEC_GRANT_OFF, 4),
             ("len", EXEC_LEN_OFF, 8),
+            ("image_end (reply)", EXEC_IMAGE_END_OFF, 8),
+            ("args_addr", EXEC_ARGS_ADDR_OFF, 8),
+            ("args_len", EXEC_ARGS_LEN_OFF, 8),
+            ("argc", EXEC_ARGC_OFF, 4),
+            ("envc", EXEC_ENVC_OFF, 4),
         ];
-        assert_eq!(fields.len(), 6, "a SYS_EXEC payload field was added");
+        assert_eq!(fields.len(), 11, "a SYS_EXEC payload field was added");
         assert_ordered_and_disjoint(&fields);
 
-        // The u64 length must be 8-aligned *within the message*, whose payload
+        // The u64 fields must be 8-aligned *within the message*, whose payload
         // starts at byte 8.
-        assert_eq!((8 + EXEC_LEN_OFF) % 8, 0);
+        for off in [EXEC_LEN_OFF, EXEC_ARGS_ADDR_OFF, EXEC_ARGS_LEN_OFF] {
+            assert_eq!((8 + off) % 8, 0);
+        }
+    }
+
+    #[test]
+    fn the_sys_exec_argument_block_sits_in_the_bytes_that_were_free() {
+        // Pre-Phase-7 chunk 8. The literals are the record: `48..72` was unused
+        // by every sender, and PM forwards `PM_EXEC`'s four fields into it.
+        assert_eq!(EXEC_ARGS_ADDR_OFF, 48);
+        assert_eq!(EXEC_ARGS_LEN_OFF, 56);
+        assert_eq!(EXEC_ARGC_OFF, 64);
+        assert_eq!(EXEC_ENVC_OFF, 68);
+        // At or after the end of the reply's image-end field. `min` rather than
+        // `<=`: an all-constant `assert!` trips `assertions_on_constants`.
+        let reply_end = EXEC_IMAGE_END_OFF + 8;
+        assert_eq!(reply_end.min(EXEC_ARGS_ADDR_OFF), reply_end);
+        let end = EXEC_ENVC_OFF + 4;
+        assert_eq!(end, 72);
+        assert_eq!(end.min(96), end);
+        // The same four fields, the same widths, as the `PM_EXEC` they are
+        // forwarded from — only the base differs.
+        for (pm, sys) in [
+            (PM_EXEC_ARGS_ADDR_OFF, EXEC_ARGS_ADDR_OFF),
+            (PM_EXEC_ARGS_LEN_OFF, EXEC_ARGS_LEN_OFF),
+            (PM_EXEC_ARGC_OFF, EXEC_ARGC_OFF),
+            (PM_EXEC_ENVC_OFF, EXEC_ENVC_OFF),
+        ] {
+            assert_eq!(pm - PM_EXEC_ARGS_ADDR_OFF, sys - EXEC_ARGS_ADDR_OFF);
+        }
     }
 
     #[test]
@@ -2276,15 +2545,18 @@ mod tests {
 
     #[test]
     fn exec_image_end_is_reply_only_and_aliases_no_request_field() {
-        // The request's last field is EXEC_LEN_OFF (32..40). A reply-only field
-        // placed past it cannot alias anything a caller wrote, so a handler that
-        // reads a request field after composing the reply reads its own value.
+        // The request's fields are `0..40` (through EXEC_LEN_OFF) and, since
+        // pre-Phase-7 chunk 8, the argument block's from EXEC_ARGS_ADDR_OFF (48).
+        // A reply-only field in the gap between them cannot alias anything a
+        // caller wrote, so a handler that reads a request field after composing
+        // the reply reads its own value.
         assert_eq!(EXEC_IMAGE_END_OFF, 40);
         // `min` rather than `<=`: an all-constant `assert!` trips clippy's
         // `assertions_on_constants`, which CI runs as `-D warnings`.
         let request_end = EXEC_LEN_OFF + 8;
         assert_eq!(request_end.min(EXEC_IMAGE_END_OFF), request_end);
         let reply_end = EXEC_IMAGE_END_OFF + 8;
+        assert_eq!(reply_end.min(EXEC_ARGS_ADDR_OFF), reply_end);
         assert_eq!(reply_end.min(96), reply_end);
         assert_eq!(EXEC_IMAGE_END_OFF % 8, 0);
     }
@@ -2476,7 +2748,15 @@ mod tests {
     fn pm_msgs_contiguous_from_base() {
         // PM requests are contiguous from PM_RQ_BASE; NR_PM_MSGS locks the PM
         // server's dispatch coverage.
-        let msgs = [PM_GETPID, PM_FORK, PM_EXIT, PM_WAIT, PM_EXEC, PM_GRANT_TEST];
+        let msgs = [
+            PM_GETPID,
+            PM_FORK,
+            PM_EXIT,
+            PM_WAIT,
+            PM_EXEC,
+            PM_GRANT_TEST,
+            PM_KILL,
+        ];
         for (i, m) in msgs.iter().enumerate() {
             assert_eq!(*m, PM_RQ_BASE + i as i32);
         }
@@ -2491,7 +2771,15 @@ mod tests {
         // Each PM request must stay distinct from the VM/DS/SEF/SCHED request
         // ranges and the KERNEL_CALL range, and below NOTIFY_MESSAGE — so a
         // server's m_type dispatcher and the SEF classifier never collide.
-        for m in [PM_GETPID, PM_FORK, PM_EXIT, PM_WAIT, PM_EXEC, PM_GRANT_TEST] {
+        for m in [
+            PM_GETPID,
+            PM_FORK,
+            PM_EXIT,
+            PM_WAIT,
+            PM_EXEC,
+            PM_GRANT_TEST,
+            PM_KILL,
+        ] {
             for other in [
                 VFS_WRITE,
                 VFS_OPEN,
@@ -2588,6 +2876,7 @@ mod tests {
                 PM_WAIT,
                 PM_EXEC,
                 PM_GRANT_TEST,
+                PM_KILL,
                 FS_READSUPER,
                 FS_LOOKUP,
                 FS_READ,
@@ -2752,6 +3041,117 @@ mod tests {
     }
 
     #[test]
+    fn pm_exec_payload_offsets_are_ordered_and_disjoint() {
+        // Pre-Phase-7 chunk 8 added the argument block in payload bytes `64..88`,
+        // which no sender used and every sender zeroed — so a zero length is the
+        // old call. Every field the request defines, in declaration order, with
+        // its width; the length assertion makes a sixth a visible edit, since C
+        // in the musl fork builds this request by hand.
+        let fields = [
+            ("path", PM_EXEC_PATH_OFF, PM_EXEC_PATH_MAX),
+            ("args_addr", PM_EXEC_ARGS_ADDR_OFF, 8),
+            ("args_len", PM_EXEC_ARGS_LEN_OFF, 8),
+            ("argc", PM_EXEC_ARGC_OFF, 4),
+            ("envc", PM_EXEC_ENVC_OFF, 4),
+        ];
+        assert_eq!(fields.len(), 5, "a PM_EXEC payload field was added");
+        assert_eq!(
+            PM_EXEC_PATH_OFF, 0,
+            "the first field must start the payload"
+        );
+        assert_ordered_and_disjoint(&fields);
+
+        // The literals, so a moved field fails here by name.
+        assert_eq!(PM_EXEC_ARGS_ADDR_OFF, 64);
+        assert_eq!(PM_EXEC_ARGS_LEN_OFF, 72);
+        assert_eq!(PM_EXEC_ARGC_OFF, 80);
+        assert_eq!(PM_EXEC_ENVC_OFF, 84);
+        assert_eq!(PM_EXEC_ARGS_MAX, 4096);
+        assert_eq!(PM_EXEC_ENVC_OFF + 4, 88);
+
+        // The block starts at or after the end of the path field.
+        let path_end = PM_EXEC_PATH_OFF + PM_EXEC_PATH_MAX;
+        assert_eq!(path_end.min(PM_EXEC_ARGS_ADDR_OFF), path_end);
+
+        // The u64 fields must be 8-aligned *within the message*, whose payload
+        // starts at byte 8; the i32s 4-aligned.
+        for off in [PM_EXEC_ARGS_ADDR_OFF, PM_EXEC_ARGS_LEN_OFF] {
+            assert_eq!((8 + off) % 8, 0);
+        }
+        for off in [PM_EXEC_ARGC_OFF, PM_EXEC_ENVC_OFF] {
+            assert_eq!((8 + off) % 4, 0);
+        }
+    }
+
+    #[test]
+    fn pm_kill_is_the_one_new_request() {
+        // Pre-Phase-7 chunk 8, the deliberate additive ABI change: one number in
+        // the next free slot, and nothing that existed moved.
+        assert_eq!(PM_KILL, 0x706);
+        assert_eq!(NR_PM_MSGS, 7);
+        for (name, got, want) in [
+            ("PM_GETPID", PM_GETPID, 0x700),
+            ("PM_FORK", PM_FORK, 0x701),
+            ("PM_EXIT", PM_EXIT, 0x702),
+            ("PM_WAIT", PM_WAIT, 0x703),
+            ("PM_EXEC", PM_EXEC, 0x704),
+            ("PM_GRANT_TEST", PM_GRANT_TEST, 0x705),
+        ] {
+            assert_eq!(got, want, "{name} moved");
+        }
+
+        let fields = [
+            ("pid", PM_KILL_PID_OFF, 4usize),
+            ("sig", PM_KILL_SIG_OFF, 4),
+        ];
+        assert_eq!(fields.len(), 2, "a PM_KILL payload field was added");
+        assert_ordered_and_disjoint(&fields);
+        assert_eq!(PM_KILL_PID_OFF, 0);
+        assert_eq!(PM_KILL_SIG_OFF, 4);
+    }
+
+    #[test]
+    fn pm_wait_takes_a_pid_and_options() {
+        let request = [
+            ("pid", PM_WAIT_PID_OFF, 4usize),
+            ("options", PM_WAIT_OPTIONS_OFF, 4),
+        ];
+        let reply = [("status", PM_WAIT_STATUS_OFF, 4usize)];
+        assert_eq!(request.len(), 2, "a PM_WAIT request field was added");
+        assert_eq!(reply.len(), 1, "a PM_WAIT reply field was added");
+        assert_ordered_and_disjoint(&request);
+        assert_ordered_and_disjoint(&reply);
+        assert_eq!(PM_WAIT_PID_OFF, 0);
+        assert_eq!(PM_WAIT_OPTIONS_OFF, 4);
+        assert_eq!(PM_WAIT_STATUS_OFF, 0);
+
+        // The option bits are musl's `WNOHANG` / `WUNTRACED` / `WCONTINUED`, so
+        // the shim passes `waitpid`'s options through untranslated.
+        assert_eq!(PM_WAIT_WNOHANG, 1);
+        assert_eq!(PM_WAIT_WUNTRACED, 2);
+        assert_eq!(PM_WAIT_WCONTINUED, 8);
+        let bits = [PM_WAIT_WNOHANG, PM_WAIT_WUNTRACED, PM_WAIT_WCONTINUED];
+        for (i, a) in bits.iter().enumerate() {
+            assert_eq!(a.count_ones(), 1);
+            for b in &bits[i + 1..] {
+                assert_eq!(a & b, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_named_pm_reply_and_exit_offsets_are_where_they_always_were() {
+        // Names for offsets that until chunk 8 existed only in doc comments (and,
+        // for the exit status, hand-spelled in the musl fork). Naming them moved
+        // nothing: both are byte 0.
+        assert_eq!(PM_GETPID_PPID_OFF, 0);
+        assert_eq!(PM_EXIT_STATUS_OFF, 0);
+        for (name, off) in [("ppid", PM_GETPID_PPID_OFF), ("status", PM_EXIT_STATUS_OFF)] {
+            assert!(off + 4 <= 96, "{name} runs past the payload");
+        }
+    }
+
+    #[test]
     fn vfs_read_reuses_the_write_payload_verbatim() {
         // Not a tautology: it is the record of a decision. `read` and `write`
         // differ only in which way the bytes travel, so they share one set of
@@ -2795,6 +3195,7 @@ mod tests {
                 PM_WAIT,
                 PM_EXEC,
                 PM_GRANT_TEST,
+                PM_KILL,
                 VFS_WRITE,
                 VFS_OPEN,
                 VFS_READ,
@@ -2912,6 +3313,7 @@ mod tests {
                 PM_WAIT,
                 PM_EXEC,
                 PM_GRANT_TEST,
+                PM_KILL,
                 VFS_WRITE,
                 VFS_OPEN,
                 VFS_READ,
@@ -3110,6 +3512,7 @@ mod tests {
                 PM_WAIT,
                 PM_EXEC,
                 PM_GRANT_TEST,
+                PM_KILL,
                 VFS_WRITE,
                 VFS_OPEN,
                 VFS_READ,

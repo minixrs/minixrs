@@ -9,9 +9,33 @@ for the ABI.
 
 ## Unreleased
 
-No ABI change yet; a PR that deliberately changes the ABI adds a line here. One additive name so
-far, off the frozen surface:
+One deliberate ABI change so far, which makes the next release at least a minor one, a source-level
+change to `execstack` that travels with it, and two additive names off the frozen surface:
 
+- **`minixrs-kernel-shared`: the process calls (pre-Phase-7 chunk 8), additive.** A new request,
+  `PM_KILL` (`0x706`, `NR_PM_MSGS` 6 → 7), with its pid and signal offsets. `PM_EXEC` gains an
+  argument block — address, length, `argc`, `envc` — in payload bytes `64..88`, which no sender used
+  and every sender zeroed, so a zero length is the request as it was; `PM_EXEC_ARGS_MAX` bounds the
+  block. `PM_WAIT` reads a pid and option bits (`PM_WAIT_WNOHANG`, `PM_WAIT_WUNTRACED`,
+  `PM_WAIT_WCONTINUED`) from a payload it used to ignore, and a zeroed one still means any child.
+  Offsets that existed only in doc comments get names (`PM_GETPID_PPID_OFF`, `PM_EXIT_STATUS_OFF`,
+  `PM_WAIT_STATUS_OFF`), and all of these are emitted into `callnr.h`. `SYS_EXEC` carries the same
+  block in its own free bytes `48..72`, and `signal` names nine more numbers; neither reaches a C
+  header. No existing value moved. Design:
+  [the spec](docs/superpowers/specs/2026-12-23-processes-from-c-design.md).
+- **`minixrs-kernel-shared`: `execstack` builds a frame with arguments (pre-Phase-7 chunk 8), not
+  source-compatible.** `INITIAL_STACK_MAX` is 4096, one page, where it was 256. New:
+  `plan_initial_stack` and `finish_initial_stack`, which lay out and then validate a frame around an
+  argument block, with `FrameLayout` and `FrameError`. `build_initial_stack`, the frame without a
+  block, writes the bytes it always did but returns `Result<InitialStack, FrameError>` where it
+  returned an `Option`, and `InitialStack` gains the public fields `argc` and `envc`. None of this
+  is `Message`, a call number, an endpoint or an errno, and none of it reaches a C header; the
+  kernel is its one caller. `rootfs` gains `ROOTFS_SPAWN_PATH`.
+- **`minixrs-kernel-shared`** gains `wstatus::decode` and `wstatus::WaitStatus` (pre-Phase-7 chunk
+  8): a reader for the status word `PM_WAIT` returns, telling an exit code from a terminating
+  signal. The word's layout is the one `callnr::PM_WAIT` documents, and no part of it moved; the
+  reader is a convenience for Rust parents (`init` and the boot's proof battery use it) and reaches
+  no C header — a C program reads the same word with musl's `W*` macros.
 - **`minixrs-kernel-shared`** gains `execstack::BATTERY_PASS` (pre-Phase-7 chunk 6): the exit status
   by which the boot's proof battery tells `init` it ran to its end. It is a test-only sentinel
   between two userland programs, like `EXEC_STACK_PROBE_PASS` beside it — no part of `Message`, the

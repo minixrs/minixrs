@@ -32,7 +32,7 @@ pointer rather than panicking the kernel (slices 5.1–5.2; see
 which have no consumer, and a grant table for an ordinary user process — today only servers and
 drivers have one.
 
-## musl C library (landed in Phase 5; process calls ahead)
+## musl C library (landed in Phase 5; process calls before Phase 7)
 
 User C programs link against a fork of [musl](https://musl.libc.org/) (MIT-licensed) whose Linux
 syscall layer is replaced with MINIX IPC. A POSIX call becomes a message to a server rather than a
@@ -52,10 +52,11 @@ and the errnos are generated from `kernel-shared` by `tools/gen-c-headers`, so t
 one source of truth. [The C toolchain and the musl port](libc/overview.md) describes it as built,
 including the table of calls it routes.
 
-What a C program still cannot do is start another one: `fork`, `execve`, `wait` and `kill` have no
-case in the dispatch yet. PM serves `fork`, `wait` and an `exec` that names its target and carries
-no arguments, and only raw-IPC Rust reaches them. Closing that gap is part of the preparation for
-Phase 7's shell.
+A C program can start another one. `fork`, `execve` with arguments and an environment, `waitpid` and
+`kill` each have a case in the dispatch onto PM, which since the preparation for Phase 7's shell
+serves a `wait` for one child, a `kill`, and an `exec` whose arguments the kernel lays out on the
+new stack ([Processes](libc/overview.md#processes)). What is still missing for a shell is beyond
+those four: signal handlers, pipes and `dup`, a working directory, and a terminal's job control.
 
 ## File systems
 

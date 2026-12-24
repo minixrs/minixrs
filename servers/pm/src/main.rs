@@ -1,28 +1,57 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
-//! minix.rs PM (process manager) server — part A (slice 4.5).
+//! minix.rs PM (process manager) server (slice 4.5; fork, exec and wait from
+//! 4.6; `PM_KILL`, wait by pid and the exec argument block from pre-Phase-7
+//! chunk 8).
 //!
 //! PM owns the POSIX-visible process identity the kernel deliberately knows
-//! nothing about: pids, parentage, and signal disposition. Part A stands up
-//! the [`mproc`] table, `getpid`/`getppid` (one `PM_GETPID` call — the reply's
-//! `m_type` is the pid, payload `0..4` the parent's pid), and the minimal
-//! kill path: PM drains kernel-queued signals and, with no handlers or masks
-//! in Phase 4, applies the default disposition — terminate. Fork/exec/wait
-//! are part B (slice 4.6).
+//! nothing about: pids, parentage, and signal disposition. It keeps the
+//! [`mproc`] table and serves the PM band: `PM_GETPID` (one call for `getpid`
+//! and `getppid` — the reply's `m_type` is the pid, payload `0..4` the
+//! parent's pid), `PM_FORK`, `PM_EXEC`, `PM_EXIT`, `PM_WAIT` and `PM_KILL`.
+//! Every decision those take — which child a `wait` reaps, what a signal does
+//! to its target, what status the parent reads — is made in [`mproc`]'s pure,
+//! host-tested helpers; this file does the IPC.
 //!
-//! ## The kill chain (all observable kernel-side; EL0 cannot print)
+//! ## One termination path
 //!
-//! A system process raises a signal with `SYS_KILL` (in 4.5: VM, when a page
-//! fault lands outside every region — stub D's deliberate SIGSEGV). The
-//! kernel queues it (`cause_sig`) and wakes PM with a `NOTIFY` from `SYSTEM`;
-//! [`drain_ksigs`] then loops `SYS_GETKSIG` → disposition → `SYS_ENDKSIG`
-//! until the kernel reports no more pending procs. Boot servers
-//! (`MF_PRIV_PROC`) are never terminated — signal-as-message delivery to
-//! system processes (MINIX's sig2mess) waits for a consumer (RS restarts).
-//! Every `SYS_GETKSIG`-returned target is `SYS_ENDKSIG`-acknowledged, even
-//! skipped ones, so no proc is left stranded in signal-pending state; the
-//! terminate (`SYS_EXIT`) happens *before* the acknowledge so the target
-//! never becomes runnable in between.
+//! A process ends in one of three ways, and all three end in [`terminate`]:
+//! it calls `exit` ([`handle_exit`]), another process signals it
+//! ([`handle_kill`]), or the kernel does ([`drain_ksigs`]). `terminate` hands
+//! the process back to the kernel scheduler (`SCHEDULING_STOP`), tears it down
+//! (`SYS_EXIT`), and only when that succeeded tells VFS, marks the `mproc`
+//! slot a zombie carrying the status, and wakes the parent if it is blocked in
+//! a `wait` this child satisfies. The status tells an exit from a death: the
+//! exit code in bits 8..16, or the signal number in the low seven bits.
+//!
+//! There are no handlers and no masks, so a signal has only its default
+//! disposition ([`mproc::disposition`]): most terminate, the POSIX-ignored four
+//! and the four stop signals do nothing. Boot servers and `init`
+//! (`MF_PRIV_PROC`) are never terminated by a signal — signal-as-message
+//! delivery to system processes (MINIX's sig2mess) waits for a consumer (RS
+//! restarts).
+//!
+//! ## The kernel-raised chain (all observable kernel-side; EL0 cannot print)
+//!
+//! A system process raises a signal with `SYS_KILL` (the one sender is VM,
+//! when a page fault lands outside every region — stub D's deliberate SIGSEGV
+//! on a `boot-stubs` boot). The kernel queues it (`cause_sig`) and wakes PM
+//! with a `NOTIFY` from `SYSTEM`; [`drain_ksigs`] then loops `SYS_GETKSIG` →
+//! disposition → `terminate` or `SYS_ENDKSIG` until the kernel reports no more
+//! pending procs. Every `SYS_GETKSIG`-returned target is disposed of exactly
+//! once — terminated, or `SYS_ENDKSIG`-acknowledged — so no proc is left
+//! stranded in signal-pending state; the terminate (`SYS_EXIT`) happens
+//! *instead of* the acknowledge, never after one, so the target never becomes
+//! runnable in between. `PM_KILL` does not take this road: PM terminates the
+//! target directly and the kernel's queue is not involved.
+//!
+//! ## What PM does not serve
+//!
+//! A request PM does not know is answered `ENOSYS`, never dropped: PM's
+//! clients are all inside a `SENDREC`, and a dropped request blocks the caller
+//! for ever. A notification is not a request and is never answered — it is
+//! taken off ahead of the dispatch, so it cannot reach the `ENOSYS` arm and
+//! start two servers answering each other.
 //!
 //! ## Live demo
 //!
@@ -51,20 +80,23 @@ mod path;
 use minixrs_ipc::{ipc_send, ipc_sendrec};
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
-    EXEC_GRANT_OFF, EXEC_GRANTER_OFF, EXEC_IMAGE_END_OFF, EXEC_LEN_OFF, EXEC_NAME_LEN,
-    EXEC_SRC_GRANT, EXEC_SRC_NAME, EXEC_SRC_OFF, FS_PATH_MAX, PM_EXEC, PM_EXEC_PATH_MAX,
-    PM_EXEC_PATH_OFF, PM_EXIT, PM_FORK, PM_GETPID, PM_GRANT_TEST, PM_WAIT, PRIVCTL_SET_USER,
-    SAFECOPY_FROM, SAFECOPY_TO, SCHEDULING_START, SCHEDULING_STOP, SYS_ENDKSIG, SYS_EXEC, SYS_EXIT,
-    SYS_FORK, SYS_GETINFO_NAME_LEN, SYS_GETKSIG, SYS_PRIVCTL, VFS_EXEC_GRANT_OFF,
-    VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VM_EXEC,
-    VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK,
+    EXEC_ARGC_OFF, EXEC_ARGS_ADDR_OFF, EXEC_ARGS_LEN_OFF, EXEC_ENVC_OFF, EXEC_GRANT_OFF,
+    EXEC_GRANTER_OFF, EXEC_IMAGE_END_OFF, EXEC_LEN_OFF, EXEC_NAME_LEN, EXEC_SRC_GRANT,
+    EXEC_SRC_NAME, EXEC_SRC_OFF, FS_PATH_MAX, PM_EXEC, PM_EXEC_ARGC_OFF, PM_EXEC_ARGS_ADDR_OFF,
+    PM_EXEC_ARGS_LEN_OFF, PM_EXEC_ENVC_OFF, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF, PM_EXIT,
+    PM_EXIT_STATUS_OFF, PM_FORK, PM_GETPID, PM_GETPID_PPID_OFF, PM_GRANT_TEST, PM_KILL,
+    PM_KILL_PID_OFF, PM_KILL_SIG_OFF, PM_WAIT, PM_WAIT_OPTIONS_OFF, PM_WAIT_PID_OFF,
+    PM_WAIT_STATUS_OFF, PRIVCTL_SET_USER, SAFECOPY_FROM, SAFECOPY_TO, SCHEDULING_START,
+    SCHEDULING_STOP, SYS_ENDKSIG, SYS_EXEC, SYS_EXIT, SYS_FORK, SYS_GETINFO_NAME_LEN, SYS_GETKSIG,
+    SYS_PRIVCTL, VFS_EXEC_GRANT_OFF, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_PM_EXIT,
+    VFS_PM_EXIT_PROC_OFF, VM_EXEC, VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK,
 };
 use minixrs_kernel_shared::com::{
     INIT_PROC_NR, SCHED_PROC_NR, SYSTEM, VFS_PROC_NR, VM_PROC_NR, boot_endpoint,
 };
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE, SELF, endpoint_proc};
 use minixrs_kernel_shared::error::{
-    EAGAIN, ECHILD, EFAULT, EINVAL, ENAMETOOLONG, EPERM, ESRCH, OK,
+    EAGAIN, EFAULT, EINVAL, ENAMETOOLONG, ENOSYS, EPERM, ESRCH, OK,
 };
 use minixrs_kernel_shared::grant::{CPF_READ, grant_id};
 use minixrs_kernel_shared::ipc_const::NOTIFY_MESSAGE;
@@ -85,8 +117,9 @@ const CHILD_QUANTUM: i32 = 5;
 /// trusted.
 const GRANT_TEST_MAX: usize = 64;
 
-/// Simultaneously outstanding grants PM can hold. PM's stack is one page and
-/// the pool costs `N * 32` bytes; the demo issues one magic grant at a time.
+/// Simultaneously outstanding grants PM can hold. The pool is a `main`-frame
+/// value on PM's 64 KiB stack (`USER_STACK_BYTES`) and costs `N * 32` bytes;
+/// the demo issues one magic grant at a time, and its denial probe holds four.
 const GRANT_SLOTS: usize = 8;
 
 /// Bytes the magic-grant probe reads out of init's address space, and the VA it
@@ -133,7 +166,8 @@ fn main() -> ! {
 
     let system = boot_endpoint(SYSTEM);
     // VM and SCHED are boot servers at generation 0, so `boot_endpoint` is their
-    // live endpoint (they never exit in Phase 4). PM drives the fork tree
+    // live endpoint (a boot server never exits: the kill paths spare
+    // `MF_PRIV_PROC` and none calls `PM_EXIT`). PM drives the fork tree
     // through them: VM clones the child's regions, SCHED schedules it.
     let vm = boot_endpoint(VM_PROC_NR);
     let sched = boot_endpoint(SCHED_PROC_NR);
@@ -160,20 +194,48 @@ fn main() -> ! {
         if sef.receive(&mut msg) != OK {
             continue;
         }
+        // A notification is not a request: its sender is not in a SENDREC, so
+        // none is ever answered, whoever sent it. This sits *before* the
+        // dispatch so that a `NOTIFY_MESSAGE` can never reach the `ENOSYS` arm
+        // below — answering one would SEND an unasked-for message at a server,
+        // which would answer that in turn (the exchange "Always reply" in
+        // `docs/conventions/servers-and-drivers.md` warns of).
+        //
+        // One from `SYSTEM` is the kernel's ksig wake-up (`deliver_ksig`). RS's
+        // heartbeat is a notification too, but `sef.receive` consumes it
+        // (classified `Ping`); one from anybody else means nothing to PM.
+        if msg.m_type == NOTIFY_MESSAGE {
+            if msg.m_source == system {
+                drain_ksigs(system, sched, vfs);
+            }
+            continue;
+        }
         match msg.m_type {
-            // The kernel's ksig wake-up (`deliver_ksig`): a NOTIFY stamped
-            // from SYSTEM. RS heartbeat pings are also NOTIFYs but are
-            // consumed inside `sef.receive` (classified `Ping`), so a NOTIFY
-            // from any other source here is simply ignored.
-            NOTIFY_MESSAGE if msg.m_source == system => drain_ksigs(system, vfs),
             PM_GETPID => handle_getpid(&mut msg),
             PM_FORK => handle_fork(system, vm, sched, &mut msg),
-            PM_EXIT => handle_exit(system, sched, vfs, &mut msg),
+            PM_EXIT => handle_exit(system, sched, vfs, &msg),
             PM_WAIT => handle_wait(&mut msg),
             PM_EXEC => handle_exec(system, vfs, vm, &mut msg),
-            PM_GRANT_TEST => handle_grant_test(own_e, &mut grants, &msg),
-            // Unknown request: drop it.
-            _ => {}
+            PM_KILL => handle_kill(system, sched, vfs, &mut msg),
+            // Define and refuse: the demo request is VFS's alone, and anyone
+            // else asking gets its own errno, not the unknown-request one.
+            // VFS's is a plain `ipc_send` and is **not** answered — see
+            // [`handle_grant_test`].
+            PM_GRANT_TEST if msg.m_source == boot_endpoint(VFS_PROC_NR) => {
+                handle_grant_test(own_e, &mut grants, &msg)
+            }
+            PM_GRANT_TEST => {
+                let caller_e = msg.m_source;
+                reply(caller_e, &mut msg, EPERM);
+            }
+            // Unknown request: reply rather than drop (spec P6). Every client
+            // reaches PM by SENDREC — a user process can trap nothing else —
+            // and a dropped request blocks the caller for ever. Notifications
+            // never reach this arm — see above.
+            _ => {
+                let caller_e = msg.m_source;
+                reply(caller_e, &mut msg, ENOSYS);
+            }
         }
     }
 }
@@ -205,7 +267,7 @@ fn handle_getpid(msg: &mut Message) {
         .and_then(mproc::getpid)
     {
         Some((pid, ppid)) => {
-            wr_i32(msg, 0, ppid);
+            wr_i32(msg, PM_GETPID_PPID_OFF, ppid);
             pid
         }
         None => ESRCH,
@@ -265,7 +327,7 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, msg: &mut Messag
 
     // Release the freeze; the child stays RTS_RECEIVING — a blocked receiver,
     // off the run queue — until its reply below clears the last block bit. On
-    // failure roll back like `handle_exit` — stop SCHED first (endpoint still
+    // failure roll back in [`terminate`]'s order — stop SCHED first (endpoint still
     // valid), then tear the child down — so a child that never became runnable
     // is never recorded as "live" (which would hang the parent's `wait()`
     // forever). Both calls are boot-server-backed and don't fail with correct
@@ -286,83 +348,205 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, msg: &mut Messag
     reply(parent_e, msg, child_pid);
 }
 
-/// Handle `PM_EXIT`: terminate the caller with the status in payload `0..4`.
-/// PM hands the child back to the kernel scheduler (`SCHEDULING_STOP`, while its
-/// endpoint is still valid) then tears it down (`SYS_EXIT`, a full teardown). It
-/// keeps the `mproc` slot as a zombie holding the encoded status. If the parent
-/// is already blocked in `wait()`, PM wakes it immediately and reaps the zombie;
+/// Handle `PM_EXIT`: terminate the caller with the exit code at
+/// [`PM_EXIT_STATUS_OFF`], through [`terminate`] — the zombie's status is
+/// [`mproc::status_exited`] of it. If the parent is already blocked in a
+/// `wait()` this child satisfies, PM wakes it at once and reaps the zombie;
 /// otherwise the zombie waits for the parent's next `wait()`. PM sends the
-/// exiting child no reply — it is gone.
+/// exiting caller no reply — it is gone.
+///
+/// A caller PM has no live `mproc` entry for is left unanswered, as it always
+/// was: there is no process there to end, and nothing seeded or forked can be
+/// in that state. So is one whose `SYS_EXIT` the kernel refused — it stays a
+/// live process, blocked in this call, and `terminate` has said so on the
+/// debug channel.
 #[cfg_attr(test, allow(dead_code))]
-fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Message) {
+fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &Message) {
     let child_e = msg.m_source;
-    let status = rd_i32(msg, 0);
+    let code = rd_i32(msg, PM_EXIT_STATUS_OFF);
     let Some(child_slot) = usize::try_from(endpoint_proc(child_e).get()).ok() else {
         return;
     };
-    // Capture the pid while the proc is still live (getpid ignores zombies).
-    let Some((child_pid, _)) = mproc::getpid(child_slot) else {
+    if mproc::getpid(child_slot).is_none() {
         return;
-    };
+    }
     // Scope limitation: there is no reparenting yet. A child whose parent has
     // already exited and been reaped still names that parent's slot, which is
-    // now free: nobody is waiting there, so the zombie made below is never
-    // reaped and holds its fork slot for the rest of the boot. (Were the slot
-    // handed to a later fork, that process would find the zombie among its own
-    // children — the table keys children on the parent's slot, not its pid.)
+    // now free: nobody is waiting there, so the zombie `terminate` makes is
+    // never reaped and holds its fork slot for the rest of the boot. (Were the
+    // slot handed to a later fork, that process would find the zombie among its
+    // own children — the table keys children on the parent's slot, not its
+    // pid; `mproc`'s `slot_reuse_hands_an_orphan_to_the_new_occupant` pins it.)
     //
     // No longer hypothetical: since pre-Phase-7 chunk 6 the battery is a
     // parent that forks and then exits. It reaps every child before it does,
-    // so a healthy boot orphans nobody; the one way to get here is a battery
-    // that ends after abandoning a round — it exits `ENDED_EARLY`, the boot
-    // has already failed on its `rotation FAIL` line, and `init` forks nobody
-    // into the freed slot. Reparenting orphans to `init` is deferred, on the
-    // tracker: `docs/plans/phase-7-prep.md`, chunk 8 ("Processes from C")
-    // lists it out of scope and leaves the decision to chunk 10.
-    let parent_slot = mproc::parent_of(child_slot).unwrap_or(child_slot);
-
-    let _ = sched_stop(sched, child_e);
-    if sys_exit(system, child_e) == OK {
-        // The child can issue no further request now; tell VFS before its proc
-        // number can be reused.
-        let _ = vfs_pm_exit(vfs, child_e);
-    }
-    mproc::set_zombie(child_slot, encode_status(status));
-
-    // Notify a waiting parent directly — no async SIGCHLD in Phase 4 (the kernel
-    // signal path default-terminates, which would kill a handler-less parent).
-    if mproc::is_waiting(parent_slot)
-        && let Some(parent_e) = mproc::endpoint_of(parent_slot)
-    {
-        wr_i32(msg, 0, encode_status(status));
-        reply(parent_e, msg, child_pid);
-        mproc::set_waiting(parent_slot, false);
-        mproc::cleanup(child_slot);
-    }
+    // so a healthy boot orphans nobody — a battery that ends after abandoning
+    // a round would (it exits `ENDED_EARLY`, the boot has already failed on
+    // its `rotation FAIL` line, and `init` forks nobody into the freed slot).
+    // But a healthy boot is no longer the limit: since chunk 8 `PM_KILL` lets
+    // any user process end a parent that has live children, and a parent may
+    // simply exit without waiting, so orphans are something an ordinary
+    // program can make. Reparenting them to `init` is deferred, by a recorded
+    // ruling: `docs/plans/phase-7-prep.md`, chunk 8 ("Processes from C"),
+    // "orphans are not reparented" — ruling B13 of
+    // `docs/superpowers/plans/2026-12-23-processes-from-c.md` hands the
+    // slot-keyed child table to chunk 10 with it.
+    let _ = terminate(
+        system,
+        sched,
+        vfs,
+        child_slot,
+        child_e,
+        mproc::status_exited(code),
+    );
 }
 
-/// Handle `PM_WAIT`: reap a child of the caller. If a zombie child exists, reply
-/// its pid (with the encoded status in payload `0..4`) and free the slot. If a
-/// live child exists but none has exited, suspend the caller (no reply) — the
-/// exiting child's `handle_exit` will wake it. With no children, reply `ECHILD`.
+/// End the live process in `slot`, reachable at `target_e`, and record
+/// `status` for its parent. The one termination path (spec P3): `PM_EXIT`,
+/// `PM_KILL` and the kernel-raised signals all end here.
+///
+/// In order:
+///
+/// 1. `SCHEDULING_STOP` — hand the process back to the kernel scheduler while
+///    its endpoint is still valid, so SCHED forgets it whether it exited or
+///    was killed. The answer is not looked at: SCHED says `OK` for a process
+///    it never managed (a demo stub), and nothing here depends on it.
+/// 2. `SYS_EXIT` — the full teardown. The kernel takes the process off
+///    whatever it was blocked on: a `SENDREC` PM never answered (a parent in
+///    `wait`), or a request still queued for PM, which is unlinked and never
+///    delivered. From here no request can arrive from `target_e`.
+/// 3. **Only if that succeeded:** `VFS_PM_EXIT` (before the proc number can be
+///    reused), [`mproc::set_zombie`], and [`mproc::wake_parent`] — a parent
+///    blocked in a `wait()` this child satisfies is sent the child's pid in
+///    `m_type` and the status at [`PM_WAIT_STATUS_OFF`], and the zombie is
+///    reaped on the spot. A parent waiting for some *other* child is not
+///    woken; no asynchronous `SIGCHLD` is raised either (its default is to be
+///    ignored, and nothing can install a handler).
+///
+/// Returns `SYS_EXIT`'s answer. **A refused exit changes nothing in `mproc`**:
+/// the kernel proc is still there, so the slot stays live — no zombie, no
+/// wake, VFS not told — and the caller decides what the refusal owes (a reply
+/// to a killer, a `SYS_ENDKSIG` to the kernel). Step 1 is not undone: the
+/// process, if it runs at all, runs kernel-scheduled from then on. A refusal
+/// is a PM/kernel disagreement no healthy boot produces — the endpoint is the
+/// kernel's own, and PM is never the target — so it is traced.
+#[cfg_attr(test, allow(dead_code))]
+fn terminate(
+    system: Endpoint,
+    sched: Endpoint,
+    vfs: Endpoint,
+    slot: usize,
+    target_e: Endpoint,
+    status: i32,
+) -> i32 {
+    let _ = sched_stop(sched, target_e);
+    let rc = sys_exit(system, target_e);
+    if rc != OK {
+        diag_fmt(format_args!("exit FAIL e={target_e} rc={rc}"));
+        return rc;
+    }
+    // The process can issue no further request now; tell VFS before its proc
+    // number can be reused.
+    let _ = vfs_pm_exit(vfs, target_e);
+    mproc::set_zombie(slot, status);
+    if let Some(wake) = mproc::wake_parent(slot) {
+        // The parent is blocked in the `SENDREC` of its `PM_WAIT`, which PM
+        // left unanswered: this is that answer. A message of its own rather
+        // than the request being served, which a `PM_KILL` still has to
+        // answer.
+        let mut m = Message {
+            m_source: 0,
+            m_type: 0,
+            payload: [0u8; 96],
+        };
+        wr_i32(&mut m, PM_WAIT_STATUS_OFF, wake.status);
+        reply(wake.parent_endpoint, &mut m, wake.child_pid);
+    }
+    OK
+}
+
+/// Handle `PM_WAIT`: collect a child of the caller. The request names which
+/// ([`PM_WAIT_PID_OFF`]: a pid, or `-1`/`0` for any) and how
+/// ([`PM_WAIT_OPTIONS_OFF`]); [`mproc::wait`] decides, and has already done
+/// the bookkeeping — this only replies:
+///
+/// * a matching zombie was reaped — its pid in `m_type`, its status at
+///   [`PM_WAIT_STATUS_OFF`];
+/// * a matching child is alive and `WNOHANG` was given — `m_type` 0;
+/// * a matching child is alive — **no reply**: the caller stays blocked in its
+///   SENDREC until [`terminate`] answers on a child's death;
+/// * otherwise the errno: `ECHILD` (no such child), `EINVAL` (an option bit PM
+///   does not know).
+///
+/// A zeroed payload — every request before pre-Phase-7 chunk 8 — is "any
+/// child, block", which is what `PM_WAIT` always did.
 #[cfg_attr(test, allow(dead_code))]
 fn handle_wait(msg: &mut Message) {
     let parent_e = msg.m_source;
     let Some(parent_slot) = usize::try_from(endpoint_proc(parent_e).get()).ok() else {
         return reply(parent_e, msg, EINVAL);
     };
+    let pid = rd_i32(msg, PM_WAIT_PID_OFF);
+    let options = rd_i32(msg, PM_WAIT_OPTIONS_OFF);
 
-    if let Some((slot, pid, status)) = mproc::find_zombie_child(parent_slot) {
-        wr_i32(msg, 0, status);
-        reply(parent_e, msg, pid);
-        mproc::cleanup(slot);
-    } else if mproc::has_live_child(parent_slot) {
-        // SUSPEND: no reply. The caller stays blocked in its SENDREC until a
-        // child exits and `handle_exit` replies on its behalf.
-        mproc::set_waiting(parent_slot, true);
-    } else {
-        reply(parent_e, msg, ECHILD);
+    match mproc::wait(parent_slot, pid, options) {
+        mproc::WaitAction::Reap { pid, status, .. } => {
+            wr_i32(msg, PM_WAIT_STATUS_OFF, status);
+            reply(parent_e, msg, pid);
+        }
+        mproc::WaitAction::NoHang => {
+            wr_i32(msg, PM_WAIT_STATUS_OFF, 0);
+            reply(parent_e, msg, 0);
+        }
+        // SUSPEND: no reply. `mproc::wait` recorded what the caller waits for.
+        mproc::WaitAction::Block => {}
+        mproc::WaitAction::Err(e) => reply(parent_e, msg, e),
     }
+}
+
+/// Handle `PM_KILL`: send signal [`PM_KILL_SIG_OFF`] to the process with pid
+/// [`PM_KILL_PID_OFF`]. [`mproc::kill_decide`] judges the request and changes
+/// nothing; the reply is `OK` for the probe (signal 0) and for a signal the
+/// disposition table ignores, the errno for a refusal (`EINVAL`, `ESRCH`,
+/// `EPERM`), and for a signal that terminates, `OK` once [`terminate`] has
+/// ended the target — PM does it directly, not through `SYS_KILL` and the
+/// kernel's queue.
+///
+/// **A caller that killed itself gets no reply**: its endpoint is gone, as
+/// after a `PM_EXIT`. "Itself" is judged on the endpoint — the target's stored
+/// one against the kernel-stamped `m_source` — not on a pid from the payload.
+///
+/// If the kernel refuses the `SYS_EXIT` the target is still alive and so is
+/// the caller, even when they are the same process: the kernel's errno is the
+/// reply.
+///
+/// The target may be blocked in a `SENDREC` to PM that PM has not answered (a
+/// parent in `wait` — the caller's own parent, even) or have a request queued
+/// for PM. Neither leaves PM owing or holding anything: `SYS_EXIT` unlinks a
+/// queued sender so its message is never delivered, and
+/// [`mproc::set_zombie`] drops the wait a dead parent held, so no later death
+/// is replied to it.
+#[cfg_attr(test, allow(dead_code))]
+fn handle_kill(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Message) {
+    let killer_e = msg.m_source;
+    let pid = rd_i32(msg, PM_KILL_PID_OFF);
+    let sig = rd_i32(msg, PM_KILL_SIG_OFF);
+    let rc = match mproc::kill_decide(pid, sig) {
+        mproc::KillDecision::Probe | mproc::KillDecision::Ignore => OK,
+        mproc::KillDecision::Err(e) => e,
+        mproc::KillDecision::Terminate {
+            slot,
+            endpoint,
+            status,
+        } => {
+            let rc = terminate(system, sched, vfs, slot, endpoint, status);
+            if rc == OK && endpoint == killer_e {
+                return;
+            }
+            rc
+        }
+    };
+    reply(killer_e, msg, rc);
 }
 
 /// Handle `PM_EXEC`: replace the caller's program image with what it names.
@@ -376,29 +560,43 @@ fn handle_wait(msg: &mut Message) {
 ///   no filesystem (slice 5.9, decision D6).
 /// * **A module name** — forwarded to `SYS_EXEC` as it has been since slice 4.7.
 ///
-/// `argv[0]` is the path's **basename**, not the path, which is what leaves the
-/// kernel's `EXEC_NAME_LEN` field and the initial stack's geometry untouched.
+/// The process is *named* for the path's **basename**, not the path, which is
+/// what lets the kernel's `EXEC_NAME_LEN` field stay as it is.
+///
+/// **The arguments.** The request may also name an argument block in the
+/// caller's memory ([`ExecArgs`]). PM forwards those four fields to the kernel
+/// as they came, on both forms, and never reads, validates or copies the block:
+/// the kernel reads it out of the caller's own address space and judges it
+/// (spec P1). A request without one — a zero length, every request before
+/// pre-Phase-7 chunk 8 — forwards zeros, and the kernel builds the frame it
+/// always did: `argc` 1, `argv[0]` the basename, an empty `envp`.
 ///
 /// On success PM sends **no** reply — the caller does not return from this call,
 /// it restarts at the new image's `_start`. On failure the caller is untouched on
 /// its old image, so PM replies the errno and the caller carries on: `EINVAL` for
 /// a malformed target, `ENAMETOOLONG` for a field with no NUL, whatever VFS
 /// answered for a path that could not be staged, or whatever the kernel answered
-/// (`ENOENT` for an unknown module, `ENOEXEC` for bytes that are not an ELF).
+/// (`ENOENT` for an unknown module, `ENOEXEC` for bytes that are not an ELF,
+/// `EINVAL` / `E2BIG` / `EFAULT` for an argument block it refused).
 ///
 /// **There is nothing to roll back.** Every failure that produces an errno happens
 /// before `SYS_EXEC` reaches its point of no return, which is why the battery's
-/// `exec_denials` can fire eight failing execs at itself and keep running
-/// — the battery *is* the rollback proof.
+/// `exec_denials` can fire its failing execs at itself and keep running — the
+/// battery *is* the rollback proof. (Seven `PM_EXEC`s refused for their target,
+/// ten more refused by the kernel for their argument block, and one of those
+/// repeated 256 times; its eighth probe is a `VFS_EXEC_STAGE` that never comes
+/// here.)
 ///
 /// The one step past that point is [`vm_exec`], which hands VM the loader's image
 /// end so it can drop the old image's regions and seed the heap origin there. It
 /// runs last and its result is discarded: the caller is already executing its new
 /// image, so there is no one left to tell and nothing to undo. Running it before
-/// `SYS_EXEC` would mean unwinding VM state on each of those eight denials.
+/// `SYS_EXEC` would mean unwinding VM state on each of those denials.
 #[cfg_attr(test, allow(dead_code))]
 fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message) {
     let caller_e = msg.m_source;
+    // Read out by value first, so nothing of them borrows `msg`.
+    let args = ExecArgs::read(msg);
     // The target borrows `msg`, and so does the staged path; both marshallers
     // below copy into their own message, so the borrow ends before `reply` needs
     // `&mut msg`.
@@ -408,8 +606,10 @@ fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message)
     // from a full-width name, and those are `ENAMETOOLONG` and `EINVAL`.
     let rc = match path::parse(&msg.payload[PM_EXEC_PATH_OFF..PM_EXEC_PATH_OFF + PM_EXEC_PATH_MAX])
     {
-        Ok(path::Target::Module(name)) => sys_exec_name(system, caller_e, name),
-        Ok(path::Target::Path { path, argv0 }) => exec_from_fs(system, vfs, caller_e, path, argv0),
+        Ok(path::Target::Module(name)) => sys_exec_name(system, caller_e, name, args),
+        Ok(path::Target::Path { path, argv0 }) => {
+            exec_from_fs(system, vfs, caller_e, path, argv0, args)
+        }
         Err(e) => Err(e),
     };
     match rc {
@@ -421,7 +621,8 @@ fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message)
             // the stale view it has kept for every exec until now.
             //
             // Doing this before SYS_EXEC would mean unwinding VM state on every
-            // failed exec, and the battery's exec denials fire eight per boot.
+            // failed exec, and the battery's exec denials send PM 273 of
+            // those per boot.
             // The result is not relayed, but it is not discarded either: a VM
             // that refuses this leaves the proc running against a stale region
             // set, and a silent failure is one nothing in a boot log would ever
@@ -433,6 +634,46 @@ fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message)
             }
         }
         Err(e) => reply(caller_e, msg, e),
+    }
+}
+
+/// The argument-block fields of a `PM_EXEC`, carried from the request to the
+/// `SYS_EXEC` PM issues for it: the block's address in the caller, its length,
+/// and the two string counts.
+///
+/// **PM is a courier here and nothing else.** It does not look at the values:
+/// a wild address, a length past `PM_EXEC_ARGS_MAX` and a negative count all
+/// travel on unchanged, and the kernel — which reads the block in the address
+/// space of the `SYS_EXEC` target, the same kernel-stamped caller — refuses
+/// them with the errno PM relays. A check here would be a second judge that
+/// can disagree with the first.
+#[derive(Clone, Copy)]
+struct ExecArgs {
+    addr: u64,
+    len: u64,
+    argc: i32,
+    envc: i32,
+}
+
+impl ExecArgs {
+    /// The four fields as the `PM_EXEC` request `msg` carries them.
+    #[cfg_attr(test, allow(dead_code))]
+    fn read(msg: &Message) -> Self {
+        Self {
+            addr: rd_u64(msg, PM_EXEC_ARGS_ADDR_OFF),
+            len: rd_u64(msg, PM_EXEC_ARGS_LEN_OFF),
+            argc: rd_i32(msg, PM_EXEC_ARGC_OFF),
+            envc: rd_i32(msg, PM_EXEC_ENVC_OFF),
+        }
+    }
+
+    /// Write them into the `SYS_EXEC` request `m`.
+    #[cfg_attr(test, allow(dead_code))]
+    fn write(self, m: &mut Message) {
+        wr_u64(m, EXEC_ARGS_ADDR_OFF, self.addr);
+        wr_u64(m, EXEC_ARGS_LEN_OFF, self.len);
+        wr_i32(m, EXEC_ARGC_OFF, self.argc);
+        wr_i32(m, EXEC_ENVC_OFF, self.envc);
     }
 }
 
@@ -451,10 +692,11 @@ fn exec_from_fs(
     vfs: Endpoint,
     caller_e: Endpoint,
     path: &str,
-    argv0: &str,
+    name: &str,
+    args: ExecArgs,
 ) -> Result<u64, i32> {
     let (size, gid) = vfs_exec_stage(vfs, path)?;
-    sys_exec_grant(system, caller_e, argv0, vfs, gid, size)
+    sys_exec_grant(system, caller_e, name, vfs, gid, size, args)
 }
 
 /// Handle `PM_GRANT_TEST` (slice 5.2): the live end-to-end exercise of the
@@ -478,7 +720,8 @@ fn exec_from_fs(
 /// run-variable values follow it. The magic line deliberately reports only the
 /// length: init's `_start` bytes change whenever init is rebuilt.
 ///
-/// PM sends no reply — VFS used `ipc_send`, not a SENDREC.
+/// PM sends no reply — VFS used `ipc_send`, not a SENDREC, and a reply would
+/// arrive at VFS's receive loop as a request it does not know.
 ///
 /// ## Why the granter is not read from the payload
 ///
@@ -490,7 +733,9 @@ fn exec_from_fs(
 /// instead (the anti-spoof property DS relies on for `DS_PUBLISH`), so a client
 /// can only ever name its own address space. The request is additionally served
 /// only when that source is VFS, since nothing else has business driving a
-/// demo-only request number.
+/// demo-only request number: the dispatch answers anyone else `EPERM` and never
+/// calls this. The check below is the same one again, kept so that this
+/// function is safe whoever calls it.
 #[cfg_attr(test, allow(dead_code))]
 fn handle_grant_test(own_e: Endpoint, grants: &mut GrantPool<GRANT_SLOTS>, msg: &Message) {
     // The granter is whoever the kernel says sent this, never a payload field.
@@ -670,15 +915,15 @@ fn checksum(b: &[u8]) -> u32 {
         .fold(0u32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as u32))
 }
 
-/// MINIX `W_EXITCODE` for a normal exit: the low byte of `status` in bits 8..16,
-/// the terminating-signal byte (0 for a normal exit) in bits 0..8.
-fn encode_status(status: i32) -> i32 {
-    (status & 0xff) << 8
-}
-
 /// Drain the kernel's pending-signal queue: `SYS_GETKSIG` until it reports
-/// `NONE`, disposing of each signalled proc. Default disposition is
-/// terminate (`SYS_EXIT`) for user processes; boot servers are skipped.
+/// `NONE`, disposing of each signalled proc. [`mproc::ksig_decide`] reads the
+/// signal bitmap the kernel hands over (payload `4..8`) against the same
+/// disposition table `PM_KILL` uses: an ordinary process with a pending signal
+/// that terminates goes through [`terminate`] — its status names the lowest
+/// such signal, SCHED is told, and a parent waiting for it is woken — and
+/// everything else (a boot server or `init`, a slot PM holds no live process
+/// in, a process whose pending signals are all ignored) is acknowledged and
+/// lives.
 ///
 /// Contract with the kernel (see `system::do_sig`): every endpoint GETKSIG
 /// returns must be either terminated or ENDKSIG-acknowledged, or it stays
@@ -691,9 +936,11 @@ fn encode_status(status: i32) -> i32 {
 /// exit zeroed, so the dead proc is never re-returned. A *rejected* exit,
 /// however, leaves the slot live with `sig_pending` already handed off — so
 /// it falls back to `SYS_ENDKSIG` to clear the RTS signal state, keeping the
-/// dispose-exactly-once invariant even when teardown can't proceed.
+/// dispose-exactly-once invariant even when teardown can't proceed. The
+/// `mproc` slot stays live with it: `terminate` marks the zombie only after
+/// the exit succeeded.
 #[cfg_attr(test, allow(dead_code))]
-fn drain_ksigs(system: Endpoint, vfs: Endpoint) {
+fn drain_ksigs(system: Endpoint, sched: Endpoint, vfs: Endpoint) {
     loop {
         let mut m = Message {
             m_source: 0,
@@ -707,36 +954,34 @@ fn drain_ksigs(system: Endpoint, vfs: Endpoint) {
         if target_e == NONE {
             return;
         }
+        // The pending set, bit `n` for signal `n`; the kernel guarantees it is
+        // non-empty.
+        let bitmap = rd_i32(&m, 4) as u32;
 
-        // Disposition. The signal bitmap (payload 4..8) is not consulted
-        // beyond the kernel's guarantee that it is non-empty: with no
-        // handlers, masks, or an ignore set in Phase 4, every signal shares
-        // the terminate default.
-        let action = usize::try_from(endpoint_proc(target_e).get())
-            .ok()
-            .map(mproc::handle_kill)
-            .unwrap_or(mproc::KillAction::NotFound);
-        if matches!(action, mproc::KillAction::Terminate) {
-            // Happy path: SYS_EXIT tears the target down (signal state zeroed,
-            // slot freed) so no acknowledge follows — a post-exit ENDKSIG
-            // would just bounce off `okendpt`. But if the exit is *rejected*
-            // the slot stays live, and since GETKSIG already handed off
-            // `sig_pending` the scan will never re-return it — so fall back to
-            // ENDKSIG to clear the RTS signal state. Every drained endpoint is
-            // thus disposed of exactly once.
-            if sys_exit(system, target_e) != OK {
-                sys_endksig(system, target_e);
-            } else {
-                let _ = vfs_pm_exit(vfs, target_e);
-            }
-        } else {
+        let terminated = match usize::try_from(endpoint_proc(target_e).get()) {
+            Ok(slot) => match mproc::ksig_decide(slot, bitmap) {
+                // Happy path: SYS_EXIT tears the target down (signal state
+                // zeroed, slot freed) so no acknowledge follows — a post-exit
+                // ENDKSIG would just bounce off `okendpt`.
+                mproc::KsigDecision::Terminate { status } => {
+                    terminate(system, sched, vfs, slot, target_e, status) == OK
+                }
+                mproc::KsigDecision::Acknowledge => false,
+            },
+            Err(_) => false,
+        };
+        // Not terminated — spared by the table, or its exit *rejected*: the
+        // slot is live, and since GETKSIG already handed off `sig_pending` the
+        // scan will never re-return it, so ENDKSIG clears the RTS signal
+        // state. Every drained endpoint is thus disposed of exactly once.
+        if !terminated {
             sys_endksig(system, target_e);
         }
     }
 }
 
 /// `SYS_EXIT` — terminate `target_e` (SENDREC to SYSTEM). Returns the
-/// kernel-call result so `drain_ksigs` can tell a real teardown from a
+/// kernel-call result so [`terminate`] can tell a real teardown from a
 /// rejected one.
 #[cfg_attr(test, allow(dead_code))]
 fn sys_exit(system: Endpoint, target_e: Endpoint) -> i32 {
@@ -805,8 +1050,9 @@ fn sys_fork(system: Endpoint, parent_e: Endpoint, child_nr: i32) -> (i32, Endpoi
 
 /// `SYS_EXEC` — ask the kernel to replace `target_e`'s image with the
 /// boot-embedded module `name` (SENDREC to SYSTEM). Payload: target endpoint in
-/// `0..4`, the NUL-padded name in `4..4+EXEC_NAME_LEN`, and
-/// [`EXEC_SRC_NAME`] in [`EXEC_SRC_OFF`].
+/// `0..4`, the NUL-padded name in `4..4+EXEC_NAME_LEN`,
+/// [`EXEC_SRC_NAME`] in [`EXEC_SRC_OFF`], and the caller's argument-block
+/// fields ([`ExecArgs`]), forwarded untouched.
 ///
 /// Returns the loader's page-aligned image end on success — PM forwards it to VM
 /// as the new image's heap origin — or the kernel-call / kernel error. On
@@ -816,7 +1062,12 @@ fn sys_fork(system: Endpoint, parent_e: Endpoint, child_nr: i32) -> (i32, Endpoi
 /// deliberately *not* a valid form (slice 5.9), so a caller that forgot it gets
 /// `EINVAL` instead of whichever source happened to be the default.
 #[cfg_attr(test, allow(dead_code))]
-fn sys_exec_name(system: Endpoint, target_e: Endpoint, name: &str) -> Result<u64, i32> {
+fn sys_exec_name(
+    system: Endpoint,
+    target_e: Endpoint,
+    name: &str,
+    args: ExecArgs,
+) -> Result<u64, i32> {
     let mut m = Message {
         m_source: 0,
         m_type: SYS_EXEC,
@@ -825,12 +1076,12 @@ fn sys_exec_name(system: Endpoint, target_e: Endpoint, name: &str) -> Result<u64
     wr_i32(&mut m, 0, target_e);
     // The name came out of a `PM_EXEC` payload field, so it may be longer than
     // this one — a path's basename is capped at `EXEC_NAME_LEN` by its caller,
-    // but a *module* name is written straight through. Clamped either way:
-    // `sys_exec_name` is also called with literals.
+    // but a *module* name is written straight through, so it is clamped.
     let bytes = name.as_bytes();
     let n = bytes.len().min(EXEC_NAME_LEN);
     m.payload[4..4 + n].copy_from_slice(&bytes[..n]);
     wr_i32(&mut m, EXEC_SRC_OFF, EXEC_SRC_NAME);
+    args.write(&mut m);
     let rc = ipc_sendrec(system, &mut m);
     if rc != OK {
         return Err(rc);
@@ -848,9 +1099,10 @@ fn sys_exec_name(system: Endpoint, target_e: Endpoint, name: &str) -> Result<u64
 /// `SYS_EXEC` — ask the kernel to replace `target_e`'s image with the bytes of
 /// the grant `gid`, issued by `granter` and `len` bytes long (SENDREC to SYSTEM).
 ///
-/// Payload: target endpoint in `0..4`, `argv[0]` NUL-padded in
-/// `4..4+EXEC_NAME_LEN`, [`EXEC_SRC_GRANT`] in [`EXEC_SRC_OFF`], and the grant
-/// triple. The kernel re-validates the grant with the same `verify_grant` every
+/// Payload: target endpoint in `0..4`, the process name (the path's basename)
+/// NUL-padded in `4..4+EXEC_NAME_LEN`, [`EXEC_SRC_GRANT`] in [`EXEC_SRC_OFF`],
+/// the grant triple, and the caller's argument-block fields ([`ExecArgs`]),
+/// forwarded untouched. The kernel re-validates the grant with the same `verify_grant` every
 /// safecopy uses — `who_to` must be **PM's own** stored endpoint — so this message
 /// cannot aim the loader at a grant PM was not given.
 ///
@@ -861,10 +1113,11 @@ fn sys_exec_name(system: Endpoint, target_e: Endpoint, name: &str) -> Result<u64
 fn sys_exec_grant(
     system: Endpoint,
     target_e: Endpoint,
-    argv0: &str,
+    name: &str,
     granter: Endpoint,
     gid: i32,
     len: usize,
+    args: ExecArgs,
 ) -> Result<u64, i32> {
     let mut m = Message {
         m_source: 0,
@@ -875,13 +1128,14 @@ fn sys_exec_grant(
     // `path::classify` capped the basename at `EXEC_NAME_LEN` rather than
     // truncating it, so this copy always fits. Clamped anyway, for the reason
     // `sys_exec_name`'s is.
-    let bytes = argv0.as_bytes();
+    let bytes = name.as_bytes();
     let n = bytes.len().min(EXEC_NAME_LEN);
     m.payload[4..4 + n].copy_from_slice(&bytes[..n]);
     wr_i32(&mut m, EXEC_SRC_OFF, EXEC_SRC_GRANT);
     wr_i32(&mut m, EXEC_GRANTER_OFF, granter);
     wr_i32(&mut m, EXEC_GRANT_OFF, gid);
     wr_u64(&mut m, EXEC_LEN_OFF, len as u64);
+    args.write(&mut m);
     let rc = ipc_sendrec(system, &mut m);
     if rc != OK {
         return Err(rc);
@@ -1048,7 +1302,8 @@ fn sched_start(sched: Endpoint, target_e: Endpoint, priority: i32, quantum: i32)
 }
 
 /// `SCHEDULING_STOP` — hand `target_e` back to the kernel scheduler (SENDREC to
-/// SCHED). Called on exit *before* `SYS_EXIT`, while the endpoint is still valid.
+/// SCHED). Called by [`terminate`] *before* `SYS_EXIT`, while the endpoint is
+/// still valid, and by a fork that has to be rolled back.
 #[cfg_attr(test, allow(dead_code))]
 fn sched_stop(sched: Endpoint, target_e: Endpoint) -> i32 {
     let mut m = Message {

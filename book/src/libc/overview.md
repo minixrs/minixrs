@@ -19,20 +19,20 @@ minix.rs hello: Hello from C!
 
 ## Where the pieces live
 
-| Piece                   | Location                                                                                        |
-| ----------------------- | ----------------------------------------------------------------------------------------------- |
-| The libc fork           | `external/musl` (submodule → `minixrs/musl-minixrs`, branch `minixrs`)                          |
-| In-tree sysroot builder | `tools/build-musl.sh` → `target/musl-sysroot`                                                   |
-| SDK prefix              | `$MINIXRS_SDK`, default `$HOME/toolchains/minixrs`                                              |
-| SDK compiler            | `$MINIXRS_SDK/bin/clang` (the `minixrs/llvm-minixrs` fork)                                      |
-| SDK sysroot             | `$MINIXRS_SDK/sysroot/usr/{include,lib}` + `sysroot/.stamp`                                     |
-| The C programs          | `userland/hello/`, `userland/fileio/`, `userland/args/` — one directory each, every `*.c` in it |
-| The table of them       | `kernel/build.rs`'s `C_PROGRAMS` (name, install path)                                           |
-| Linker script           | `userland/c-program.ld`, shared by all of them (**musl flavor only**)                           |
-| Flavor selection        | `kernel/build.rs`'s `select_c_flavor`, once per build                                           |
-| Compile + link          | `build_c_sdk` / `build_c_musl`                                                                  |
-| The installed copy      | `strip_c_program` → `target/<name>/<name>.stripped`                                             |
-| Generated ABI headers   | `cargo gen-c-headers` → `target/gen-c-headers/include/minixrs/`                                 |
+| Piece                   | Location                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------- |
+| The libc fork           | `external/musl` (submodule → `minixrs/musl-minixrs`, branch `minixrs`)        |
+| In-tree sysroot builder | `tools/build-musl.sh` → `target/musl-sysroot`                                 |
+| SDK prefix              | `$MINIXRS_SDK`, default `$HOME/toolchains/minixrs`                            |
+| SDK compiler            | `$MINIXRS_SDK/bin/clang` (the `minixrs/llvm-minixrs` fork)                    |
+| SDK sysroot             | `$MINIXRS_SDK/sysroot/usr/{include,lib}` + `sysroot/.stamp`                   |
+| The C programs          | `userland/{hello,fileio,args,spawn}/` — one directory each, every `*.c` in it |
+| The table of them       | `kernel/build.rs`'s `C_PROGRAMS` (name, install path)                         |
+| Linker script           | `userland/c-program.ld`, shared by all of them (**musl flavor only**)         |
+| Flavor selection        | `kernel/build.rs`'s `select_c_flavor`, once per build                         |
+| Compile + link          | `build_c_sdk` / `build_c_musl`                                                |
+| The installed copy      | `strip_c_program` → `target/<name>/<name>.stripped`                           |
+| Generated ABI headers   | `cargo gen-c-headers` → `target/gen-c-headers/include/minixrs/`               |
 
 ## Two toolchains, one program
 
@@ -49,8 +49,8 @@ and every program is then built by it: a build never mixes an SDK-built `hello` 
 
 `Musl` is **not** a fallback. CI's blocking `qemu-smoke` job cannot install an SDK — an LLVM build
 is hours — while `tests/qemu-boot.expected` *requires* the C programs' markers (`hello`'s,
-`fileio`'s and `args`'s), so the in-tree sysroot is that gate's real dependency. Only `Worker` loses
-markers.
+`fileio`'s, `args`'s and `spawn`'s), so the in-tree sysroot is that gate's real dependency. Only
+`Worker` loses markers.
 
 An SDK is "usable" when exactly three files exist:
 
@@ -104,36 +104,42 @@ The port resolves this in **one file**. `arch/aarch64/syscall_arch.h` normally e
 the syscall number in `x8`; in the fork, every `__syscallN` instead calls `__minixrs_syscall`, which
 switches on the Linux number and issues the corresponding server round-trip:
 
-| Linux syscall        | minix.rs mapping                                              |
-| -------------------- | ------------------------------------------------------------- |
-| `writev`             | one `VFS_WRITE` per iovec, counts summed                      |
-| `write`              | one `VFS_WRITE`                                               |
-| `read`               | one `VFS_READ`                                                |
-| `readv`              | one `VFS_READ` per iovec, stopping at the first short read    |
-| `openat`             | `VFS_OPEN` (see [Files and memory](#files-and-memory-from-c)) |
-| `close`              | `VFS_CLOSE`                                                   |
-| `lseek`              | `VFS_LSEEK`                                                   |
-| `brk`                | `VM_BRK`, with Linux's return convention                      |
-| `mmap`               | `VM_MMAP`, anonymous private read-write only                  |
-| `munmap`             | `VM_MUNMAP`                                                   |
-| `exit_group`, `exit` | `PM_EXIT` (does not return)                                   |
-| `set_tid_address`    | constant tid `1`                                              |
-| `ioctl`              | `-ENOTTY`                                                     |
-| everything else      | `-ENOSYS`                                                     |
+| Linux syscall        | minix.rs mapping                                                       |
+| -------------------- | ---------------------------------------------------------------------- |
+| `writev`             | one `VFS_WRITE` per iovec, counts summed                               |
+| `write`              | one `VFS_WRITE`                                                        |
+| `read`               | one `VFS_READ`                                                         |
+| `readv`              | one `VFS_READ` per iovec, stopping at the first short read             |
+| `openat`             | `VFS_OPEN` (see [Files and memory](#files-and-memory-from-c))          |
+| `close`              | `VFS_CLOSE`                                                            |
+| `lseek`              | `VFS_LSEEK`                                                            |
+| `brk`                | `VM_BRK`, with Linux's return convention                               |
+| `mmap`               | `VM_MMAP`, anonymous private read-write only                           |
+| `munmap`             | `VM_MUNMAP`                                                            |
+| `exit_group`, `exit` | `PM_EXIT` (does not return)                                            |
+| `getpid`, `getppid`  | `PM_GETPID` — the verdict, or the parent's pid in the reply            |
+| `clone`              | `PM_FORK`, for the one shape `fork` uses (see [Processes](#processes)) |
+| `execve`             | `PM_EXEC` with an argument block                                       |
+| `wait4`              | `PM_WAIT`                                                              |
+| `kill`               | `PM_KILL`                                                              |
+| `tkill`              | `PM_GETPID` then `PM_KILL`, for the caller's own tid only              |
+| `set_tid_address`    | constant tid `1`                                                       |
+| `ioctl`              | `-ENOTTY`                                                              |
+| everything else      | `-ENOSYS`                                                              |
 
 Keeping musl's ~297 call sites unmodified is what lets the other ~1900 source files stay
 byte-identical to upstream — and therefore rebase for free onto the next release. The **entire**
 fork delta is `arch/aarch64/syscall_arch.h`, `src/minixrs/`, a brand block in `crt/crt1.c`, and a
 `MINIXRS.md`.
 
-The table grew from six rows to the fourteen above in pre-Phase-6 chunk 5. Startup still issues
-exactly **one** of them, because musl's startup path avoids the rest: with
-`AT_UID`/`AT_GID`/`AT_SECURE` absent from the auxv, `__init_libc` takes an early return that skips
-its `ppoll`; `__init_ssp(NULL)` derives the stack canary arithmetically; and `__init_tls` uses its
-static `builtin_tls` because the program has no `PT_TLS` (a program whose `PT_TLS` outgrew
-`builtin_tls` would reach the `mmap` arm before `main`; no C program here has one). The shim's
-header comment in `src/minixrs/_syscall.c` records each of those facts, re-derived against v1.2.6
-rather than assumed.
+The table grew from six syscalls to fourteen in pre-Phase-6 chunk 5, and to the twenty-one above
+with the seven process calls of pre-Phase-7 chunk 8. Startup still issues exactly **one** of them,
+because musl's startup path avoids the rest: with `AT_UID`/`AT_GID`/`AT_SECURE` absent from the
+auxv, `__init_libc` takes an early return that skips its `ppoll`; `__init_ssp(NULL)` derives the
+stack canary arithmetically; and `__init_tls` uses its static `builtin_tls` because the program has
+no `PT_TLS` (a program whose `PT_TLS` outgrew `builtin_tls` would reach the `mmap` arm before
+`main`; no C program here has one). The shim's header comment in `src/minixrs/_syscall.c` records
+each of those facts, re-derived against v1.2.6 rather than assumed.
 
 ### `ioctl` is load-bearing
 
@@ -177,8 +183,10 @@ unmapped range is not reused.
 
 **What stays `-ENOSYS`.** Everything not in the table. The ones a real program will notice are
 `mprotect` (mallocng tolerates its `ENOSYS`), `mremap` (`realloc` falls back to malloc, copy, free),
-`fstat`/`stat` (no FS-band request exists), `dup`/`pipe`/`fcntl`, `getdents`, and time and signal
-calls. `madvise` is never issued: mallocng's `USE_MADV_FREE` is 0.
+`fstat`/`stat` (no FS-band request exists), `dup`/`pipe`/`fcntl`, `getdents`, the time calls, and
+every signal call but `kill` and `tkill` (which is how `raise` and `abort` arrive) — `sigaction` and
+`sigprocmask` included ([Processes](#processes)). `madvise` is never issued: mallocng's
+`USE_MADV_FREE` is 0.
 
 **Every buffer is pre-faulted.** VM backs heap and mmap pages lazily, on the owner's first touch,
 but VFS reaches a caller's buffer through the kernel's copy engine, which answers `EFAULT` for an
@@ -206,7 +214,7 @@ vfs] pm-exit reset closed=1`). Each step prints its own `minix.rs fileio: … ok
 lives in `tests/qemu-boot.expected`. Every run truncates and rewrites `/etc/seekhole`, so the
 battery keeps at most one `fileio` alive at a time — each round of its rotation forks one and reaps
 the whole round before the next — while still running `hello`, `fileio` and `args` side by side
-within a round.
+within a round. (`spawn` runs once, after the rotation.)
 
 Two kernel defects surfaced while building it, and both were fixed in this chunk because they hit
 every user process, not just fileio. The kernel never saved the user **thread pointer**
@@ -222,6 +230,85 @@ frame, saved on every EL0 entry — see `docs/conventions/kernel.md`.
 installed as `/bin/fileio` is the stripped copy, about 153 KB, against the 512 KiB `VFS_EXEC_MAX`
 ceiling that VFS stages an exec image through. The build asserts the ceiling on the installed bytes,
 so growth fails loudly — see [Adding a C program](#adding-a-c-program).
+
+## Processes
+
+Until pre-Phase-7 chunk 8 a C program could end itself and nothing else: `exit` was the only process
+call with a case in the shim. The seven added then are what `<unistd.h>`, `<sys/wait.h>` and `kill`
+need to start a program, wait for it and end it — each a translation onto a PM request, with the
+same rule as the rest of the file: musl's own callers are left alone, and the shim answers them.
+
+> **These seven cases are a commit in the fork's repository, written from a hand-off**
+> (`docs/superpowers/plans/2026-12-23-processes-from-c-musl.md`) and not from this tree;
+> `external/musl` pins it, and [`/bin/spawn`](../servers/overview.md#processes-from-c) passes on the
+> in-tree library. The SDK's sysroot is a second copy with its own rebuild
+> ([Two things nothing enforces](#two-things-nothing-enforces)): until that is done an SDK-built
+> program gets `-ENOSYS` from all seven, and `spawn` stops at its first `fork()`.
+
+**`fork`.** musl's `fork` is `_Fork`, which issues `clone` with the flags `SIGCHLD` and no stack.
+The shim serves exactly that shape as `PM_FORK` and answers `-ENOSYS` to any other `clone` — a
+thread, a `CLONE_VM` — since PM can only copy a whole process. `_Fork` also blocks signals around
+the call with `rt_sigprocmask`, which has no case; it ignores the result, and with no handlers there
+is nothing to block. `vfork` is `fork`: the fork deletes musl's aarch64 `vfork.s`, which trapped a
+raw Linux `svc` past the shim, so the generic C `vfork` is built instead.
+
+**`getpid` and `getppid`** are one request, `PM_GETPID`: its verdict is the pid and its reply
+carries the parent's.
+
+**`execve(path, argv, envp)`.** The shim flattens both vectors into one
+[argument block](../reference/syscalls.md#the-sys_exec-initial-stack) — the argument strings, then
+the environment strings, each with its NUL — counts them as it goes, and sends PM the path with the
+block's address, length and the two counts. What a caller can meet:
+
+- **The path must be absolute.** A path that does not begin with `/` is `ENOENT`, decided in the
+  shim. It has to be decided there: PM reads a name with no leading `/` as the name of a *boot
+  module*, so `execve("worker", …)` passed through would run the `worker` module. There is no
+  working directory to resolve a relative path against, and no `PATH` search below `execvp`'s own.
+- **The whole block is at most 4096 bytes** (`PM_EXEC_ARGS_MAX`), strings and their NULs together.
+  One that would be longer is `E2BIG`, from the shim, before anything is sent. The kernel's limit is
+  a little tighter — the block shares one page with `argc`, the two pointer vectors and the
+  auxiliary vector — so a block that fits the shim's buffer can still be `E2BIG` from the kernel.
+- **An empty `argv` is `EINVAL`**; a NULL `argv` or `envp` is an empty vector. A path of 64 bytes or
+  more is `ENAMETOOLONG`.
+- **The block is built on the caller's stack**, in a 4 KiB local. It is not a `malloc`: the kernel
+  copies the block out of the caller with a copy that does not ask VM for a page that is not there
+  yet, and heap and `mmap` pages are not there until first touched. The stack is mapped whole at
+  exec. So an `execve` needs a page of stack to spare.
+- A failed `execve` returns `-1` and the program carries on, as POSIX has it. Every refusal — the
+  shim's, PM's, VFS's (`ENOENT` for a file that is not there), the kernel's (`ENOEXEC` for one that
+  is not a branded ELF) — comes before the old image is touched.
+
+`argv[0]` is the caller's first string. It is not derived from the path, so `execve("/bin/args",
+{"x", NULL}, …)` runs `args` with `argv[0]` of `x`.
+
+**`waitpid` and `wait4`** are `PM_WAIT`, with the pid and the options passed through: `WNOHANG`
+works; `WUNTRACED` and `WCONTINUED` are accepted and never report anything, because nothing stops. A
+pid of `-1` or `0` is any child, there being no process groups, and a pid below `-1` (a group) is
+`ECHILD`. The status is the word musl's `WIFEXITED`, `WEXITSTATUS`, `WIFSIGNALED` and `WTERMSIG`
+read; PM writes it in that layout. A `rusage` pointer is filled with zeroes — PM keeps no times. A
+blocked wait is never interrupted, so there is no `EINTR`.
+
+**`kill(pid, sig)`** is `PM_KILL`. With no handlers anywhere, a signal either ends its target or
+does nothing ([the table](../servers/overview.md#signals)); signal 0 probes. `kill` of a pid of 0 or
+below is `ESRCH`, of a boot server or `init` `EPERM`, and nothing else is refused — there are no
+uids. **`raise` and `abort`** arrive as `tkill` on the caller's own tid, which the shim turns into a
+`PM_KILL` of the caller's pid: `abort()` ends the program with `SIGABRT`, and its parent's
+`WTERMSIG` says so. `tkill` of any other tid is `ESRCH`; there are no threads.
+
+The signal numbers and the wait option bits on the wire are musl's own, and the shim holds
+`_Static_assert`s pinning the ones PM depends on against `<signal.h>` and `<sys/wait.h>`, so a
+rebase of the fork onto a musl that renumbered one fails to compile.
+
+**What does not work yet.** `signal` and `sigaction` are `ENOSYS`: a handler cannot be installed.
+`posix_spawn`, and `system` and `popen`, which are built on it, fail at their first step, `pipe2` —
+which is as well, because the step after it is `__clone`, an assembly routine that issues a raw
+Linux `svc` the shim never sees. That routine becomes reachable **the day pipes exist**, not only
+when threads do, and has to be dealt with before then. There is no `setsid`, no process group, no
+uid.
+
+**The proof** is [`/bin/spawn`](../servers/overview.md#processes-from-c): `fork`, `getpid` and
+`getppid`, `execve` with three arguments and an environment string, `waitpid` blocking and with
+`WNOHANG`, `kill`, and the refusals above, from one C file that includes nothing of minix.rs's.
 
 ## What a `write` actually does
 
@@ -297,6 +384,7 @@ const C_PROGRAMS: &[CProgram] = &[
     CProgram { name: "hello",  install: rootfs::ROOTFS_HELLO_PATH },
     CProgram { name: "fileio", install: rootfs::ROOTFS_FILEIO_PATH },
     CProgram { name: "args",   install: rootfs::ROOTFS_ARGS_PATH },
+    CProgram { name: "spawn",  install: rootfs::ROOTFS_SPAWN_PATH },
 ];
 ```
 
@@ -340,6 +428,13 @@ untouched, and the brand gate would refuse a strip that lost the note. Measured 
 | `fileio` | 266,048      | 152,872         | 52,224      | 37,904         |
 | `args`   | 235,984      | 128,280         | 50,176      | 37,904         |
 
+Pre-Phase-7 chunk 8 moved two of these, measured on 2026-12-23 in the musl flavor only, against the
+C library with the process calls: `spawn`, which is not in the table, links at 247,728 bytes and
+installs at 136,288; `args`, which now prints every argument, links at 240,080 and installs at
+132,376 (it was still 128,280 against the library before those calls). `hello` and `fileio` install
+at the table's sizes still. The SDK column predates all of it — the SDK's library has not been
+rebuilt, and `spawn` was not measured there.
+
 In the `worker` fallback every row is the same `worker` ELF (14,904 bytes on that day's tree),
 installed as cargo built it, unstripped. A boot log's `len=` on a `[ksys SYS_EXEC] … src=grant` line
 is the installed size, which is the way to tell from a log which flavor built the image.
@@ -356,6 +451,11 @@ it is deferred until a stripped program comes within sight of the ceiling.
 **The `worker` fallback needs the name too.** `worker` checks the `argv[0]` it was exec'd under
 against a list of its own, `ARGV0_NAMES`, so a row added to the table without its name there makes
 the sysroot-absent boot print a forbidden `stack FAIL`.
+
+**A row is installed, not necessarily rotated.** The table decides what is built and put on the root
+filesystem. What the battery does with a program is the battery's: `hello`, `fileio` and `args` are
+in its rotation, and `spawn` is run once after it, because it forks
+([Processes from C](../servers/overview.md#processes-from-c)).
 
 ## `c-program.ld` — the musl flavor only
 
@@ -494,11 +594,13 @@ table. For the musl flavor use the SDK-free reader, since a musl-only developer 
 ### Two things nothing enforces
 
 The SDK links **its own** musl, built from the same fork but at whatever commit tooling's
-`build-sysroot.sh` last saw. `$MINIXRS_SDK/sysroot/.stamp` records it as `musl=<sha>`; today that is
-the merge commit of `external/musl`'s own HEAD and `git diff` between them is empty. An equality
-check is impossible, because the two SHAs legitimately differ. So it is a **manual** check, and the
-consequence of skipping it is that the two flavors quietly test different libc code — rebase the
-fork without re-running `build-sysroot.sh` and that is exactly what happens.
+`build-sysroot.sh` last saw. `$MINIXRS_SDK/sysroot/.stamp` records it as `musl=<sha>`. Since
+pre-Phase-7 chunk 8 moved `external/musl` to the fork's process calls the two differ in substance:
+the stamp still names `ff8769aa…`, the commit before them, until tooling rebuilds the sysroot. Even
+when the two agree an equality check is impossible, because the two SHAs legitimately differ. So it
+is a **manual** check, and the consequence of skipping it is that the two flavors quietly test
+different libc code — rebase the fork without re-running `build-sysroot.sh` and that is exactly what
+happens.
 
 The stamp's `minixrs=<sha>` is the same kind of snapshot for the installed `minixrs/*.h` headers: it
 names the commit whose `gen-c-headers` output was installed, and it does not track. That is

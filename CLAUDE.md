@@ -65,6 +65,9 @@ These bind every task regardless of area. Everything else lives in
 - **Slices follow the [slice workflow](docs/conventions/docs-and-workflow.md#slice-workflow):** a
   dated spec approved before code, a dated plan, test-first tasks, a definition of done, and a fresh
   review of the diff before any push.
+- **Never run a `userland/` C program natively on the host, and never print the shell environment**
+  (`env`, `printenv`, `set`): `args` prints `envp`, and the host's holds credentials. Say so in
+  every subagent brief.
 - **Verify before claiming.** Run the command, read its output, *then* say it passes. A marker that
   was not observed moving has not been proved.
 

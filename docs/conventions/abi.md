@@ -99,9 +99,10 @@ Phase-4 pinned several exact call numbers and payload shapes within these bands:
 
 - `SCHED_RQ_BASE = 0xF00` is clear of VM `0xC00`, SEF `0xD00`, and DS `0xE00`, and sits below
   `NOTIFY_MESSAGE` (slice 4.3 — see [phase-4-servers.md](../plans/phase-4-servers.md)).
-- `PM_GETPID` replies with `m_type` = pid and ppid in payload `0..4` — MINIX's result-is-pid
-  convention, so errors are negative and PM's own pid 0 is indistinguishable from `OK` by design
-  (slice 4.5 — see [phase-4-servers.md](../plans/phase-4-servers.md)).
+- `PM_GETPID` replies with `m_type` = pid and ppid at `PM_GETPID_PPID_OFF` (payload `0..4`; the name
+  is pre-Phase-7 chunk 8's, the byte is where it always was) — MINIX's result-is-pid convention, so
+  errors are negative and PM's own pid 0 is indistinguishable from `OK` by design (slice 4.5 — see
+  [phase-4-servers.md](../plans/phase-4-servers.md)).
 - `PM_FORK`/`PM_EXIT`/`PM_WAIT` are `PM_RQ_BASE + 1..3` (slice 4.6b — see
   [phase-4-servers.md](../plans/phase-4-servers.md)).
 - `VM_FORK` is `VM_RQ_BASE + 4 = 0xC04` (slice 4.6b — see
@@ -129,12 +130,75 @@ Pre-Phase-6 chunk 5 added two more, in the one deliberate ABI bump that the free
   call, not a new number. `VM_FORK` and `VM_EXEC` are PM-only, and VM answers `ENOSYS` to a request
   it does not know instead of dropping it.
 - **Not emitted into the generated C headers:** `FS_PATH_MAX` and the `VM_BRK`/`VM_MMAP`/`VM_MUNMAP`
-  payload offsets. The musl shim hand-spells them (`minixrs_internal.h`, with the existing
-  `PM_EXIT_STATUS_OFF` as precedent), so a change to either is a two-repo edit that no CI gate
-  catches. Emitting them from `callnr_h.rs` is an optional follow-up.
+  payload offsets. The musl shim hand-spells them (`minixrs_internal.h`), so a change to either is a
+  two-repo edit that no CI gate catches. Emitting them from `callnr_h.rs` is an optional follow-up.
+  (`PM_EXIT_STATUS_OFF` was the precedent for hand-spelling, and stopped being one in pre-Phase-7
+  chunk 8: the generated `callnr.h` emits it, and that chunk's fork commit, which `external/musl`
+  now pins, deleted the fork's hand-spelled copy.)
 
 (pre-Phase-6 chunk 5 — see
 [the design](../superpowers/specs/2026-10-28-musl-syscall-surface-design.md))
+
+Pre-Phase-7 chunk 8 made the second deliberate change — the process calls, **additive throughout**:
+one new number, new payload fields in bytes no sender used and every sender zeroed, and names for
+offsets that existed only in doc comments. No existing value moved.
+
+- **`PM_KILL` is `PM_RQ_BASE + 6 = 0x706`, bumping `NR_PM_MSGS` 6→7.** Payload: the pid at
+  `PM_KILL_PID_OFF` (0, i32) and the signal at `PM_KILL_SIG_OFF` (4, i32, `0..NSIG`; 0 probes).
+  Reply: `m_type` `OK` or `EINVAL` / `ESRCH` / `EPERM`; none to a caller that killed itself.
+- **`PM_EXEC` names an argument block** — `argc` NUL-terminated argument strings followed by `envc`
+  NUL-terminated environment strings, bytes only, no pointers — by **raw address in the caller**, as
+  `VFS_OPEN` names its path (a user process has no grant table):
+
+  | Payload  | Constant                | Type  | Meaning                           |
+  | -------- | ----------------------- | ----- | --------------------------------- |
+  | `0..64`  | `PM_EXEC_PATH_OFF`      | bytes | the path or module name           |
+  | `64..72` | `PM_EXEC_ARGS_ADDR_OFF` | u64   | the block's address in the caller |
+  | `72..80` | `PM_EXEC_ARGS_LEN_OFF`  | u64   | its length in bytes; 0 = no block |
+  | `80..84` | `PM_EXEC_ARGC_OFF`      | i32   | number of argument strings        |
+  | `84..88` | `PM_EXEC_ENVC_OFF`      | i32   | number of environment strings     |
+
+  **A zero length is the request as it was**: `argc` 1, `argv[0]` the basename, an empty `envp`, the
+  other three fields ignored. `PM_EXEC_ARGS_MAX` (4096, one page) bounds the block; a longer one is
+  `E2BIG` unread. It bounds what the kernel will copy, not what fits: the frame built from the block
+  has its own one-page ceiling (`execstack::INITIAL_STACK_MAX`), so a block near that size is
+  `E2BIG` for that reason instead. The other refusals are `EINVAL` (`argc < 1`, `envc < 0`, a NUL
+  count that is not `argc + envc`, a last byte that is not NUL) and `EFAULT` (not mapped).
+- **`PM_WAIT` reads a pid and option bits** from a payload it used to ignore: `PM_WAIT_PID_OFF` (0,
+  i32; above 0 one child, `-1` or `0` any) and `PM_WAIT_OPTIONS_OFF` (4, i32). The bits are
+  `PM_WAIT_WNOHANG` (1), `PM_WAIT_WUNTRACED` (2) and `PM_WAIT_WCONTINUED` (8) — **musl's values**,
+  so the shim passes `waitpid`'s options through untranslated; any other bit is `EINVAL`. A zeroed
+  payload still means any child, blocking. The reply's `m_type` is the reaped pid (always above 0),
+  0 for `WNOHANG` with nothing to reap, or a negative errno, with the status at `PM_WAIT_STATUS_OFF`
+  (0, i32) — a separate message from the request, so sharing byte 0 aliases nothing. The status is
+  in the layout the C `W*` macros read: `(code & 0xff) << 8` for an exit, the signal's number in the
+  low seven bits for a death.
+- **`SYS_EXEC` carries the same four fields** in its own free bytes: `EXEC_ARGS_ADDR_OFF` (48),
+  `EXEC_ARGS_LEN_OFF` (56), `EXEC_ARGC_OFF` (64), `EXEC_ENVC_OFF` (68) — after the one reply field
+  (`EXEC_IMAGE_END_OFF`, `40..48`), which is listed in the offsets tripwire for that reason. Const
+  asserts hold the gaps between the four equal in both calls, because PM forwards them as they came.
+- **What is emitted to C and what is not.** Emitted into `callnr.h`: `PM_KILL` in the band's row,
+  and every PM name above — `PM_GETPID_PPID_OFF`, `PM_EXIT_STATUS_OFF`, the three `PM_WAIT_*_OFF`,
+  the three `PM_WAIT_W*` bits, the four `PM_EXEC_ARGS_*`/`ARGC`/`ENVC` offsets, `PM_EXEC_ARGS_MAX`,
+  `PM_KILL_PID_OFF` and `PM_KILL_SIG_OFF` — because C in the fork fills those requests in by hand.
+  **Not emitted: every `SYS_EXEC` payload offset**, the four new ones included (only `EXEC_NAME_LEN`
+  ever has been): PM alone may call `SYS_EXEC`, PM is Rust, and a constant no C reads is better
+  absent than frozen. `the_sys_exec_payload_offsets_are_not_emitted` in
+  `tools/gen-c-headers/src/callnr_h.rs` names all nine.
+- **Signal numbers are musl's, and are not emitted.** `kernel-shared::signal` names the signals the
+  kernel and PM raise and the ones PM's disposition table tells apart — `SIGABRT` (6), `SIGKILL`
+  (9), `SIGSEGV` (11), `SIGTERM` (15), `SIGCHLD` (17), `SIGCONT` (18), `SIGSTOP` (19), `SIGTSTP`
+  (20), `SIGTTIN` (21), `SIGTTOU` (22), `SIGURG` (23), `SIGWINCH` (28); chunk 8 added nine of the
+  twelve. The values are the ones musl's aarch64 `<signal.h>` gives them, because a C `kill(pid,
+  SIGTERM)` puts musl's number on the wire untranslated — and for the job-control signals that is
+  *not* modern MINIX 3's number (`SIGCHLD` is 20 there). musl's header stays authoritative: the
+  generated headers emit no signal number, and the fork's shim pins the same numbers, and the three
+  wait bits, with `_Static_assert`s so the two cannot drift silently. Adding a signal here is a line
+  in `signal.rs`, its place in `ALL_NAMED`, and an assert in the fork.
+- **`kernel-shared::wstatus`** (`decode`, `WaitStatus`) is a new public module and no part of the
+  wire: a reader of the status word for Rust parents. It reaches no C header.
+
+(pre-Phase-7 chunk 8 — see [the design](../superpowers/specs/2026-12-23-processes-from-c-design.md))
 
 Slice 6.5 gave one reply value on the CDEV band a defined meaning, and moved nothing:
 
@@ -294,6 +358,26 @@ pins an orphaned commit.
 
 (slice 5.6 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
 
+### The fork's half is a hand-off, not an edit
+
+**Nothing in the fork is edited from a minixrs session** (pre-Phase-7 chunk 8's ruling; the same
+holds for the tooling repo). An ABI change that needs C on the other side goes in this order:
+
+1. this branch lands the ABI names first, so `cargo gen-c-headers` emits them;
+2. the fork's edits are written here as a **dated hand-off plan**,
+   `docs/superpowers/plans/YYYY-MM-DD-<topic>-musl.md` — the wire as the generated header names it,
+   the edits, the verification, the commit — and nothing in `external/musl` is touched
+   ([chunk 8's](../superpowers/plans/2026-12-23-processes-from-c-musl.md) is the model);
+3. a **separate session in the fork's own checkout** executes it against this branch's generated
+   headers and signs its own commit; the user pushes it;
+4. this branch bumps the `external/musl` submodule to that commit **in the same PR** as the ABI
+   change, rebuilds with `tools/build-musl.sh --force` (the stamp keys on the musl SHA and the
+   toolchain, so a header-only ABI change does not invalidate it), and only then boots the C proof.
+
+Until step 4 the branch is red on whatever needs the new C: a program built against the old pin
+compiles — the libc calls exist and answer `ENOSYS` — and fails at run time. Write the program so
+that failure is a line and an exit status, not a hang.
+
 ### Crate versions and the ABI
 
 `minixrs-kernel-shared` is published, and the crate *is* the ABI, so its version is the ABI's
@@ -307,8 +391,10 @@ gives the rule for all of them:
   it is a new ABI surface, and a patch release is for a fix.
 - **`0.2.0` is the ABI as frozen at slice 5.6 plus the additive names of every slice since, through
   Phase 6** — the block- and file-system bands of 5.7 and 5.8 as much as Phase 6's. The next
-  deliberate change — the process calls of `phase-7-prep.md`'s chunk 8 — is `0.3.0`, published by
-  Phase 7's own close-out.
+  deliberate change is `0.3.0`, published by Phase 7's own close-out, and **the process calls of
+  `phase-7-prep.md`'s chunk 8 are its first content**: `PM_KILL`, the `PM_EXEC` argument block,
+  `PM_WAIT`'s pid and options, the named PM offsets, and the additive `wstatus` module — recorded
+  under `CHANGELOG.md`'s Unreleased heading, with no crate version bumped by that PR.
 
 The registry trails `main` between releases by design: a release is cut at each phase close. An
 ABI-bump PR therefore does **not** bump the crate version itself; it adds a line to

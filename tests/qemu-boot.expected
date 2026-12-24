@@ -126,8 +126,8 @@ minix.rs booting on aarch64
 #             fork in init -- pushes `child_nr=25` out of the head and the
 #             line goes MISSING; whoever adds one raises FORK_TRACE_HEAD in
 #             the same change.
-#   SYS_EXEC  only successful execs count (the battery's eight refused ones
-#             never reach the counter): the battery's is the first and the
+#   SYS_EXEC  only successful execs count (the battery's refused ones never
+#             reach the counter): the battery's is the first and the
 #             first round's five are the next five, in whatever order the
 #             round's children reach PM (worker, hello, bigprog, fileio, args
 #             in the boots read for this file). SIX, the WHOLE head: ZERO
@@ -193,7 +193,21 @@ minix.rs booting on aarch64
 
 # (Stub D's designed SIGSEGV chain -- `[pf] proc=D`, `SYS_KILL ... sig=11`,
 # `SYS_EXIT target=D` -- is tests/qemu-boot.stubs.expected's since pre-Phase-7
-# chunk 6. No process of this boot is killed by a signal.)
+# chunk 6. No process of this boot is killed by a signal THE KERNEL RAISES.
+# One is killed: `spawn`'s spinning child, by its parent's kill(SIGTERM)
+# (pre-Phase-7 chunk 8, near the end of this file). That is PM_KILL, which PM
+# carries out itself without SYS_KILL, so it prints no `[ksys SYS_KILL]` line.)
+#
+# NONE OF `spawn`'s FORKS, EXECS OR EXITS IS IN THESE HEADS, and none moves a
+# line above (pre-Phase-7 chunk 8, spec R9). The battery execs /bin/spawn once
+# AFTER its rotation's third round is reaped: by then the boot has made 16
+# successful execs and more forks and exits than that, so `spawn`'s own exec,
+# its two forks and its children's exits are past every head and short of the
+# hundredth call. It holds two fork slots at its widest (itself and one child
+# at a time) where a round held five, in whichever slots are free. The one
+# kernel line it does cause is its child's exec of /bin/args WITH ARGUMENTS,
+# traced by a head of its own (EXEC_ARGS_TRACE_HEAD, kernel/src/system/
+# do_exec.rs) -- the `[exec] argc=4 envc=1` line in that block.
 
 # RS's periodic kernel alarm: assert only the FIRST fire (always inside the
 # head carve-out) -- timing-robust under slow CI TCG, unlike a fire count
@@ -446,13 +460,16 @@ minix.rs battery: vm.deny ok n=3
 # return a proof child or another child of the round. A failing check turns
 # this into `exec stack FAIL code=N` (forbidden), naming which property broke;
 # a worker that never ran because its exec was refused is `exec stack FAIL
-# no-exec`. Success is the positive sentinel EXEC_STACK_PROBE_PASS, not 0: PM's
-# kill path zombifies a signalled process without setting exit_status, so a
-# worker that faulted before reporting is reaped with 0 -- which prints `exec
-# stack FAIL no-verdict` rather than passing silently. (Reaped, that is, when
-# the kill lands before the battery's wait(): a child killed while its parent
-# is already blocked in wait() is never handed back -- PM's gap, pre-Phase-7
-# chunk 8's -- and then this line and `rotation ok` are simply missing.)
+# no-exec`. Success is the positive sentinel EXEC_STACK_PROBE_PASS, not 0, so
+# a worker that exits without having checked anything prints `exec stack FAIL
+# no-verdict` rather than passing silently. A worker that FAULTED before
+# reporting is killed by VM's SIGSEGV and reaped with the signal in its
+# status: `exec stack FAIL killed sig=11`, and the rotation's own `rotation
+# FAIL round=<r> pid=<p> killed sig=11` under it -- whether the kill landed
+# before the battery's wait() or while the battery was blocked in it. (Until
+# pre-Phase-7 chunk 8 PM left 0 in a killed child's status and woke no waiting
+# parent for a kill: the first case read `no-verdict`, the second was this
+# line and `rotation ok` simply missing.)
 minix.rs battery: exec stack ok
 
 # --- slice 5.6: the first C program on minix.rs (milestone A) -------------
@@ -875,15 +892,17 @@ minix.rs battery: open.deny ok n=11
 # live /bin/hello exec does exactly that, once in every round of the rotation.
 [diag vfs] exec.stage ok n=40960
 
-# Eight refusals, and every one of them is the battery exec'ing ITSELF -- which
-# is safe only because a failed exec leaves the caller on its old image, so this
-# battery of probes IS the rollback proof. If any probe half-succeeded, the
-# battery would be replaced mid-loop and every marker after this point would
-# vanish with it. (None of the eight reaches do_exec's trace counter, which
-# counts successes: the SYS_EXEC head near the top of this file is not spent on
-# them.)
+# Nineteen refusals (eight until pre-Phase-7 chunk 8's second review added the
+# argument block's eleven, below), and every one of them is the battery
+# exec'ing ITSELF -- which is safe only because a failed exec leaves the caller
+# on its old image, so this battery of probes IS the rollback proof. If any
+# probe half-succeeded, the battery would be replaced mid-loop and every marker
+# after this point would vanish with it. (None of them reaches do_exec's trace
+# counter, which counts successes: the SYS_EXEC head near the top of this file
+# is not spent on them.)
 #
-# The probes: a path with no such file (-> ENOENT), /etc (-> EISDIR from the
+# The first eight -- seven PM_EXECs and one VFS_EXEC_STAGE, none with an
+# argument block: a path with no such file (-> ENOENT), /etc (-> EISDIR from the
 # stager's reuse of open::classify -- delete that arm and VFS stages a
 # directory's raw blocks as an ELF), a relative path (-> ENOENT: the leading-`/`
 # discriminator reads it as a MODULE name, and no such module is packed, so the
@@ -896,9 +915,90 @@ minix.rs battery: open.deny ok n=11
 # failure used to fold into), a payload field with no NUL (-> ENAMETOOLONG,
 # never a truncated path resolving to another program), an all-NUL field
 # (-> EINVAL), and VFS_EXEC_STAGE sent by the battery directly (-> EPERM, the
-# only exercise of VFS's not-PM guard anywhere). Reported on fd 1, through the
-# write path under test, since a user process has no debug channel.
-minix.rs battery: exec.deny ok n=8
+# only exercise of VFS's not-PM guard anywhere).
+#
+# THE ARGUMENT BLOCK'S ELEVEN (2026-12-23). Raw PM_EXECs that name `worker`, a
+# module that loads, with a bad block -- the image has to be good, because
+# SYS_EXEC judges the block AFTER load_exec_image and a bad image's errno would
+# win. So each of these makes the kernel build a whole fresh address space,
+# refuse the frame, tear the address space down and leave the battery where it
+# was; PM only carries the four fields. Until these the kernel's half of a
+# refused block (do_exec's frame_from_block and the teardown beside it) was run
+# by no boot: `spawn`'s E2BIG is refused in the C library and never sent.
+#   block-null, block-past-top, block-wrap  address 0, a second byte at
+#       USER_VA_TOP, address u64::MAX -> EFAULT (the range gate)
+#   block-unmapped   an unmapped address inside the user range -> EFAULT, from
+#       the page walk of the battery's OLD address space
+#   argc-zero        one good string sent as argc=0 envc=1 -> EINVAL, from the
+#       `argc < 1` rule alone
+#   envc-negative    -> EINVAL
+#   no-nul           two bytes, no NUL -> EINVAL, judged after the copy -- so
+#       this and the next are the control for the four EFAULTs: the kernel CAN
+#       read a block off the battery's stack
+#   nul-count        two strings sent as one -> EINVAL
+#   block-long       a length of PM_EXEC_ARGS_MAX + 1 -> E2BIG, refused unread
+#   frame-big        512 empty strings, a 512-byte block whose pointer vector
+#       fills the one-page frame -> E2BIG from the frame ceiling
+#   block-leak       block-unmapped 256 more times, each EFAULT. A kernel that
+#       kept the address space of a refused exec runs out of its 255 ASIDs
+#       inside this loop.
+# The probes are counted by kind, so the loop is one of the nineteen.
+#
+# Mutation-tested (2026-12-23, disk boots fed and not typed at, so the
+# keyboard's three lines and `init: battery ok` are MISSING by construction in
+# each):
+#   - the teardown_addrspace dropped from do_exec's refused-frame arm:
+#     `!!! KERNEL PANIC ... ASID space exhausted: 255 live address spaces`
+#     inside block-leak, 51 lines MISSING, this one first among the battery's;
+#   - that arm answering OK: PM takes the exec for a success, sends no reply
+#     and tells VM -- `[diag vm] exec FAIL` and `[diag pm] exec.vm FAIL`, both
+#     forbidden -- and the battery stays blocked in block-null, 47 MISSING;
+#   - execstack's `argc < 1` refusal removed: argc-zero SUCCEEDS, the battery
+#     becomes `worker` with `[exec] argc=0 envc=1`, which prints `minix.rs
+#     worker: stack FAIL`; init prints `battery FAIL status=0x200`; 48 MISSING
+#     (a kernel-shared host test fails for it as well);
+#   - the user_range_ok gate removed from frame_from_block: NOTHING MOVED. The
+#     page walk answers EFAULT for all three addresses on its own; the gate is
+#     the convention in front of the walk, and no boot tells it from the walk.
+# What the eleven do not prove: that the block is read from the old address
+# space and not the new one (in the fresh image none of these addresses holds
+# the block either way), or anything about a block that is accepted -- that is
+# `spawn`'s `argc=4` line further down.
+#
+# Reported on fd 1, through the write path under test, since a user process has
+# no debug channel.
+minix.rs battery: exec.deny ok n=19
+
+# Pre-Phase-7 chunk 8 (spec P6): PM answers what it does not serve. Straight
+# after the exec denials, and the last thing in its prologue, the battery
+# SENDRECs PM the LAST number of PM's request band (0x7ff, one below VFS's
+# base) with a zeroed payload, and prints this when the reply is ENOSYS. The
+# top of the band rather than the first number past the assigned ones, for
+# `vfs.deny`'s reason turned round: `PM_RQ_BASE + NR_PM_MSGS` is unassigned
+# only until the next request is added (chunk 8 itself took it, for PM_KILL),
+# and the probe would then be sending a real request and reporting its answer.
+# A const assert in the battery fails the build if PM's band ever reaches it.
+#
+# THE REPLY ITSELF IS THE ASSERTION. A user process reaches PM by SENDREC
+# alone, so a PM that drops an unknown request -- which is what it did until
+# this chunk, its dispatch ending `_ => {}` -- leaves the battery blocked
+# there for good: no FAIL line, and this line, the whole rotation, `kbd wait`
+# and init's verdict all MISSING (the fork-slot lines of the first round near
+# the top of this file with them). Mutation-tested exactly so (2026-12-23: the
+# `ENOSYS` arm made `_ => {}` again; the battery printed nothing after
+# `exec.deny ok` (`n=8` then), 38 required lines were MISSING and none
+# FORBIDDEN -- the two proof children, forked earlier, still printed `hvc0 ok`
+# and `stdin ok`).
+# A reply that is
+# not ENOSYS is `minix.rs battery: pm.enosys FAIL rc=<N>` (forbidden), the
+# number signed: `rc=0` is a PM that took the number for a request it serves.
+#
+# Common: nothing in it depends on the root backend. It needs no host help,
+# forks nothing and moves no fork slot. What it does not prove: anything about
+# a number PM might one day assign, or about PM_GRANT_TEST's refusal of a
+# sender that is not VFS (EPERM), which no user process can observe as
+# anything but an answer.
+minix.rs battery: pm.enosys ok
 
 # ---------------------------------------------------------------------------
 # Slice 5.10a: the MinixFS write path -- allocation, splicing, and write-back.
@@ -1148,7 +1248,8 @@ minix.rs fileio: malloc ok
 # makes from more than one source (spec U2 -- an object per source and one
 # link in the in-tree musl flavour, one driver call over both sources in the
 # SDK one). It is the third row of kernel/build.rs's C_PROGRAMS and the fifth
-# entry of the battery's ROTATION, so it is exec'd three times, once a round.
+# entry of the battery's ROTATION, so it is exec'd three times, once a round
+# -- and a fourth time, with arguments, by `spawn` (pre-Phase-7 chunk 8).
 # In the sysroot-absent fallback `worker` is packed as /bin/args too, so the
 # exec line below stays and the two after it go missing -- the same way
 # hello's and fileio's do.
@@ -1162,10 +1263,16 @@ name=args src=grant entry=
 
 # The argument vector the kernel's exec built, read by ordinary C through
 # main's parameters and printed by a function DEFINED IN print.c. One argument
-# today, the basename of the exec'd path -- what PM hands the kernel as the
-# exec name, and what do_exec writes as argv[0]. (Arguments to exec are
-# pre-Phase-7 chunk 8's; this program is its ready target, and this line is
-# the one that will grow.) The program makes stdout fully buffered before it
+# here, the basename of the exec'd path -- what PM hands the kernel as the
+# exec name, and what do_exec writes as argv[0] for an exec that carries no
+# argument block, which is every exec the battery's rotation makes. (Since
+# pre-Phase-7 chunk 8 an exec CAN carry arguments and an environment, and the
+# program prints all of both on this one line: `spawn` execs it with four
+# arguments and one environment string, and that longer line is required in
+# the chunk 8 block near the end of this file. This line is a prefix of
+# nothing there -- `argc=4` differs at the count -- and with no environment
+# nothing follows the last argument, so the rotation's line is byte for byte
+# what it was before the program grew.) The program makes stdout fully buffered before it
 # prints, so this line and the next reach the console together, in the one
 # write of main's fflush: left line buffered, printf sent this line's newline
 # as a second write, and another process's text stood between the two (seen
@@ -1182,7 +1289,9 @@ minix.rs args: argc=1 argv[0]=args
 # BEGAN `350` would pass; no three-digit sum but 350 does.) Mutation-tested:
 # one table entry changed (13 -> 14) prints `sum=357` and this line is MISSING
 # with every other marker in place. A failed fflush is exit status 1, which
-# the battery reports as `rotation FAIL`.
+# the battery reports as `rotation FAIL`. (Exit status 0 is for argc == 1, the
+# rotation's exec; with more arguments the program exits with argc, which is
+# what `spawn` reads back.)
 minix.rs args: two-file ok sum=350
 
 # ---------------------------------------------------------------------------
@@ -1863,6 +1972,119 @@ minix.rs battery: kbd ok n=14
 [diag vgpu] flush ok n=1
 
 # ---------------------------------------------------------------------------
+# Pre-Phase-7 chunk 8: processes from C -- /bin/spawn, and /bin/args with
+# arguments.
+# ---------------------------------------------------------------------------
+#
+# `userland/spawn` is plain POSIX C: fork, execve with an argument vector and
+# an environment, waitpid by pid and with WNOHANG, kill, getpid and getppid,
+# each through the musl fork's shim onto PM (PM_FORK, PM_EXEC with an argument
+# block, PM_WAIT with a pid and options, PM_KILL, PM_GETPID). It is the fourth
+# row of kernel/build.rs's C_PROGRAMS, installed as /bin/spawn, and the
+# battery execs it ONCE, after its rotation's last round has been reaped and
+# before it waits for its proof children -- not a rotation entry, so no
+# fork-slot line above moves (spec R9). Every line it prints is one write(2)
+# of a whole line; it keeps no stdio buffer, so nothing is printed twice by a
+# forked child.
+#
+# All eight lines hold on both root backends and need no host help: an unfed
+# boot prints them. In the sysroot-absent fallback `worker` is packed as
+# /bin/spawn too, so the seven that `spawn` and its child cause go missing --
+# the same way hello's, fileio's and args's do -- and the battery's own
+# `spawn ok` stays (it accepts `worker`'s exit code from the stand-in, as the
+# rotation does).
+#
+# WHAT THE PROGRAM DOES NOT PROVE: the wake of a parent ALREADY BLOCKED in
+# waitpid when the kill lands (its kill comes before its wait; that order is
+# PM's host tests'), descriptors across fork (none are inherited yet), and
+# anything about a signal with a handler (there are none).
+
+# Step 1, the child's half. `spawn` forks child A, and A -- having checked
+# getppid() against the getpid() its parent took before the fork -- execve()s
+# /bin/args with argv = {"args", "one", "two", "three"} and envp =
+# {"MINIXRS_PROOF=1"}. The C library flattens the two vectors into one
+# argument block on its own stack and PM_EXEC names it; the kernel copies the
+# block out of A's old address space and builds the frame. This is the
+# kernel's line for that exec: four arguments and one environment string were
+# counted and validated (the block's NUL count must equal argc + envc). Every
+# other `[exec]` line of the boot reads `argc=1 envc=0`.
+#
+# IT IS PRINTED BY A TRACE HEAD OF ITS OWN. This exec is about the eighteenth
+# successful one of the boot -- past EXEC_TRACE_HEAD's six and short of the
+# hundredth -- so do_exec also traces the first exec that CARRIES A BLOCK
+# (EXEC_ARGS_TRACE_HEAD = 1), wherever it falls. `spawn`'s is the only exec
+# with a block that any boot makes, so the first is this one. Cut before
+# `auxv=`: the count of auxv pairs is the linked image's, not the arguments'.
+[exec] argc=4 envc=1
+
+# ...and the EL0 half, which is the one that proves the bytes: `args` reads
+# main's three parameters and prints every argument and every environment
+# string on one line, in one write. THE WHOLE LINE IS ASSERTED -- the count,
+# each argument in its place with its index, and the environment string with
+# its `=` and value -- so a block that arrived short, reordered, or with the
+# environment run into the arguments does not match. argv[0] is `args` because
+# the caller said so (its first string), not because the path's basename is:
+# with a block the kernel no longer writes the name there.
+minix.rs args: argc=4 argv[0]=args argv[1]=one argv[2]=two argv[3]=three env[0]=MINIXRS_PROOF=1
+
+# Step 1, the parent's half. waitpid(A, &status, 0) -- BY PID -- returned A,
+# and the status says a normal exit with code 4: `args` exits with its argc
+# when it has more than one argument. `ppid ok` is printed with it and is
+# inferred from it: A exits 4 only by becoming `args`, and it execs only after
+# its getppid() equalled the parent's getpid() (a mismatch is A's own `ppid
+# FAIL ppid=<n> want=<n>` and exit 101; a refused exec, `exec FAIL errno=<n>`
+# and 102 -- both forbidden, and the parent then prints `exited FAIL rc=<pid>
+# errno=<n> status=0x<hex>`). The 4 is formatted from WEXITSTATUS, not typed.
+minix.rs spawn: ppid ok
+minix.rs spawn: exited status=4
+
+# Step 2. `spawn` forks child B, which spins for ever, and polls it ONCE with
+# waitpid(B, &status, WNOHANG): the answer must be 0 -- a live child, nothing
+# to reap, and the call did not block (a PM that ignored the option would
+# leave `spawn` waiting for a child that never exits, and this line and
+# everything after it missing). THE POLL IS ON B, NOT ON A as spec P10 has
+# it: A may already be dead when its parent polls, and then the right answer
+# is A's pid -- a race. B cannot have exited.
+minix.rs spawn: wnohang ok
+
+# Step 3. kill(B, SIGTERM) answered 0, and waitpid(B) then handed back B with
+# a status for which WIFSIGNALED holds and WTERMSIG is SIGTERM: PM terminated
+# B itself, recorded the signal in the low seven bits of its status, and woke
+# (or, here, simply answered) the parent. 15 is formatted from WTERMSIG. The
+# kill precedes the wait, so B is a zombie -- or still being torn down -- when
+# its parent asks.
+minix.rs spawn: killed sig=15
+
+# Step 4, straight after reaping B with no fork in between: five requests
+# that must each answer -1 with one errno. kill(B, 0) is ESRCH (the reaped
+# pid names nobody -- true only until the next fork, since PM hands a new
+# process the highest live pid plus one, which is why no fork may come
+# first); kill(1, SIGTERM) is EPERM (init is not killable); waitpid(1) is
+# ECHILD (init is not this process's child); execve("worker", ...) is ENOENT
+# (a path with no leading `/`, refused in the C library: PM would read it as a
+# boot-module name -- and `worker` IS one, so a library that passed it on
+# would turn this process into `worker` and the line would never print; a name
+# PM does not know would get PM's own ENOENT and prove nothing); and execve("/bin/args") with one 4200-byte argument is
+# E2BIG (past the 4096-byte block). n=5 is the count of probes that passed,
+# formatted, and the line is printed only when it is five. THE LINE ITSELF IS
+# THE ROLLBACK PROOF for the two execs: it is printed, after both, by the
+# program that asked to be replaced. A wrong one prints `denials FAIL <name>
+# rc=<n> errno=<n>` (forbidden), once per probe that was wrong.
+minix.rs spawn: denials ok n=5
+
+# The battery's verdict on the program: it forked, the child exec'd
+# /bin/spawn, the battery waited for THAT pid (its one wait by pid -- every
+# other wait() it makes is for any child, and a proof child that exits
+# meanwhile stays a zombie for the end to reap) and the status was a normal
+# exit with code 0, which `spawn` returns only when all four steps passed.
+# Any other end is `minix.rs battery: spawn FAIL ...` (forbidden): `status=
+# 0x<hex>` with the exit code of the first step that failed, `killed sig=<n>`,
+# or `fork|exec|wait rc=-<N>`. Like every proof here, a failure does not
+# change what the battery exits with -- unless the wait itself failed, which
+# leaves a child unreaped and is treated as an abandoned round is.
+minix.rs battery: spawn ok
+
+# ---------------------------------------------------------------------------
 # Pre-Phase-7 chunk 6: the proof battery out of init -- a rotation that ends,
 # a battery that exits, and a PID 1 that reaps it.
 # ---------------------------------------------------------------------------
@@ -1872,6 +2094,9 @@ minix.rs battery: kbd ok n=14
 # (near the top) are this chunk's too. The three lines here are what the split
 # added to the END of a boot. All three hold on both root backends -- nothing
 # in them depends on which driver serves the root -- so they are common.
+# (Pre-Phase-7 chunk 8's block, above, comes between the first of them and the
+# second in the log: the battery runs `spawn` after its rotation and before
+# it waits for its proof children.)
 
 # The rotation is finite now, and it checks itself (spec B7). The battery runs
 # ROTATION_ROUNDS = 3 rounds; a round forks `worker`, `/bin/hello`, `bigprog`,
@@ -1892,9 +2117,17 @@ minix.rs battery: kbd ok n=14
 # the fork order above: five forks before the first reap), or anything about a
 # fourth round. A wrong status, a refused fork or exec, or a failed wait prints
 # `minix.rs battery: rotation FAIL ...` (forbidden) and this line is withheld.
-# A child KILLED while the battery is already blocked in wait() prints nothing
-# at all and leaves this line missing: PM does not wake a waiting parent for a
-# kill (pre-Phase-7 chunk 8 owns that).
+# So does a child KILLED by a signal: it is reaped like one that exited --
+# before the battery's wait() or during it, PM wakes a waiting parent for a
+# death -- and its status names the signal, so the line is `rotation FAIL
+# round=<r> pid=<p> killed sig=<n>` and the round still ends. Observed by hand
+# (2026-12-23) with round 1's `args` child made to fault before its exec:
+# `rotation FAIL round=1 pid=23 killed sig=11` a few lines under its `[ksys
+# SYS_KILL] target=b nr=27 sig=11`, the other two rounds run, and the boot
+# ending at `init: battery ok` with this line withheld. Until pre-Phase-7
+# chunk 8 a child killed while the battery waited was never handed back -- no
+# line at all, and a rotation that hung -- and one killed before the wait was
+# reaped with status 0, which for the four programs that exit 0 passed.
 #
 # It needs no host help -- an unfed boot prints it, and so does the reboot.
 minix.rs battery: rotation ok rounds=3 n=15
@@ -1928,9 +2161,10 @@ minix.rs battery: kbd wait
 # exits with the positive sentinel BATTERY_PASS (0x42) -- unless its rotation
 # abandoned a round, whose children it never reaped: then 1, never the
 # sentinel; init prints this for
-# that status and `minix.rs init: battery FAIL status=0x<hex>` (forbidden) for
-# any other, 0 included. After it init parks in read(0) and nothing is
-# runnable: the boot is at rest.
+# that status, `minix.rs init: battery FAIL killed sig=<n>` (forbidden) for a
+# battery a signal ended, and `minix.rs init: battery FAIL status=0x<hex>`
+# (forbidden) for any other exit, 0 included. After it init parks in read(0)
+# and nothing is runnable: the boot is at rest.
 #
 # It proves the chain a shell will lean on -- a forked child that itself
 # forked, waited and exited is reaped by PID 1, with its status intact -- and
@@ -1942,5 +2176,7 @@ minix.rs battery: kbd wait
 # A TYPED line: without tools/screendump.sh's keys the read(0) child never
 # finishes and this never prints. Missing with `kbd ok` present, and no
 # `battery FAIL` line: the battery did not exit (a wait() that never returned)
-# or init was not woken for it.
+# or init was not woken for it. A battery that was KILLED is not that case
+# since pre-Phase-7 chunk 8: init is woken for the death and says `battery
+# FAIL killed sig=<n>`.
 minix.rs init: battery ok

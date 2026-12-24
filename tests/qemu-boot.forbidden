@@ -31,8 +31,10 @@ do_irq: unexpected INTID
 # listed because they fail independently: worker writes its own line straight to
 # fd 2 (belt and braces, in case the exit-status path is what broke), and the
 # battery prints the first worker's reaped verdict -- `exec stack FAIL code=<N>`
-# with the number of the first failing check, `no-verdict` for a worker reaped
-# with status 0, `no-exec` for one whose exec was refused. Any of them
+# with the number of the first failing check, `no-verdict` for a worker that
+# exited 0, `no-exec` for one whose exec was refused, `killed sig=<n>` for one
+# a signal ended (sig=11: it faulted on its frame) and `status=0x<hex>` for a
+# status that is neither an exit nor a death. Any of them
 # appearing means a process is being handed a frame musl's crt could not read,
 # or was never handed one -- and none can appear in a healthy boot.
 minix.rs worker: stack FAIL
@@ -149,11 +151,11 @@ minix.rs fileio: exit-reset FAIL
 # parking the read), `eof` when one answered 0 (a console has no EOF), or
 # `over` when one reported more than was asked for; with none of those the
 # count or the bytes were simply wrong (input lost, doubled, echoed back or
-# rewritten on the way). The battery prints two more spellings itself: `stdin
-# FAIL fork rc=-<N>`, the child could not be forked, and `stdin FAIL
-# no-verdict`, the child was reaped without having reported (killed before its
-# verdict, and before the battery's wait: a child killed while the battery is
-# already in wait() is not reaped at all, and prints nothing).
+# rewritten on the way). The battery prints three more spellings itself: `stdin
+# FAIL fork rc=-<N>`, the child could not be forked; `stdin FAIL killed
+# sig=<n>`, a signal ended the child before its verdict (reaped whether the
+# kill came before the battery's wait() or during it, since pre-Phase-7 chunk
+# 8); and `stdin FAIL no-verdict`, the child exited without having reported.
 # Like the required `stdin ok` line this describes a FED boot: type at a hand-run
 # boot and the first line entered lands in that read and prints this, which is
 # correct and harmless there. Unprefixed, so every spelling is covered.
@@ -167,8 +169,9 @@ stdin FAIL
 # EAGAIN instead of parking); `step=read n=<got>` and the answer that stopped
 # the real reads; `step=compare n=<got> first=<hex>`, the right count of the
 # wrong bytes; `step=close rc=-<N>`. An answer is `rc=-<N>`, `eof` for 0, `over` for more than was
-# asked, `count=<n>` otherwise. The battery prints two more spellings itself, as for
-# `stdin FAIL`: `hvc0 FAIL fork rc=-<N>` and `hvc0 FAIL no-verdict`. Bytes
+# asked, `count=<n>` otherwise. The battery prints three more spellings itself, as for
+# `stdin FAIL`: `hvc0 FAIL fork rc=-<N>`, `hvc0 FAIL killed sig=<n>` and `hvc0
+# FAIL no-verdict`. Bytes
 # LOST by the driver print none of these: the child comes up short and stays
 # parked, and the failure is the missing `hvc0 ok`. A FED boot's line, like
 # `stdin FAIL` -- an unfed child never gets past its parked read. Unprefixed,
@@ -471,23 +474,29 @@ minix.rs battery: vfs.deny FAIL
 # None is legitimate on any checked boot, fed or not, stubs on or off.
 #
 # init's verdict on the battery it started (tests/qemu-boot.expected has the
-# `ok` line). `battery FAIL status=0x<hex>`: the battery was reaped with a
-# status that is not BATTERY_PASS -- `0x0` an exit(0) or a kill that landed
-# before init's wait, `0x100` the battery's own early exit -- after a failed
+# `ok` line). `battery FAIL status=0x<hex>`: the battery exited with a
+# status that is not BATTERY_PASS -- `0x0` an exit(0), `0x100` the battery's
+# own early exit -- after a failed
 # wait at its end (`end FAIL`, below), or with no proof child left after its
 # rotation abandoned a round (`rotation FAIL round=<r> wait`, below: that
 # round's children were never reaped, so the battery may not call itself a
 # pass) -- `0x4500` a battery that was never exec'd, which
 # the forked child has already said as `battery FAIL exec rc=-<N>`. `battery
 # FAIL fork rc=-<N>` and `battery FAIL wait rc=-<N>`: init could not fork the
-# child, or could not wait for it. One substring covers all five. A battery
-# killed while init is already blocked in its wait prints NONE of them (PM
-# does not wake a waiting parent for a kill; pre-Phase-7 chunk 8): that case
-# is the required `minix.rs init: battery ok` going missing.
+# child, or could not wait for it. And `battery FAIL killed sig=<n>`
+# (pre-Phase-7 chunk 8): a signal ended the battery, before init's wait or
+# while init was blocked in it -- PM wakes a waiting parent for a death and
+# the status names the signal. Observed by hand with a battery made to fault
+# (`killed sig=11`); until that chunk the same boot printed none of these and
+# was only the required `minix.rs init: battery ok` going missing. One
+# substring covers all six.
 minix.rs init: battery FAIL
 # The rotation found something wrong and withheld `rotation ok`: `rotation
-# FAIL round=<r> pid=<p> status=0x<hex>` is a child reaped with a status its
-# program does not exit with (or a child left over from an abandoned round),
+# FAIL round=<r> pid=<p> status=0x<hex>` is a child that exited with a status
+# its program does not exit with (or a child left over from an abandoned
+# round), `rotation FAIL round=<r> pid=<p> killed sig=<n>` a child a signal
+# ended (pre-Phase-7 chunk 8; such a child used to be reaped with status 0 or
+# not at all),
 # and `rotation FAIL round=<r> fork|exec|wait rc=-<N>` a refused fork, a
 # refused exec (printed by the forked child) or a failed wait. A refused exec
 # is reported more than once: the child's `exec rc=` line and the battery's
@@ -498,3 +507,63 @@ minix.rs battery: rotation FAIL
 # FAIL wait rc=-<N>`. It then exits with a status init reports as `battery
 # FAIL status=0x100`.
 minix.rs battery: end FAIL
+
+# Pre-Phase-7 chunk 8: processes from C. Re-derived with
+# tools/derive-fail-markers.sh, as above.
+#
+# The battery sent PM a request number PM does not serve and the answer was
+# not ENOSYS (tests/qemu-boot.expected has the `ok` line and the number):
+# `pm.enosys FAIL rc=<N>` with the reply, signed -- `rc=0` is a PM that took
+# the number for one of its own requests -- or `pm.enosys FAIL trap rc=<N>`
+# when the SENDREC itself was refused. A PM that DROPS the request prints
+# neither: the battery stays blocked in the call, and the failure is the
+# required `pm.enosys ok` and everything after it going missing.
+minix.rs battery: pm.enosys FAIL
+# PM's one termination path (`terminate`: PM_EXIT, PM_KILL and the
+# kernel-raised signals all end there) had its SYS_EXIT refused by the kernel:
+# `exit FAIL e=<endpoint> rc=<rc>`. The process stays live in PM's table --
+# no zombie, no wake of a waiting parent, VFS not told -- having already been
+# handed back to the kernel scheduler. A PM/kernel disagreement about an
+# endpoint the kernel itself issued; no way to provoke one was found, so this
+# line has never been seen and no boot proves it can print.
+[diag pm] exit FAIL
+# `spawn` (userland/spawn, the C process proof; tests/qemu-boot.expected has
+# its `ok` lines and what each step does) found something wrong and stopped at
+# that step. Every spelling carries what the call returned and the errno it
+# left; `status=` is the raw word waitpid stored.
+#   fork FAIL child=<a|b> errno=<n>   fork() refused. `errno=38` (ENOSYS) is a
+#                                     C library that does not implement it.
+#   ppid FAIL ppid=<n> want=<n>       printed by child A: getppid() was not
+#                                     the parent's getpid(). A then exits 101.
+#   exec FAIL errno=<n>               printed by child A: its execve of
+#                                     /bin/args with arguments came back. 102.
+#   exited FAIL rc= errno= status=    the wait for A: not A's pid, not a
+#                                     normal exit, or not code 4 (0x6500 and
+#                                     0x6600 are the two lines above).
+#   wnohang FAIL rc= errno= status=   the WNOHANG poll of the spinning child
+#                                     did not answer 0.
+#   kill FAIL rc= errno=              kill(B, SIGTERM) was refused.
+#   killed FAIL rc= errno= status=    the wait for B: not B's pid, or a status
+#                                     that does not say SIGTERM ended it.
+#   denials FAIL <name> rc= errno=    one of the five refusals answered
+#                                     something else: kill-reaped, kill-init,
+#                                     wait-stranger, exec-relative,
+#                                     exec-too-big.
+minix.rs spawn: fork FAIL
+minix.rs spawn: ppid FAIL
+minix.rs spawn: exec FAIL
+minix.rs spawn: exited FAIL
+minix.rs spawn: wnohang FAIL
+minix.rs spawn: kill FAIL
+minix.rs spawn: killed FAIL
+minix.rs spawn: denials FAIL
+# The battery's verdict on `spawn`, the program it execs once after its
+# rotation: `spawn FAIL status=0x<hex>` is an exit that is not 0 -- the code
+# is the number of `spawn`'s first failed step (`0xa00` its first fork), and
+# `0x4500` a child whose exec of /bin/spawn was refused, which that child has
+# also said as `spawn FAIL exec rc=-<N>`; `spawn FAIL killed sig=<n>` a
+# signal; `spawn FAIL fork rc=-<N>` the battery's own fork refused; `spawn
+# FAIL wait rc=-<N>` or `wait pid=<p>` a wait by pid that failed or returned
+# another child -- after which the battery exits with a status init reports
+# as `battery FAIL status=0x100`, the child being unreaped.
+minix.rs battery: spawn FAIL
