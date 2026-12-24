@@ -37,7 +37,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 5** — read the CI runner: the measurements every slice left owed
 - [x] **Chunk 6** — the proof battery out of `init`; the default boot idles
 - [x] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
-- [ ] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
+- [x] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
 - [ ] **Chunk 10** — Phase 7 tracker + slicing session
 - [ ] **Chunk 11** — Limine: `v9.x` to the current major
@@ -967,6 +967,110 @@ killed battery and the battery's on a killed rotation child, both silence today.
 **Out of scope:** signal handlers, `SIGCHLD`, process groups, sessions, job control, orphan
 reparenting to `init` (decide in chunk 10 whether the last is this cheap; it may belong here).
 
+**Done (2026-12-23).** Spec, plan, ledger and the two hand-offs are linked above. The working rules
+are in [`abi.md`](../conventions/abi.md) (the PM band, the argument block, the fork's half as a
+hand-off), [`servers-and-drivers.md`](../conventions/servers-and-drivers.md),
+[`kernel.md`](../conventions/kernel.md) and
+[`testing-and-markers.md`](../conventions/testing-and-markers.md) (`spawn`'s markers); how it works
+is in the book's [servers chapter](../../book/src/servers/overview.md#processes-from-c),
+[C library chapter](../../book/src/libc/overview.md#processes) and
+[syscall reference](../../book/src/reference/syscalls.md#the-sys_exec-initial-stack).
+
+- **`exec` carries arguments, and the kernel reads them.** `PM_EXEC` names an argument block in the
+  caller's memory — the argument strings, then the environment strings, each with its NUL — by
+  address, length, `argc` and `envc`, in payload bytes no sender used; PM forwards them and
+  `SYS_EXEC` copies the block from the caller's old address space into the new frame. No user
+  grants. The frame is one page (`INITIAL_STACK_MAX` 4096, was 256), `E2BIG` past it; a zero length
+  is the request as it was, and the legacy frame is byte-identical.
+- **PM does what a shell needs on day one.** `PM_WAIT` takes a pid and `WNOHANG`; a killed child's
+  status names its signal; a kill wakes a parent already blocked in `wait`; `PM_KILL` (`0x706`)
+  exists, with `EPERM` for a boot server or `init`; an unknown request is answered `ENOSYS`. `init`
+  and the battery print a `FAIL … killed sig=<n>` line where they were silent.
+- **musl: seven cases onto PM** — `getpid`, `getppid`, `fork` (`clone` in `_Fork`'s shape),
+  `execve`, `wait4`, `kill`, `tkill` — written by a separate session in the fork's checkout from the
+  hand-off, as commit `24afbf01`, which `external/musl` pins in this PR. Its reported deviations
+  from the hand-off: a `NULL` path is `EFAULT`; `wait4`'s `rusage` is zero-filled on any
+  non-negative reply, `WNOHANG`'s 0 included; `execve` checks the path, then `E2BIG`, then `argc ==
+  0` as `EINVAL`; the fork's `MINIXRS.md` gained a `vfork.s` row.
+- **The proof is `/bin/spawn`**, a fourth C program, run once by the battery after the rotation: it
+  forks, checks `getppid`, `execve`s `/bin/args` with three arguments and one environment variable,
+  waits for it by pid, polls a spinning child with `WNOHANG`, kills it and reads the signal from its
+  status, then collects five refusals. `args` prints every argument it was given.
+- **`fork` does not duplicate descriptors and orphans are not reparented** (ruled; chunk 10's).
+
+**Measured** (2026-12-23, one dev machine, `nightly-2026-12-13`, musl flavour against the bumped
+library; bytes). `spawn` links at 247,728 and installs at 136,288; `args` links at 240,080 and
+installs at 132,376 (128,280 before the library had the process calls); `hello` and `fileio` install
+at chunk 7's sizes. The musl image has 343 free zones and 179 free inodes; the SDK's and the
+fallback's were not recounted, and `spawn` was not measured in the SDK flavour.
+
+**Observed** (2026-12-23). Musl flavour (`MINIXRS_SDK=/nonexistent`), fed and typed where a full
+boot: disk and ramdisk **296 of 296** each with both screen verdicts, the reboot 7 of 7, the stubs
+boot 136 of 136, `tools/diff-backends.sh` clean, `tools/derive-fail-markers.sh` with 117 families
+(305 variants) and none uncovered. Marker totals, counted from the files: 159 expected and 124
+forbidden in the common pair, 8 and 5 per backend — nine expected and eleven forbidden more than
+chunk 7's. The first boot of the passing C path printed `[exec] argc=4 envc=1 auxv=4 sp=0x3fffff40`,
+`minix.rs args: argc=4 argv[0]=args argv[1]=one argv[2]=two argv[3]=three env[0]=MINIXRS_PROOF=1`,
+`spawn: ppid ok`, `exited status=4`, `wnohang ok`, `killed sig=15`, `denials ok n=5` and `battery:
+spawn ok`. Host tests: 1,744 passed, none failed; every run-locally gate of
+[`ci.md`](../conventions/ci.md) green. No timeout changed, and `init: battery ok` was not re-timed.
+
+- **The stubs-on full boot** (`--features boot-stubs`, fed, typed, `timeout 720`), owed because PM's
+  dispatch changed ([Prologue ordering](../conventions/servers-and-drivers.md#prologue-ordering)):
+  it fails `check-boot-log.sh disk` on exactly `MISSING [idle] wake ok`, the one permitted line, and
+  passes `stubs` 136 of 136; every `spawn` line and `init: battery ok` are there. The screen check's
+  first look passed 495 s in; `init: battery ok` itself was not timed (421.3 s in chunk 7's record,
+  364.6 s in chunk 6's, each under `timeout 600`).
+- **The flavour matrix**, disk boots, fed and typed. Row 2 (in-tree musl) is the 296 of 296 above.
+  **Row 1 (the SDK) is red, and stays red until
+  [the tooling hand-off](../superpowers/plans/2026-12-23-processes-from-c-tooling.md) rebuilds the
+  SDK's sysroot**: its library is the one before this chunk (the build warning names
+  `musl=ff8769aa…`), so the boot is 286 of 296 — eight `MISSING` (`[exec] argc=4 envc=1`, `args`'s
+  four-argument line, `spawn`'s five, `battery: spawn ok`) and two `FORBIDDEN` (`minix.rs spawn:
+  fork FAIL child=a errno=38`, `minix.rs battery: spawn FAIL status=0xa00`), everything else and the
+  screen check passing. Row 3 (`target/musl-sysroot` moved aside too): 271 of 296, exactly the
+  twenty-five `MISSING` lines [`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage)
+  lists — chunk 7's eighteen and seven of this chunk's — and no `FORBIDDEN` one, `len=14952` on the
+  three `src=grant` lines, `rotation ok rounds=3 n=15`, `battery: spawn ok`, `fs.leak ok n=512`,
+  both screen verdicts at look 1.
+- **The mutations of the spec's §3**, each applied, observed and reverted:
+
+| Mutation                              | Host tests                                                          | Boot                                                                                                                                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The wake in `terminate` removed       | —                                                                   | the battery hangs at its first wait, the rotation's — earlier than `spawn`: fourteen markers missing, `rotation ok`, every `spawn` line, `kbd wait` and `init: battery ok` among them; its last line is `stdin ok n=15` |
+| The signal dropped from the status    | more than eight `mproc` tests fail                                  | `minix.rs spawn: killed FAIL rc=20 errno=0 status=0x0`, `minix.rs battery: spawn FAIL status=0xf00`; `killed sig=15`, `denials ok` and `battery: spawn ok` missing                                                      |
+| The pid match in the wake removed     | `a_parent_waiting_for_a_is_not_woken_by_b` fails                    | **nothing moves**: every `spawn` line prints; `spawn` never has two live children with a by-pid wait on the other                                                                                                       |
+| The NUL-count check removed           | four `execstack` tests fail                                         | not run: unreachable from `spawn`                                                                                                                                                                                       |
+| The `INITIAL_STACK_MAX` check removed | `a_frame_of_exactly_one_page_fits_and_one_byte_more_does_not` fails | not run: `spawn`'s `E2BIG` is refused in libc                                                                                                                                                                           |
+| The `init` `EPERM` guard removed      | `kill_of_a_boot_server_or_init_is_eperm` fails                      | `minix.rs spawn: denials FAIL kill-init rc=0 errno=0`, `battery: spawn FAIL status=0x1000`; `denials ok` and `battery: spawn ok` missing. PM answered the kill of `init` with 0                                         |
+
+The second boot was fed and typed; the third and the last were fed but **not typed**, so each also
+lacks the three keyboard lines and `init: battery ok` — the battery waits at `kbd wait` for keys
+that never come — and those four are not the mutation's doing. In particular the last boot's log
+cannot show whether `init` died of the kill PM accepted: `init: battery ok` is missing from it
+either way.
+
+**What it found that the scope above did not say:**
+
+- **The wake was already load-bearing before `spawn` runs.** The spec predicted that removing it
+  would hang `spawn` at its kill; the battery never gets that far, because the rotation's first
+  `wait` already depends on the same wake.
+- **No boot marker holds the pid match in the wake.** Only the `mproc` host test does; a proof that
+  would hold it at boot needs two live children and a wait for the one that does not die first.
+- **A kernel change nobody asked for:** `EXEC_ARGS_TRACE_HEAD = 1` traces the first successful exec
+  that carries a block, since `spawn`'s is about the eighteenth exec of the boot and `[exec] argc=4
+  envc=1` would otherwise never print.
+- **`denials ok`'s `E2BIG` proves the C library's bound, not the kernel's** — the kernel's refusals
+  are held by `execstack`'s host tests alone.
+- **DS, SCHED and RS drop unknown requests too**; only PM, the one a user process can reach, was
+  changed.
+
+**Left open when this record was written.** The fork's commit `24afbf01` is on the fork's
+`feature/chunk8-processes` and was not yet on the fork's remote: CI cannot fetch the submodule pin
+until that branch is pushed and merged. The tooling hand-off (the SDK sysroot rebuild, the exported
+musl patch) is unexecuted, which is row 1 above. The thirty-six rulings made past the spec are in
+the plan, each with what it costs if wrong.
+
 **Handed to chunk 10 by the build** (the plan's ledger, task 3, and the spec's P7):
 
 - **A process forked into a dead parent's slot inherits that parent's orphans.** PM keys children on
@@ -1128,7 +1232,7 @@ required marker.
 | `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                                                     |
 | `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B (one page) | The whole exec frame — `argc`, `argv`, `envp`, auxv and the strings; `E2BIG` past it. 256 B until chunk 8               |
 | `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                                                 |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 (2 MiB) / 256 | Since chunk 7; 344 zones and 179 inodes free (musl, four C programs, chunk 8); 62 inodes are the `/full` fixture        |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 (2 MiB) / 256 | Since chunk 7; 343 zones and 179 inodes free (musl, four C programs, chunk 8); 62 inodes are the `/full` fixture        |
 | MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                                                               |
 | `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread; `init` drains it once the battery has ended                                       |
 | DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                                                         |

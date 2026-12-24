@@ -56,7 +56,11 @@ cargo kernel-aarch64
 # with every server, so the same markers arrive many times later (a fed, typed
 # stubs-on disk boot was hand-run under `timeout 600` on 2026-12-20 and reached
 # `minix.rs init: battery ok` 364.6 s in; the same boot on 2026-12-22, with
-# pre-Phase-7 chunk 7's fifth rotation program, reached it 421.3 s in), and
+# pre-Phase-7 chunk 7's fifth rotation program, reached it 421.3 s in; on
+# 2026-12-23, with chunk 8's `spawn` run after the rotation, it was given
+# `timeout 720` and printed the line, which was not timed -- the screen
+# check's first look, which follows the typing at `kbd wait`, passed 495 s
+# in), and
 # what moved a boot's length before chunk 6 moves that one still -- the C
 # programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
 # in-tree musl, all of it read through MFS and VFS) and the root backend (a

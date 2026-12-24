@@ -1101,10 +1101,10 @@ Every step has its own `FAIL` line (`minix.rs spawn: fork FAIL …`, `exited FAI
 battery: spawn FAIL status=0x<hex>`. A failed `spawn` does not change the battery's own exit status:
 its `FAIL` lines are what fail the boot, as with every other proof.
 
-**The pass above needs the musl fork's process calls**, which are a separate commit in the fork's
-repository ([Processes](../libc/overview.md#processes)). Built against a C library that predates
-them, `fork()` returns `ENOSYS` and the whole of `spawn`'s output is `minix.rs spawn: fork FAIL
-child=a errno=38`.
+**The pass above needs the musl fork's process calls**, a separate commit in the fork's repository
+that `external/musl` pins ([Processes](../libc/overview.md#processes)). Built against a C library
+that predates them — the SDK's, until its sysroot is rebuilt — `fork()` returns `ENOSYS` and the
+whole of `spawn`'s output is `minix.rs spawn: fork FAIL child=a errno=38`.
 
 ### The end, and the keyboard's gate
 

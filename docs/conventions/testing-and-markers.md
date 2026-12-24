@@ -293,10 +293,11 @@ execs) and begins `minix.rs battery: `.
   step of `spawn` — `minix.rs spawn: fork FAIL`, `ppid FAIL`, `exec FAIL`, `exited FAIL`, `wnohang
   FAIL`, `kill FAIL`, `killed FAIL`, `denials FAIL`. `spawn` stops at its first failed step and
   exits with that step's number, which the battery prints, so one cause gives two forbidden lines.
-  **These lines need the musl fork's process calls**: against a C library without them the whole of
-  `spawn` is `spawn: fork FAIL child=a errno=38` and `battery: spawn FAIL status=0xa00`, and the
-  boot still reaches `init: battery ok`. In the worker-fallback flavour `battery: spawn ok` prints
-  without `spawn` having run ([`ci.md`](./ci.md)).
+  **These lines need the musl fork's process calls**, which `external/musl` has pinned since chunk
+  8's submodule bump: against a C library without them — the SDK's sysroot, until the tooling
+  hand-off rebuilds it — the whole of `spawn` is `spawn: fork FAIL child=a errno=38` and `battery:
+  spawn FAIL status=0xa00`, and the boot still reaches `init: battery ok`. In the worker-fallback
+  flavour `battery: spawn ok` prints without `spawn` having run ([`ci.md`](./ci.md)).
 - **A new marker goes in the common pair unless it exists because of one backend.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required of both drivers. A marker moved into a per-backend file stops being
@@ -384,9 +385,13 @@ A few properties of the checker matter when you're reading its output rather tha
   still 7 for the reboot, and **125** for the new stubs kind, which counts the common forbidden
   file; pre-Phase-7 chunk 7 added four expected lines for `args` — its slot line `SYS_EXEC target=27
   name=args`, `name=args src=grant entry=`, and the program's two — so **276** for each full boot,
-  still 7 and still 125 — counted from the files as committed: 150 + 113 common, 8 + 5 per backend,
-  3 + 4 for the reboot, 11 + 1 for the stubs); count the marker files rather than quoting a number
-  from a plan.
+  still 7 and still 125; pre-Phase-7 chunk 8 added nine expected lines — `pm.enosys ok`, the
+  kernel's `[exec] argc=4 envc=1`, `args`'s four-argument line, `spawn`'s five and the battery's
+  `spawn ok` — and eleven forbidden ones — `pm.enosys FAIL`, `[diag pm] exit FAIL`, `battery: spawn
+  FAIL` and `spawn`'s eight families — so **296** for each full boot, still 7 for the reboot, and
+  **136** for the stubs kind, which counts the common forbidden file — counted from the files as
+  committed and observed on 2026-12-23: 159 + 124 common, 8 + 5 per backend, 3 + 4 for the reboot,
+  11 + 1 for the stubs); count the marker files rather than quoting a number from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the

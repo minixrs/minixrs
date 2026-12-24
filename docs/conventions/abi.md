@@ -133,8 +133,8 @@ Pre-Phase-6 chunk 5 added two more, in the one deliberate ABI bump that the free
   payload offsets. The musl shim hand-spells them (`minixrs_internal.h`), so a change to either is a
   two-repo edit that no CI gate catches. Emitting them from `callnr_h.rs` is an optional follow-up.
   (`PM_EXIT_STATUS_OFF` was the precedent for hand-spelling, and stopped being one in pre-Phase-7
-  chunk 8: the generated `callnr.h` emits it, and the fork's hand-spelled copy is deleted by that
-  chunk's fork commit — it is still in the fork until the `external/musl` bump lands.)
+  chunk 8: the generated `callnr.h` emits it, and that chunk's fork commit, which `external/musl`
+  now pins, deleted the fork's hand-spelled copy.)
 
 (pre-Phase-6 chunk 5 — see
 [the design](../superpowers/specs/2026-10-28-musl-syscall-surface-design.md))

@@ -9,8 +9,8 @@ for the ABI.
 
 ## Unreleased
 
-One deliberate ABI change so far, which makes the next release at least a minor one, and two
-additive names off the frozen surface:
+One deliberate ABI change so far, which makes the next release at least a minor one, a source-level
+change to `execstack` that travels with it, and two additive names off the frozen surface:
 
 - **`minixrs-kernel-shared`: the process calls (pre-Phase-7 chunk 8), additive.** A new request,
   `PM_KILL` (`0x706`, `NR_PM_MSGS` 6 → 7), with its pid and signal offsets. `PM_EXEC` gains an
@@ -23,6 +23,14 @@ additive names off the frozen surface:
   block in its own free bytes `48..72`, and `signal` names nine more numbers; neither reaches a C
   header. No existing value moved. Design:
   [the spec](docs/superpowers/specs/2026-12-23-processes-from-c-design.md).
+- **`minixrs-kernel-shared`: `execstack` builds a frame with arguments (pre-Phase-7 chunk 8), not
+  source-compatible.** `INITIAL_STACK_MAX` is 4096, one page, where it was 256. New:
+  `plan_initial_stack` and `finish_initial_stack`, which lay out and then validate a frame around an
+  argument block, with `FrameLayout` and `FrameError`. `build_initial_stack`, the frame without a
+  block, writes the bytes it always did but returns `Result<InitialStack, FrameError>` where it
+  returned an `Option`, and `InitialStack` gains the public fields `argc` and `envc`. None of this
+  is `Message`, a call number, an endpoint or an errno, and none of it reaches a C header; the
+  kernel is its one caller. `rootfs` gains `ROOTFS_SPAWN_PATH`.
 - **`minixrs-kernel-shared`** gains `wstatus::decode` and `wstatus::WaitStatus` (pre-Phase-7 chunk
   8): a reader for the status word `PM_WAIT` returns, telling an exit code from a terminating
   signal. The word's layout is the one `callnr::PM_WAIT` documents, and no part of it moved; the

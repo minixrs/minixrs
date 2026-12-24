@@ -290,12 +290,14 @@ proof children's and `spawn`'s.
 | `init`'s and the battery's verdict on a kill      | hand-run once with a child made to fault; the `FAIL` line observed, recorded in the ledger  |
 
 Mutations, each observed to move its marker or recorded as "nothing moves": the wake in `terminate`
-removed (`spawn` hangs — the kill marker goes missing); the signal dropped from the status; the pid
-match in the wake removed; the NUL-count check removed; the `E2BIG` bound removed — **the
-`INITIAL_STACK_MAX` check**, since the `PM_EXEC_ARGS_MAX` check is shadowed by it (P1) and removing
-that one alone moves nothing; the `init` `EPERM` guard removed. `spawn`'s own `E2BIG` denial is
-refused in libc and reaches none of the kernel's checks, so the kernel-side mutations are judged by
-`execstack`'s host tests, not by a boot marker.
+removed (written as "`spawn` hangs — the kill marker goes missing"; observed, the battery hangs
+sooner, at the rotation's first `wait`, and no `spawn` line prints at all); the signal dropped from
+the status; the pid match in the wake removed (observed: one `mproc` host test fails and **no boot
+marker moves**, since `spawn` never waits by pid for one of two live children); the NUL-count check
+removed; the `E2BIG` bound removed — **the `INITIAL_STACK_MAX` check**, since the `PM_EXEC_ARGS_MAX`
+check is shadowed by it (P1) and removing that one alone moves nothing; the `init` `EPERM` guard
+removed. `spawn`'s own `E2BIG` denial is refused in libc and reaches none of the kernel's checks, so
+the kernel-side mutations are judged by `execstack`'s host tests, not by a boot marker.
 
 The `pm.enosys` probe's number is the **last** of PM's band and not the first unassigned one
 (`PM_RQ_BASE + NR_PM_MSGS`), which chunk 8 itself had just turned into `PM_KILL`: the top of the
@@ -369,9 +371,13 @@ Each is also written into the paragraph it corrects.
 10. **`EXEC_ARGS_TRACE_HEAD`** exists (P10): without it §3's `[exec] argc=4 envc=1` marker is a line
     no boot prints.
 11. **The `pm.enosys` probe sends `PM_RQ_BASE + 0xFF`** (§3), not merely "an unassigned number".
-12. **Plan tasks 6 and 7 ran in the other order**: `spawn` was built against the unbumped musl, and
-    until the fork commit is pinned it fails at its first `fork()` with `ENOSYS` — as a line and an
-    exit status, by design.
+12. **Plan tasks 6 and 7 ran in the other order**: `spawn` was built against the unbumped musl,
+    where it failed at its first `fork()` with `ENOSYS` — as a line and an exit status, by design —
+    until the fork commit was pinned.
 13. **`SYS_EXEC`'s new offsets are not emitted to C** (P9), and a bad block is judged after the
     image is loaded (P1).
 14. **RS drops unknown requests too** (§1), beside DS and SCHED — found in the documentation pass.
+15. **The wake mutation hangs the rotation, not `spawn`** (§3): every waiting parent depends on the
+    wake in `terminate`, and the battery's first `wait` comes long before `spawn` runs.
+16. **The pid-match mutation moves nothing at boot** (§3): the `mproc` host test
+    `a_parent_waiting_for_a_is_not_woken_by_b` is its only proof.

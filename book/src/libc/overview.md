@@ -239,11 +239,11 @@ need to start a program, wait for it and end it — each a translation onto a PM
 same rule as the rest of the file: musl's own callers are left alone, and the shim answers them.
 
 > **These seven cases are a commit in the fork's repository, written from a hand-off**
-> (`docs/superpowers/plans/2026-12-23-processes-from-c-musl.md`) and not from this tree. Until that
-> commit exists and `external/musl` is moved to it, the C library this tree builds answers `-ENOSYS`
-> to all seven, and [`/bin/spawn`](../servers/overview.md#processes-from-c) stops at its first
-> `fork()`. The SDK's sysroot is a second copy with its own rebuild
-> ([Two things nothing enforces](#two-things-nothing-enforces)).
+> (`docs/superpowers/plans/2026-12-23-processes-from-c-musl.md`) and not from this tree;
+> `external/musl` pins it, and [`/bin/spawn`](../servers/overview.md#processes-from-c) passes on the
+> in-tree library. The SDK's sysroot is a second copy with its own rebuild
+> ([Two things nothing enforces](#two-things-nothing-enforces)): until that is done an SDK-built
+> program gets `-ENOSYS` from all seven, and `spawn` stops at its first `fork()`.
 
 **`fork`.** musl's `fork` is `_Fork`, which issues `clone` with the flags `SIGCHLD` and no stack.
 The shim serves exactly that shape as `PM_FORK` and answers `-ENOSYS` to any other `clone` — a
@@ -428,10 +428,12 @@ untouched, and the brand gate would refuse a strip that lost the note. Measured 
 | `fileio` | 266,048      | 152,872         | 52,224      | 37,904         |
 | `args`   | 235,984      | 128,280         | 50,176      | 37,904         |
 
-`spawn` (chunk 8) is not in the table because it was measured on a different day and in one flavor
-only: 136,288 bytes installed, musl, on 2026-12-23. `args` gained code the same day — it now prints
-every argument — and came out at the same 128,280 bytes installed in the musl flavor; its SDK
-figures above predate that.
+Pre-Phase-7 chunk 8 moved two of these, measured on 2026-12-23 in the musl flavor only, against the
+C library with the process calls: `spawn`, which is not in the table, links at 247,728 bytes and
+installs at 136,288; `args`, which now prints every argument, links at 240,080 and installs at
+132,376 (it was still 128,280 against the library before those calls). `hello` and `fileio` install
+at the table's sizes still. The SDK column predates all of it — the SDK's library has not been
+rebuilt, and `spawn` was not measured there.
 
 In the `worker` fallback every row is the same `worker` ELF (14,904 bytes on that day's tree),
 installed as cargo built it, unstripped. A boot log's `len=` on a `[ksys SYS_EXEC] … src=grant` line
@@ -592,11 +594,13 @@ table. For the musl flavor use the SDK-free reader, since a musl-only developer 
 ### Two things nothing enforces
 
 The SDK links **its own** musl, built from the same fork but at whatever commit tooling's
-`build-sysroot.sh` last saw. `$MINIXRS_SDK/sysroot/.stamp` records it as `musl=<sha>`; today that is
-the merge commit of `external/musl`'s own HEAD and `git diff` between them is empty. An equality
-check is impossible, because the two SHAs legitimately differ. So it is a **manual** check, and the
-consequence of skipping it is that the two flavors quietly test different libc code — rebase the
-fork without re-running `build-sysroot.sh` and that is exactly what happens.
+`build-sysroot.sh` last saw. `$MINIXRS_SDK/sysroot/.stamp` records it as `musl=<sha>`. Since
+pre-Phase-7 chunk 8 moved `external/musl` to the fork's process calls the two differ in substance:
+the stamp still names `ff8769aa…`, the commit before them, until tooling rebuilds the sysroot. Even
+when the two agree an equality check is impossible, because the two SHAs legitimately differ. So it
+is a **manual** check, and the consequence of skipping it is that the two flavors quietly test
+different libc code — rebase the fork without re-running `build-sysroot.sh` and that is exactly what
+happens.
 
 The stamp's `minixrs=<sha>` is the same kind of snapshot for the installed `minixrs/*.h` headers: it
 names the commit whose `gen-c-headers` output was installed, and it does not track. That is
