@@ -998,6 +998,11 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   leaves the mutation in the tree (slice 5.9 did exactly this to a new file). Snapshot every file
   you will mutate before the first run, and let the final `grep -rn MUTATION` sweep — never the
   restore command's exit status — be what proves the tree clean.
+- **Boot a mutation fed but not typed** — no `tools/screendump.sh`. A mutation that hangs the
+  battery leaves the dumper waiting long after the boot's `timeout` (pre-Phase-7 chunk 8's first
+  mutation outlived a ten-minute command that way). Such a boot misses the three keyboard lines and
+  `minix.rs init: battery ok` by construction, so none of the four is evidence of anything: chunk 8
+  nearly recorded "`init` was killed" from the last of them.
 - **A mutation that fails to compile is indistinguishable from one that worked.** `kernel/build.rs`
   panics on the nested server build, the log holds no kernel output at all, and `check-boot-log.sh`
   reports every marker MISSING. Before recording any observation, run `grep -a 'error\[E' <log>` or
