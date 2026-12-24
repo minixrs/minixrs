@@ -380,12 +380,17 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &Message) 
     //
     // No longer hypothetical: since pre-Phase-7 chunk 6 the battery is a
     // parent that forks and then exits. It reaps every child before it does,
-    // so a healthy boot orphans nobody; the one way to get here is a battery
-    // that ends after abandoning a round — it exits `ENDED_EARLY`, the boot
-    // has already failed on its `rotation FAIL` line, and `init` forks nobody
-    // into the freed slot. Reparenting orphans to `init` is deferred, on the
-    // tracker: `docs/plans/phase-7-prep.md`, chunk 8 ("Processes from C")
-    // lists it out of scope and leaves the decision to chunk 10.
+    // so a healthy boot orphans nobody — a battery that ends after abandoning
+    // a round would (it exits `ENDED_EARLY`, the boot has already failed on
+    // its `rotation FAIL` line, and `init` forks nobody into the freed slot).
+    // But a healthy boot is no longer the limit: since chunk 8 `PM_KILL` lets
+    // any user process end a parent that has live children, and a parent may
+    // simply exit without waiting, so orphans are something an ordinary
+    // program can make. Reparenting them to `init` is deferred, by a recorded
+    // ruling: `docs/plans/phase-7-prep.md`, chunk 8 ("Processes from C"),
+    // "orphans are not reparented" — ruling B13 of
+    // `docs/superpowers/plans/2026-12-23-processes-from-c.md` hands the
+    // slot-keyed child table to chunk 10 with it.
     let _ = terminate(
         system,
         sched,
@@ -576,14 +581,17 @@ fn handle_kill(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Messa
 ///
 /// **There is nothing to roll back.** Every failure that produces an errno happens
 /// before `SYS_EXEC` reaches its point of no return, which is why the battery's
-/// `exec_denials` can fire eight failing execs at itself and keep running
-/// — the battery *is* the rollback proof.
+/// `exec_denials` can fire its failing execs at itself and keep running — the
+/// battery *is* the rollback proof. (Seven `PM_EXEC`s refused for their target,
+/// ten more refused by the kernel for their argument block, and one of those
+/// repeated 256 times; its eighth probe is a `VFS_EXEC_STAGE` that never comes
+/// here.)
 ///
 /// The one step past that point is [`vm_exec`], which hands VM the loader's image
 /// end so it can drop the old image's regions and seed the heap origin there. It
 /// runs last and its result is discarded: the caller is already executing its new
 /// image, so there is no one left to tell and nothing to undo. Running it before
-/// `SYS_EXEC` would mean unwinding VM state on each of those eight denials.
+/// `SYS_EXEC` would mean unwinding VM state on each of those denials.
 #[cfg_attr(test, allow(dead_code))]
 fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message) {
     let caller_e = msg.m_source;
@@ -613,7 +621,8 @@ fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message)
             // the stale view it has kept for every exec until now.
             //
             // Doing this before SYS_EXEC would mean unwinding VM state on every
-            // failed exec, and the battery's exec denials fire eight per boot.
+            // failed exec, and the battery's exec denials send PM 273 of
+            // those per boot.
             // The result is not relayed, but it is not discarded either: a VM
             // that refuses this leaves the proc running against a stale region
             // set, and a silent failure is one nothing in a boot log would ever

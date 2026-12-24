@@ -1061,9 +1061,33 @@ either way.
   that carries a block, since `spawn`'s is about the eighteenth exec of the boot and `[exec] argc=4
   envc=1` would otherwise never print.
 - **`denials ok`'s `E2BIG` proves the C library's bound, not the kernel's** — the kernel's refusals
-  are held by `execstack`'s host tests alone.
+  were held by `execstack`'s host tests alone, and `do_exec`'s own half of one by nothing, until the
+  second review below.
 - **DS, SCHED and RS drop unknown requests too**; only PM, the one a user process can reach, was
   changed.
+
+**The second review** (2026-12-23, a fresh reader given the whole branch's diff, the fork's side
+included): no blocker, one gap, fixed in the same PR. The kernel's refusal of a bad argument block —
+the copy from the caller's old address space, the errno, the teardown of the fresh image — was run
+by no boot, though any user process can send one. The battery's `exec.deny` grew from 8 probes to
+**19**: eleven raw `PM_EXEC`s that name `worker` with a bad block, answered `EFAULT` (four),
+`EINVAL` (four) and `E2BIG` (two), and one refusal repeated 256 times. All eleven answered as
+written; no kernel defect was found. The marker grew in place, so the totals above are unchanged —
+re-observed in the musl flavour: disk and ramdisk 296 of 296 with both screen verdicts, the reboot 7
+of 7, the stubs boot 136 of 136, `diff-backends.sh` clean, 117 families and none uncovered. Rows 1
+and 3 of the flavour matrix were **not** re-run; their counts stand by construction (the changed
+line is the battery's, which links no C library). Mutations, on fed untyped disk boots:
+
+| Mutation                                            | Boot                                                                                                                       |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| The teardown dropped from `do_exec`'s refused frame | `KERNEL PANIC … ASID space exhausted: 255 live address spaces` inside `block-leak`; 51 missing                             |
+| That arm answering `OK`                             | `[diag vm] exec FAIL`, `[diag pm] exec.vm FAIL`; the battery blocked at its first block probe; 47 missing                  |
+| `execstack`'s `argc < 1` refusal removed            | `argc-zero` succeeds: `[exec] argc=0 envc=1`, `minix.rs worker: stack FAIL`, `init: battery FAIL status=0x200`; 48 missing |
+| `frame_from_block`'s `user_range_ok` gate removed   | **nothing moves**: the page walk answers `EFAULT` for a null, a past-the-top and a wrapping address on its own             |
+
+Each count includes the four lines an untyped boot lacks. What the probes do not show is that the
+block is read from the *old* address space: none of their addresses holds the block in the new one
+either.
 
 **Left open when this record was written.** The fork's commit `24afbf01` is on the fork's
 `feature/chunk8-processes` and was not yet on the fork's remote: CI cannot fetch the submodule pin

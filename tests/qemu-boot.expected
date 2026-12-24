@@ -126,8 +126,8 @@ minix.rs booting on aarch64
 #             fork in init -- pushes `child_nr=25` out of the head and the
 #             line goes MISSING; whoever adds one raises FORK_TRACE_HEAD in
 #             the same change.
-#   SYS_EXEC  only successful execs count (the battery's eight refused ones
-#             never reach the counter): the battery's is the first and the
+#   SYS_EXEC  only successful execs count (the battery's refused ones never
+#             reach the counter): the battery's is the first and the
 #             first round's five are the next five, in whatever order the
 #             round's children reach PM (worker, hello, bigprog, fileio, args
 #             in the boots read for this file). SIX, the WHOLE head: ZERO
@@ -892,15 +892,17 @@ minix.rs battery: open.deny ok n=11
 # live /bin/hello exec does exactly that, once in every round of the rotation.
 [diag vfs] exec.stage ok n=40960
 
-# Eight refusals, and every one of them is the battery exec'ing ITSELF -- which
-# is safe only because a failed exec leaves the caller on its old image, so this
-# battery of probes IS the rollback proof. If any probe half-succeeded, the
-# battery would be replaced mid-loop and every marker after this point would
-# vanish with it. (None of the eight reaches do_exec's trace counter, which
-# counts successes: the SYS_EXEC head near the top of this file is not spent on
-# them.)
+# Nineteen refusals (eight until pre-Phase-7 chunk 8's second review added the
+# argument block's eleven, below), and every one of them is the battery
+# exec'ing ITSELF -- which is safe only because a failed exec leaves the caller
+# on its old image, so this battery of probes IS the rollback proof. If any
+# probe half-succeeded, the battery would be replaced mid-loop and every marker
+# after this point would vanish with it. (None of them reaches do_exec's trace
+# counter, which counts successes: the SYS_EXEC head near the top of this file
+# is not spent on them.)
 #
-# The probes: a path with no such file (-> ENOENT), /etc (-> EISDIR from the
+# The first eight -- seven PM_EXECs and one VFS_EXEC_STAGE, none with an
+# argument block: a path with no such file (-> ENOENT), /etc (-> EISDIR from the
 # stager's reuse of open::classify -- delete that arm and VFS stages a
 # directory's raw blocks as an ELF), a relative path (-> ENOENT: the leading-`/`
 # discriminator reads it as a MODULE name, and no such module is packed, so the
@@ -913,9 +915,59 @@ minix.rs battery: open.deny ok n=11
 # failure used to fold into), a payload field with no NUL (-> ENAMETOOLONG,
 # never a truncated path resolving to another program), an all-NUL field
 # (-> EINVAL), and VFS_EXEC_STAGE sent by the battery directly (-> EPERM, the
-# only exercise of VFS's not-PM guard anywhere). Reported on fd 1, through the
-# write path under test, since a user process has no debug channel.
-minix.rs battery: exec.deny ok n=8
+# only exercise of VFS's not-PM guard anywhere).
+#
+# THE ARGUMENT BLOCK'S ELEVEN (2026-12-23). Raw PM_EXECs that name `worker`, a
+# module that loads, with a bad block -- the image has to be good, because
+# SYS_EXEC judges the block AFTER load_exec_image and a bad image's errno would
+# win. So each of these makes the kernel build a whole fresh address space,
+# refuse the frame, tear the address space down and leave the battery where it
+# was; PM only carries the four fields. Until these the kernel's half of a
+# refused block (do_exec's frame_from_block and the teardown beside it) was run
+# by no boot: `spawn`'s E2BIG is refused in the C library and never sent.
+#   block-null, block-past-top, block-wrap  address 0, a second byte at
+#       USER_VA_TOP, address u64::MAX -> EFAULT (the range gate)
+#   block-unmapped   an unmapped address inside the user range -> EFAULT, from
+#       the page walk of the battery's OLD address space
+#   argc-zero        one good string sent as argc=0 envc=1 -> EINVAL, from the
+#       `argc < 1` rule alone
+#   envc-negative    -> EINVAL
+#   no-nul           two bytes, no NUL -> EINVAL, judged after the copy -- so
+#       this and the next are the control for the four EFAULTs: the kernel CAN
+#       read a block off the battery's stack
+#   nul-count        two strings sent as one -> EINVAL
+#   block-long       a length of PM_EXEC_ARGS_MAX + 1 -> E2BIG, refused unread
+#   frame-big        512 empty strings, a 512-byte block whose pointer vector
+#       fills the one-page frame -> E2BIG from the frame ceiling
+#   block-leak       block-unmapped 256 more times, each EFAULT. A kernel that
+#       kept the address space of a refused exec runs out of its 255 ASIDs
+#       inside this loop.
+# The probes are counted by kind, so the loop is one of the nineteen.
+#
+# Mutation-tested (2026-12-23, disk boots fed and not typed at, so the
+# keyboard's three lines and `init: battery ok` are MISSING by construction in
+# each):
+#   - the teardown_addrspace dropped from do_exec's refused-frame arm:
+#     `!!! KERNEL PANIC ... ASID space exhausted: 255 live address spaces`
+#     inside block-leak, 51 lines MISSING, this one first among the battery's;
+#   - that arm answering OK: PM takes the exec for a success, sends no reply
+#     and tells VM -- `[diag vm] exec FAIL` and `[diag pm] exec.vm FAIL`, both
+#     forbidden -- and the battery stays blocked in block-null, 47 MISSING;
+#   - execstack's `argc < 1` refusal removed: argc-zero SUCCEEDS, the battery
+#     becomes `worker` with `[exec] argc=0 envc=1`, which prints `minix.rs
+#     worker: stack FAIL`; init prints `battery FAIL status=0x200`; 48 MISSING
+#     (a kernel-shared host test fails for it as well);
+#   - the user_range_ok gate removed from frame_from_block: NOTHING MOVED. The
+#     page walk answers EFAULT for all three addresses on its own; the gate is
+#     the convention in front of the walk, and no boot tells it from the walk.
+# What the eleven do not prove: that the block is read from the old address
+# space and not the new one (in the fresh image none of these addresses holds
+# the block either way), or anything about a block that is accepted -- that is
+# `spawn`'s `argc=4` line further down.
+#
+# Reported on fd 1, through the write path under test, since a user process has
+# no debug channel.
+minix.rs battery: exec.deny ok n=19
 
 # Pre-Phase-7 chunk 8 (spec P6): PM answers what it does not serve. Straight
 # after the exec denials, and the last thing in its prologue, the battery
@@ -934,8 +986,9 @@ minix.rs battery: exec.deny ok n=8
 # and init's verdict all MISSING (the fork-slot lines of the first round near
 # the top of this file with them). Mutation-tested exactly so (2026-12-23: the
 # `ENOSYS` arm made `_ => {}` again; the battery printed nothing after
-# `exec.deny ok n=8`, 38 required lines were MISSING and none FORBIDDEN -- the
-# two proof children, forked earlier, still printed `hvc0 ok` and `stdin ok`).
+# `exec.deny ok` (`n=8` then), 38 required lines were MISSING and none
+# FORBIDDEN -- the two proof children, forked earlier, still printed `hvc0 ok`
+# and `stdin ok`).
 # A reply that is
 # not ENOSYS is `minix.rs battery: pm.enosys FAIL rc=<N>` (forbidden), the
 # number signed: `rc=0` is a PM that took the number for a request it serves.

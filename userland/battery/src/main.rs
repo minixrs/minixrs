@@ -65,18 +65,19 @@ use minixrs_ipc::ipc_sendrec;
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     BDEV_BLOCK_SIZE, CDEV_MAX_IO, DEV_CONSOLE_PATH, DEV_NULL_PATH, DEV_ZERO_PATH, FS_PATH_MAX,
-    NR_PM_MSGS, NR_VFS_MSGS, PM_EXEC, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF, PM_FORK, PM_RQ_BASE,
-    PM_WAIT, PM_WAIT_PID_OFF, PM_WAIT_STATUS_OFF, VFS_BUF_OFF, VFS_CLOSE, VFS_EXEC_PATH_OFF,
-    VFS_EXEC_STAGE, VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_OPEN, VFS_PATH_LEN_OFF,
-    VFS_PATH_OFF, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_READ, VFS_RQ_BASE, VFS_WRITE, VM_EXEC,
-    VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
+    NR_PM_MSGS, NR_VFS_MSGS, PM_EXEC, PM_EXEC_ARGC_OFF, PM_EXEC_ARGS_ADDR_OFF,
+    PM_EXEC_ARGS_LEN_OFF, PM_EXEC_ARGS_MAX, PM_EXEC_ENVC_OFF, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF,
+    PM_FORK, PM_RQ_BASE, PM_WAIT, PM_WAIT_PID_OFF, PM_WAIT_STATUS_OFF, VFS_BUF_OFF, VFS_CLOSE,
+    VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_OPEN,
+    VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_READ, VFS_RQ_BASE,
+    VFS_WRITE, VM_EXEC, VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
 };
 use minixrs_kernel_shared::com::{PM_PROC_NR, VFS_PROC_NR, VM_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE};
 use minixrs_kernel_shared::error::{
-    EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOEXEC, ENOSPC, ENOSYS, EPERM, OK,
+    E2BIG, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOEXEC, ENOSPC, ENOSYS, EPERM, OK,
 };
-use minixrs_kernel_shared::execstack::{BATTERY_PASS, EXEC_STACK_PROBE_PASS};
+use minixrs_kernel_shared::execstack::{BATTERY_PASS, EXEC_STACK_PROBE_PASS, INITIAL_STACK_MAX};
 use minixrs_kernel_shared::fcntl::{O_CREAT, O_RDWR, O_TRUNC, O_UNKNOWN_BIT};
 use minixrs_kernel_shared::message::USER_VA_TOP;
 use minixrs_kernel_shared::rootfs::{
@@ -3090,6 +3091,49 @@ fn pm_enosys_fail_line(line: &mut [u8], answer: Result<i32, i32>) -> usize {
 ///   - `stage-not-pm` — `VFS_EXEC_STAGE` sent by the battery *directly*. `EPERM`,
 ///     from VFS's not-PM guard, and the only exercise of it anywhere.
 ///
+/// Those are seven `PM_EXEC`s and one `VFS_EXEC_STAGE`, and none of the seven
+/// carries an argument block. **The block's refusals are the eleven after
+/// them** (pre-Phase-7 chunk 8, review 2), and they are a different path in the
+/// kernel: each names [`EXEC_BLOCK_IMAGE`], a program that loads, because
+/// `SYS_EXEC` judges the block *after* `load_exec_image` — a bad image's errno
+/// would win and the block would never be looked at. So for each of these the
+/// kernel has built a whole fresh address space, refuses the frame, and has to
+/// tear that address space down again and leave the battery on its own. PM
+/// only carries the four fields; every answer below is the kernel's
+/// (`do_exec`'s `frame_from_block` and `execstack`), relayed.
+///
+///   - `block-null`, `block-past-top`, `block-wrap` — a block at address 0, one
+///     whose second byte is at `USER_VA_TOP`, and one at `u64::MAX`. `EFAULT`
+///     from the range gate in front of the page walk (`user_range_ok`).
+///   - `block-unmapped` — [`UNMAPPED_VA`], which passes that gate. `EFAULT`
+///     from the walk of the battery's **old** address space.
+///   - `argc-zero` — one good string, counted as no argument and one
+///     environment string. `EINVAL`, from the `argc < 1` rule and from nothing
+///     else: the block is exactly `argc + envc` strings, so with that rule
+///     gone this exec **succeeds** and the battery is replaced.
+///   - `envc-negative` — `EINVAL`.
+///   - `no-nul` — two bytes, neither a NUL. `EINVAL`, and judged only after the
+///     block was copied, so this and the next are also the control for the
+///     four above: the kernel *can* read a block off this stack.
+///   - `nul-count` — two strings sent as one. `EINVAL`.
+///   - `block-long` — a length one past `PM_EXEC_ARGS_MAX`. `E2BIG`, refused
+///     unread.
+///   - `frame-big` — [`EXEC_FRAME_BIG_STRINGS`] empty strings: a block well
+///     inside the bound whose pointer vector alone fills the one-page frame.
+///     `E2BIG` from the frame ceiling, the one the C library's own check never
+///     lets `spawn` reach.
+///   - **`block-leak`** — the `block-unmapped` request [`EXEC_LEAK_ROUNDS`]
+///     more times, every one `EFAULT`. Each refusal must give back the address
+///     space it built; a kernel that kept them would run out of the 255
+///     address-space ids part-way through — its `ASID space exhausted` panic —
+///     or out of memory, and either stops this loop. `fs.leak`'s shape: the
+///     leak is made visible by exhausting what leaks.
+///
+/// The valid blocks are locals, on the stack the battery is running on: the
+/// kernel's copy does not demand-fault, so a block in a page VM has not backed
+/// yet would be `EFAULT` for the wrong reason. (An exec'd image's stack is
+/// mapped whole by the loader, and these are written before they are sent.)
+///
 /// Reported as a count on fd 1, through the write path under test, since the
 /// battery has no debug channel of its own.
 #[cfg_attr(test, allow(dead_code))]
@@ -3148,18 +3192,102 @@ fn exec_denials(pm: Endpoint, vfs: Endpoint) {
         return report_exec_fail(vfs, "stage-not-pm");
     }
 
+    // The argument block's refusals. After the eight above, the standing rule:
+    // they are the newest, and a wrongly *accepted* one replaces the battery.
+    let one = *b"a\0";
+    let unterminated = *b"ab";
+    let two = *b"a\0b\0";
+    let empties = [0u8; EXEC_FRAME_BIG_STRINGS];
+    let at = |block: &[u8]| block.as_ptr() as u64;
+    for (name, addr, len, argc, envc, want) in [
+        ("block-null", 0, 2, 1, 0, EFAULT),
+        ("block-past-top", USER_VA_TOP - 1, 2, 1, 0, EFAULT),
+        ("block-wrap", u64::MAX, 2, 1, 0, EFAULT),
+        ("block-unmapped", UNMAPPED_VA, 2, 1, 0, EFAULT),
+        // No argument and one environment string, not no strings at all: a
+        // count of zero for a block that holds a string is `EINVAL` twice
+        // over, and the second reason would hide the first one's removal.
+        ("argc-zero", at(&one), one.len() as u64, 0, 1, EINVAL),
+        ("envc-negative", at(&one), one.len() as u64, 1, -1, EINVAL),
+        (
+            "no-nul",
+            at(&unterminated),
+            unterminated.len() as u64,
+            1,
+            0,
+            EINVAL,
+        ),
+        ("nul-count", at(&two), two.len() as u64, 1, 0, EINVAL),
+        // The address is a good one and is never read: the length is refused
+        // first.
+        (
+            "block-long",
+            at(&one),
+            PM_EXEC_ARGS_MAX as u64 + 1,
+            1,
+            0,
+            E2BIG,
+        ),
+        (
+            "frame-big",
+            at(&empties),
+            empties.len() as u64,
+            EXEC_FRAME_BIG_STRINGS as i32,
+            0,
+            E2BIG,
+        ),
+    ] {
+        if exec_block_request(pm, addr, len, argc, envc) == want {
+            denied += 1;
+        } else {
+            return report_exec_fail(vfs, name);
+        }
+    }
+
+    // One probe, however many rounds: the count says how many kinds of
+    // refusal were seen, and this is one kind seen until a leak would show.
+    for _ in 0..EXEC_LEAK_ROUNDS {
+        if exec_block_request(pm, UNMAPPED_VA, 2, 1, 0) != EFAULT {
+            return report_exec_fail(vfs, "block-leak");
+        }
+    }
+    denied += 1;
+
     if denied == EXEC_DENIAL_PROBES {
-        let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: exec.deny ok n=8\n");
+        let _ = vfs_write(vfs, STDOUT, b"minix.rs battery: exec.deny ok n=19\n");
     }
 }
+
+/// The program the argument-block probes of [`exec_denials`] name: a module
+/// of the boot archive that loads — the rotation execs it first in every
+/// round — so that the block is the one thing wrong with the request. A
+/// module and not a path, so no probe costs VFS a staging read.
+const EXEC_BLOCK_IMAGE: &str = ROTATION[0].path;
+
+/// Empty strings in [`exec_denials`]' `frame-big` block. One byte each, so the
+/// block is this long and far inside `PM_EXEC_ARGS_MAX`; one pointer each, so
+/// the `argv` vector alone fills the whole frame, and `argc` and the two NULL
+/// words put it past.
+const EXEC_FRAME_BIG_STRINGS: usize = 512;
+
+const _: () = assert!(EXEC_FRAME_BIG_STRINGS <= PM_EXEC_ARGS_MAX);
+const _: () = assert!((EXEC_FRAME_BIG_STRINGS + 3) * 8 > INITIAL_STACK_MAX);
+
+/// Refused execs [`exec_denials`]' `block-leak` probe sends. More than the
+/// kernel has address-space ids (255: an 8-bit ASID, 0 reserved), so a kernel
+/// that leaked one per refusal cannot get through them whatever else is
+/// running.
+const EXEC_LEAK_ROUNDS: usize = 256;
+
+const _: () = assert!(EXEC_LEAK_ROUNDS > u8::MAX as usize);
 
 /// Probes [`exec_denials`] runs, named rather than counted inline — the
 /// `OPEN_DENIAL_PROBES` reason: adding one without counting it must make the
 /// marker *vanish*, which CI catches, rather than silently under-report, which it
 /// cannot. The `n=` in the marker is this number spelled out, because the line
 /// is a `grep -aF` marker and is written whole; the assert below pins the two.
-const EXEC_DENIAL_PROBES: usize = 8;
-const _: () = assert!(EXEC_DENIAL_PROBES == 8);
+const EXEC_DENIAL_PROBES: usize = 19;
+const _: () = assert!(EXEC_DENIAL_PROBES == 19);
 
 /// Send one `PM_EXEC` with `target` written verbatim into the payload field, and
 /// return the reply `m_type`.
@@ -3177,6 +3305,29 @@ fn exec_request(pm: Endpoint, target: &[u8]) -> i32 {
     let mut m = pm_msg(PM_EXEC);
     let n = target.len().min(PM_EXEC_PATH_MAX);
     m.payload[PM_EXEC_PATH_OFF..PM_EXEC_PATH_OFF + n].copy_from_slice(&target[..n]);
+    let trap_rc = ipc_sendrec(pm, &mut m);
+    if trap_rc != OK {
+        return trap_rc;
+    }
+    m.m_type
+}
+
+/// Send one `PM_EXEC` naming [`EXEC_BLOCK_IMAGE`] with the four argument-block
+/// fields written verbatim, and return the reply `m_type`.
+///
+/// Verbatim for [`exec_request`]'s reason: every one of these blocks is one a
+/// marshaller — musl's `execve` — would refuse or could not express, and what
+/// is under test is the kernel's answer. **On success this never returns.**
+#[cfg_attr(test, allow(dead_code))]
+fn exec_block_request(pm: Endpoint, addr: u64, len: u64, argc: i32, envc: i32) -> i32 {
+    let mut m = pm_msg(PM_EXEC);
+    let image = EXEC_BLOCK_IMAGE.as_bytes();
+    m.payload[PM_EXEC_PATH_OFF..PM_EXEC_PATH_OFF + image.len()].copy_from_slice(image);
+    m.payload[PM_EXEC_ARGS_ADDR_OFF..PM_EXEC_ARGS_ADDR_OFF + 8]
+        .copy_from_slice(&addr.to_ne_bytes());
+    m.payload[PM_EXEC_ARGS_LEN_OFF..PM_EXEC_ARGS_LEN_OFF + 8].copy_from_slice(&len.to_ne_bytes());
+    m.payload[PM_EXEC_ARGC_OFF..PM_EXEC_ARGC_OFF + 4].copy_from_slice(&argc.to_ne_bytes());
+    m.payload[PM_EXEC_ENVC_OFF..PM_EXEC_ENVC_OFF + 4].copy_from_slice(&envc.to_ne_bytes());
     let trap_rc = ipc_sendrec(pm, &mut m);
     if trap_rc != OK {
         return trap_rc;

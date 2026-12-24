@@ -749,7 +749,11 @@ pre-Phase-7 chunk 8 — see [the spec](../superpowers/specs/2026-12-23-processes
 - **Every one of those refusals** runs `do_exit::teardown_addrspace` on the **fresh** image and
   returns **before the point of no return**, extending `load_exec_image`'s
   leave-the-target-on-its-old-image invariant rather than weakening it. The block is judged *after*
-  `load_exec_image`, so when the image and the block are both bad the image's errno wins
+  `load_exec_image`, so when the image and the block are both bad the image's errno wins — and a
+  probe of the block's refusals has to name an image that loads. The battery's `exec.deny` does (its
+  eleven block probes, [`testing-and-markers.md`](./testing-and-markers.md#markers)): they are the
+  only thing that runs this arm at boot, and the teardown is held by the last of them, the same
+  refusal 256 times against 255 ASIDs
 - **The `[exec] argc=… envc=…` line is sampled, with a second head.** `EXEC_TRACE_HEAD` (6) is spent
   on the boot's first six execs, none of which has a block; `EXEC_ARGS_TRACE_HEAD` (1) traces the
   first successful exec that *carries* one wherever it falls in the count — without it the `[exec]

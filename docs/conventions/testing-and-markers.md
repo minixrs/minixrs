@@ -287,17 +287,23 @@ execs) and begins `minix.rs battery: `.
   after its `getppid()` check passed. **`spawn: wnohang ok` polls the spinning child, not the exec'd
   one**, because the exec'd one may already be dead and then the right answer is its pid — a race no
   marker can sit on. **`denials ok`'s `E2BIG` proves the C library's bound, not the kernel's**: the
-  over-long argument is refused in the shim before `PM_EXEC` is sent, and the kernel's refusals are
-  `execstack`'s host tests'. Forbidden: `minix.rs battery: pm.enosys FAIL`, `minix.rs battery: spawn
-  FAIL`, `[diag pm] exit FAIL` (PM's line for a `SYS_EXIT` the kernel refused), and one family per
-  step of `spawn` — `minix.rs spawn: fork FAIL`, `ppid FAIL`, `exec FAIL`, `exited FAIL`, `wnohang
-  FAIL`, `kill FAIL`, `killed FAIL`, `denials FAIL`. `spawn` stops at its first failed step and
-  exits with that step's number, which the battery prints, so one cause gives two forbidden lines.
-  **These lines need the musl fork's process calls**, which `external/musl` has pinned since chunk
-  8's submodule bump: against a C library without them — the SDK's sysroot, until the tooling
-  hand-off rebuilds it — the whole of `spawn` is `spawn: fork FAIL child=a errno=38` and `battery:
-  spawn FAIL status=0xa00`, and the boot still reaches `init: battery ok`. In the worker-fallback
-  flavour `battery: spawn ok` prints without `spawn` having run ([`ci.md`](./ci.md)).
+  over-long argument is refused in the shim before `PM_EXEC` is sent. **The kernel's refusals of an
+  argument block are `exec.deny`'s**: eleven of that line's nineteen probes are raw `PM_EXEC`s from
+  the battery that name `worker` — an image that loads, because the block is judged after the image
+  — with a bad block, each answered `EFAULT`, `EINVAL` or `E2BIG` by `do_exec` and `execstack`, and
+  the last of them is one refusal sent 256 times, which a kernel that kept a refused exec's fresh
+  address space cannot survive (255 ASIDs). The probes, and the one mutation among four that moved
+  nothing (the range gate in front of the page walk), are in `tests/qemu-boot.expected` above the
+  line. Forbidden: `minix.rs battery: pm.enosys FAIL`, `minix.rs battery: spawn FAIL`, `[diag pm]
+  exit FAIL` (PM's line for a `SYS_EXIT` the kernel refused), and one family per step of `spawn` —
+  `minix.rs spawn: fork FAIL`, `ppid FAIL`, `exec FAIL`, `exited FAIL`, `wnohang FAIL`, `kill FAIL`,
+  `killed FAIL`, `denials FAIL`. `spawn` stops at its first failed step and exits with that step's
+  number, which the battery prints, so one cause gives two forbidden lines. **These lines need the
+  musl fork's process calls**, which `external/musl` has pinned since chunk 8's submodule bump:
+  against a C library without them — the SDK's sysroot, until the tooling hand-off rebuilds it — the
+  whole of `spawn` is `spawn: fork FAIL child=a errno=38` and `battery: spawn FAIL status=0xa00`,
+  and the boot still reaches `init: battery ok`. In the worker-fallback flavour `battery: spawn ok`
+  prints without `spawn` having run ([`ci.md`](./ci.md)).
 - **A new marker goes in the common pair unless it exists because of one backend.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required of both drivers. A marker moved into a per-backend file stops being
@@ -424,20 +430,19 @@ A few properties of the checker matter when you're reading its output rather tha
     which is why each one's slot is asserted by its exec. **A fork added before the first round** —
     a third proof child, a second fork in `init` — pushes `child_nr=25` out of the head and the line
     goes `MISSING`; raise `FORK_TRACE_HEAD` in the same change.
-  - **Execs: none, since chunk 7.** Only successful execs count (the battery's eight refused ones
-    never reach the counter): the battery's is the first and the first round's five are the next
-    five — the whole head — in whatever order the round's children reach PM (worker, `hello`,
-    `bigprog`, `fileio`, `args` in every log read). The four asserted are inside it on every boot,
-    because no round forks before the one ahead of it is reaped. **A successful exec added before
-    the first round's last** — a sixth `ROTATION` entry, a proof child that execs — pushes one of
-    the round's out, and which one is the scheduler's choice; raise `EXEC_TRACE_HEAD` in the same
-    change. **One exec is traced outside the head**: the first successful exec that carries an
-    argument block, by `EXEC_ARGS_TRACE_HEAD` (1, chunk 8), wherever it falls in the count. That is
-    `spawn`'s child becoming `/bin/args`, about the eighteenth exec of the boot — past the head and
-    short of the hundredth — and its `[exec] argc=4 envc=1` line is the kernel's half of "the
-    arguments arrived". The second head is counted only for execs with a block, so the legacy execs
-    do not use it up; an exec with a block added *ahead of* `spawn`'s takes the line and changes its
-    numbers.
+  - **Execs: none, since chunk 7.** Only successful execs count (the battery's refused ones never
+    reach the counter): the battery's is the first and the first round's five are the next five —
+    the whole head — in whatever order the round's children reach PM (worker, `hello`, `bigprog`,
+    `fileio`, `args` in every log read). The four asserted are inside it on every boot, because no
+    round forks before the one ahead of it is reaped. **A successful exec added before the first
+    round's last** — a sixth `ROTATION` entry, a proof child that execs — pushes one of the round's
+    out, and which one is the scheduler's choice; raise `EXEC_TRACE_HEAD` in the same change. **One
+    exec is traced outside the head**: the first successful exec that carries an argument block, by
+    `EXEC_ARGS_TRACE_HEAD` (1, chunk 8), wherever it falls in the count. That is `spawn`'s child
+    becoming `/bin/args`, about the eighteenth exec of the boot — past the head and short of the
+    hundredth — and its `[exec] argc=4 envc=1` line is the kernel's half of "the arguments arrived".
+    The second head is counted only for execs with a block, so the legacy execs do not use it up; an
+    exec with a block added *ahead of* `spawn`'s takes the line and changes its numbers.
   - **The exit: one call on a default boot, none with the stubs on.** Nothing orders the first
     worker's exit: the round's other four and the `/dev/hvc0` child (on a host slow enough for the
     feeder to beat the rotation) can all exit before it, which makes it the sixth at worst — and the

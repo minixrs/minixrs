@@ -472,6 +472,27 @@ probe last among the filesystem probes; the exec denials; the `pm.enosys` probe;
 must localize to the newest probe, and a battery of malformed requests goes after the proofs it
 could take down.
 
+**The exec denials are nineteen probes, and eleven of them are the kernel's** (`exec_denials`, one
+line: `minix.rs battery: exec.deny ok n=19`, or a forbidden `exec.deny FAIL <probe>`). Every one is
+the battery asking to be replaced and being refused, so the battery still running afterwards is the
+proof that a refused exec leaves its caller alone. The first eight are refused for their target —
+seven `PM_EXEC`s and one `VFS_EXEC_STAGE` sent past PM. The other eleven (chunk 8's second review)
+carry an **argument block** and name `worker`, a module that loads, so that the block is the one
+thing wrong and the kernel's `frame_from_block` is what answers: four `EFAULT` (address 0, past
+`USER_VA_TOP`, wrapping, unmapped), four `EINVAL` (`argc` 0, a negative `envc`, no final NUL, a
+wrong NUL count), two `E2BIG` (a length past `PM_EXEC_ARGS_MAX`, a frame past one page), and
+`block-leak`, one refusal 256 times. Three rules they depend on:
+
+- **The image must load.** A block is judged after `load_exec_image`; aimed at a bad image the probe
+  would report the image's errno and test nothing of the block.
+- **A valid block is a local on the battery's stack.** The kernel's copy does not demand-fault, so a
+  block in a page VM has not backed yet is `EFAULT` for the wrong reason. The two `EINVAL` probes
+  that are judged after the copy are the control for the `EFAULT` ones.
+- **A count that must be refused is sent with a block that would otherwise be accepted.**
+  `argc-zero` sends one string as `argc = 0, envc = 1`: with `argc = 0, envc = 0` the NUL count
+  would refuse it as well, and the `argc < 1` rule could be deleted unseen. The price is the usual
+  one for a denial probe here — if it is wrongly accepted the battery becomes `worker`.
+
 **The `pm.enosys` probe is the last thing before the rotation** (pre-Phase-7 chunk 8). It sends PM
 the **last number of PM's band**, `PM_RQ_BASE + 0xFF`, with a zeroed payload and requires `ENOSYS`:
 `minix.rs battery: pm.enosys ok`, or a forbidden `pm.enosys FAIL rc=<N>` / `pm.enosys FAIL trap

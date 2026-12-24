@@ -251,8 +251,10 @@ were the library to pass it on, PM would exec it and the process would become `w
 denials line would never print — with `"args"`, a name PM does not know, PM's own `ENOENT` would
 have hidden a missing refusal. **The `E2BIG` denial is refused in the C library**, before `PM_EXEC`
 is sent, so it proves the shim's bound and not the kernel's; the kernel's refusals are `execstack`'s
-host tests'. Each line is one `write(2)` from a stack buffer, with no stdio buffer to be inherited
-across a `fork`; `spawn` stops at its first failed step and exits with that step's number.
+host tests' — and, since the second review, the battery's (`exec.deny`'s eleven argument-block
+probes, raw `PM_EXEC`s that reach `do_exec`). Each line is one `write(2)` from a stack buffer, with
+no stdio buffer to be inherited across a `fork`; `spawn` stops at its first failed step and exits
+with that step's number.
 
 `args` prints every argument and every environment string. Its rotation line (`argc=1 argv[0]=args`)
 is unchanged.
@@ -297,7 +299,10 @@ marker moves**, since `spawn` never waits by pid for one of two live children); 
 removed; the `E2BIG` bound removed — **the `INITIAL_STACK_MAX` check**, since the `PM_EXEC_ARGS_MAX`
 check is shadowed by it (P1) and removing that one alone moves nothing; the `init` `EPERM` guard
 removed. `spawn`'s own `E2BIG` denial is refused in libc and reaches none of the kernel's checks, so
-the kernel-side mutations are judged by `execstack`'s host tests, not by a boot marker.
+the kernel-side mutations are judged by `execstack`'s host tests, not by a boot marker. (The second
+review found that this left `do_exec`'s own half of a refusal — the copy from the old address space,
+the teardown of the fresh one — run by nothing at all, and added the battery's block probes; their
+mutations are recorded in `tests/qemu-boot.expected` and the plan's ledger.)
 
 The `pm.enosys` probe's number is the **last** of PM's band and not the first unassigned one
 (`PM_RQ_BASE + NR_PM_MSGS`), which chunk 8 itself had just turned into `PM_KILL`: the top of the
