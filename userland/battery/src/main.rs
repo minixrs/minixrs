@@ -3204,9 +3204,10 @@ fn exec_denials(pm: Endpoint, vfs: Endpoint) {
         ("block-past-top", USER_VA_TOP - 1, 2, 1, 0, EFAULT),
         ("block-wrap", u64::MAX, 2, 1, 0, EFAULT),
         ("block-unmapped", UNMAPPED_VA, 2, 1, 0, EFAULT),
-        // No argument and one environment string, not no strings at all: a
-        // count of zero for a block that holds a string is `EINVAL` twice
-        // over, and the second reason would hide the first one's removal.
+        // No argument and ONE environment string, so the counts add up to
+        // the one string the block holds and only the `argc < 1` rule
+        // refuses it. With no strings at all (`envc` 0 too) the NUL count
+        // would be a second `EINVAL` and hide the first one's removal.
         ("argc-zero", at(&one), one.len() as u64, 0, 1, EINVAL),
         ("envc-negative", at(&one), one.len() as u64, 1, -1, EINVAL),
         (
