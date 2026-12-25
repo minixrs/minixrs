@@ -2,9 +2,12 @@
 # boot log. One literal substring per line; blank lines and '#' comments are
 # ignored. This is the COMMON set, forbidden on every full boot; each root
 # backend adds its own pair beside it
-# (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden}). Since pre-Phase-7
+# (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden}) and, since pre-Phase-7
+# chunk 9, so does each machine
+# (tests/qemu-boot.{gpu,ramfb}.{expected,forbidden}). Since pre-Phase-7
 # chunk 6 it is also applied to the short boot with the demo stubs on
-# (tools/check-boot-log.sh stubs, beside tests/qemu-boot.stubs.forbidden): no
+# (tools/check-boot-log.sh stubs, beside tests/qemu-boot.stubs.forbidden and,
+# that boot being of the default machine, tests/qemu-boot.gpu.forbidden): no
 # panic and no `FAIL` line is legitimate under the stubs either. It is NOT
 # applied to the reboot (tests/qemu-boot.reboot.forbidden says why).
 #
@@ -186,14 +189,15 @@ hvc0 FAIL
 # selector (GET_VIRTIO_MMIO, GET_DMA) that did not answer EPERM.
 [virtio] refuse
 [diag tty] getinfo.deny FAIL
-# Slice 6.10 (G2, G4): vnet shares its page with the GPU and is devio, so the
-# kernel maps it nothing. A `[devmap] vnet` line is a probe that mapped a
-# shared page. And a SYS_DEVIO the kernel refused, from any driver on
+# Slice 6.10 (G2, G4): a SYS_DEVIO the kernel refused, from any driver on
 # driver-rt's DevioTransport: `devio FAIL op=<read|write> width=<w> off=<o>
 # rc=<rc>`, printed once per driver -- the transport only asks for accesses
 # devio_check admits, so this is a defect, not a device state. Unprefixed, so
-# every driver is covered.
-[devmap] vnet
+# every driver is covered. (`[devmap] vnet`, a probe that mapped vnet's shared
+# page, stood beside it until pre-Phase-7 chunk 9: it is forbidden on the
+# default machine only, in tests/qemu-boot.gpu.forbidden, because the
+# MINIXRS_FB=ramfb machine's card has its page to itself and requires the
+# line.)
 devio FAIL
 
 # virtio-blk's bring-up failed at the named step (slice 6.2, spec T12), or the
@@ -267,17 +271,18 @@ vcon.ds FAIL
 # a process died before VFS sent. VFS sends before its DS lookups to stay ahead
 # of that (slice 6.6).
 [diag vfs] grant.test FAIL
-# Slice 6.7: the framebuffer console. Every checked boot has a screen -- since
-# slice 6.10 the virtio GPU tools/qemu-run.sh attaches by default -- so a boot
-# without one is a failure, whichever side says so.
+# Slice 6.7: the framebuffer console. Every checked boot has a screen -- the
+# virtio GPU tools/qemu-run.sh attaches by default since slice 6.10, or the
+# firmware's `ramfb` under MINIXRS_FB=ramfb -- so a boot without one is a
+# failure, whichever side says so.
 #
 # The kernel's two: `[fb] none` -- neither a firmware framebuffer nor a GPU
 # surface (Limine reported none and no GPU was assigned) -- and `[fb] FAIL
 # <condition>` -- Limine reported a framebuffer the kernel will not map, naming
 # the first condition that failed (with a GPU assigned the kernel then falls
-# back to the GPU surface and prints `[fb] gpu` too; no checked boot has a
-# firmware framebuffer at all). After `[fb] none`, GET_FRAMEBUFFER answers
-# ENOENT and nothing is mapped.
+# back to the GPU surface and prints `[fb] gpu` too; the one machine with a
+# firmware framebuffer, MINIXRS_FB=ramfb, has no GPU). After `[fb] none`,
+# GET_FRAMEBUFFER answers ENOENT and nothing is mapped.
 #
 # TTY's two: `fb none rc=<rc>` -- the kernel gave it no framebuffer (rc=-2,
 # ENOENT, follows either kernel line above; rc=-1, EPERM, is the kernel's
@@ -370,11 +375,14 @@ kbd FAIL
 # Nothing is ever re-sent, so `tx ok` is then missing too.
 [diag vnet] tx FAIL
 
-# Slice 6.10: virtio-gpu. The probe must hand slot 25 to vgpu (`no device` is
-# the driver hearing ENOENT from GET_VIRTIO_MMIO -- what a MINIXRS_FB=ramfb
-# boot prints, by design), and `skip=no-module for=vgpu` is a kernel packed
-# without the ELF. `no surface rc=<rc>`: GET_SCANOUT refused -- the kernel
-# allocated no GPU surface, so a firmware framebuffer won. `surface FAIL
+# Slice 6.10: virtio-gpu. `skip=no-module for=vgpu` is a kernel packed
+# without the ELF. (`[diag vgpu] no device` -- the driver hearing ENOENT from
+# GET_VIRTIO_MMIO -- is what a MINIXRS_FB=ramfb boot prints, by design, so
+# since pre-Phase-7 chunk 9 it is forbidden on the default machine only, in
+# tests/qemu-boot.gpu.forbidden, and required by
+# tests/qemu-boot.ramfb.expected.) `no surface rc=<rc>`: GET_SCANOUT refused
+# -- the kernel allocated no GPU surface, so a firmware framebuffer won.
+# `surface FAIL
 # why=<reason>` is a surface vgpu cannot scan out as B8G8R8X8 (the kernel's
 # fixed mode and the driver disagree). `virtio FAIL step=<step>`: a transport
 # step of bring-up failed (adopt's own lines among them). `FAIL <step>
@@ -383,7 +391,6 @@ kbd FAIL
 # (`FAIL io …`) the device broke the ring contract while serving. `deny FAIL
 # case=<i> rc=<rc>`: the G10 battery heard the wrong answer. vgpu does not
 # publish to DS (slice 6.10), so it has no `ds FAIL` line.
-[diag vgpu] no device
 [diag vgpu] no surface
 [diag vgpu] surface FAIL
 [diag vgpu] virtio FAIL

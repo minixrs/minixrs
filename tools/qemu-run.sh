@@ -35,7 +35,8 @@
 # map the page to nobody, so `vnet` and `vgpu` both reach their registers
 # through the kernel (`access=devio`). MINIXRS_FB=ramfb attaches 6.7's
 # `ramfb` INSTEAD -- the framebuffer the firmware sets a mode on and Limine
-# reports -- as a hand-run fallback with no marker files of its own. Nothing
+# reports -- the other machine, with a marker pair of its own
+# (tests/qemu-boot.ramfb.*, pre-Phase-7 chunk 9). Nothing
 # shows either display unless MINIXRS_DISPLAY=window is set; a QMP socket,
 # there on every boot, is how a script takes a `screendump` of it. All of this
 # is described at the display block below.
@@ -67,7 +68,7 @@
 #                                   to the window's size
 #   MINIXRS_FB=gpu|ramfb            the display device: `gpu` (the default),
 #                                   the virtio GPU on bus 25; `ramfb`, the
-#                                   firmware framebuffer instead, by hand only
+#                                   firmware framebuffer instead
 #   MINIXRS_NETDUMP=<file>          the network card's pcap capture, instead of
 #                                   target/net.pcap
 
@@ -124,15 +125,17 @@ BUS_VGPU=25
 #           does not drive it -- edk2 has no GOP for it, so Limine reports no
 #           framebuffer -- and the kernel allocates the screen itself, at a
 #           fixed 800x600, 32 bpp, pitch 3200 (spec G5): the GPU surface, which
-#           TTY draws on and `vgpu` hands the device. Every checked boot is
-#           this one.
+#           TTY draws on and `vgpu` hands the device. Every boot CI runs
+#           is this one. Checked as `gpu` (tools/check-boot-log.sh).
 #   ramfb   `-device ramfb` INSTEAD of the GPU: the firmware sets a mode on it
 #           (800x600, 32 bpp with Homebrew's edk2 under QEMU 11.0.3: measured,
 #           6.7 Task 0), Limine reports it, and TTY draws on it as in slice
-#           6.7. A hand-run fallback with no marker files, like
-#           MINIXRS_ROOT=nodisk: with no GPU on bus 25 `vgpu` prints `no
-#           device`, `vnet`'s page holds one device again and is mapped, and
-#           TTY notifies nobody.
+#           6.7. With no GPU on bus 25 `vgpu` prints `no device`, `vnet`'s
+#           page holds one device again and is mapped, and TTY notifies
+#           nobody. Hand-run, and checked as `ramfb`: since pre-Phase-7
+#           chunk 9 tests/qemu-boot.ramfb.{expected,forbidden} hold what this
+#           machine must and must not print, and a log of either machine
+#           fails the other's check.
 #
 # Anything else is refused, as MINIXRS_DISPLAY is. Booting with no display at
 # all (the kernel's `[fb] none`, TTY serial-only) is no longer a runner option;

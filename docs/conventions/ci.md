@@ -122,15 +122,16 @@ whole-project picture.
   [`build-and-boot.md`](./build-and-boot.md), and what this short boot does **not** cover — with the
   hand-run full boot owed instead — is under
   [Prologue ordering](./servers-and-drivers.md#prologue-ordering). `tools/check-boot-log.sh
-  <disk|reboot|ramdisk|stubs> <log>` then greps each log — the two full boots against the common
-  marker files plus their backend's own pair, the reboot against its own pair only, the stubs boot
-  against its own expected file and the common forbidden file with its own — and all four are
-  checked even if an earlier one fails, so one run shows the whole story. A third step runs
-  `tools/diff-backends.sh --self-test` followed by the comparison of the two full-boot logs, and a
-  fourth checks the two full boots' network captures (the capture bullet below). All four logs are
-  uploaded in the `qemu-boot-log` artifact, with the screen check's files and the four captures
-  beside them (below). **Blocking** as of phase-5-prep chunk 7. The marker-file contract itself —
-  which file a marker belongs in, what the scripts match, and why expectations must be
+  <gpu|reboot|ramdisk|stubs> <log>` then greps each log (the disk boot's kind is `gpu`, named for
+  its machine since pre-Phase-7 chunk 9) — the two full boots against the common marker files plus
+  their backend's own pair and the default machine's, the reboot against its own pair only, the
+  stubs boot against its own expected file and the common and the `gpu` forbidden files with its own
+  — and all four are checked even if an earlier one fails, so one run shows the whole story. A third
+  step runs `tools/diff-backends.sh --self-test` followed by the comparison of the two full-boot
+  logs, and a fourth checks the two full boots' network captures (the capture bullet below). All
+  four logs are uploaded in the `qemu-boot-log` artifact, with the screen check's files and the four
+  captures beside them (below). **Blocking** as of phase-5-prep chunk 7. The marker-file contract
+  itself — which file a marker belongs in, what the scripts match, and why expectations must be
   first-occurrence-only — lives in [`testing-and-markers.md`](./testing-and-markers.md#markers)
 - **The two full boots are fed their console input, on both consoles; the reboot and the stubs boot
   are not** (slices 6.5 and 6.6). Each full boot's stdin is `< <(FEED_CONSOLE_CEILING=280

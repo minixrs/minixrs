@@ -227,7 +227,7 @@ tools/check-boot-log.sh reboot reboot.log
 # since pre-Phase-7 chunk 6 -- add `--features boot-stubs` to the build AND to
 # the boot (the feature rebuilds the kernel and PM; build first, or the rebuild
 # comes out of the boot's timeout). Short, NOT fed, NOT typed at, not
-# screen-checked, and checked with `check-boot-log.sh stubs`, never `disk`.
+# screen-checked, and checked with `check-boot-log.sh stubs`, never `gpu`.
 # What that marker pair holds, why neither kind of log passes the other kind's
 # check, and what the boot does and does not prove are the rule "The stubs boot
 # is checked against its own expected file" under Markers in
@@ -327,16 +327,21 @@ tools/check-boot-log.sh stubs stubs.log
 
 # Verify a captured boot log against the standard acceptance markers. The first
 # argument names the boot the log came from and is REQUIRED:
-#   tools/check-boot-log.sh disk    <log>   (a default boot)
+#   tools/check-boot-log.sh gpu     <log>   (a default boot; `disk` until
+#                                            pre-Phase-7 chunk 9, now refused)
+#   tools/check-boot-log.sh ramfb   <log>   (a MINIXRS_FB=ramfb boot)
 #   tools/check-boot-log.sh ramdisk <log>   (a MINIXRS_ROOT=ramdisk boot)
 #   tools/check-boot-log.sh reboot  <log>   (the reboot above)
 #   tools/check-boot-log.sh stubs   <log>   (the `--features boot-stubs` boot above)
-# `disk` and `ramdisk` each check tests/qemu-boot.expected/.forbidden plus that
-# backend's own tests/qemu-boot.<backend>.expected/.forbidden; `reboot` checks
-# tests/qemu-boot.reboot.expected/.forbidden and nothing else; `stubs` checks
-# tests/qemu-boot.stubs.expected, and tests/qemu-boot.stubs.forbidden with the
-# common forbidden file. Then, with one full-boot log of each backend:
-#   tools/diff-backends.sh <disk-log> <ramdisk-log>
+# The three full-boot kinds each check tests/qemu-boot.expected/.forbidden plus
+# the root backend's pair (tests/qemu-boot.disk.* for `gpu` and `ramfb`,
+# tests/qemu-boot.ramdisk.* for `ramdisk`) plus the machine's
+# (tests/qemu-boot.ramfb.* for `ramfb`, tests/qemu-boot.gpu.* for the other
+# two); `reboot` checks tests/qemu-boot.reboot.expected/.forbidden and nothing
+# else; `stubs` checks tests/qemu-boot.stubs.expected, and
+# tests/qemu-boot.stubs.forbidden with the common and the `gpu` forbidden
+# files. Then, with one default-machine full-boot log of each backend:
+#   tools/diff-backends.sh <gpu-log> <ramdisk-log>
 # Update the marker files in the same PR when trace formats or the boot roster
 # change, or the qemu-smoke CI job goes red. For the marker-file contract itself
 # (which file a marker belongs in, partial-log behavior, PASS-total counting,
@@ -526,7 +531,7 @@ wait "$dumper"
   still prints both lines.)
 - **The reboot and the stubs boot are not fed**, and neither is a boot nobody is going to check. An
   unfed boot — stdin at EOF, or a terminal nobody types at, and nobody on the FIFOs — **fails
-  `check-boot-log.sh disk` by design**, on the host-helped lines listed under
+  `check-boot-log.sh gpu` by design**, on the host-helped lines listed under
   [Markers](./testing-and-markers.md#markers). Both reading children stay parked for the whole boot
   and the battery stays blocked in `wait()` behind them, so `init` never prints its verdict; nothing
   is runnable, which is a boot at rest all the same, and it costs three fork slots — the battery's
@@ -620,15 +625,17 @@ hold the detail; the rules:
     firmware's; `xres`/`yres` only ask the device for a display of the same size. Until `vgpu`'s
     `SET_SCANOUT` a `screendump` is QEMU's 800×600 "display output is not active" placeholder
     (measured, 6.10 Task 0), which the screen check refuses. Every checked boot is this one.
-  - **`ramfb`, by hand**: `-device ramfb` **instead** — never both, since QMP `screendump` with no
-    device named dumps the *first* graphic console on the command line, and the GPU ahead of `ramfb`
-    dumped the placeholder (6.10 Task 2). The firmware sets the mode (800×600 at 32 bpp with
-    Homebrew's edk2 under QEMU 11.0.3, measured at 6.7 Task 0), Limine reports it, the kernel prints
-    `[fb] ok … usable=0`, TTY draws on it with no notify, `vgpu` prints `no device`, and `vnet`'s
-    page holds one device again, so it is mapped (`[devmap] vnet` returns). A fallback with no
-    marker pair, like `MINIXRS_ROOT=nodisk`: its log fails the marker files by design. It is the
-    only way to put TTY on a firmware framebuffer, and so **no CI boot covers the firmware
-    framebuffer path** (6.7's device mapping, F5's carve) since 6.10.
+  - **`ramfb`**: `-device ramfb` **instead** — never both, since QMP `screendump` with no device
+    named dumps the *first* graphic console on the command line, and the GPU ahead of `ramfb` dumped
+    the placeholder (6.10 Task 2). The firmware sets the mode (800×600 at 32 bpp with Homebrew's
+    edk2 under QEMU 11.0.3, measured at 6.7 Task 0), Limine reports it, the kernel prints `[fb] ok …
+    usable=0`, TTY draws on it with no notify, `vgpu` prints `no device`, and `vnet`'s page holds
+    one device again, so it is mapped (`[devmap] vnet` returns). Since pre-Phase-7 chunk 9 it has a
+    marker pair of its own, `tests/qemu-boot.ramfb.*`, and its log is checked with
+    `check-boot-log.sh ramfb` — fed and typed like any full boot, `MINIXRS_FB=ramfb` on the boot
+    command and `tools/screendump.sh` beside it unchanged (QMP `screendump` dumps `ramfb` when it is
+    the only display). Its log fails `check-boot-log.sh gpu` by design, and a default boot's fails
+    `ramfb`. It is the only way to put TTY on a firmware framebuffer.
   - Anything else is refused, exit 64.
 - **The no-display path is reached only by hand, with no runner switch** — the runner has no
   display-less mode any more: run QEMU from the command line the runner prints, minus the display

@@ -10,7 +10,7 @@
 # A tool, not a gate: nothing in CI runs it. Its output is what to ADD BY HAND
 # to tests/qemu-boot*.forbidden -- which file is a reading, not a derivation
 # (spec M2): a family goes in the common file unless a healthy boot of one
-# backend prints it.
+# backend, or of one machine, prints it.
 #
 # WHAT IT READS. Every `*.rs`, `*.c` and `*.h` file under `servers/*`,
 # `drivers/*`, `fs/*`, `userland/*` and `kernel/src` that holds the bytes

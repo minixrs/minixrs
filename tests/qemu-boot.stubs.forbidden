@@ -1,12 +1,16 @@
 # Substring markers that MUST NOT appear in the serial log of a boot with the
 # demo stubs on (`--features boot-stubs`), in addition to everything in
-# tests/qemu-boot.forbidden, which tools/check-boot-log.sh stubs applies whole.
+# tests/qemu-boot.forbidden, which tools/check-boot-log.sh stubs applies whole
+# -- and in tests/qemu-boot.gpu.forbidden, the two lines that were in that
+# file until pre-Phase-7 chunk 9 and are forbidden on the default machine,
+# which this boot is of.
 # One substring per line (not a regex). Blank lines and '#' comments are
 # ignored. tests/qemu-boot.stubs.expected says what the boot is.
 #
 # The common forbidden file needs no exception for this boot: nothing in it is
 # printed by a healthy stubs-on, unfed boot (checked against a 120-second log
-# when this file was written: no line of it matched). The stubs' designed
+# when this file was written, the two moved lines then among them: no line of
+# it matched). The stubs' designed
 # faults -- `[pf] proc=D`, `[efault]` -- are required lines, not failures, and
 # were never forbidden.
 

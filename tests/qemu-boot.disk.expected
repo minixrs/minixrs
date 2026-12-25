@@ -1,7 +1,9 @@
 # tests/qemu-boot.disk.expected -- substrings required IN ADDITION to
 # tests/qemu-boot.expected when the boot disk carries the root partition
 # (MINIXRS_ROOT=disk, the default). Same format as that file.
-# tools/check-boot-log.sh disk <log> checks both.
+# tools/check-boot-log.sh gpu <log> and tools/check-boot-log.sh ramfb <log>
+# each check both, with that machine's own pair (pre-Phase-7 chunk 9: the
+# check is named for the machine, and both machines have a disk root).
 #
 # Since slice 6.4 the machine boots from one GPT disk image (tools/mkimage: a
 # FAT32 ESP and the MinixFS root partition) attached as a single virtio-blk

@@ -69,13 +69,13 @@ path is its loudest trigger: a reviewer works finding-by-finding inside one crat
 living in `book/`, `tests/qemu-boot.expected` and `docs/plans/` are exactly the ones nobody looks
 at. 5.10b's review named three falsified claims; grepping the old names across the whole tree found
 four more (`book/`'s `insert_entry`, two `/etc/deny` comments in VFS, and the expected-marker file's
-commentary on a probe that had been re-aimed). There are ten marker files under `tests/` since
-pre-Phase-7 chunk 6 (eight from slice 6.4 until then) — five pairs: a common pair, one per root
-backend, the reboot's and the stubs boot's — and all ten carry commentary. Run `grep -rn '<old
-name>' --include='*.rs' --include='*.md' --exclude-dir=target --exclude-dir=external .` before
-committing, every time something is renamed or relocated. The two `--exclude-dir`s are not optional:
-unbounded, the walk of `target/` takes hours (pre-Phase-7 chunk 7 — a subagent's sweep ran for nine
-and its result was never read).
+commentary on a probe that had been re-aimed). There are fourteen marker files under `tests/` since
+pre-Phase-7 chunk 9 (ten from chunk 6, eight from slice 6.4) — seven pairs: a common pair, one per
+root backend, one per machine, the reboot's and the stubs boot's — and all fourteen carry
+commentary. Run `grep -rn '<old name>' --include='*.rs' --include='*.md' --exclude-dir=target
+--exclude-dir=external .` before committing, every time something is renamed or relocated. The two
+`--exclude-dir`s are not optional: unbounded, the walk of `target/` takes hours (pre-Phase-7 chunk 7
+— a subagent's sweep ran for nine and its result was never read).
 
 A review fix that **rewords a claim** owes the same sweep as a rename: 5.11 corrected "the first
 `CPF_WRITE`-required refusal" in four files and left the fifth copy in `tests/qemu-boot.expected`'s
@@ -134,12 +134,12 @@ are actually carried out.
      observed to pass, and each new guard has a mutation observed to move its marker, or an honest
      "nothing moves" row (see [Mutation testing](./testing-and-markers.md#mutation-testing));
    - every gate [`ci.md`](./ci.md) lists as run-locally passes, and the **four boots** CI runs pass
-     locally: **both** full boots pass `check-boot-log.sh` with their backend — the default `disk`
-     boot and a `MINIXRS_ROOT=ramdisk` one, each fed and typed — with `tools/diff-backends.sh` clean
-     across the pair; the reboot of the disk boot's image passes `check-boot-log.sh reboot`; and the
-     short `--features boot-stubs` boot passes `check-boot-log.sh stubs` (see
-     [Markers](./testing-and-markers.md#markers); the commands and their order are in
-     [`build-and-boot.md`](./build-and-boot.md));
+     locally: **both** full boots pass `check-boot-log.sh` with their kind — the default boot as
+     `gpu` and a `MINIXRS_ROOT=ramdisk` one as `ramdisk`, each fed and typed — with
+     `tools/diff-backends.sh` clean across the pair; the reboot of the disk boot's image passes
+     `check-boot-log.sh reboot`; and the short `--features boot-stubs` boot passes
+     `check-boot-log.sh stubs` (see [Markers](./testing-and-markers.md#markers); the commands and
+     their order are in [`build-and-boot.md`](./build-and-boot.md));
    - both full boots pass the screen check with **both** verdicts, `typed=yes` and `scrolled=yes`
      (`tools/screendump.sh` beside each boot, which also types the keyboard line the battery — and
      so `init`'s `battery ok` — waits for; see

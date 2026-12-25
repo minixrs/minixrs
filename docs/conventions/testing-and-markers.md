@@ -69,31 +69,49 @@ child.
 
 ## Markers
 
-`tools/check-boot-log.sh <disk|ramdisk|reboot|stubs> <log>` greps a captured boot log against the
-marker files (see [`build-and-boot.md`](./build-and-boot.md) for how to produce the log, which
-backend a boot ran with, and how long to budget). Update those marker files in the same PR when
-trace formats or the boot roster change, or the `qemu-smoke` CI job goes red.
+`tools/check-boot-log.sh <gpu|ramfb|ramdisk|reboot|stubs> <log>` greps a captured boot log against
+the marker files (see [`build-and-boot.md`](./build-and-boot.md) for how to produce the log, which
+machine and backend a boot ran with, and how long to budget). Update those marker files in the same
+PR when trace formats or the boot roster change, or the `qemu-smoke` CI job goes red. The mode is
+named for the **machine** since pre-Phase-7 chunk 9: `gpu` is the boot that was called `disk` until
+then, and `disk` is refused by name.
 
-There are five pairs of files — ten files since pre-Phase-7 chunk 6, eight from slice 6.4 until then
-— and the checker reads two pairs for a full boot, one for the reboot, and one pair and the common
-forbidden file for the stubs boot:
+There are seven pairs of files — fourteen files since pre-Phase-7 chunk 9 added a pair per machine,
+ten from chunk 6 until then, eight from slice 6.4 — and the checker reads three pairs for a full
+boot (the common one, its root backend's, its machine's), one for the reboot, and one pair and two
+forbidden files for the stubs boot:
 
-| Pair                                      | Checked for                                           | Holds                                                                                    |
-| ----------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `tests/qemu-boot.expected` / `.forbidden` | every full boot; the `.forbidden` half, the stubs too | everything that must hold whichever driver serves the root                               |
-| `tests/qemu-boot.disk.*`                  | a `disk` boot                                         | the device's bring-up, `root ok`, the flush, `name=vblk`; forbids the fallback           |
-| `tests/qemu-boot.ramdisk.*`               | a `ramdisk` boot                                      | the same bring-up, `root FAIL no root partition`, the fallback line, `name=memory`       |
-| `tests/qemu-boot.reboot.*`                | the reboot only                                       | `persist gen=1` and the two lines saying the root is the disk's; forbids `persist gen=0` |
-| `tests/qemu-boot.stubs.*`                 | the stubs boot only                                   | the eleven lines only the demo stubs cause; forbids `[idle] wake ok`                     |
+| Pair                                      | Checked for                                           | Holds                                                                                                                    |
+| ----------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `tests/qemu-boot.expected` / `.forbidden` | every full boot; the `.forbidden` half, the stubs too | everything that must hold whichever driver serves the root and whichever screen the machine has                          |
+| `tests/qemu-boot.disk.*`                  | a `gpu` or a `ramfb` boot                             | the device's bring-up, `root ok`, the flush, `name=vblk`; forbids the fallback                                           |
+| `tests/qemu-boot.ramdisk.*`               | a `ramdisk` boot                                      | the same bring-up, `root FAIL no root partition`, the fallback line, `name=memory`                                       |
+| `tests/qemu-boot.gpu.*`                   | a `gpu` or a `ramdisk` boot; the `.forbidden`, stubs  | `[fb] gpu`, `vnet`'s and `vgpu`'s `access=devio`, `vgpu`'s bring-up; forbids `[devmap] vnet` and `[diag vgpu] no device` |
+| `tests/qemu-boot.ramfb.*`                 | a `ramfb` boot                                        | `[fb] ok … usable=0`, `[devmap] vnet …`, `[diag vgpu] no device`; forbids `[fb] gpu`, `access=devio`, `vgpu`'s bring-up  |
+| `tests/qemu-boot.reboot.*`                | the reboot only                                       | `persist gen=1` and the two lines saying the root is the disk's; forbids `persist gen=0`                                 |
+| `tests/qemu-boot.stubs.*`                 | the stubs boot only                                   | the eleven lines only the demo stubs cause; forbids `[idle] wake ok`                                                     |
 
 A **full boot** is the default build — the demo stubs off — fed and typed at. `init` (PID 1) prints
 two of its lines, `minix.rs init: hello via VFS write` and `minix.rs init: battery ok`; every other
 proof an ordinary user process makes is the battery's (`userland/battery`, which `init` forks and
 execs) and begins `minix.rs battery: `.
 
-- **Both full boots attach the boot disk.** Since slice 6.4 the machine boots from its disk, so the
-  `ramdisk` boot is the **no-root fallback** boot: the same image without the root partition, which
-  `vblk` brings up and declines and MFS falls back from. The device's four bring-up lines are
+- **There are two machines, and each full boot is checked as the one it is** (pre-Phase-7 chunk 9).
+  The default machine's display is the virtio GPU; `MINIXRS_FB=ramfb` attaches the firmware's
+  framebuffer instead, and then nothing shares the network card's register page. So the two differ
+  in the display **and** in how `vnet` reaches its registers, and the nine lines that say so — seven
+  required, two forbidden — left the common pair for `tests/qemu-boot.gpu.*`. The `ramfb` pair
+  requires the two lines the `gpu` pair forbids, in full (`[devmap] vnet va=0x40001000 pa=0xa003000
+  intid=72`, `[diag vgpu] no device`), the firmware's `[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0
+  usable=0` (not its `pa=`, which is the firmware's to choose) and `vnet`'s `[virtio]` line as it
+  ends there; and it forbids `[fb] gpu`, `drv=vgpu`, `access=devio` and `vgpu`'s three success
+  lines. **Each set fails the other machine's log**, which is the point: measured on 2026-12-25, a
+  default-machine log fails `ramfb` on three missing and six forbidden lines, and a ramfb log fails
+  `gpu` on seven missing and two forbidden. The stubs boot is of the default machine and still reads
+  the two forbidden lines, from the `gpu` file.
+- **Every full boot attaches the boot disk.** Since slice 6.4 the machine boots from its disk, so
+  the `ramdisk` boot is the **no-root fallback** boot: the same image without the root partition,
+  which `vblk` brings up and declines and MFS falls back from. The device's four bring-up lines are
   therefore required by *both* per-backend files, and they are not in the common file only because
   the hand-run `MINIXRS_ROOT=nodisk` boot has none of them and must still pass the common set.
 - **The no-device state has no checked boot.** `[diag vblk] no device` and a DS miss in MFS are
@@ -222,18 +240,21 @@ execs) and begins `minix.rs battery: `.
   for the same one: a kernel rule about notifications and `SENDREC`, stated with its failure line in
   [`kernel.md`](./kernel.md#a-pending-notification-is-never-the-reply-to-a-sendrec). A `cdev.short
   FAIL rc=4096` is that rule broken, not a console-write bug.
-- **The framebuffer console's seven lines are common, and their numbers are a constant** (slice 6.7;
-  slice 6.10 changed the first). Three are required of every full boot — `[fb] gpu w=800 h=600
-  pitch=3200 r=16 g=8 b=0 pages=469`, `[devmap] tty fb va=0x100000000 pages=469` and `[diag tty] fb
-  ok w=800 h=600 cols=100 rows=37` — and four are forbidden: `[fb] none`, `[fb] FAIL`, `[diag tty]
-  fb none` and `[diag tty] fb FAIL`. Until slice 6.10 the first was `[fb] ok … usable=0`, the kernel
-  accepting `ramfb`'s framebuffer, which the runner attached to every boot; since 6.10 the runner
-  attaches a GPU instead and `ramfb` only to a hand-run `MINIXRS_FB=ramfb` boot, whose `[fb] ok …
-  usable=0` line no marker file asks for (its log fails them, lacking `[fb] gpu`). A boot without a
-  screen is a failure whichever side reports it; the four are listed as forbidden lines, rather than
-  left to `fb ok` going missing, because after any of them the console is serial-only and *every
-  other marker still passes*. The geometry is the GPU surface's fixed mode (`GPU_SURFACE_*`, chosen
-  to be `ramfb`'s measured one — see
+- **The framebuffer console has seven lines, six of them common, and their numbers are a constant**
+  (slice 6.7; slice 6.10 changed the first; pre-Phase-7 chunk 9 made the first per-machine). Three
+  are required of a full boot — the kernel's own line for the screen, then `[devmap] tty fb
+  va=0x100000000 pages=469` and `[diag tty] fb ok w=800 h=600 cols=100 rows=37` — and four are
+  forbidden: `[fb] none`, `[fb] FAIL`, `[diag tty] fb none` and `[diag tty] fb FAIL`. The kernel's
+  line is `[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469` on the default machine
+  (`tests/qemu-boot.gpu.expected`) and `[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0 usable=0`, the
+  kernel accepting `ramfb`'s framebuffer, on a `MINIXRS_FB=ramfb` boot
+  (`tests/qemu-boot.ramfb.expected`, which also forbids `[fb] gpu`). Until slice 6.10 the runner
+  attached `ramfb` to every boot and the second was the common line; from 6.10 until chunk 9 the
+  first was, and no marker file asked for the second. A boot without a screen is a failure whichever
+  side reports it; the four are listed as forbidden lines, rather than left to `fb ok` going
+  missing, because after any of them the console is serial-only and *every other marker still
+  passes*. The geometry is the GPU surface's fixed mode (`GPU_SURFACE_*`, chosen to be `ramfb`'s
+  measured one, so the two common lines hold on both machines — see
   [`build-and-boot.md`](./build-and-boot.md#the-display-and-the-qmp-socket)), so all three expected
   lines move only **together**, when that constant does — `w`/`h`/`pitch` in the first, `pages=`
   (`ceil(pitch * h / 4096)`) in both kernel lines, `w`/`h`/`cols`/`rows` in the third. Three moving
@@ -304,10 +325,12 @@ execs) and begins `minix.rs battery: `.
   whole of `spawn` is `spawn: fork FAIL child=a errno=38` and `battery: spawn FAIL status=0xa00`,
   and the boot still reaches `init: battery ok`. In the worker-fallback flavour `battery: spawn ok`
   prints without `spawn` having run ([`ci.md`](./ci.md)).
-- **A new marker goes in the common pair unless it exists because of one backend.** Everything the
-  filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
-  common and therefore required of both drivers. A marker moved into a per-backend file stops being
-  required of the other backend, so that is a decision, not a tidy-up.
+- **A new marker goes in the common pair unless it exists because of one backend or one machine.**
+  Everything the filesystem proves — mount, read, write, create/truncate, the hole probe, exec from
+  the root — is common and therefore required of both drivers. A marker moved into a per-backend or
+  per-machine file stops being required of the other, so that is a decision, not a tidy-up — and a
+  line that is healthy on one machine and a failure on the other goes in **both** machines' files,
+  required by one and forbidden by the other, as `[devmap] vnet` and `[diag vgpu] no device` are.
 - **The forbidden `FAIL` lines are derived from source, and a new one carries its speaker's full
   prefix** (pre-Phase-7 chunk 4). `tools/derive-fail-markers.sh` reads every Rust and C source under
   `servers/`, `drivers/`, `fs/`, `userland/` and `kernel/src`, takes each string literal of live
@@ -397,7 +420,12 @@ A few properties of the checker matter when you're reading its output rather tha
   FAIL` and `spawn`'s eight families — so **296** for each full boot, still 7 for the reboot, and
   **136** for the stubs kind, which counts the common forbidden file — counted from the files as
   committed and observed on 2026-12-23: 159 + 124 common, 8 + 5 per backend, 3 + 4 for the reboot,
-  11 + 1 for the stubs); count the marker files rather than quoting a number from a plan.
+  11 + 1 for the stubs; pre-Phase-7 chunk 9 moved seven expected and two forbidden lines out of the
+  common pair into the `gpu` pair and wrote the `ramfb` pair, four expected and six forbidden, so
+  still **296** for a `gpu` or a `ramdisk` boot, **297** for a `ramfb` one, still 7 and still
+  **136** — counted from the files and observed on 2026-12-25: 152 + 122 common, 8 + 5 per backend,
+  7 + 2 `gpu`, 4 + 6 `ramfb`, 3 + 4, 11 + 1); count the marker files rather than quoting a number
+  from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
@@ -1010,7 +1038,7 @@ This runs against an **uncommitted** working tree, so the restore step has real 
 - **Iterate and mutation-test on the default boot: it is the fast one now, and the checked one.**
   Since pre-Phase-7 chunk 6 the default build has no demo stubs, a fed and typed boot is over well
   inside its local timeout ([`build-and-boot.md`](./build-and-boot.md), "HOW LONG"), and
-  `check-boot-log.sh disk` judges it whole — so a mutation is booted exactly as a verification is
+  `check-boot-log.sh gpu` judges it whole — so a mutation is booted exactly as a verification is
   ([Fed boots](./build-and-boot.md#fed-boots)), and the script's own `MISSING` / `FORBIDDEN` lines
   are the observation. (Until then the default boot had the stubs and took minutes; mutations were
   booted stub-free with `--no-default-features` and judged by grepping one marker, because the

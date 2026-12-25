@@ -586,7 +586,8 @@ jobs:
       # Sequential in ONE job, not a matrix: a matrix would rename the required
       # "QEMU boot smoke" check and two QEMUs on one runner would starve each
       # other. Each full boot is checked against the common marker lists plus
-      # its own backend's (tools/check-boot-log.sh), then tools/diff-backends.sh
+      # its own backend's and its machine's (tools/check-boot-log.sh), then
+      # tools/diff-backends.sh
       # proves the filesystem's output is the same on both.
       #
       # MEASURED ON THIS RUNNER (pre-Phase-7 chunk 5, from four merged runs):
@@ -903,14 +904,16 @@ jobs:
             > qemu-stubs.log 2>&1 || status=$?
           expect_timeout stubs "$status"
       # All four logs are checked even if an earlier one fails, so one run
-      # shows the whole story; the step fails if any does. `reboot` is checked
+      # shows the whole story; the step fails if any does. The disk boot's
+      # kind is `gpu`: the checker names a full boot for its MACHINE since
+      # pre-Phase-7 chunk 9, and `disk` is refused. `reboot` is checked
       # against its own marker pair only, and `stubs` against its own expected
-      # file with the common forbidden file beside its own
+      # file with the common and the `gpu` forbidden files beside its own
       # (tools/check-boot-log.sh says why).
       - name: Check boot logs
         run: |
           rc=0
-          tools/check-boot-log.sh disk qemu-disk.log || rc=1
+          tools/check-boot-log.sh gpu qemu-disk.log || rc=1
           tools/check-boot-log.sh reboot qemu-reboot.log || rc=1
           tools/check-boot-log.sh ramdisk qemu-ramdisk.log || rc=1
           tools/check-boot-log.sh stubs qemu-stubs.log || rc=1

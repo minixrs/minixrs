@@ -1,6 +1,10 @@
 # tests/qemu-boot.expected -- required substrings for a healthy QEMU boot log.
-# This is the COMMON set, required on every boot; each root backend adds its own
-# pair beside it (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden}).
+# This is the COMMON set, required on every full boot; each root backend adds
+# its own pair beside it (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden})
+# and, since pre-Phase-7 chunk 9, so does each MACHINE
+# (tests/qemu-boot.{gpu,ramfb}.{expected,forbidden}: the default one, whose
+# display is the virtio GPU, and MINIXRS_FB=ramfb's, the firmware's
+# framebuffer). A full boot is checked against all three pairs of its kind.
 # (Two checked boots are NOT held to this set. The reboot of a used disk image
 # is checked against tests/qemu-boot.reboot.{expected,forbidden} alone -- that
 # file says why. And the short boot with the demo stubs on, `--features
@@ -1633,32 +1637,32 @@ minix.rs battery: persist gen=0
 # the GPU surface), mapped into TTY.
 # ---------------------------------------------------------------------------
 
-# Every checked boot has a screen, so these three lines are common. Since
-# slice 6.10 (G12) tools/qemu-run.sh attaches a virtio GPU and no `ramfb`: the
-# firmware does not drive the GPU, Limine reports no framebuffer, and the
-# kernel -- having assigned slot 25 to vgpu -- allocates the GPU SURFACE itself
-# (G5): ceil(pitch * h / 4096) contiguous frames from the DMA-run allocator,
-# never freed, zeroed, at a FIXED mode, 800x600, pitch 3200, 32 bpp, r=16 g=8
-# b=0 (XRGB8888). That mode is a constant of this repository
-# (GPU_SURFACE_WIDTH/HEIGHT), chosen to be 6.7's measured ramfb mode so that
-# every geometry figure below and in tools/fbcheck stayed. Changing it moves
-# all three lines TOGETHER: w/h/pitch here, pages= in the second, w/h/cols/rows
-# in the third. pages=469 is ceil(3200 * 600 / 4096). The line ends
-# `pa=0x...`, the allocator's choice, last and unasserted. `[fb] none` (no
-# framebuffer and no GPU) and `[fb] FAIL <condition>` (a firmware framebuffer
-# refused) are forbidden. (A MINIXRS_FB=ramfb boot prints 6.7's `[fb] ok w=800
-# h=600 pitch=3200 r=16 g=8 b=0 usable=0` instead; it has no marker files.)
-[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469
+# Every checked boot has a screen, and TTY is mapped it and draws on it the
+# same way whichever screen it is, so the two lines below are common. WHICH
+# screen is not: the kernel's own line for the framebuffer it accepted is
+# `[fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469` on the default
+# machine -- the GPU surface the kernel allocates itself, at a fixed mode
+# (slice 6.10, G5) -- and `[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0
+# usable=0` on the MINIXRS_FB=ramfb machine, the firmware's framebuffer as
+# Limine reported it (slice 6.7). Each is required by its machine's own file
+# (tests/qemu-boot.{gpu,ramfb}.expected, since pre-Phase-7 chunk 9; until then
+# the first was required here and the second by nothing), which explains its
+# fields. The two modes are the same mode -- the GPU surface's was chosen to
+# be the one the firmware picks -- which is why the geometry below holds on
+# both. `[fb] none` (no framebuffer and no GPU) and `[fb] FAIL <condition>`
+# (a firmware framebuffer refused) are forbidden on every boot.
 
 # The framebuffer's pages mapped into TTY's address space at uspace::FB_VA --
-# 4 GiB, the fourth kernel-owned window -- with Normal attributes, because the
-# GPU surface is RAM (G5; a firmware framebuffer is mapped Device). pages=469 is
-# ceil(3200 * 600 / 4096): 1 920 000 bytes is 468.75 pages, so the last page
-# runs 0x400 bytes past the framebuffer and TTY must never store there (it
-# bounds every store by w x h, not by pages). Map one page fewer and TTY
-# faults painting the bottom of the screen. Ends `pa=0x...`, unasserted, as
-# above. Note the prefix cannot be satisfied by TTY's UART line
-# (`[devmap] tty va=`): `tty fb va=` is its own text.
+# 4 GiB, the fourth kernel-owned window -- with Normal attributes on the
+# default machine, because the GPU surface is RAM (G5), and Device attributes
+# on the ramfb machine, where it is the firmware's; the line does not print
+# which. pages=469 is ceil(3200 * 600 / 4096): 1 920 000 bytes is 468.75
+# pages, so the last page runs 0x400 bytes past the framebuffer and TTY must
+# never store there (it bounds every store by w x h, not by pages). Map one
+# page fewer and TTY faults painting the bottom of the screen. Ends
+# `pa=0x...`, the allocator's choice or the firmware's, unasserted. Note the
+# prefix cannot be satisfied by TTY's UART line (`[devmap] tty va=`): `tty fb
+# va=` is its own text.
 [devmap] tty fb va=0x100000000 pages=469
 
 # TTY's verdict (spec F9), printed once, after it has asked GET_FRAMEBUFFER,
@@ -1843,13 +1847,17 @@ minix.rs battery: kbd ok n=14
 # modern transport. Until this slice packed an ELF for proc slot 14 the same
 # device printed `skip=no-module for=vnet`.
 #
-# Since slice 6.10 (G2, G4) the card shares its page: tools/qemu-run.sh puts a
-# virtio-gpu-device on bus 25, the next slot of the same page. A page holding
-# two present devices is mapped to nobody, so vnet is assigned `access=devio`
-# -- no `[devmap] vnet` line (forbidden), every register access one SYS_DEVIO
-# kernel call through driver-rt's DevioTransport -- and every vnet line below
-# is the same driver's, above the Transport trait, re-proved over the kernel.
-[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
+# The probe's line for that assignment, `[virtio] slot=24 pa=0xa003000 id=1
+# ver=2 drv=vnet`, is NOT in this file (pre-Phase-7 chunk 9): it ends
+# differently on the two machines, and each machine's own file requires its
+# spelling. On the default machine the card shares its register page with the
+# GPU (slice 6.10, G2, G4), is assigned `access=devio` and is mapped nothing
+# (tests/qemu-boot.gpu.{expected,forbidden}); on the MINIXRS_FB=ramfb machine
+# it has the page to itself and the kernel maps it, `[devmap] vnet ...`
+# (tests/qemu-boot.ramfb.{expected,forbidden}). Every `[diag vnet]` line
+# below is the driver's own, above driver-rt's Transport trait, and is printed
+# the same over either transport -- which is why those lines ARE common, and
+# why a full boot of each machine proves the driver over each.
 
 # The card's DMA window: the same 16 pages at the same VA every other virtio
 # driver is given. Printed since slice 6.9 and required since pre-Phase-7
@@ -1858,13 +1866,8 @@ minix.rs battery: kbd ok n=14
 # memory map.
 [dma] vnet va=0xc0000000 pages=16
 
-# Slot 25: the GPU (slice 6.10, G12), DeviceID 16, in vnet's page at PA
-# 0xa003200 (measured, 6.10 Task 0), assigned to vgpu (proc slot 15, G1) --
-# and, its page being vnet's, as devio too: no `[devmap] vgpu` line, only its
-# interrupt line and its DMA run, the 16 pages every virtio driver gets. Until
-# slice 6.10 Task 3 packed an ELF for the slot it printed `skip=no-driver`.
-[virtio] slot=25 pa=0xa003200 id=16 ver=2 drv=vgpu access=devio
-[dma] vgpu va=0xc0000000 pages=16
+# (Slot 25, the GPU's, and its `[dma] vgpu` run exist on the default machine
+# only: tests/qemu-boot.gpu.expected.)
 
 # The driver's verdict on its bring-up (spec N3, N4): the mapping, the DMA
 # cookie, magic/version/DeviceID 1, the negotiation, the MAC read, both queues
@@ -1938,38 +1941,16 @@ minix.rs battery: kbd ok n=14
 # N8 shape: GET_FRAMEBUFFER -- TTY's alone -- must answer EPERM, and a
 # SYS_DEVIO read at offset 0x200, one past the end of vgpu's own 0x200-byte
 # slot, must answer EINVAL (devio_check's upper bound: the slot is the
-# boundary). n=2 is the two cases. A boot with no GPU assigned expects EPERM
-# for the second case instead (no devio assignment) and prints the same line.
-# `deny FAIL case=<i> rc=<rc>` is forbidden.
+# boundary). n=2 is the two cases. A boot with no GPU assigned -- the
+# MINIXRS_FB=ramfb machine -- expects EPERM for the second case instead (no
+# devio assignment) and prints the same line, which is why this one line of
+# the driver's is common. `deny FAIL case=<i> rc=<rc>` is forbidden.
 [diag vgpu] deny ok n=2
 
-# Bring-up (G7): adopt (devio, DeviceID 16), GET_SCANOUT and the surface
-# checked as B8G8R8X8, VERSION_1 negotiated and nothing else, controlq sized
-# and enabled (cursorq left disabled), DRIVER_OK, the interrupt claimed, then
-# GET_DISPLAY_INFO answered by interrupt. features= is VERSION_1 alone,
-# whatever the device offers (it OFFERS 0x10130000002 -- EDID, INDIRECT_DESC,
-# EVENT_IDX, VERSION_1 and RING_RESET; measured, 6.10 Task 3b). q0= is
-# controlq's size: driver-rt's QUEUE_SIZE (8) under the device's QueueNumMax
-# (1024 for both queues, measured). display= is scanout 0's size as the
-# device reports it -- the `xres`/`yres` tools/qemu-run.sh asks for. Reported,
-# not required (G7).
-[diag vgpu] virtio ok features=0x100000000 q0=8 display=800x600
-
-# Steps 2-4 (G7), each answered OK_NODATA by interrupt: RESOURCE_CREATE_2D
-# (resource 1, B8G8R8X8_UNORM, the surface's 800x600), ATTACH_BACKING (one
-# entry: the surface's PA, pitch * height bytes) and SET_SCANOUT (scanout 0,
-# rect 0,0,800,600). fmt= is in the line on purpose: the console is grey on
-# black, so a red/blue swap would pass the screen check (spec section 3,
-# mutation 5). A failed step prints `FAIL <step> type=<resp>` (forbidden).
-[diag vgpu] scanout ok res=1 w=800 h=600 fmt=B8G8R8X8
-
-# The first flush pair (G8) -- TRANSFER_TO_HOST_2D and RESOURCE_FLUSH over the
-# whole surface -- came back OK_NODATA. Bring-up posts it, so whatever TTY drew
-# before the scanout existed is shown; every later pair, started by TTY's
-# NOTIFY after a console write, is silent. That the pixels reach the display
-# and keep reaching it is the screen check's to say (tools/screendump.sh, which
-# since this slice dumps the GPU), not this line's.
-[diag vgpu] flush ok n=1
+# (The driver's three bring-up lines -- `virtio ok`, `scanout ok`, `flush ok
+# n=1` -- need a GPU and are in tests/qemu-boot.gpu.expected; the ramfb
+# machine requires `[diag vgpu] no device` in their place and forbids all
+# three.)
 
 # ---------------------------------------------------------------------------
 # Pre-Phase-7 chunk 8: processes from C -- /bin/spawn, and /bin/args with

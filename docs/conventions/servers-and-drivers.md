@@ -1750,7 +1750,7 @@ anything that shifts when a server first blocks**:
   the boot is many times slower than the default one. The timeout the last one was run under, and
   how long it took, are in [`build-and-boot.md`](./build-and-boot.md)'s boot-command block ("A boot
   WITH the demo stubs").
-- It must pass `check-boot-log.sh disk` **but for one line**: `MISSING [idle] wake ok`, which a
+- It must pass `check-boot-log.sh gpu` **but for one line**: `MISSING [idle] wake ok`, which a
   stubs-on boot can never print. Any other `MISSING` or any `FORBIDDEN` is a finding. The same log
   must pass `check-boot-log.sh stubs` whole.
 - Record the boot in the slice's phase-file record; nothing in CI will.

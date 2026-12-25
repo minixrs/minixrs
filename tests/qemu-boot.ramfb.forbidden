@@ -1,0 +1,43 @@
+# tests/qemu-boot.ramfb.forbidden -- substrings forbidden IN ADDITION to
+# tests/qemu-boot.forbidden on the FIRMWARE-FRAMEBUFFER machine
+# (MINIXRS_FB=ramfb). One literal substring per line; blank lines and '#'
+# comments are ignored. tools/check-boot-log.sh applies it to a `ramfb` boot
+# and to no other. New in pre-Phase-7 chunk 9 (spec R8);
+# tests/qemu-boot.ramfb.expected says what the machine is.
+#
+# Every line here is HEALTHY on the default machine: each is a substring of a
+# line tests/qemu-boot.gpu.expected requires there. Together with
+# the three lines the expected file adds, they are what makes a
+# default-machine log fail the `ramfb` check: without them a boot that lost
+# its `MINIXRS_FB=ramfb` on the way to QEMU -- and so ran the GPU machine a
+# second time -- would be told apart only by three missing lines, and a boot
+# that attached BOTH displays by nothing at all.
+
+# The kernel allocated a GPU surface. It does that only when a GPU was
+# assigned AND no firmware framebuffer was accepted (an accepted one wins and
+# nothing more is printed). So this line here means both halves of the
+# machine went wrong: a GPU was attached, and the firmware's framebuffer was
+# absent or refused.
+[fb] gpu
+
+# The probe assigned a device to vgpu. Slot 25 is empty here; whatever it
+# found there, or anywhere, this machine has no GPU to assign. Prefix-free on
+# purpose (the slot and PA are not this line's business).
+drv=vgpu
+
+# A driver was assigned its registers through SYS_DEVIO. That happens only to
+# the devices of a SHARED register page, and tools/qemu-run.sh puts one device
+# in each page on this machine. On vnet's line it would mean the probe counted
+# a second device in the card's page -- and then the required `[devmap] vnet`
+# line is missing too. Unprefixed, so any driver's assignment is covered.
+access=devio
+
+# vgpu brought a device up, set a scanout, flushed a surface: its three
+# success lines on the default machine, none of which can be true of a
+# machine with no GPU. Each is forbidden by its fixed prefix, so a different
+# feature set or display size is caught as well. (The required `[diag vgpu]
+# no device` going missing says the same thing once; these say which step a
+# driver that wrongly found a device reached.)
+[diag vgpu] virtio ok
+[diag vgpu] scanout ok
+[diag vgpu] flush ok
