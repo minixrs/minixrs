@@ -1265,12 +1265,12 @@ the reboot, 11 and 1 for the stubs.
 
   After its `bdev.root` line each prints the same: `mount FAIL rc=-5`, `bdev.tail FAIL rc=-5`,
   `bdev.partial FAIL prime rc=-5`, `bdev.minor FAIL read rc=-216` and nine `bdev.deny FAIL <name>
-  rc=-216` — fourteen `[diag mfs]` failure lines with the first, at lines 192 to 205 of a 351-line
-  log and 173 to 188 of a 345-line one — then VFS's `fs.mount FAIL rc=-5`, `exec.stage FAIL setup
-  mount` and `fs.deny FAIL setup mount`. `init` prints `hello via VFS write`; the battery, which is
-  in the boot archive, runs, prints a `FAIL` for each file proof and each exec (`rc=-5`), prints
-  `dev.zero ok n=64` and `dev.null ok n=33`, and comes to rest at `kbd wait`. Against `gpu` the two
-  logs are 63 missing and 21 forbidden, and 67 and 21.
+  rc=-216` — fourteen `[diag mfs]` failure lines with the first, between lines 192 and 205 of a
+  351-line log and between 173 and 188 of a 345-line one — then VFS's `fs.mount FAIL rc=-5`,
+  `exec.stage FAIL setup mount` and `fs.deny FAIL setup mount`. `init` prints `hello via VFS write`;
+  the battery, which is in the boot archive, runs, prints a `FAIL` for each file proof and each exec
+  (`rc=-5`), prints `dev.zero ok n=64` and `dev.null ok n=33`, and comes to rest at `kbd wait`.
+  Against `gpu` the two logs are 63 missing and 21 forbidden, and 67 and 21.
 - **The mutations**, each applied, observed and reverted:
 
 | Mutation                                          | Host tests                                                  | Boot                                                                                                                                                                                                  |
