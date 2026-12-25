@@ -239,6 +239,11 @@ setup path for a transport no current device needs.
 
 ### H5. The root backend is chosen by what is attached
 
+*Superseded by
+[pre-Phase-7 chunk 9](./phase-7-prep.md#chunk-9-the-ramdisk-ruling-h7-and-the-firmware-framebuffer-boot):
+the ramdisk root is retired, MFS mounts through `vblk` or not at all, and the boot named below is
+`MINIXRS_ROOT=rootless`, hand-run. The text is kept as Phase 6 decided it.*
+
 virtio-blk publishes itself to DS **whenever H2 found it a device**, in `init_fresh` and before
 anything that can block; whether the device carries a minix.rs root is decided afterwards. A driver
 with a device but no root answers `ENXIO` to every BDEV request, on every minor. MFS asks DS for the

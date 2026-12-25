@@ -233,9 +233,10 @@ fi
 # The root (slice 6.4, spec P4: the machine always boots from the disk image,
 # so what differs is whether the image carries a root partition and which
 # transport it sits on). One driver serves a root, `vblk`, and MFS mounts
-# through nothing else: the two modes without a root END IN A FAILURE MFS
-# names, `[diag mfs] bdev.root FAIL ...`, and mount nothing (pre-Phase-7 chunk
-# 9, spec R4/R5).
+# through nothing else: the two modes without a root REACH A FAILURE MFS
+# names, `[diag mfs] bdev.root FAIL ...`, mount nothing, and run on to the
+# battery's keyboard wait with every file operation failing (pre-Phase-7
+# chunk 9, spec R4/R5).
 #
 #   MINIXRS_ROOT=disk      (default) the image has the ESP and the root
 #                          partition. `vblk` finds the root by its GPT type GUID

@@ -1681,8 +1681,9 @@ fn root_device<'a>(
 ///
 /// Every request made through it goes to [`NONE`], which the kernel refuses in
 /// the trap, so [`Blocks::read`] and [`Blocks::write`] answer `EIO` without a
-/// message reaching any process — the refusing `vblk` included. `FS_READSUPER`'s retry ([`do_readsuper`]) fails the same way each
-/// time, so the server stays unmounted for the life of the boot.
+/// message reaching any process — the refusing `vblk` included.
+/// `FS_READSUPER`'s retry ([`do_readsuper`]) fails the same way each time, so
+/// the server stays unmounted for the life of the boot.
 #[cfg_attr(test, allow(dead_code))]
 fn no_device(buf: &mut [u8; MFS_BLOCK_SIZE]) -> Blocks<'_> {
     Blocks {
@@ -1703,8 +1704,9 @@ fn no_device(buf: &mut [u8; MFS_BLOCK_SIZE]) -> Blocks<'_> {
 /// [`Blocks::buf`].
 ///
 /// On failure the grant id is [`GRANT_INVALID`], every read fails the kernel's
-/// grant check, the mount fails, and the server answers `ENODEV` to everything:
-/// degraded and still replying.
+/// grant check, the mount fails, and the server answers `EIO` to every
+/// `FS_READSUPER` retry and `ENODEV` to any other request: degraded and still
+/// replying.
 #[cfg_attr(test, allow(dead_code))]
 fn device<'a>(
     grants: &mut GrantPool<GRANT_SLOTS>,

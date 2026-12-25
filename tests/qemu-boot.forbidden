@@ -226,8 +226,9 @@ devio FAIL
 # or not at all, and says which refusal it met on this one line: `vblk=absent`
 # -- DS has no `vblk`, the driver was given no device -- or `vblk rc=<n>` --
 # the driver answered MFS's zero-length probe read with something other than 0
-# (rc=-6, ENXIO: a disk with no root partition). MFS then mounts nothing and
-# answers ENODEV, so `[diag mfs] mount FAIL` and the rest of this file's MFS
+# (rc=-6, ENXIO: a disk with no root partition). MFS then mounts nothing --
+# FS_READSUPER answers EIO on every retry, any other request ENODEV -- so
+# `[diag mfs] mount FAIL` and the rest of this file's MFS
 # and VFS lines follow it. Until that chunk these two states were a healthy
 # fallback to a ramdisk root, spelt `bdev.ds ok name=memory` and `bdev.root
 # vblk rc=<n> fallback=memory`; no code prints either any more, so neither is

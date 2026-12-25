@@ -338,19 +338,20 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         //
         //     ds  <  tty  <  memory  <  mfs  <  vfs  <  pm
         //
-        // TTY and MEM before VFS/MFS (their clients), **MEM before MFS**
-        // (MFS's `bdev.ds` lookup), **MFS before VFS** (VFS's `fs.ds` lookup),
-        // and — since slice 5.9 made PM a client of VFS for `VFS_EXEC_STAGE` —
-        // **VFS before PM** (PM's `vfs.ds` lookup). Each of those three lookups
-        // has a `boot_endpoint` fallback and a distinguishable diag line, so a
-        // regression here turns CI red on the `bdev.ds ok` / `fs.ds ok` /
+        // TTY and MEM before VFS (their client: `mem.ds` is VFS's lookup; MFS
+        // has not looked `memory` up since pre-Phase-7 chunk 9 retired the
+        // ramdisk root), **MFS before VFS** (VFS's `fs.ds` lookup), and —
+        // since slice 5.9 made PM a client of VFS for `VFS_EXEC_STAGE` —
+        // **VFS before PM** (PM's `vfs.ds` lookup). Each of those lookups has
+        // a `boot_endpoint` fallback and a distinguishable diag line, so a
+        // regression here turns CI red on the `mem.ds ok` / `fs.ds ok` /
         // `vfs.ds ok` markers specifically rather than hanging.
         //
         // virtio-blk sits **after memory and before mfs**, and since slice 6.3
         // that is load-bearing: `vblk` publishes its name in `init_fresh` and
-        // MFS's root-device lookup must find it (`vblk < mfs`). Unlike the two
-        // links above, a miss here prints no FAIL line of its own — MFS takes
-        // `memory` — so it is the disk boot's marker set that catches it.
+        // MFS's root-device lookup must find it (`vblk < mfs`). This lookup
+        // has no fallback: a miss is `[diag mfs] bdev.root FAIL vblk=absent`,
+        // which every marker set forbids, and MFS mounts nothing.
         //
         // virtio-console sits **directly after virtio-blk**, and the one link
         // it adds to the chain is `vcon < vfs` (slice 6.6): `vcon` publishes

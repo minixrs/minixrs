@@ -379,8 +379,9 @@ execs) and begins `minix.rs battery: `.
     tests;` kept in its own file outside `tests/`, or a library's library. A `.S` file holding
     `FAIL` is not parsed, and a fragment it cannot follow to a whole line is listed under "could not
     derive" rather than dropped. A variant that a marker only *continues* (the marker is longer than
-    the variant) is reported as partially covered and does not fail the run. A few properties of the
-    checker matter when you're reading its output rather than just running it:
+    the variant) is reported as partially covered and does not fail the run.
+
+A few properties of the checker matter when you're reading its output rather than just running it:
 
 - **The marker files test first occurrences only**, never counts — keep expectations timing-robust,
   since CI's host and the local one run the boot at different speeds (the runner reaches the markers

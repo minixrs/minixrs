@@ -1790,8 +1790,8 @@ from `OutOfRange` (past the single-indirect span) — explicit, never silent zer
 
 ### Degraded, never fatal
 
-MFS is **degraded, never fatal and never a panic** past `sef_startup`: a failed mount means `ENODEV`
-to everything.
+MFS is **degraded, never fatal and never a panic** past `sef_startup`: a failed mount means `EIO` to
+`FS_READSUPER` on every retry, so to every client's open, and `ENODEV` to any other request.
 
 **Every device-derived loop bound has a cap** — `walk::dir_size`'s `MAX_DIR_BYTES`, `size < 0 →
 EIO`, `zone_ok` before every read. A corrupt `size = i32::MAX` would otherwise spin MFS, blocking

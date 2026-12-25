@@ -25,8 +25,9 @@
 //!
 //! The consequence worth stating: **module names and paths are disjoint
 //! namespaces**. Only the name form reaches `module_by_name`, so nothing that
-//! resolves a *path* can name the `rootfs` blob — which is the warning
-//! `com::ROOTFS_MODULE_NAME` has been carrying since slice 5.7.
+//! resolves a *path* can name a boot module. (Slice 5.7 wrote that rule for
+//! the `rootfs` blob, a module that was not an ELF; pre-Phase-7 chunk 9
+//! stopped packing it, and the rule holds for the modules that remain.)
 
 use minixrs_kernel_shared::callnr::EXEC_NAME_LEN;
 use minixrs_kernel_shared::error::{EINVAL, ENAMETOOLONG};

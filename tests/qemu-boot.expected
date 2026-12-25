@@ -1596,7 +1596,7 @@ minix.rs battery: stdin ok n=15
 # spec P5-P7). After bring-up the driver reads the GPT -- blocks 0-4 of the
 # whole disk -- THROUGH THE QUEUE, each read completed by a real interrupt it
 # blocked in receive for, selects the one partition carrying the root type GUID
-# (kernel-shared's ROOT_PARTITION_TYPE_GUID), and applies the memory driver's
+# (kernel-shared's ROOT_PARTITION_TYPE_GUID), and applies its
 # device-level checks to THAT extent: the image label in its first block, the
 # header's block count against the partition's, and the tail label in its last
 # block. blocks= is the partition's size (ROOTFS_IMAGE_BLOCKS = 512). part=2 is
@@ -1750,7 +1750,7 @@ minix.rs battery: persist gen=0
 # (a firmware framebuffer refused) are forbidden on every boot.
 
 # The framebuffer's pages mapped into TTY's address space at uspace::FB_VA --
-# 4 GiB, the fourth kernel-owned window -- with Normal attributes on the
+# 4 GiB, the highest kernel-owned window -- with Normal attributes on the
 # default machine, because the GPU surface is RAM (G5), and Device attributes
 # on the ramfb machine, where it is the firmware's; the line does not print
 # which. pages=469 is ceil(3200 * 600 / 4096): 1 920 000 bytes is 468.75
