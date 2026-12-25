@@ -83,7 +83,7 @@ for the reboot, and one pair and two forbidden files for the stubs boot:
 
 | Pair                                      | Checked for                                           | Holds                                                                                                                    |
 | ----------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `tests/qemu-boot.expected` / `.forbidden` | every full boot; the `.forbidden` half, the stubs too | everything that must hold on either machine — the disk root included; forbids the fallback to the ramdisk                |
+| `tests/qemu-boot.expected` / `.forbidden` | every full boot; the `.forbidden` half, the stubs too | everything that must hold on either machine — the disk root included; forbids `bdev.root FAIL`, a boot with no root      |
 | `tests/qemu-boot.gpu.*`                   | a `gpu` boot; the `.forbidden` half, the stubs too    | `[fb] gpu`, `vnet`'s and `vgpu`'s `access=devio`, `vgpu`'s bring-up; forbids `[devmap] vnet` and `[diag vgpu] no device` |
 | `tests/qemu-boot.ramfb.*`                 | a `ramfb` boot                                        | `[fb] ok … usable=0`, `[devmap] vnet …`, `[diag vgpu] no device`; forbids `[fb] gpu`, `access=devio`, `vgpu`'s bring-up  |
 | `tests/qemu-boot.reboot.*`                | the reboot only                                       | `persist gen=1` and the two lines saying the root is the disk's; forbids `persist gen=0`                                 |
@@ -109,21 +109,27 @@ execs) and begins `minix.rs battery: `.
   the two forbidden lines, from the `gpu` file.
 - **Every full boot has its root on the boot disk, and the common pair says so** (pre-Phase-7 chunk
   9). The device's bring-up, `[diag vblk] root ok …`, the flush, `bdev.ds ok name=vblk` and
-  `bdev.minor ok` are required of every full boot, and the five lines of a root that did not come
-  from the disk are forbidden: `bdev.ds ok name=memory`, `bdev.root vblk`, `[diag vblk] no device`,
-  `[diag vblk] root FAIL` and `bdev.minor absent`. That forbidden half is what closes H5's silent
-  fallback — the filesystem markers all pass whichever driver serves the root, so without it a disk
-  boot that fell back to the ramdisk would look healthy. Until chunk 9 these thirteen lines were a
-  per-backend pair, `tests/qemu-boot.disk.*`, beside a second one for a **checked ramdisk boot**
-  (the same image without its root partition, which `vblk` brings up and declines and MFS falls back
-  from) that required three of the five; that boot left CI, its pair was deleted, and the disk pair
-  was folded in. The stubs boot reads the common forbidden file, so it forbids the five as well.
-- **A boot without a disk root has no checked boot and passes no marker set.** The no-root fallback
-  (`MINIXRS_ROOT=ramdisk`) and the no-device state (`MINIXRS_ROOT=nodisk`: `[diag vblk] no device`,
-  a DS miss in MFS) are reached by hand only, and each log fails `check-boot-log.sh gpu` by design,
-  on the lines above — measured for the fallback on 2026-12-25: four missing (`root ok`, `flush ok`,
-  `name=vblk`, `bdev.minor ok`) and four forbidden (`name=memory`, `bdev.root vblk`, `root FAIL`,
-  `bdev.minor absent`), nothing else.
+  `bdev.minor ok` are required of every full boot, and the four lines of a boot with no disk root
+  are forbidden: `[diag mfs] bdev.root FAIL`, `[diag vblk] no device`, `[diag vblk] root FAIL` and
+  `bdev.minor absent`. **No root is a failure MFS names, not a fallback**: it mounts through `vblk`
+  or not at all, and prints `bdev.root FAIL vblk=absent` (no `vblk` in DS) or `bdev.root FAIL vblk
+  rc=<n>` (the driver's answer to MFS's probe, verbatim). Until chunk 9 these states were a healthy
+  fallback to a ramdisk root that passed every filesystem marker — phase decision H5's silent
+  fallback, which the forbidden lines `name=memory` and `bdev.root vblk` existed to close — and the
+  lines were a per-backend pair, `tests/qemu-boot.disk.*`, beside a second one for a **checked
+  ramdisk boot** (the same image without its root partition) that required three of them; that boot
+  left CI, its pair was deleted, the disk pair was folded in, and then the fallback itself was
+  removed. The stubs boot reads the common forbidden file, so it forbids the four as well.
+- **A boot without a disk root has no checked boot and passes no marker set.** The disk with no root
+  partition (`MINIXRS_ROOT=rootless`: `[diag vblk] root FAIL no root partition`, `bdev.root FAIL
+  vblk rc=-6`) and the no-device state (`MINIXRS_ROOT=nodisk`: `[diag vblk] no device`, `bdev.root
+  FAIL vblk=absent`) are reached by hand only. Neither mounts anything, so each log fails
+  `check-boot-log.sh gpu` widely and by design — measured on 2026-12-25, fed and not typed: 63
+  missing and 21 forbidden lines for `rootless`, 67 and 21 for `nodisk`. After MFS's one line come
+  its `mount FAIL rc=-5` and a `FAIL` from each device probe, VFS's `fs.mount FAIL rc=-5`,
+  `exec.stage FAIL setup mount` and `fs.deny FAIL setup mount`, and the battery's `FAIL` for every
+  proof that opens or execs a file. The boot does not panic and does not spin: `init` and the
+  battery are in the boot archive and run, and the battery reaches `kbd wait` as on any boot.
 - **The kind argument is required, and there is no way to check the common pair alone.** The common
   files cannot tell one machine from the other, and a log checked as the wrong machine must fail:
   each machine's pair requires a line the other's forbids (the rule above).
@@ -362,8 +368,9 @@ execs) and begins `minix.rs battery: `.
     boot of one machine prints it, and then it goes in the *other* machine's file only. No `FAIL`
     family is in a per-machine file today (`[diag vgpu] no device` is not a `FAIL` line); `[diag
     vblk] root FAIL`, which the checked ramdisk boot required one spelling of until pre-Phase-7
-    chunk 9, is common now. The script counts a family as covered when *any* forbidden file has it,
-    so it cannot check the placement; the two full boots do.
+    chunk 9, is common now, and so is that chunk's `[diag mfs] bdev.root FAIL`. The script counts a
+    family as covered when *any* forbidden file has it, so it cannot check the placement; the two
+    full boots do.
   - **Its stated limits** (the script's header has them in full). It does not know whether a literal
     is ever printed: a `const`, a `Display` arm and a dead function all count, and a library's
     literals are attributed to every crate that links it — which is why `[diag tty] virtio FAIL` is
@@ -1114,10 +1121,11 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   [`servers-and-drivers.md`](./servers-and-drivers.md#writing-probes-and-denial-batteries)). A
   prediction that cannot name its test is a guess that the coverage exists.
 - **A refusal path needs a boot that provokes the refusal.** CI's boots prove a disk with a root and
-  a disk without one (the fallback, since 6.4). Every other refusal — a read-only disk, a damaged
-  partition table, a disk with no table at all — and the no-device state are boots run by hand with
-  `MINIXRS_VBLK_IMAGE` / `MINIXRS_VBLK_DRIVE_OPTS` / `MINIXRS_ROOT=nodisk` and recorded in the phase
-  file, because CI runs none of them.
+  nothing else (from 6.4 until pre-Phase-7 chunk 9 they also proved a disk without one, which was
+  then a fallback to the ramdisk). Every refusal — a disk with no root partition, a read-only disk,
+  a damaged partition table, a disk with no table at all — and the no-device state are boots run by
+  hand with `MINIXRS_ROOT=rootless` / `MINIXRS_VBLK_IMAGE` / `MINIXRS_VBLK_DRIVE_OPTS` /
+  `MINIXRS_ROOT=nodisk` and recorded in the phase file, because CI runs none of them.
 - **The firmware writes to a writable boot disk, so boot a damaged-table image read-only.** edk2
   repairs a damaged primary GPT header or entry array from the backup copy *before the kernel runs*
   (6.4: one bit flipped in either, and the driver printed `root ok` with the full disk set passing).

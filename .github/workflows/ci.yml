@@ -589,9 +589,11 @@ jobs:
       #            while the servers are still starting -- and the common
       #            forbidden file with the default machine's and the stubs' own.
       #
-      # No boot here has a disk without a root partition, none attaches no
-      # disk at all, and none uses virtio-blk-PCI: the last is
-      # MINIXRS_ROOT=nodisk, hand-run only.
+      # No boot here has a disk without a root partition (that is
+      # MINIXRS_ROOT=rootless), none attaches no disk at all, and none uses
+      # virtio-blk-PCI (MINIXRS_ROOT=nodisk). Both are hand-run only, and
+      # since pre-Phase-7 chunk 9 neither mounts a root: MFS prints
+      # `bdev.root FAIL` and no marker set passes.
       #
       # THE ORDER IS LOAD-BEARING. tools/qemu-run.sh REBUILDS target/disk.img
       # on every MINIXRS_ROOT=disk boot that does not name MINIXRS_VBLK_IMAGE,

@@ -35,11 +35,13 @@
 # spec R8). `disk` was the default full boot's name while the second pair was
 # per root backend; every full boot has a disk root now, so against `ramfb` it
 # would name two different things -- say `gpu`. `ramdisk` was the checked boot
-# of a disk with no root partition, on which MFS fell back to the ramdisk; that
-# boot left CI with the chunk, its pair (tests/qemu-boot.ramdisk.*) is
-# deleted, and the disk root's pair (tests/qemu-boot.disk.*) is folded into
-# the common one -- which therefore FORBIDS the fallback's lines. So a boot
-# with no root on its disk, or with no virtio-mmio disk at all
+# of a disk with no root partition, on which MFS mounted a ramdisk root
+# instead; that boot left CI with the chunk, its pair
+# (tests/qemu-boot.ramdisk.*) is deleted, the disk root's pair
+# (tests/qemu-boot.disk.*) is folded into the common one, and MFS mounts
+# through the disk or not at all -- `[diag mfs] bdev.root FAIL`, which the
+# common file forbids. So a boot with no root on its disk
+# (MINIXRS_ROOT=rootless), or with no virtio-mmio disk at all
 # (MINIXRS_ROOT=nodisk), has no check here and its log fails `gpu` by design.
 #
 # `reboot` is the second boot of the disk image a `gpu` boot left behind
@@ -63,8 +65,8 @@
 # vgpu] no device`) were in the common file, and so applied to this boot,
 # until chunk 9 moved them out for the ramfb machine's sake; the stubs boot
 # is of the default machine and must go on forbidding them. (The same chunk's
-# fold ADDED five lines to what this boot forbids -- the disk root's, the
-# fallback to the ramdisk among them -- which a stubs boot, being a disk boot,
+# fold ADDED lines to what this boot forbids -- the disk root's, MFS's
+# `bdev.root FAIL` among them -- which a stubs boot, being a disk boot,
 # must not print either.) A default boot's log fails `stubs` (the stubs' lines
 # are missing and the idle line is forbidden), and a stubs-on log fails `gpu`
 # (the idle line and everything past the point it was stopped at are missing).

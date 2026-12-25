@@ -87,30 +87,35 @@ MINIXRS_SDK=/nonexistent timeout 60 cargo run -p minixrs-kernel --target aarch64
   < <(tools/feed-console.sh disk.log) > disk.log 2>&1
 wait "$dumper"   # 0 only with a typed=yes and a scrolled=yes verdict
 
-# ONE DISK, THREE ROOT BACKENDS (slice 6.4; two backends since 6.3). The machine
-# boots from ONE disk: a GPT image holding a FAT32 ESP (Limine, limine.conf, the
-# kernel) and, on a disk boot, the MinixFS root partition. The firmware reads
-# the kernel from it and `vblk` then drives the same device. `MINIXRS_ROOT`
-# selects what is on the image and which transport it sits on:
+# ONE DISK, ONE ROOT, AND TWO WAYS TO HAVE NONE (slice 6.4; pre-Phase-7 chunk
+# 9). The machine boots from ONE disk: a GPT image holding a FAT32 ESP (Limine,
+# limine.conf, the kernel) and, on a disk boot, the MinixFS root partition. The
+# firmware reads the kernel from it and `vblk` then drives the same device.
+# MFS mounts the root through `vblk` or not at all. `MINIXRS_ROOT` selects what
+# is on the image and which transport it sits on:
 #
-#   MINIXRS_ROOT=disk     (the default, i.e. the command above) target/disk.img:
-#                         ESP + root partition, on virtio-mmio. `vblk` finds the
-#                         root by its GPT type GUID; MFS mounts through `vblk`.
-#   MINIXRS_ROOT=ramdisk  target/disk-rootless.img: the same image WITHOUT the
-#                         root partition (same size), on virtio-mmio. `vblk`
-#                         brings it up, prints `root FAIL no root partition`, MFS
-#                         prints `bdev.root vblk rc=-6 fallback=memory` and mounts
-#                         the `memory` ramdisk. This is the no-root FALLBACK boot.
-#                         Hand-run only since pre-Phase-7 chunk 9: CI no longer
-#                         boots it, its marker pair is deleted, and its log
-#                         fails `check-boot-log.sh gpu` by design.
-#   MINIXRS_ROOT=nodisk   the rootless image as virtio-blk-PCI: the firmware
-#                         reads it, minix.rs has no PCI, so `vblk` prints `no
-#                         device` and MFS finds no `vblk` in DS. Hand-run only --
-#                         CI does not boot it and it has no marker pair (how its
-#                         log fares against the marker files is under "A boot
-#                         without a disk root has no checked boot" in
-#                         ./testing-and-markers.md#markers).
+#   MINIXRS_ROOT=disk      (the default, i.e. the command above) target/disk.img:
+#                          ESP + root partition, on virtio-mmio. `vblk` finds the
+#                          root by its GPT type GUID; MFS mounts through `vblk`.
+#   MINIXRS_ROOT=rootless  target/disk-rootless.img: the same image WITHOUT the
+#                          root partition (same size), on virtio-mmio. `vblk`
+#                          brings it up, prints `root FAIL no root partition`, MFS
+#                          prints `bdev.root FAIL vblk rc=-6` and mounts nothing.
+#                          Hand-run only: CI does not boot it, it has no marker
+#                          pair, and its log fails `check-boot-log.sh gpu` by
+#                          design.
+#   MINIXRS_ROOT=nodisk    the rootless image as virtio-blk-PCI: the firmware
+#                          reads it, minix.rs has no PCI, so `vblk` prints `no
+#                          device`, MFS finds no `vblk` in DS, prints `bdev.root
+#                          FAIL vblk=absent` and mounts nothing. Hand-run only,
+#                          as `rootless` is.
+#
+# Neither boot without a root is a healthy one: both come up, the servers answer,
+# every file operation fails, and no program on the root is exec'd (what the
+# logs hold is under "A boot without a disk root has no checked boot" in
+# ./testing-and-markers.md#markers). `MINIXRS_ROOT=ramdisk` is REFUSED by the
+# runner, exit 64: until pre-Phase-7 chunk 9 it was the name of the `rootless`
+# boot, on which MFS fell back to a ramdisk root, and that root is retired.
 #
 # THE OTHER MACHINE (pre-Phase-7 chunk 9). `MINIXRS_FB=ramfb` attaches the
 # firmware's framebuffer INSTEAD of the virtio GPU ("The display and the QMP
@@ -132,16 +137,15 @@ wait "$dumper"
 # runner starts through a nested `cargo run -q --release -p minixrs-mkimage`
 # (about a second once built; it does not wait on the outer cargo's lock). Its
 # inputs are the kernel ELF cargo handed the runner, Limine's BOOTAA64.EFI,
-# tools/limine.conf and -- for `disk` -- `rootfs.img`, which kernel/build.rs
-# writes beside the kernel ELF: the very bytes it packs into the boot archive as
-# the ramdisk, so the two backends serve one filesystem image. Rebuilt rather
+# tools/limine.conf and -- for `disk` -- `rootfs.img`, the root filesystem image
+# kernel/build.rs writes beside the kernel ELF. Rebuilt rather
 # than reused because the boot WRITES to its root: a reused image would make the
 # second run a different test from the first. The images always land in the
 # repository's own target/ (CARGO_TARGET_DIR is not honoured for them).
 # `MINIXRS_ROOT` is an environment variable, so like `$MINIXRS_SDK` it does not
 # survive into a separate shell invocation: set it on the command that boots.
 #
-# Two more knobs (a disk boot only; `ramdisk` and `nodisk` reject them, exit 64):
+# Two more knobs (a disk boot only; `rootless` and `nodisk` reject them, exit 64):
 #   MINIXRS_VBLK_IMAGE=<file>       attach that file AS-IS: no build, no copy, and
 #                                   the boot's writes land in it. The machine
 #                                   boots ENTIRELY from that file, so it needs
@@ -151,7 +155,7 @@ wait "$dumper"
 #                                   the firmware's boot-failure output.
 #   MINIXRS_VBLK_DRIVE_OPTS=<opts>  appended to the -drive argument, e.g.
 #                                   `readonly=on`: `vblk` then prints `root FAIL
-#                                   readonly` and MFS falls back. Without
+#                                   readonly` and MFS mounts nothing. Without
 #                                   MINIXRS_VBLK_IMAGE the fresh image is still
 #                                   built and the options apply to it.
 #
@@ -345,9 +349,9 @@ tools/check-boot-log.sh stubs stubs.log
 # tests/qemu-boot.reboot.expected/.forbidden and nothing else; `stubs` checks
 # tests/qemu-boot.stubs.expected, and tests/qemu-boot.stubs.forbidden with the
 # common and the `gpu` forbidden files. (`ramdisk` is refused too: no marker
-# set describes a boot without a disk root any more, and tools/diff-backends.sh,
-# which compared the two backends' logs, is gone with the second backend's
-# checked boot.)
+# set describes a boot without a disk root, and tools/diff-backends.sh,
+# which compared a disk-root boot's log with a ramdisk-root boot's, is gone
+# with the ramdisk root.)
 # Update the marker files in the same PR when trace formats or the boot roster
 # change, or the qemu-smoke CI job goes red. For the marker-file contract itself
 # (which file a marker belongs in, partial-log behavior, PASS-total counting),
@@ -684,8 +688,8 @@ hold the detail; the rules:
 ## The keyboard
 
 Since slice 6.8 `tools/qemu-run.sh` attaches one `virtio-keyboard-device` to **every** boot — disk,
-ramdisk, `nodisk`, the reboot, a hand-run one — so there is no keyboard-less machine to keep working
-and CI runs the driver a window boot uses.
+`rootless`, `nodisk`, the reboot, a hand-run one — so there is no keyboard-less machine to keep
+working and CI runs the driver a window boot uses.
 
 - **It is pinned to `virtio-mmio-bus.16`** (`BUS_VINPUT`): transport slot 16, the first slot of the
   third register page, PA `0xa002000`, INTID 64 — measured, not inferred (6.8 Task 0). The disk is
@@ -715,7 +719,7 @@ and CI runs the driver a window boot uses.
 ## The network card
 
 Since slice 6.9 `tools/qemu-run.sh` attaches one `virtio-net-device` to **every** boot — disk,
-ramdisk, `nodisk`, the reboot, a hand-run one — for the keyboard's reason: there is no NIC-less
+`rootless`, `nodisk`, the reboot, a hand-run one — for the keyboard's reason: there is no NIC-less
 machine to keep working, and CI runs the driver every other boot does.
 
 - **It is pinned to `virtio-mmio-bus.24`** (`BUS_VNET`): transport slot 24, the first slot of the

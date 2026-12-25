@@ -45,13 +45,15 @@ minix.rs booting on aarch64
 # rather than cosmetic: VM, then DS so every later DS_PUBLISH lands, then each
 # server before its first client's DS_RETRIEVE -- ds < tty < memory < vblk < mfs
 # < vfs < pm, vcon < vfs, and vinput < vfs.
-# MEM precedes MFS (MFS's `bdev.ds` lookup) and MFS precedes VFS (VFS's `fs.ds`
-# lookup). Both lookups fall back to boot_endpoint and say so, so a reordering
-# turns those two markers red rather than hanging the boot. vblk sits between
-# memory and mfs because MFS looks `vblk` up first (slice 6.3); a miss there has
-# no FAIL line and is caught by `[diag mfs] bdev.ds ok name=vblk ep=` going
-# missing (the virtio-blk block near the end of this file) and by the
-# forbidden file's `name=memory`.
+# vblk precedes MFS (MFS's `bdev.ds` lookup of `vblk`, slice 6.3) and MFS
+# precedes VFS (VFS's `fs.ds` lookup). VFS's lookup falls back to boot_endpoint
+# and says so, so a reordering turns that marker red rather than hanging the
+# boot. MFS's has no boot endpoint to fall back to: a miss is "no disk", MFS
+# prints the forbidden `[diag mfs] bdev.root FAIL vblk=absent` and mounts
+# nothing (pre-Phase-7 chunk 9; until then it mounted `memory`'s ramdisk
+# without a word, which is why memory once had to precede MFS too), and
+# `[diag mfs] bdev.ds ok name=vblk ep=` goes missing (the virtio-blk block near
+# the end of this file).
 # vcon sits directly after vblk; all its place has to satisfy is vcon < vfs
 # (VFS's `vcon.ds` lookup, which falls back and says so like the others -- the
 # marker is in the slice 6.6 block near the end of this file).
@@ -622,18 +624,15 @@ minix.rs hello: iov ok match=1
 
 # It resolves its block driver through DS rather than hard-coding a boot endpoint
 # -- the 5.3 contract, with the same non-deterministic-publish caveat (it works
-# because build.rs packs memory and vblk before mfs) and the same distinguishable
-# `bdev.ds FAIL ... fallback=` line. Since slice 6.3 the line names the driver
-# chosen: `name=vblk` when a disk carrying a root is attached, `name=memory`
-# otherwise. Every checked full boot has such a disk, so the name is asserted
-# too -- `[diag mfs] bdev.ds ok name=vblk ep=`, in the virtio-blk block near
-# the end of this file -- and `name=memory` is forbidden. (Until pre-Phase-7
-# chunk 9 WHICH name was the per-backend files' business, and
-# tools/diff-backends.sh checked that the two backends' [diag mfs] output
-# differed by this line, by the ramdisk boot's one fallback line and by the
-# verdict of the `bdev.minor` probe, and by nothing else. Nothing checks that
-# any more: there is one checked backend.)
-[diag mfs] bdev.ds ok name=
+# because build.rs packs vblk before mfs). The line that says so is
+# `[diag mfs] bdev.ds ok name=vblk ep=`, required in the virtio-blk block near
+# the end of this file; there is one driver to resolve and no other name the
+# line can carry. (Until pre-Phase-7 chunk 9 there were two, the line was
+# required here as the bare prefix `bdev.ds ok name=` so that either satisfied
+# it, and a lookup of `memory` that missed printed `bdev.ds FAIL ...
+# fallback=`. That lookup, its line and the prefix are gone with the ramdisk
+# root.) What MFS prints when there is NO driver to mount through is
+# `[diag mfs] bdev.root FAIL ...`, forbidden.
 
 # The mount: block 0 read over BDEV, its superblock decoded at byte 1024 and
 # VALIDATED as MinixFS v3. All three fields are constants, so all three are
@@ -673,15 +672,15 @@ minix.rs hello: iov ok match=1
 
 # A PARTIAL BDEV_WRITE (slice 6.3): the tail block's own first 16 bytes written
 # back to it, after a read of block 0 has left the driver's bounce buffer holding
-# a superblock. The contract is that the other 4080 bytes survive. `memory`
-# satisfies that with one copy; a sector device has to read the block before it
+# a superblock. The contract is that the other 4080 bytes survive. A
+# sector device has to read the block before it
 # overlays, and a driver that skips the read stores block 0's bytes in the tail
 # (`bdev.partial FAIL clobbered`). The filesystem never issues a partial write,
 # so without this line that read was covered by nothing -- which is what slice
 # 6.3's mutation 8 found. n=16 is IMAGE_LABEL_LEN.
 [diag mfs] bdev.partial ok n=16
 
-# Ten refusals, each well-formed but for one field: the minor no block driver
+# Nine refusals, each well-formed but for one field: the minor no block driver
 # serves, BDEV_MINOR_NONE (-> ENXIO, the driver's own minor check; it was the
 # literal 7 until slice 6.4, where `vblk` made 7 a GPT partition's minor and
 # refused it only because the boot disk has two), one block past the end (->
@@ -697,24 +696,25 @@ minix.rs hello: iov ok match=1
 # `verify_grant`, the guard that stops a client reading a device buffer back out
 # through a write-shaped request), a BDEV_WRITE to that same absent minor (->
 # ENXIO: the driver validates the device before it touches the grant, so a bad
-# minor is reported as one rather than as a grant failure), a request one past the band (-> ENOSYS, and
+# minor is reported as one rather than as a grant failure), and a request one past the band (-> ENOSYS, and
 # the reply itself is the assertion: a dropped unknown would block MFS in its
-# SENDREC forever and take every later marker with it), and a
-# SYS_GETINFO(GET_RAMDISK) issued by MFS (-> EPERM, the gate that keeps a VA
-# mapped into one address space from being handed to another -- and MFS is a
-# stronger caller for it than VFS was, being the one server that would otherwise
-# have a use for such a VA). A missing check makes its probe succeed and turns
-# this into `bdev.deny FAIL <name>`.
+# SENDREC forever and take every later marker with it). A missing check makes
+# its probe succeed and turns this into `bdev.deny FAIL <name>`.
 #
-# The two BDEV_WRITE probes are slice 5.10a's re-pointing, and the count is
-# unchanged because they replaced rather than joined. Both used to expect EROFS
+# n= was 10 until pre-Phase-7 chunk 9. The tenth was not a BDEV request: a
+# SYS_GETINFO for the ramdisk's address issued by MFS, which the kernel refused
+# with EPERM. MFS stopped asking when the ramdisk root retired, so the count
+# fell by exactly that one (measured, chunk 9 task 3).
+#
+# The two BDEV_WRITE probes are slice 5.10a's re-pointing, and the count did
+# not move then because they replaced rather than joined. Both used to expect EROFS
 # from the driver, which the real write path turns into a successful STORE -- and
 # both rode the shared block-buffer grant at block 0, which holds the image header
 # and the superblock, a grant this slice widened to CPF_READ | CPF_WRITE. So they
 # now aim at block 1 (the one block START_BLOCK = 2 leaves spare) and are refused
 # for reasons that outlive read-onlyness: a regression in either guard wastes a
 # write rather than destroying the filesystem under it.
-[diag mfs] bdev.deny ok n=10
+[diag mfs] bdev.deny ok n=9
 
 # ---------------------------------------------------------------------------
 # Slice 5.8b: VFS's read path -- open, read, close, from an ordinary process.
@@ -1637,10 +1637,11 @@ minix.rs battery: stdin ok n=15
 
 # Slice 6.3: MFS chose the disk (spec B1/B2, phase decision H5). It found `vblk`
 # in DS, probed it with one zero-length read, and mounted its root through it.
-# This line, with the forbidden file's `name=memory`, is what closes H5's
-# silent fallback: a broken virtio path that fell back to the ramdisk would
-# otherwise pass every filesystem marker. (It subsumes the `bdev.ds ok name=`
-# line of the slice 5.8 block above.)
+# Until pre-Phase-7 chunk 9 this line was what closed H5's silent fallback: a
+# broken virtio path fell back to a ramdisk root and passed every filesystem
+# marker. Nothing is fallen back to now -- a disk MFS cannot mount through is
+# the forbidden `[diag mfs] bdev.root FAIL` and no filesystem marker at all --
+# and the line stays as the one that names the driver and its endpoint.
 [diag mfs] bdev.ds ok name=vblk ep=
 
 # Slice 6.4: the minor table, opened once (spec P6). The driver serves minor 0

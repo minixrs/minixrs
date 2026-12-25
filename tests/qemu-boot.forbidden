@@ -4,7 +4,7 @@
 # adds its own pair beside it
 # (tests/qemu-boot.{gpu,ramfb}.{expected,forbidden}, since pre-Phase-7 chunk
 # 9, which also folded the disk root's own forbidden file into this one --
-# the block that begins `[diag mfs] bdev.ds ok name=memory`). Since pre-Phase-7
+# the block that begins `[diag mfs] bdev.root FAIL`). Since pre-Phase-7
 # chunk 6 it is also applied to the short boot with the demo stubs on
 # (tools/check-boot-log.sh stubs, beside tests/qemu-boot.stubs.forbidden and,
 # that boot being of the default machine, tests/qemu-boot.gpu.forbidden): no
@@ -205,26 +205,34 @@ devio FAIL
 # re-arm; the driver answers EIO from then on).
 [diag vblk] virtio FAIL
 # Slice 6.3: vblk had a device and could not publish itself to DS, so MFS cannot
-# find it and the boot falls back to the ramdisk (`name=memory`, below, catches
-# that too; this names the cause).
+# find it and mounts nothing (`[diag mfs] bdev.root FAIL vblk=absent`, below,
+# catches that too; this names the cause).
 [diag vblk] ds FAIL
 
-# The root did not come from the disk. These five lines were
-# tests/qemu-boot.disk.forbidden until pre-Phase-7 chunk 9 folded that file in
-# here: every checked full boot has its root on the disk now, on either
-# machine, so what was forbidden of a disk boot is forbidden of every boot --
-# the stubs boot, which reads this file, included. (They could not be common
-# before: the checked ramdisk boot REQUIRED three of them, in one spelling
-# each, and its own file forbade the disk boot's lines in turn. That boot and
-# its pair are gone.) Each is the healthy line of a hand-run boot --
-# MINIXRS_ROOT=nodisk for `no device`, a disk with no root partition for the
-# rest -- and such a boot's log fails this file by design.
+# The root did not come from the disk. This block was
+# tests/qemu-boot.disk.forbidden (five lines then) until pre-Phase-7 chunk 9
+# folded that file in here: every checked full boot has its root on the disk
+# now, on either machine, so what was forbidden of a disk boot is forbidden of
+# every boot -- the stubs boot, which reads this file, included. (They could
+# not be common before: the checked ramdisk boot REQUIRED three of them, in
+# one spelling each, and its own file forbade the disk boot's lines in turn.
+# That boot and its pair are gone.) The four that remain are what the two
+# hand-run boots without a root print -- MINIXRS_ROOT=nodisk for `no device`
+# and `vblk=absent`, MINIXRS_ROOT=rootless for `root FAIL no root partition`
+# and `vblk rc=-6` -- and such a boot's log fails this file by design. Neither
+# is a healthy boot any more: nothing is mounted on it.
 #
-# The silent fallback H5 warns of: the disk carries a root and the root came
-# from the ramdisk anyway.
-[diag mfs] bdev.ds ok name=memory
-# MFS found vblk in DS and the driver said it serves no root.
-[diag mfs] bdev.root vblk
+# There is no root (pre-Phase-7 chunk 9, spec R4). MFS mounts through `vblk`
+# or not at all, and says which refusal it met on this one line: `vblk=absent`
+# -- DS has no `vblk`, the driver was given no device -- or `vblk rc=<n>` --
+# the driver answered MFS's zero-length probe read with something other than 0
+# (rc=-6, ENXIO: a disk with no root partition). MFS then mounts nothing and
+# answers ENODEV, so `[diag mfs] mount FAIL` and the rest of this file's MFS
+# and VFS lines follow it. Until that chunk these two states were a healthy
+# fallback to a ramdisk root, spelt `bdev.ds ok name=memory` and `bdev.root
+# vblk rc=<n> fallback=memory`; no code prints either any more, so neither is
+# listed.
+[diag mfs] bdev.root FAIL
 # The driver was given no device although one is attached.
 [diag vblk] no device
 # The driver declined the disk as a root: an unreadable or damaged GPT, no
@@ -233,7 +241,7 @@ devio FAIL
 [diag vblk] root FAIL
 # Slice 6.4: `vblk` serves a root and therefore a whole-disk minor. `absent` --
 # ENXIO for minor 1 -- means the driver's minor table lost its second slot
-# while the root still mounted (or that the root is not `vblk`'s at all).
+# while the root still mounted.
 [diag mfs] bdev.minor absent
 
 # Slice 6.4: the flush (spec P8). `flush FAIL status=<s>`: the device completed
@@ -440,19 +448,20 @@ skip=no-module for=vgpu
 # match `[diag vfs] fs.mount FAIL`, and a bare `grant.test FAIL` is how PM's
 # line went unforbidden beside VFS's. None is legitimate on any boot, checked
 # or hand-run: a boot whose disk has no root partition fails by design on
-# `[diag vblk] root FAIL no root partition` and on MFS's `bdev.root vblk rc=-6
-# fallback=memory` (both forbidden above, with the disk root's lines), and
-# prints none of these.
+# `[diag vblk] root FAIL no root partition` and on MFS's `bdev.root FAIL vblk
+# rc=-6` (both forbidden above, with the disk root's lines) -- and then on
+# MFS's lines below too, since pre-Phase-7 chunk 9: with nothing to fall back
+# to, a boot with no root fails its mount and every device probe after it.
 #
 # memory (drivers/memory): GET_RAMDISK refused, bad geometry, or the ramdisk's
 # head/tail label or block count failed its self-check. `memory` checks its
 # ramdisk whichever driver serves the root.
 [diag memory] ramdisk FAIL
-# MFS (fs/mfs): the DS lookup of `memory` on the path that did not select vblk
-# (`bdev.ds FAIL rc=… fallback=…`), the mount (`mount FAIL grant rc=` / a bad
-# superblock), the /etc/motd and /etc/pattern self-checks, the device's last
-# block, and the ten-probe block-device denial battery.
-[diag mfs] bdev.ds FAIL
+# MFS (fs/mfs): the mount (`mount FAIL grant rc=` / a bad superblock / no
+# device), the /etc/motd and /etc/pattern self-checks, the device's last
+# block, and the nine-probe block-device denial battery. (`bdev.ds FAIL` stood
+# here until pre-Phase-7 chunk 9: it was the DS lookup of `memory`, which MFS
+# no longer makes.)
 [diag mfs] mount FAIL
 [diag mfs] fs.selfcheck FAIL
 [diag mfs] fs.indirect FAIL

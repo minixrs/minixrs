@@ -11,8 +11,8 @@
 # holds a kernel, so a kernel banner in the log is itself the proof that edk2
 # and Limine read the image (slice 6.4, spec P3/P4).
 #
-# The script attaches FOUR other devices, on every boot whatever the root
-# backend. One is a virtio console (slice 6.6, spec C1/C2) -- a
+# The script attaches FOUR other devices, on every boot whatever MINIXRS_ROOT
+# says. One is a virtio console (slice 6.6, spec C1/C2) -- a
 # `virtio-serial-device` on virtio-mmio-bus.8 with a single `virtconsole` port
 # -- which minix.rs's `vcon` driver serves as /dev/hvc0. Its host side is a pair
 # of FIFOs, described at the console block below. The second is a keyboard
@@ -52,11 +52,11 @@
 # one `qemu-run: ...` line holding the exact QEMU command line -- goes to stderr.
 # The second console's bytes are on neither: they go to and come from the FIFOs.
 #
-# Environment (all optional; see the root-backend block below for the three
+# Environment (all optional; see the root block below for the three
 # after the firmware, the console block for the fifth, the display block for
 # the next three, and the network block for the last):
 #   QEMU_EFI_AARCH64=<fw.fd>        the UEFI firmware, instead of the search below
-#   MINIXRS_ROOT=disk|ramdisk|nodisk
+#   MINIXRS_ROOT=disk|rootless|nodisk
 #   MINIXRS_VBLK_IMAGE=<file>
 #   MINIXRS_VBLK_DRIVE_OPTS=<opts>
 #   MINIXRS_HVC0=<base>             the console's FIFO pair is <base>.in and
@@ -177,7 +177,7 @@ BUS_VGPU=25
 # `timeout` boot ends, and it will not bind over one. Anything else in the
 # socket's place is refused rather than replaced, as for the FIFOs below.
 #
-# All four checks run here, ahead of the root backend's and before the image
+# All four checks run here, ahead of the root's and before the image
 # is built, so a refused boot costs nothing and starts nothing. So does the
 # network capture's one check, just below them (the network block further
 # down has the why).
@@ -230,37 +230,44 @@ if [[ (-e "$NETDUMP" || -L "$NETDUMP") && (! -f "$NETDUMP" || -L "$NETDUMP") ]];
     exit 73
 fi
 
-# The root backend (phase decision H5: what is attached selects it; slice 6.4,
-# spec P4: the machine always boots from the disk image, so what differs is
-# whether the image carries a root partition and which transport it sits on).
+# The root (slice 6.4, spec P4: the machine always boots from the disk image,
+# so what differs is whether the image carries a root partition and which
+# transport it sits on). One driver serves a root, `vblk`, and MFS mounts
+# through nothing else: the two modes without a root END IN A FAILURE MFS
+# names, `[diag mfs] bdev.root FAIL ...`, and mount nothing (pre-Phase-7 chunk
+# 9, spec R4/R5).
 #
-#   MINIXRS_ROOT=disk     (default) the image has the ESP and the root partition.
-#                         `vblk` finds the root by its GPT type GUID and MFS
-#                         mounts through it.
-#   MINIXRS_ROOT=ramdisk  the SAME image without the root partition (same size,
-#                         the root's range left unused). `vblk` brings the
-#                         device up, finds no partition of the root type and
-#                         prints `root FAIL no root partition`; MFS prints
-#                         `bdev.root vblk rc=-6 fallback=memory` and mounts the
-#                         ramdisk. This is the no-root FALLBACK boot. Hand-run
-#                         only since pre-Phase-7 chunk 9: CI no longer boots
-#                         it, its marker pair is deleted, and its log fails
-#                         every check tools/check-boot-log.sh has.
-#   MINIXRS_ROOT=nodisk   the rootless image attached as virtio-blk-PCI instead:
-#                         the firmware reads it, minix.rs has no PCI and sees no
-#                         virtio-mmio device at all, so `vblk` prints `no
-#                         device` and MFS finds no `vblk` in DS. A machine with
-#                         no disk has nothing to boot from, so this is the only
-#                         way to reach the no-device state. Hand-run only: CI
-#                         does not boot it and no marker pair exists for it.
+#   MINIXRS_ROOT=disk      (default) the image has the ESP and the root
+#                          partition. `vblk` finds the root by its GPT type GUID
+#                          and MFS mounts through it.
+#   MINIXRS_ROOT=rootless  the SAME image without the root partition (same size,
+#                          the root's range left unused). `vblk` brings the
+#                          device up, finds no partition of the root type and
+#                          prints `root FAIL no root partition`; MFS prints
+#                          `bdev.root FAIL vblk rc=-6` and does not mount.
+#                          Hand-run only: CI does not boot it, no marker pair
+#                          exists for it, and its log fails every check
+#                          tools/check-boot-log.sh has.
+#   MINIXRS_ROOT=nodisk    the rootless image attached as virtio-blk-PCI instead:
+#                          the firmware reads it, minix.rs has no PCI and sees no
+#                          virtio-mmio device at all, so `vblk` prints `no
+#                          device`, MFS finds no `vblk` in DS, prints `bdev.root
+#                          FAIL vblk=absent` and does not mount. A machine with
+#                          no disk has nothing to boot from, so this is the only
+#                          way to reach the no-device state. Hand-run only, as
+#                          `rootless` is.
+#
+# `ramdisk` is REFUSED by name. Until pre-Phase-7 chunk 9 it was what
+# `rootless` is now, and that boot was healthy: MFS fell back to a ramdisk
+# root served by `memory`. The ramdisk root is retired, so the name would
+# promise a root the boot no longer has.
 #
 # The image is BUILT ON EVERY RUN, from the kernel ELF we were handed, Limine,
 # tools/limine.conf and -- for `disk` -- `rootfs.img` beside the kernel ELF
-# (kernel/build.rs writes there the very bytes it packs into the boot archive,
-# so the disk and the ramdisk serve one filesystem image). Rebuilt rather than
+# (kernel/build.rs writes the root filesystem image there). Rebuilt rather than
 # reused because the boot WRITES to its root, and the driver flushes every
 # write: a reused image would make the second run a different test from the
-# first. The two flavours go to different files so a ramdisk boot does not
+# first. The two flavours go to different files so a rootless boot does not
 # destroy the image a disk boot left behind.
 #
 # MINIXRS_VBLK_IMAGE=<file> (disk only) attaches that file AS-IS: no build, no
@@ -274,13 +281,13 @@ fi
 # MINIXRS_VBLK_DRIVE_OPTS=<opts> (disk only) is appended to the -drive argument,
 # e.g. `readonly=on`. Without MINIXRS_VBLK_IMAGE the fresh image is still built
 # and the options apply to it.
-ROOT_BACKEND="${MINIXRS_ROOT:-disk}"
+ROOT_MODE="${MINIXRS_ROOT:-disk}"
 DISK_IMAGE="$ROOT/target/disk.img"
 ROOTLESS_IMAGE="$ROOT/target/disk-rootless.img"
 
 BUILD_IMAGE=""  # the file mkimage writes; empty when nothing is built
 BUILD_ROOTFS="" # its --root input; empty for a rootless image
-case "$ROOT_BACKEND" in
+case "$ROOT_MODE" in
     disk)
         if [[ -n "${MINIXRS_VBLK_IMAGE:-}" ]]; then
             ATTACH_IMAGE="$MINIXRS_VBLK_IMAGE"
@@ -298,9 +305,9 @@ case "$ROOT_BACKEND" in
             ATTACH_IMAGE="$DISK_IMAGE"
         fi
         ;;
-    ramdisk | nodisk)
+    rootless | nodisk)
         # The disk knobs mean nothing here, and a refusal boot started with the
-        # wrong backend would otherwise run as a plain, passing fallback boot.
+        # wrong mode would otherwise run as a boot with no root at all.
         if [[ -n "${MINIXRS_VBLK_IMAGE:-}" || -n "${MINIXRS_VBLK_DRIVE_OPTS:-}" ]]; then
             echo "error: MINIXRS_VBLK_IMAGE / MINIXRS_VBLK_DRIVE_OPTS need MINIXRS_ROOT=disk" >&2
             exit 64
@@ -308,8 +315,14 @@ case "$ROOT_BACKEND" in
         BUILD_IMAGE="$ROOTLESS_IMAGE"
         ATTACH_IMAGE="$ROOTLESS_IMAGE"
         ;;
+    ramdisk)
+        echo "error: MINIXRS_ROOT=ramdisk is gone: the ramdisk root is retired (pre-Phase-7 chunk 9)," >&2
+        echo "       and MFS mounts through 'vblk' or not at all. The boot that name ran -- the disk" >&2
+        echo "       without its root partition -- is MINIXRS_ROOT=rootless, and it no longer mounts a root." >&2
+        exit 64
+        ;;
     *)
-        echo "error: MINIXRS_ROOT must be 'disk', 'ramdisk' or 'nodisk', got '$ROOT_BACKEND'" >&2
+        echo "error: MINIXRS_ROOT must be 'disk', 'rootless' or 'nodisk', got '$ROOT_MODE'" >&2
         exit 64
         ;;
 esac
@@ -380,7 +393,7 @@ else
     echo "qemu-run: attaching $ATTACH_IMAGE as-is (not built, not copied; \$1 is unused)" >&2
 fi
 
-case "$ROOT_BACKEND" in
+case "$ROOT_MODE" in
     nodisk)
         # virtio-blk-pci: edk2 has a driver for it, minix.rs has no PCI at all.
         DISK_ARGS=(-drive "file=$ATTACH_IMAGE,format=raw,if=virtio")
@@ -434,7 +447,7 @@ VCON_ARGS=(
 )
 
 # The keyboard (slice 6.8, spec K1): one `virtio-keyboard-device`, on EVERY
-# boot -- disk, ramdisk, the reboot, a hand-run one -- so that there is no
+# boot -- either machine, the reboot, a hand-run one -- so that there is no
 # keyboard-less machine to keep working and CI runs the driver a window boot
 # uses. It takes no option but its bus. Nothing has to type: a boot nobody sends
 # a key to brings the device up and never hears from it. Keys reach it from
@@ -447,7 +460,7 @@ VINPUT_ARGS=(
 )
 
 # The network card (slice 6.9, spec N1): one `virtio-net-device`, on EVERY
-# boot -- disk, ramdisk, the reboot, a hand-run one -- for the reason the
+# boot -- either machine, the reboot, a hand-run one -- for the reason the
 # keyboard is: there is no NIC-less machine to keep working, and CI runs the
 # driver every other boot does. Three pieces:
 #

@@ -7,19 +7,21 @@
 //! to bytes. It sits between VFS and a block driver:
 //!
 //! ```text
-//! battery ─VFS_OPEN/READ──► VFS ──FS_LOOKUP/READ──► MFS ──BDEV_READ──► vblk | memory
-//!                            │                       │                    │
-//!                            │                       └── grant: block buf ─┘
-//!                            └── magic grant: user's buffer ───────────────┘
+//! battery ─VFS_OPEN/READ──► VFS ──FS_LOOKUP/READ──► MFS ──BDEV_READ──► vblk
+//!                            │                       │                  │
+//!                            │                       └── grant: block buf ┘
+//!                            └── magic grant: user's buffer ─────────────┘
 //! ```
 //!
-//! The block driver is whichever one the boot prologue selected (slice 6.3):
-//! `vblk`, the virtio-blk disk, when one is attached and carries a minix.rs root,
-//! and otherwise `memory`, the ramdisk. Nothing past [`root_device`] knows which —
-//! see `root.rs` in the library for the choice itself.
+//! The block driver is `vblk`, the virtio-blk disk, and the boot prologue mounts
+//! through it only when one is attached and says it carries a minix.rs root
+//! (slice 6.3). Otherwise there is no root: [`root_device`] says so on one line
+//! and nothing is mounted (pre-Phase-7 chunk 9; until then a second driver,
+//! `memory`'s ramdisk, was the fallback). See `root.rs` in the library for the
+//! choice itself.
 //!
 //! Slice 5.7 built everything under it — the compile-time MinixFS image, the
-//! ramdisk driver, and the whole `minixrs-mfs` format library. This binary is the
+//! first block driver, and the whole `minixrs-mfs` format library. This binary is the
 //! glue: SEF startup, the FS-band receive loop, two block-sized buffers, and
 //! the grants at either end of them. **Every line with a decision in it is in the
 //! library** (`proto.rs`, `walk.rs`, `root.rs`), because this file is behind
@@ -76,9 +78,9 @@
 //!
 //! **Degraded, never fatal, and never a panic.** Past `sef_startup` every failure
 //! leaves the server answering: a failed mount leaves the [`Mount`] as `None` and
-//! every FS request answers `ENODEV`, the `memory` driver's `blocks = 0`
-//! precedent. A `vblk` that is present but refuses the root is not a failure at
-//! all: it is reported on one line and the ramdisk is mounted instead. A
+//! every FS request answers `ENODEV`. A boot with no root to mount — no `vblk`,
+//! or one that refuses the root — is that same state, reached on purpose: it is
+//! reported on one `bdev.root FAIL` line and the server goes on replying. A
 //! spinning or panicking MFS would block VFS, which would block the battery, which
 //! would take every slice-5.4-to-5.6 marker with it.
 
@@ -95,11 +97,11 @@ use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
     BDEV_BLOCK_OFF, BDEV_GRANT_OFF, BDEV_LEN_OFF, BDEV_MAX_IO, BDEV_MINOR_NONE, BDEV_MINOR_OFF,
     BDEV_MINOR_ROOT, BDEV_READ, BDEV_RQ_BASE, BDEV_WRITE, FS_CREATE, FS_LOOKUP, FS_READ,
-    FS_READSUPER, FS_TRUNC, FS_WRITE, GET_RAMDISK, NR_BDEV_MSGS, SAFECOPY_FROM, SAFECOPY_TO,
+    FS_READSUPER, FS_TRUNC, FS_WRITE, NR_BDEV_MSGS, SAFECOPY_FROM, SAFECOPY_TO,
     SYS_GETINFO_NAME_LEN,
 };
-use minixrs_kernel_shared::com::{MEM_PROC_NR, PM_PROC_NR, boot_endpoint};
-use minixrs_kernel_shared::endpoint::Endpoint;
+use minixrs_kernel_shared::com::{PM_PROC_NR, boot_endpoint};
+use minixrs_kernel_shared::endpoint::{Endpoint, NONE};
 use minixrs_kernel_shared::error::{
     EEXIST, EFBIG, EINVAL, EIO, EISDIR, ENODEV, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENXIO, EPERM, OK,
 };
@@ -119,19 +121,19 @@ use minixrs_mfs::minor::{self, MinorProbe};
 use minixrs_mfs::read::{
     ZoneLookup, inode_at, inode_location, zone_for_offset, zone_from_indirect,
 };
-use minixrs_mfs::root::{self, RootDevice, VblkProbe};
+use minixrs_mfs::root::{self, Refusal, VblkProbe};
 use minixrs_mfs::superblock::{SUPER_OFFSET, SUPER_ON_DISK_LEN, Superblock};
 use minixrs_mfs::{proto, walk, write};
 use minixrs_server_rt::{
     GrantPool, SefConfig, diag_fmt, sef_publish_to_ds, sef_retrieve_from_ds, sef_startup,
-    sys_getinfo, sys_safecopy, wr_i32, wr_u64,
+    sys_safecopy, wr_i32, wr_u64,
 };
 
 /// Simultaneously outstanding grants. Four at the peak of every boot — the
-/// block buffer's, and the three malformed ones the denial battery needs. The
-/// fallback boot peaks no higher: the block-buffer grant issued to a `vblk`
-/// that then refused the root is revoked, which frees its slot, before the one
-/// to `memory` is issued (see [`root_device`]). The pool costs `N * 32` bytes
+/// block buffer's, and the three malformed ones the denial battery needs. A
+/// boot with no root peaks one lower: the block-buffer grant issued to a `vblk`
+/// that then refused the root is revoked, which frees its slot, and nothing is
+/// issued in its place (see [`root_device`]). The pool costs `N * 32` bytes
 /// of `main`'s frame, so 8 is headroom enough at 256 bytes.
 const GRANT_SLOTS: usize = 8;
 
@@ -252,9 +254,11 @@ struct Blocks<'a> {
     /// same reason `grants` lives there rather than in [`mfs_init`]. A buffer in a
     /// helper's frame would compile and then hand the driver a dangling address.
     buf: &'a mut [u8; MFS_BLOCK_SIZE],
-    /// The block driver [`root_device`] selected at boot — `vblk` or `memory`.
-    /// Every request goes to this endpoint, and [`gid`](Self::gid)'s grantee is
-    /// this endpoint and no other.
+    /// The block driver [`root_device`] selected at boot — `vblk` — or
+    /// [`NONE`] when there is no root, which no process answers to: a request
+    /// sent there fails in the trap and reaches no driver. Every request goes
+    /// to this endpoint, and [`gid`](Self::gid)'s grantee is this endpoint and
+    /// no other.
     dev: Endpoint,
     /// Grant naming [`buf`](Self::buf) with the driver as grantee, `CPF_READ |
     /// CPF_WRITE`. Issued once at boot: the buffer is a local of a `main` that
@@ -267,9 +271,9 @@ struct Blocks<'a> {
     /// the same peer. The kernel checks the direction bit per call, so widening
     /// the flags does not widen what any single call may do.
     ///
-    /// [`GRANT_INVALID`] if that grant could not be issued, in which case every
-    /// read fails the kernel's grant check and the server degrades to `ENODEV` —
-    /// the `memory` driver's `blocks = 0` state, one layer up.
+    /// [`GRANT_INVALID`] if that grant could not be issued, or if there is no
+    /// root device to issue it to ([`no_device`]), in which case every read
+    /// fails and the server degrades to `ENODEV`.
     gid: i32,
 }
 
@@ -1592,8 +1596,8 @@ fn read_chunk<'a>(
 
 /// A DS key: `name`, NUL-padded to the registry's fixed width.
 ///
-/// Both names this server looks up are library constants that `root.rs`'s tests
-/// pin shorter than the key, so the `zip` never truncates one.
+/// The one name this server looks up is a library constant that `root.rs`'s
+/// tests pin shorter than the key, so the `zip` never truncates it.
 #[cfg_attr(test, allow(dead_code))]
 fn ds_key(name: &[u8]) -> [u8; SYS_GETINFO_NAME_LEN] {
     let mut key = [0u8; SYS_GETINFO_NAME_LEN];
@@ -1603,102 +1607,96 @@ fn ds_key(name: &[u8]) -> [u8; SYS_GETINFO_NAME_LEN] {
     key
 }
 
-/// Select the block device the root is mounted from, grant it the block buffer,
-/// and hand back the fetch capability (slice 6.3, B2).
+/// Find the block device the root is mounted from, grant it the block buffer,
+/// and hand back the fetch capability (slice 6.3, B2) — or say there is no
+/// root and hand back one that reaches nothing (pre-Phase-7 chunk 9).
 ///
-/// `vblk` first. A DS miss means the driver was assigned no virtio-mmio device;
-/// it is healthy and prints nothing (since slice 6.4 only the hand-run
-/// `MINIXRS_ROOT=nodisk` boot takes it — the ramdisk boot CI runs attaches a
-/// rootless disk and takes the `ENXIO` fallback below). On a
-/// hit the buffer is granted to that endpoint and **one** request is sent: a
-/// zero-length `BDEV_READ` of the root minor, which a driver serving a root
-/// answers `0` with no grant use and no device I/O, and a driver with a device
-/// but no minix.rs root on it answers `ENXIO`. The SENDREC blocks until the
+/// A DS miss means the driver was assigned no virtio-mmio device (the hand-run
+/// `MINIXRS_ROOT=nodisk` boot). On a hit the buffer is granted to that endpoint
+/// and **one** request is sent: a zero-length `BDEV_READ` of the root minor,
+/// which a driver serving a root answers `0` with no grant use and no device
+/// I/O, and a driver with a device but no minix.rs root on it answers `ENXIO`
+/// (the hand-run `MINIXRS_ROOT=rootless` boot). The SENDREC blocks until the
 /// driver reaches its receive loop, which is after its own root check, so the
-/// answer cannot arrive before the verdict it reports. What the answer *means*
-/// is [`root::select`]'s decision, not this function's.
+/// answer cannot arrive before the verdict it reports. What the miss and the
+/// answer *mean* is [`root::select`]'s decision, not this function's.
 ///
-/// Anything but `0` prints `bdev.root vblk rc=<rc> fallback=memory` and falls
-/// through to [`mem_endpoint`], unchanged — its own `bdev.ds FAIL` line included.
+/// **The selected device is named on exactly one line**, `bdev.ds ok name=vblk
+/// ep=<ep>`, printed after the probe, so it never names a device this server
+/// then declined.
 ///
-/// **The selected device is named on exactly one line**, `bdev.ds ok name=<name>
-/// ep=<ep>`. Since slice 6.4 it is one of three places the two backends'
-/// `[diag mfs]` output may differ, with the fallback line above (the ramdisk
-/// boot only) and the `bdev.minor` verdict ([`minor_probe`]);
-/// `tools/diff-backends.sh`'s header lists all three and allows nothing else.
-/// For `vblk` it is printed after the probe, so it never names a device this
-/// server then declined.
+/// **No root is named on exactly one line too, and is a failure**: `bdev.root
+/// FAIL vblk=absent` for the miss, `bdev.root FAIL vblk rc=<rc>` for any answer
+/// but `0`, the reply verbatim. Nothing stands behind `vblk` — until pre-Phase-7
+/// chunk 9 `memory`'s ramdisk did, and this was a fallback with a healthy line.
+/// The server then takes the degraded path [`device`] documents for a grant it
+/// could not issue: [`no_device`]'s token, so the mount fails, the device
+/// probes after it each print their own `FAIL`, `FS_READSUPER` answers `EIO`
+/// each time it is retried and every other FS request `ENODEV`.
 ///
-/// **On fallback the grant issued to `vblk` is revoked**, so a driver this server
-/// declined keeps no access to the block buffer, and the revoke frees its pool
-/// slot, so [`GRANT_SLOTS`] sees no more grants outstanding on this boot than on
-/// a healthy one. The [`Blocks`] returned is rebuilt over the same
-/// buffer — moved out of the declined token, so there is never a second path to
-/// it — with a fresh grant whose grantee is `memory`.
+/// **The grant issued to a `vblk` that refused is revoked**, so a driver this
+/// server declined keeps no access to the block buffer for the rest of the
+/// boot. The [`Blocks`] returned is rebuilt over the same buffer — moved out of
+/// the declined token, so there is never a second path to it — and names
+/// neither that driver nor a grant: nothing this server does later can be
+/// served by the driver that said no.
 #[cfg_attr(test, allow(dead_code))]
 fn root_device<'a>(
     grants: &mut GrantPool<GRANT_SLOTS>,
     buf: &'a mut [u8; MFS_BLOCK_SIZE],
 ) -> Blocks<'a> {
-    let Ok(ep) = sef_retrieve_from_ds(&ds_key(root::VBLK_NAME)) else {
-        return device(grants, mem_endpoint(), buf);
+    let (probe, blocks) = match sef_retrieve_from_ds(&ds_key(root::VBLK_NAME)) {
+        Ok(ep) => {
+            let blocks = device(grants, ep, buf);
+            let rc = bdev_request(ep, BDEV_READ, BDEV_MINOR_ROOT, blocks.gid, 0, 0);
+            (VblkProbe::Answered { ep, rc }, blocks)
+        }
+        Err(_) => (VblkProbe::Absent, no_device(buf)),
     };
-    let blocks = device(grants, ep, buf);
-    let rc = bdev_request(ep, BDEV_READ, BDEV_MINOR_ROOT, blocks.gid, 0, 0);
-    match root::select(VblkProbe::Answered { ep, rc }) {
-        RootDevice::Vblk(ep) => {
+    match root::select(probe) {
+        Ok(ep) => {
             diag_fmt(format_args!("bdev.ds ok name=vblk ep={ep}"));
             blocks
         }
-        RootDevice::Memory { refused } => {
-            if let Some(rc) = refused {
-                diag_fmt(format_args!("bdev.root vblk rc={rc} fallback=memory"));
+        Err(refusal) => {
+            match refusal {
+                Refusal::Absent => diag_fmt(format_args!("bdev.root FAIL vblk=absent")),
+                Refusal::Answered { rc } => diag_fmt(format_args!("bdev.root FAIL vblk rc={rc}")),
             }
             // The declined driver must not keep a read/write grant over the
             // block buffer for the rest of the boot. A failed revoke changes
-            // nothing the fallback depends on, so it is not reported.
+            // nothing the degraded path depends on, so it is not reported; on
+            // a DS miss there was no grant, the id is `GRANT_INVALID`, and the
+            // pool answers `EINVAL` without a kernel call.
             let Blocks { buf, gid, .. } = blocks;
             let _ = grants.revoke(gid);
-            device(grants, mem_endpoint(), buf)
+            no_device(buf)
         }
     }
 }
 
-/// Resolve the `memory` driver's endpoint through DS, falling back to its boot
-/// endpoint. Reached only when [`root_device`] did not select `vblk`.
+/// The fetch capability of a boot with no root device: the block buffer, no
+/// driver and no grant.
 ///
-/// The lookup is the point — a client should not hard-code a peer's boot proc
-/// number — but DS publish-before-retrieve is **not** guaranteed by construction.
-/// It works because `kernel/build.rs` packs `memory` before `mfs`. Rather than let
-/// that archive ordering become load-bearing, a failed lookup falls back and emits
-/// a *distinguishable* diag line: the rest of the boot still runs and still proves
-/// the FS path, while the required `bdev.ds ok` marker disappears and CI goes red
-/// on the ordering regression specifically.
-///
-/// `vblk` has no such fallback, deliberately: its absence from DS is how a boot
-/// with no virtio-mmio disk looks (`MINIXRS_ROOT=nodisk`), so there is no boot
-/// endpoint worth guessing at and no line to print.
+/// Every request made through it goes to [`NONE`], which the kernel refuses in
+/// the trap, so [`Blocks::read`] and [`Blocks::write`] answer `EIO` without a
+/// message reaching any process — the refusing `vblk` and the `memory` driver
+/// included. `FS_READSUPER`'s retry ([`do_readsuper`]) fails the same way each
+/// time, so the server stays unmounted for the life of the boot.
 #[cfg_attr(test, allow(dead_code))]
-fn mem_endpoint() -> Endpoint {
-    match sef_retrieve_from_ds(&ds_key(root::MEMORY_NAME)) {
-        Ok(ep) => {
-            diag_fmt(format_args!("bdev.ds ok name=memory ep={ep}"));
-            ep
-        }
-        Err(rc) => {
-            let ep = boot_endpoint(MEM_PROC_NR);
-            diag_fmt(format_args!("bdev.ds FAIL rc={rc} fallback={ep}"));
-            ep
-        }
+fn no_device(buf: &mut [u8; MFS_BLOCK_SIZE]) -> Blocks<'_> {
+    Blocks {
+        buf,
+        dev: NONE,
+        gid: GRANT_INVALID,
     }
 }
 
 /// Grant the block buffer to the driver at `dev` and hand back the fetch
 /// capability.
 ///
-/// **Issued once per driver asked, and never re-issued.** That is once on every
-/// boot but the fallback one, where [`root_device`] calls this a second time
-/// for `memory` after `vblk` declined. `buf` is a local of [`main`], whose
+/// **Issued once per boot, to the one driver asked, and never re-issued.**
+/// `buf` is a local of [`main`], whose
 /// frame never goes away, so its address cannot change and
 /// `GrantPool::ensure_registered` never fires again. That the buffer is on the
 /// stack is fine; that it is on *that* frame is what makes it fine — see
@@ -1706,7 +1704,7 @@ fn mem_endpoint() -> Endpoint {
 ///
 /// On failure the grant id is [`GRANT_INVALID`], every read fails the kernel's
 /// grant check, the mount fails, and the server answers `ENODEV` to everything:
-/// degraded and still replying, the `memory` driver's `blocks = 0` precedent.
+/// degraded and still replying.
 #[cfg_attr(test, allow(dead_code))]
 fn device<'a>(
     grants: &mut GrantPool<GRANT_SLOTS>,
@@ -1735,7 +1733,7 @@ fn device<'a>(
 /// Mount the root from the selected block device and announce the geometry.
 ///
 /// `blocks=` comes from the superblock's `s_zones`, while the serving driver's
-/// own `blocks=` marker (`memory`'s `ramdisk ok`, `vblk`'s `root ok`) comes from
+/// own `blocks=` marker (`vblk`'s `root ok`) comes from
 /// the image *header* — two independently derived numbers that must agree, which
 /// is what makes the pair worth more than either.
 #[cfg_attr(test, allow(dead_code))]
@@ -1837,8 +1835,8 @@ fn tail_probe(blocks: &mut Blocks<'_>) {
 /// never issues ([`Blocks::write`] always stores a whole block).
 ///
 /// The contract is that a write of `len < 4096` replaces the block's first `len`
-/// bytes and leaves the remainder alone. For `memory` that is one copy into the
-/// ramdisk. For a sector device it is a read-modify-write: the driver must fetch
+/// bytes and leaves the remainder alone. For a driver whose device is a byte
+/// array that is one copy. For a sector device it is a read-modify-write: the driver must fetch
 /// the block into its bounce buffer before overlaying the caller's bytes, or it
 /// stores whatever that buffer last held. Slice 6.3's mutation 8 removed that
 /// fetch and moved no marker and no host test; this probe is what it moves now.
@@ -1903,8 +1901,9 @@ fn partial_probe(blocks: &mut Blocks<'_>) {
 /// `virtio-blk` serves a table of minors and the filesystem opens only minor 0,
 /// so this is what keeps the rest of the table from being code no boot runs.
 /// `vblk` answers with the disk's first block, whose first 512 bytes are the
-/// protective MBR; `memory` has no such minor and answers `ENXIO`, which is the
-/// healthy line on the ramdisk boot. What the bytes must be, and why each check
+/// protective MBR. A driver with no such minor answers `ENXIO`, which has its
+/// own verdict (`absent`) and is healthy on no boot there is: the one driver
+/// this server mounts through has the minor. What the bytes must be, and why each check
 /// is there, is [`minor::classify`]'s — host-tested, which this file is not.
 ///
 /// The request rides the block buffer and the grant every other read uses —
@@ -1953,7 +1952,7 @@ struct Probe {
 /// 5.7's battery, relocated verbatim from VFS now that MFS is the block device's
 /// only client.
 ///
-/// None of the ten is reachable from the live path, which is the whole reason they
+/// None of the nine is reachable from the live path, which is the whole reason they
 /// exist: a check no marker exercises is a check that can regress silently.
 ///
 ///   - `bad-minor` — a good grant aimed at [`BDEV_MINOR_NONE`], the minor no
@@ -1998,12 +1997,10 @@ struct Probe {
 ///     is the assertion**: a driver that dropped an unknown request would leave
 ///     this server blocked in its SENDREC forever.
 ///
-/// Plus one probe that is not a BDEV request at all: `SYS_GETINFO(GET_RAMDISK)`
-/// issued by MFS, which the kernel must refuse with `EPERM`. The ramdisk is mapped
-/// into exactly one address space, so that gate is what stops the VA being handed
-/// to a process where it faults — and MFS is the strongest caller available to
-/// test it with, being the one server that would otherwise have a use for such a
-/// VA.
+/// Until pre-Phase-7 chunk 9 a tenth probe rode with them that was not a BDEV
+/// request at all — a `SYS_GETINFO` for the ramdisk's address, issued by this
+/// server so that the kernel would refuse it with `EPERM`. It left with the
+/// ramdisk root: this server no longer asks about a ramdisk in any way.
 ///
 /// Every probe grants over the block buffer's own address: it is already mapped
 /// and already this server's, so the battery needs no buffer of its own.
@@ -2119,20 +2116,7 @@ fn bdev_denials(grants: &mut GrantPool<GRANT_SLOTS>, blocks: &Blocks<'_>) {
         }
     }
 
-    // The kernel's own gate, which no BDEV message can reach.
-    let mut m = Message {
-        m_source: 0,
-        m_type: 0,
-        payload: [0u8; 96],
-    };
-    let rc = sys_getinfo(GET_RAMDISK, &mut m);
-    if rc == EPERM {
-        denied += 1;
-    } else {
-        diag_fmt(format_args!("bdev.deny FAIL getinfo rc={rc}"));
-    }
-
-    if denied == probes.len() + 1 {
+    if denied == probes.len() {
         diag_fmt(format_args!("bdev.deny ok n={denied}"));
     }
     for gid in [not_mine, read_only, write_only] {

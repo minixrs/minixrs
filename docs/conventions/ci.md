@@ -115,8 +115,9 @@ whole-project picture.
   the firmware set a mode on, mapped into TTY as device memory — and of `vnet` over its mapped
   register page. Until that chunk the third boot was `ramdisk`, the image without its root partition
   with MFS falling back to the ramdisk, and a step after the log check compared the two backends'
-  logs (`tools/diff-backends.sh`); both are gone, and nothing in CI boots a disk without a root. The
-  first boot's files keep the name `disk`; the checker calls its kind `gpu`.
+  logs (`tools/diff-backends.sh`); both are gone, MFS no longer falls back, and nothing in CI boots
+  a disk without a root (by hand it is `MINIXRS_ROOT=rootless`, and it mounts nothing). The first
+  boot's files keep the name `disk`; the checker calls its kind `gpu`.
 
   The reboot attaches the image the disk boot just wrote, as-is, which is why the steps are in this
   order: the reboot-ordering rule, and the once-per-disk-boot rule beside it, are in

@@ -32,9 +32,11 @@
 //! first partition record of type `0xEE`, which `tools/mkimage`'s
 //! `protective_mbr` writes at 446 + 4.
 //!
-//! `memory` has no minor 1 and answers `ENXIO`, as it always has for any minor
-//! but 0. That is the healthy answer on the ramdisk boot and has its own
-//! verdict; every other reply that is not one whole block is a failure.
+//! A driver with no minor 1 answers `ENXIO`, which has its own verdict. It was
+//! the healthy answer of the ramdisk root's driver until pre-Phase-7 chunk 9
+//! retired that root; MFS mounts through `vblk` alone now, which has the
+//! minor, so the verdict is healthy on no boot and forbidden on every checked
+//! one. Every other reply that is not one whole block is a failure.
 
 use crate::MFS_BLOCK_SIZE;
 use minixrs_kernel_shared::callnr::BDEV_MINOR_WHOLE_DISK;

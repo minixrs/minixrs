@@ -49,8 +49,9 @@
 # image ships `0` (ROOTFS_BOOTS_INITIAL), and the only thing that stores `1` is
 # the previous boot's rewrite -- an O_TRUNC open, a one-byte write and a close,
 # through VFS, MFS and virtio-blk, into the root partition. The digit is
-# formatted from the byte that was read. The ramdisk root could never print
-# this: it is rebuilt from the boot archive on every boot.
+# formatted from the byte that was read. (The ramdisk root, retired in
+# pre-Phase-7 chunk 9, could never print this: it was rebuilt from the boot
+# archive on every boot.)
 #
 # It is gen=1 exactly, not "anything but 0": the reboot is the SECOND boot of
 # the image. A third boot prints gen=2 (run by hand, recorded in the phase
@@ -67,8 +68,8 @@ minix.rs battery: persist gen=1
 # in), and that file explains every field. On a used image `root ok` says one thing more: the image
 # label in the partition's first block and the tail label in its reserved last
 # block are still there after a boot's worth of writes, so the first boot wrote
-# inside the filesystem. (A reboot that fell back to the ramdisk would fail on
-# gen=1 regardless -- the ramdisk always reads 0 -- so these two are not what
-# catches the fallback; they are what says where the 1 came from.)
+# inside the filesystem. (A reboot with no root fails on gen=1 regardless --
+# nothing is mounted to read a counter from -- so these two are not what
+# catches a missing root; they are what says where the 1 came from.)
 [diag vblk] root ok blocks=512 tail=1 part=2 lba=71680
 [diag mfs] bdev.ds ok name=vblk ep=
