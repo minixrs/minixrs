@@ -72,7 +72,7 @@ pub enum MinorProbe {
     /// `bdev.minor ok minor=1 mbr=1`.
     Mbr,
     /// The driver has no such minor (`ENXIO`): `bdev.minor absent minor=1
-    /// rc=-6`. What `memory` answers.
+    /// rc=-6`. What the retired ramdisk driver answered.
     Absent,
     /// Any other reply that is not one whole block — an errno, a short count, a
     /// long one: `bdev.minor FAIL read rc=<rc>`.

@@ -10,14 +10,8 @@ name = "minixrs-memory"
 path = "src/main.rs"
 
 # Deliberately NOT `minixrs-driver-rt`: that crate is the interrupt and device runtime
-# (`IrqLine`, and the virtio transport to come), and this driver has no interrupt and no
-# device — it serves a RAM image.
-#
-# Nor `minixrs-mfs`: a *block* driver must not depend on the *filesystem format*.
-# The device-level checks this driver makes read the image header out of
-# `kernel-shared::rootfs`, which is a build-time-to-run-time ABI rather than a
-# format. Keeping it that way is what lets Phase 6 drop virtio-blk in under an
-# unchanged MFS.
+# (`IrqLine`, the virtio transports), and this driver has no interrupt and no device —
+# it serves `/dev/null` and `/dev/zero` out of a constant.
 [dependencies]
 minixrs-kernel-shared = { path = "../../kernel-shared" }
 minixrs-ipc = { path = "../../minixrs-ipc" }

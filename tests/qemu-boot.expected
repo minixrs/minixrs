@@ -578,29 +578,14 @@ minix.rs hello: iov ok match=1
 [ramdisk] mem va=0x80000000 len=2097152 pages=512
 
 # The driver announces itself on the kernel debug channel, exactly like the six
-# SEF servers and the tty driver.
+# SEF servers and the tty driver. This line and slice 5.11's /dev/null and
+# /dev/zero markers are what say the driver is alive: since pre-Phase-7 chunk 9
+# it is a character driver only, and prints nothing else at start-up. (Until
+# then it also served the root image as a block device and checked it at boot,
+# `[diag memory] ramdisk ok blocks=512 tail=1`; `vblk`'s `root ok blocks=512
+# tail=1` is the same header and tail-label check on the disk's root
+# partition.)
 [diag memory] sef ready
-
-# ...and then proves the mapping is real, complete, and holds this build's image.
-# Two 32-byte SYS_COPY(SELF -> SELF) reads, so the driver never dereferences the
-# mapping and a page the kernel failed to map is an EFAULT return rather than an
-# EL0 data abort.
-#
-# `blocks=512` cross-checks the image header's OWN block count against the length
-# SYS_GETINFO(GET_RAMDISK) reported -- two independently derived numbers, binding
-# mkfs's geometry to the kernel's copy.
-#
-# `tail=1` is the 32-byte label read from the image's LAST block, whose text
-# deliberately differs from the header's. It is the only thing in the whole boot
-# that proves the copy loop reached the end of the blob: a loop that failed to
-# advance would map 512 pages of block 0 and pass every header check.
-#
-# This is a DEVICE-level check, not a format-level one -- no superblock is
-# decoded and `minixrs-mfs` is not a dependency of this driver, which is what let
-# slice 6.3 put virtio-blk under an unchanged MFS. `tools/mkfs-mfs`'s round-trip test
-# `the_image_header_agrees_with_the_real_superblock` is what licenses checking the
-# header instead; slice 5.8's READSUPER closes it for real.
-[diag memory] ramdisk ok blocks=512 tail=1
 
 # ---------------------------------------------------------------------------
 # Slice 5.8a: MFS, the MinixFS v3 file-system server.

@@ -1110,26 +1110,26 @@ kernel's half — the window, the mapping, the carve — is in
 
 ### Block drivers
 
-- **A block driver must not depend on the filesystem format.** The `memory` driver's init check is
+- **A block driver must not depend on the filesystem format.** `virtio-blk`'s root check is
   device-level: `mkfs-mfs` writes a 32-byte **image header** into block 0's unused boot block (bytes
   `0..1024`, which MFS never reads) plus a 32-byte **tail label** in a reserved last zone, and the
-  driver verifies those. Format-level facts are verified by a *client* through a real BDEV round
-  trip. `virtio-blk`'s root check is the same three checks applied to the root partition, read
-  through its queue, and it does not depend on `minixrs-mfs` either — that independence is what let
-  it serve the same image under an unchanged MFS.
+  driver verifies those (label, block count, tail label) on the root partition, read through its
+  queue. Format-level facts are verified by a *client* through a real BDEV round trip. The driver
+  does not depend on `minixrs-mfs`. (`virtio-blk` is the only block driver: `memory` was one until
+  pre-Phase-7 chunk 9, serving the same image out of RAM with the same check, and is a character
+  driver now — a BDEV request to it is `ENOSYS`, its answer to any request type it does not know.)
 - **BDEV parse *and* validation live in `server-rt::bdev`, and no block driver carries its own range
-  checks.** MFS's denial battery has to read identically on both backends, so both drivers must
-  refuse the same requests with the same errno in the same order, and two copies of the checks would
-  drift. Since slice 6.4 the validation is two functions, because *which minors exist* is the one
-  thing that differs by driver: `validate_range(req, blocks)` is the length, grant-id, zero-length
-  and block-range checks against a block count and never reads the minor; `validate_read(req,
-  blocks)` is the minor check for a driver whose only minor is `BDEV_MINOR_ROOT`, followed by
-  `validate_range`. `memory` calls `validate_read`. `virtio-blk` **resolves the minor to an extent
-  first** (`ENXIO` if it has none) and then calls `validate_range` with *that extent's* block count.
-  Either way a request meets the minor check first and the same checks after it. A driver that calls
-  `validate_range` without its own minor check has no minor check at all. `validate_geometry` stays
-  in `drivers/memory` because it is about the ramdisk window, and `memory` still does not depend on
-  `driver-rt`.
+  checks.** The module was shared so that two drivers refused the same requests with the same errno
+  in the same order; a second block driver uses it for the same reason. Since slice 6.4 the
+  validation is two functions, because *which minors exist* is the one thing that differs by driver:
+  `validate_range(req, blocks)` is the length, grant-id, zero-length and block-range checks against
+  a block count and never reads the minor; `validate_read(req, blocks)` is the minor check for a
+  driver whose only minor is `BDEV_MINOR_ROOT`, followed by `validate_range` — no driver in the tree
+  calls it since `memory` stopped being a block driver, and its host tests are what hold it.
+  `virtio-blk` **resolves the minor to an extent first** (`ENXIO` if it has none) and then calls
+  `validate_range` with *that extent's* block count. Either way a request meets the minor check
+  first and the same checks after it. A driver that calls `validate_range` without its own minor
+  check has no minor check at all.
 - **A partition's first block is added after the range check, by `checked_add`, in one place.**
   `validate_range` answers in blocks relative to the extent; `virtio-blk`'s `Extent::sector` adds
   the extent's first block and refuses a block outside the extent again on its own. A request can
@@ -1192,33 +1192,29 @@ kernel's half — the window, the mapping, the carve — is in
 - **Take the client's bytes before touching the device on a write, and read before overlaying on a
   partial one.** A whole-block `BDEV_WRITE` does its `SAFECOPY_FROM` first, so a bad grant never
   reaches the device. A write of fewer than 4096 bytes replaces the start of the block and must
-  leave the rest alone, which `memory` gets from a shorter copy and a sector device only from
-  read-modify-write: fetch the block into the bounce buffer, copy the client's bytes over its start,
-  write it back. Skip the fetch and the driver stores whatever the bounce buffer last held.
+  leave the rest alone, which a sector device gets only from read-modify-write: fetch the block into
+  the bounce buffer, copy the client's bytes over its start, write it back. Skip the fetch and the
+  driver stores whatever the bounce buffer last held.
 - **Block-to-sector arithmetic is `checked_mul`**, like every other offset computed from a request:
   drivers ship `--release` with `overflow-checks = false`, where `block * 8` on a large block wraps
   and names a valid sector (see [`rust-style.md`](./rust-style.md)).
-- That header ABI lives in **`kernel-shared::rootfs`** — mkfs writes it, `memory`, `virtio-blk` and
-  MFS read it, and none may depend on the others; `image.rs` re-exports it. `kernel-shared::rootfs`
-  also holds the image's *contents* (`ROOTFS_MOTD`, `ROOTFS_PATTERN_*`, `ROOTFS_HELLO_PATH`,
+- That header ABI lives in **`kernel-shared::rootfs`** — mkfs writes it, `virtio-blk` and MFS read
+  it, and none may depend on the others; `image.rs` re-exports it. `kernel-shared::rootfs` also
+  holds the image's *contents* (`ROOTFS_MOTD`, `ROOTFS_PATTERN_*`, `ROOTFS_HELLO_PATH`,
   `rootfs_pattern_byte`), so a read proof is a *check* against the constant rather than a
   transcription of it.
-- **The `memory` driver contains no `unsafe` block and never dereferences its mapping**
-  (`virtio-blk` cannot say the same: `main.rs` has three `unsafe` blocks — the `driver-rt`
-  constructors for its DMA run and its register window, and the one borrow of its static
-  partition-table buffer — plus that buffer's `unsafe impl Sync`; its pure modules have none):
-  `memory`'s client transfers are `sys_safecopy`, and the boot self-check is `sys_copy(SELF, …,
-  SELF, …)`, so a page that failed to map is an `EFAULT` *return value* rather than an EL0 abort —
-  hence no MMIO sibling module and no new Sonar exclusion.
-- The kernel builds the ramdisk mapping this driver reads; that pre-map and its `.expect()` rule are
-  in [kernel.md](./kernel.md) (slice 5.7 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
+- **The `memory` driver contains no `unsafe` block** — its one transfer is a `sys_safecopy` out of a
+  constant, so an unmapped client buffer is an `EFAULT` *return value*. `virtio-blk` cannot say the
+  same: `main.rs` has three `unsafe` blocks — the `driver-rt` constructors for its DMA run and its
+  register window, and the one borrow of its static partition-table buffer — plus that buffer's
+  `unsafe impl Sync`; its pure modules have none.
 
 ### Minors are a per-driver namespace
 
 `/dev/null` and `/dev/zero` are **CDEV minors 3 and 5 of the memory driver** (MINIX 3's
-`NULL_DEV`/`ZERO_DEV`) while the same driver's ramdisk is **BDEV minor 0**. The request band tells
-them apart, and nothing asserts `CDEV_MINOR_*` against `BDEV_MINOR_*`. BDEV minors are per driver
-too: `memory` has minor 0 alone, and `virtio-blk` has the table under
+`NULL_DEV`/`ZERO_DEV`), its only minors. A CDEV minor and a BDEV minor of the same value are
+different things — the request band tells them apart, and nothing asserts `CDEV_MINOR_*` against
+`BDEV_MINOR_*`. BDEV minors are per driver too: `virtio-blk` has the table under
 [Block drivers](#block-drivers).
 
 **Three CDEV minors are all 0, on different drivers**: `CDEV_MINOR_CONSOLE` is TTY's,
@@ -1794,7 +1790,7 @@ from `OutOfRange` (past the single-indirect span) — explicit, never silent zer
 ### Degraded, never fatal
 
 MFS is **degraded, never fatal and never a panic** past `sef_startup`: a failed mount means `ENODEV`
-to everything, the `memory` driver's `blocks = 0` precedent.
+to everything.
 
 **Every device-derived loop bound has a cap** — `walk::dir_size`'s `MAX_DIR_BYTES`, `size < 0 →
 EIO`, `zone_ok` before every read. A corrupt `size = i32::MAX` would otherwise spin MFS, blocking

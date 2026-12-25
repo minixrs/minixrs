@@ -84,7 +84,7 @@
 //!    Such a disk is declined rather than mounted: nothing above this driver
 //!    can mount a filesystem read-only.
 //! 7. `head rc=<rc>`, `label`, `blocks hdr=<h> dev=<d>`, `tail rc=<rc>`,
-//!    `tail label` — `drivers/memory`'s device-level checks, applied to the
+//!    `tail label` — the device-level checks on the image, applied to the
 //!    **root partition**: its first block starts with the image label and
 //!    carries the partition's own block count, and its last block starts with
 //!    the tail label.
@@ -139,8 +139,7 @@
 //! the client's `len` bytes out of it with `SAFECOPY_TO`. A whole-block write
 //! copies the client's bytes in with `SAFECOPY_FROM` first, so a bad grant never
 //! touches the device. A partial write reads the block, copies the client's bytes
-//! over its start, and writes it back: the rest of the block survives, which is
-//! what `drivers/memory` gives the same request.
+//! over its start, and writes it back: the rest of the block survives.
 //!
 //! ## Flush before the reply
 //!
@@ -166,9 +165,7 @@
 //!   no device, a failed bring-up, or any `root FAIL` above — and for a minor
 //!   that has no extent on a disk that has one.
 //! - **`EINVAL`** for a malformed request on a minor that exists, decided by
-//!   `server-rt`'s `bdev::validate_range` against that minor's extent — the
-//!   range half of the `validate_read` `drivers/memory` calls, so both refuse
-//!   alike.
+//!   `server-rt`'s `bdev::validate_range` against that minor's extent.
 //! - **`EIO`** when the device failed a well-formed request: a status byte other
 //!   than `0` (including one the device never wrote), a failed flush after a
 //!   write, or a broken device.
@@ -648,7 +645,7 @@ fn root_check(disk: &mut Disk) -> Option<MinorTable> {
 ///    per request;
 /// 3. [`part::scan`]: the partition table, exactly one root partition, aligned;
 /// 4. a read-only device is declined;
-/// 5. `drivers/memory`'s `selfcheck` on the **root partition's** extent: its
+/// 5. the image's self-check on the **root partition's** extent: its
 ///    block 0 must start with the image label and carry the extent's own block
 ///    count, and its last block must start with the tail label. Device-level
 ///    only — no superblock is decoded.
@@ -731,8 +728,8 @@ fn read_bounce(disk: &Disk, dst: &mut [u8]) -> Result<(), i32> {
 /// The device fills the bounce page with the whole block; the client's `n`
 /// bytes are then pushed into its granted buffer. `caller_e` is the
 /// kernel-stamped source of the request — the granter can be nothing else —
-/// `gid` is the request's grant, and the grant offset is `0`, as on
-/// `drivers/memory`.
+/// `gid` is the request's grant, and the grant offset is `0`: `BDEV_READ` has
+/// no field for one.
 ///
 /// Everything about the request was decided before this is called, in the main
 /// loop: whether its minor exists (`ENXIO`), whether its range is good

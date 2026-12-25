@@ -1680,8 +1680,7 @@ fn root_device<'a>(
 ///
 /// Every request made through it goes to [`NONE`], which the kernel refuses in
 /// the trap, so [`Blocks::read`] and [`Blocks::write`] answer `EIO` without a
-/// message reaching any process — the refusing `vblk` and the `memory` driver
-/// included. `FS_READSUPER`'s retry ([`do_readsuper`]) fails the same way each
+/// message reaching any process — the refusing `vblk` included. `FS_READSUPER`'s retry ([`do_readsuper`]) fails the same way each
 /// time, so the server stays unmounted for the life of the boot.
 #[cfg_attr(test, allow(dead_code))]
 fn no_device(buf: &mut [u8; MFS_BLOCK_SIZE]) -> Blocks<'_> {

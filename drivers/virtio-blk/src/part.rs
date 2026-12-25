@@ -190,7 +190,7 @@ impl MinorTable {
     ///
     /// 1. the minor has no extent → `ENXIO` (this driver's own check);
     /// 2. `bdev::validate_range` against that extent's block count → `EINVAL`
-    ///    for a bad length, grant id or block, exactly as `drivers/memory`;
+    ///    for a bad length, grant id or block;
     /// 3. a zero-length request → [`Located::Empty`];
     /// 4. otherwise the sector, by [`Extent::sector`] — `EINVAL` if it does not
     ///    fit, which no extent [`scan`] built can cause.
@@ -242,9 +242,9 @@ pub fn geometry(capacity: u64) -> Result<u64, RootFail> {
 /// With a table the answer is [`MinorTable::locate`]'s, unchanged.
 ///
 /// It is a function here, and not a `match` arm in `main.rs`, so that it is
-/// host-tested: `main.rs` has no tests, and on the rootless boot MFS's
-/// `bdev.minor` probe goes to `memory`, so no boot marker sees this driver's
-/// answer for any minor but the root.
+/// host-tested: `main.rs` has no tests, and on a rootless boot MFS sends this
+/// driver nothing after the probe it refused, so no boot marker sees this
+/// driver's answer for any minor but the root.
 pub fn locate(table: Option<&MinorTable>, req: ReadRequest) -> Result<Located, i32> {
     match table {
         None => Err(ENXIO),
@@ -952,7 +952,7 @@ mod tests {
         let t = minors(&disk_image());
         assert_eq!(t.locate(req(0, 0, 0)), Ok(Located::Empty));
         assert_eq!(t.locate(req(1, 0, 0)), Ok(Located::Empty));
-        // As on `drivers/memory`: the block of an empty request is not checked.
+        // The block of an empty request is not checked (`validate_range`'s order).
         assert_eq!(t.locate(req(0, 0, u64::MAX)), Ok(Located::Empty));
     }
 

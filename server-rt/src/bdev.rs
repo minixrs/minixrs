@@ -4,10 +4,11 @@
 //! `BDEV_READ` and `BDEV_WRITE` share, and the one rule for which requests a
 //! block driver refuses (slice 6.3, lifted out of `drivers/memory`).
 //!
-//! Two drivers serve this band now: `memory` for the ramdisk and, from slice
-//! 6.3, `virtio-blk` for the disk. MFS's denial battery has to read identically
-//! on both backends, so both drivers must refuse the same requests with the same
-//! errno in the same order — and two copies of the checks would drift.
+//! One driver serves this band: `virtio-blk`, for the disk. From slice 6.3 until
+//! pre-Phase-7 chunk 9 there were two — `memory` served a ramdisk — and the
+//! validation is shared because both had to refuse the same requests with the
+//! same errno in the same order, where two copies of the checks would drift. A
+//! second block driver uses this module for that reason.
 //! [`cdev`](crate::cdev) is the precedent, but it shares only the parse; BDEV
 //! shares the validation too.
 //!
@@ -25,8 +26,9 @@
 //! - [`validate_read`] is the minor check for a driver whose only minor is
 //!   [`BDEV_MINOR_ROOT`], followed by [`validate_range`].
 //!
-//! `memory` has only minor 0 and calls [`validate_read`] with the image's block
-//! count, as it always has. `virtio-blk` resolves the minor to an extent itself
+//! No driver in the tree calls [`validate_read`] since `memory` stopped serving
+//! a block device; its unit tests hold it for the next driver with one minor.
+//! `virtio-blk` resolves the minor to an extent itself
 //! — `ENXIO` if it has none — and then calls [`validate_range`] with **that
 //! extent's** block count; the byte offset it gets back is relative to the
 //! extent, and adding the extent's first block is the driver's, after the range
@@ -59,7 +61,7 @@
 //! **An out-of-range block is `EINVAL`, not `EIO`.** A block device's size is
 //! known to its client (MFS reads it from the superblock's `s_zones`), so asking
 //! past the end is a caller bug. `EIO` is for a device that failed a
-//! well-formed request, which `virtio-blk` reports and `memory` never can.
+//! well-formed request, which `virtio-blk` reports.
 
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
@@ -82,7 +84,7 @@ const _: () = assert!(BDEV_MINOR_NONE != BDEV_MINOR_ROOT);
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ReadRequest {
     /// Device minor. Which minors exist is each driver's own (slice 6.4):
-    /// `memory` has only [`BDEV_MINOR_ROOT`] and lets [`validate_read`] refuse
+    /// a driver with only [`BDEV_MINOR_ROOT`] lets [`validate_read`] refuse
     /// the rest; `virtio-blk` resolves a minor to a partition's extent itself,
     /// answers `ENXIO` if there is none, and passes that extent's block count
     /// to [`validate_range`], which never reads this field.

@@ -453,10 +453,6 @@ skip=no-module for=vgpu
 # MFS's lines below too, since pre-Phase-7 chunk 9: with nothing to fall back
 # to, a boot with no root fails its mount and every device probe after it.
 #
-# memory (drivers/memory): GET_RAMDISK refused, bad geometry, or the ramdisk's
-# head/tail label or block count failed its self-check. `memory` checks its
-# ramdisk whichever driver serves the root.
-[diag memory] ramdisk FAIL
 # MFS (fs/mfs): the mount (`mount FAIL grant rc=` / a bad superblock / no
 # device), the /etc/motd and /etc/pattern self-checks, the device's last
 # block, and the nine-probe block-device denial battery. (`bdev.ds FAIL` stood
