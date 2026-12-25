@@ -1317,13 +1317,34 @@ for.
   though its check is `gpu`; the boot-scope filter never named the deleted script, so R11's edit
   there had nothing to do; and the install step now asks QEMU for `ramfb` by name.
 
+**The definition of done, run at `a2af3163`** (in-tree musl, one run, the boots fed and typed):
+`cargo fmt --all --check`, the workspace clippy, MFS's `--features server` clippy and the kernel's
+with and without `boot-stubs` clean; 1,742 host tests passed, none failed; rustdoc of the five
+published crates clean under `-D warnings`; DCO on 13 commits; `dprint check` and the link check
+clean; `derive-fail-markers.sh` 116 families, none uncovered. `gpu` 290 of 290, the reboot 7 of 7,
+`ramfb` 291 of 291, the stubs set 138 of 138, each full boot's screen check passing at look 1. The
+generated C headers were byte-identical to the base's at `7bba9bb9`.
+
+- **A stubs-on full boot** (`--features boot-stubs`, fed, typed, `timeout 720`) misses only `[idle]
+  wake ok` of the `gpu` set, passes the stubs set 138 of 138, and its screen check passes at look 1,
+  441 s in.
+- **Row 3 of the flavour matrix** (`target/musl-sysroot` moved aside): 265 of 290, exactly the 25
+  lines the C programs print, none forbidden; screen check passing.
+- **`-device ramfb` dropped from the `ramfb` boot** (fed, not typed): `[fb] none` and `[diag tty] fb
+  none rc=-2`, both forbidden, and `[fb] ok …`, `[devmap] tty fb …` and `[diag tty] fb ok …`
+  missing, beside the four lines every untyped boot misses.
+
+**The whole-branch review** (a fresh reader given the diff as a file) found no blocker and no defect
+in the code, the marker files, the tools or the workflow: eight stale or false sentences, the
+heaviest `kernel/build.rs`'s packing-order comment, which still gave MFS a lookup of `memory` and a
+silent fallback. All are corrected in `c719b23c`, comments and prose only; the `gpu` boot was run
+again after it.
+
 **Left open when this record was written.** The runner has not booted the `ramfb` machine: every
 figure above is a dev machine's, and the workflow's comment says what to read on the first run. The
 SDK flavour (row 1 of the matrix) is red until chunk 8's tooling hand-off runs, as it was before
-this chunk. Three checks the spec's §5 lists have no row in the plan's ledger and belong to its last
-task, the definition of done: the mutation that drops `-device ramfb` from the `ramfb` boot, the
-hand-run stubs-on full boot, and row 3 of the flavour matrix. The rulings made past the spec are in
-the plan, each with what it costs if wrong.
+this chunk, and was not run here. The rulings made past the spec are in the plan, each with what it
+costs if wrong.
 
 ## Chunk 10: Phase 7 tracker + slicing session
 
