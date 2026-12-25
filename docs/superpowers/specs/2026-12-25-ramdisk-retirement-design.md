@@ -1,6 +1,6 @@
 # Pre-Phase-7 chunk 9 — the ramdisk root retires; a firmware-framebuffer boot takes its place
 
-**Status:** draft 2026-12-25, awaiting approval. **Phase file:**
+**Status:** approved 2026-12-25. **Phase file:**
 [`phase-7-prep.md`](../../plans/phase-7-prep.md#chunk-9-the-ramdisk-ruling-h7-and-the-firmware-framebuffer-boot).
 **Branch:** `chore/phase-7-prep-chunk-9`.
 
