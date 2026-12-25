@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn a_disk_with_no_root_partition_is_refused() {
-        // The rootless image the ramdisk boot attaches: the ESP alone.
+        // The rootless image (`MINIXRS_ROOT=rootless`): the ESP alone.
         let rootless = table(&[(1, ESP, ESP_LBA, ESP_SECTORS)]);
         let why = scan(&rootless, DISK).unwrap_err();
         assert_eq!(why, RootFail::NoRootPartition);

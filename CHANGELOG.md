@@ -9,8 +9,23 @@ for the ABI.
 
 ## Unreleased
 
-One deliberate ABI change so far, which makes the next release at least a minor one, a source-level
-change to `execstack` that travels with it, and two additive names off the frozen surface:
+Two deliberate ABI changes so far — one additive, one a removal — which make the next release at
+least a minor one, a source-level change to `execstack` that travels with the first, and two
+additive names off the frozen surface:
+
+- **`minixrs-kernel-shared`: the ramdisk root's names are removed (pre-Phase-7 chunk 9), not
+  source-compatible.** The ramdisk root is retired — the root filesystem is the disk's — and every
+  name that existed to serve it is gone: `callnr::GET_RAMDISK`, `callnr::GETINFO_RAMDISK_VA_OFF`,
+  `callnr::GETINFO_RAMDISK_LEN_OFF`, `callnr::BDEV_MINOR_RAMDISK`, `uspace::RAMDISK_WINDOW_BASE`,
+  `uspace::RAMDISK_WINDOW_SIZE`, `uspace::RAMDISK_VA` and `com::ROOTFS_MODULE_NAME`. Code naming any
+  of them no longer compiles. `callnr::BDEV_MINOR_ROOT` is still 0, now as its own literal. **The
+  number and the address are retired, not freed:** `SYS_GETINFO` selector 64 is answered `EINVAL`
+  and is asserted unequal to every live selector, and the L1 slot at `0x8000_0000` stays empty with
+  every live window asserted out of it, so no existing value moved — no selector, endpoint, proc
+  number, window base, errno or message offset. None of the removed names was ever in a generated C
+  header, and the headers are byte-identical before and after, which is why this ABI change touches
+  one repository. `minixrs-server-rt`'s `bdev::validate_read` stays, with no caller in the tree.
+  Design: [the spec](docs/superpowers/specs/2026-12-25-ramdisk-retirement-design.md).
 
 - **`minixrs-kernel-shared`: the process calls (pre-Phase-7 chunk 8), additive.** A new request,
   `PM_KILL` (`0x706`, `NR_PM_MSGS` 6 → 7), with its pid and signal offsets. `PM_EXEC` gains an

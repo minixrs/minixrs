@@ -44,8 +44,9 @@ pub fn sef_startup(cfg: SefConfig) -> Result<Sef, i32> {
     // kernel replies in-place with our endpoint (0..4), priv flags (4..8),
     // init flags (8..12), and name (12..28), setting m_type = OK.
     //
-    // Marshalled by `kcall::sys_getinfo` since slice 5.7, when the `memory`
-    // driver became the second caller (`GET_RAMDISK`). Every server's
+    // Marshalled by `kcall::sys_getinfo` since slice 5.7, when a driver became
+    // the second caller (the virtio drivers and TTY are the others now). Every
+    // server's
     // `[diag <name>] sef ready` marker is therefore also a check on that helper.
     let mut msg = Message {
         m_source: 0,

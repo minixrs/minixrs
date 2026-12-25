@@ -2282,8 +2282,7 @@ const _: () = assert!(BOOTS_BUF_LEN > ROOTFS_BOOTS_INITIAL.len());
 /// [`ROOTFS_BOOTS_PATH`] ships holding `0`. Each boot prints what it read as
 /// `minix.rs battery: persist gen=<n>` and rewrites the file with `n + 1`, so:
 ///
-/// - a boot of a freshly built image, and every boot from the ramdisk (which is
-///   rebuilt from the boot archive each time), prints `gen=0`;
+/// - a boot of a freshly built image prints `gen=0`;
 /// - a second boot of **the same disk image** prints `gen=1`, which cannot be
 ///   printed unless the first boot's truncate and write reached the device and
 ///   were still there after the machine was gone.

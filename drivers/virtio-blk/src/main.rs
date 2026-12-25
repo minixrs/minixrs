@@ -27,7 +27,7 @@
 //!
 //! Publishing only after the verdict would lose a race on every boot: while this
 //! driver blocked for its first completion, MFS — next in packing order — would
-//! ask DS, find nothing, and mount the ramdisk. Publishing first closes it,
+//! ask DS, find nothing, and report no root. Publishing first closes it,
 //! because a client's first SENDREC then blocks in the kernel until this driver
 //! reaches its receive loop, which is after the verdict.
 //!

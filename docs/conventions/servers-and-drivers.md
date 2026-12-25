@@ -1144,12 +1144,13 @@ kernel's half — the window, the mapping, the carve — is in
   validation) or for a refused grant or unmapped buffer (relayed verbatim, see
   [Error relay](#error-relay)).
 - **Minor 0 is "the root filesystem this driver serves" on every block driver** — `BDEV_MINOR_ROOT`,
-  an alias of `BDEV_MINOR_RAMDISK` with the same value. On `memory` it is the whole ramdisk and the
-  only minor. On `virtio-blk` it is the GPT partition carrying `rootfs::ROOT_PARTITION_TYPE_GUID` —
-  selected **by type, never by position**, and two partitions of that type is a refusal (`root FAIL
-  gpt ambiguous`), not first-wins. Minor 1 (`BDEV_MINOR_WHOLE_DISK`) is the whole disk and minor
-  `1 + n` is GPT partition *n*, counted from 1 by slot; a partition that does not start and end on a
-  4096-byte block boundary has no minor. Every minor is read-write.
+  a literal 0 (until pre-Phase-7 chunk 9 an alias of `BDEV_MINOR_RAMDISK`, the retired `memory`
+  ramdisk's only minor; the value did not move). On `virtio-blk` it is the GPT partition carrying
+  `rootfs::ROOT_PARTITION_TYPE_GUID` — selected **by type, never by position**, and two partitions
+  of that type is a refusal (`root FAIL gpt ambiguous`), not first-wins. Minor 1
+  (`BDEV_MINOR_WHOLE_DISK`) is the whole disk and minor `1 + n` is GPT partition *n*, counted from 1
+  by slot; a partition that does not start and end on a 4096-byte block boundary has no minor. Every
+  minor is read-write.
 - **A driver that has a device but no minix.rs root on it answers `ENXIO` to every BDEV request, on
   every minor**, well-formed or not — a failed bring-up, no acceptable partition table, no root
   partition, a read-only disk, labels that do not match. The whole-disk minor is included: with no

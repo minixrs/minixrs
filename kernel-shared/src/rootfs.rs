@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2025-2026 Kevin Barnard and minix.rs Contributors
-//! The boot ramdisk image's own header — a *build-time to run-time* ABI
+//! The root filesystem image's own header — a *build-time to run-time* ABI
 //! (slice 5.7).
 //!
-//! `tools/mkfs-mfs` writes these bytes at build time; the `memory` driver and
-//! VFS's demo client read them at run time. Three different crates, none of which
-//! may depend on the others, so the bytes live here for the same reason
-//! [`crate::com::ROOTFS_MODULE_NAME`] does: one literal, shared, cannot drift.
+//! The image is the contents of the boot disk's root partition: `kernel/build.rs`
+//! builds it with `tools/mkfs-mfs` and writes it to a file, and `tools/mkimage`
+//! copies that file into the partition. `tools/mkfs-mfs` writes the header and
+//! the tail label at build time; `virtio-blk` reads both back at run time, in
+//! the root check behind its `root ok blocks=512 tail=1` marker, and MFS reads
+//! the tail label through it. Crates that may not depend on one another, so the
+//! bytes live here: one literal, shared, cannot drift.
+//!
+//! (The image was first a *ramdisk*: from slice 5.7 until pre-Phase-7 chunk 9
+//! the boot archive carried it and the `memory` driver served it out of RAM,
+//! with the same header check. That root is retired; the disk's is the only
+//! one.)
 //!
 //! ## Why a header at all, when there is already a superblock
 //!
-//! Because a *block driver* must not depend on the *filesystem format*. The
-//! `memory` driver checks that the bytes the kernel copied into its address space
-//! are the image it expects; that is a device-level question, and answering it
-//! with `minixrs-mfs`'s superblock decoder would give Phase 6 a dependency to
-//! unwind when virtio-blk replaces the ramdisk under an unchanged MFS.
+//! Because a *block driver* must not depend on the *filesystem format*.
+//! `virtio-blk` checks that the partition it found is the image it expects; that
+//! is a device-level question, and answering it with `minixrs-mfs`'s superblock
+//! decoder would tie the driver to the filesystem above it.
 //!
 //! So the header sits in the **boot block** — bytes `0..1024` of block 0, which
 //! MinixFS never reads (its superblock starts at byte 1024) — and carries the
@@ -26,23 +33,23 @@
 //!
 //! [`IMAGE_TAIL_LABEL`] is written into the image's **last** zone, which mkfs
 //! reserves (its zone-bitmap bit is set, so no file can be allocated there). It
-//! exists to make one specific bug visible: a kernel copy loop that failed to
-//! advance would map 512 pages of *block 0*, and every header check would still
-//! pass. Reading a different label from the far end is what distinguishes "the
-//! blob was copied" from "the blob's first page was copied 512 times".
+//! exists to make one class of bug visible: an image that is present at its
+//! first block and wrong further in — a copy that stopped or failed to advance,
+//! a partition shorter than the image, an extent whose end is misplaced. Every
+//! header check passes on such a device; reading a different label from the far
+//! end is what distinguishes "the image is here" from "its first block is here".
 //!
 //! Both labels are 16 bytes and differ from each other, so a 32-byte read of
 //! either end is self-identifying.
 //!
 //! ## The root partition's type GUID
 //!
-//! From slice 6.4 the same image is also the contents of a GPT partition on the
-//! virtio disk. [`ROOT_PARTITION_TYPE_GUID`] is how that partition is found:
+//! Since slice 6.4 the image is the contents of a GPT partition on the virtio
+//! disk. [`ROOT_PARTITION_TYPE_GUID`] is how that partition is found:
 //! `tools/mkimage` writes it and `virtio-blk` selects the root by it, and it
 //! lives here for the reason the labels do.
 
 use crate::callnr::BDEV_BLOCK_SIZE;
-use crate::uspace::RAMDISK_WINDOW_SIZE;
 
 /// Blocks in the root filesystem image: 512 × 4 KiB = 2 MiB.
 ///
@@ -232,8 +239,9 @@ const _: () = assert!(ROOTFS_SCRATCH_GROWTH_ZONES < ROOTFS_IMAGE_BLOCKS as usize
 /// `persist gen=<n>` and then stores `n + 1`, so a boot of a freshly built image
 /// prints `gen=0` and a second boot of *the same disk image* prints `gen=1` —
 /// which nothing can print unless the first boot's write reached the device and
-/// outlived the machine. The ramdisk root is rebuilt from the boot archive every
-/// boot, so it prints `gen=0` forever; that is the difference the proof is of.
+/// outlived the machine. (The ramdisk root, retired in pre-Phase-7 chunk 9, was
+/// rebuilt from the boot archive every boot and printed `gen=0` forever; that
+/// is the difference the proof is of.)
 ///
 /// Its own file, and written by nothing else: the write battery's files are
 /// truncated, created and refilled by probes that were designed against a fresh
@@ -529,11 +537,14 @@ const _: () = assert!(HDR_MFS_MAGIC_OFF + 4 <= IMAGE_HDR_LEN);
 // which the filesystem never reads. Overrunning it would overwrite the superblock.
 const _: () = assert!(IMAGE_HDR_LEN <= 1024);
 
-// A whole image must fit the VA window the kernel reserves for it, or the kernel's
-// pre-map loop would run off the end of the window.
-const _: () = assert!(ROOTFS_IMAGE_BYTES as u64 <= RAMDISK_WINDOW_SIZE);
-// ...and it must be a whole number of blocks, which it is by construction — but
-// the driver's geometry check leans on it, so state it.
+// What bounds the image's size is the root partition, not anything here:
+// `tools/mkimage` sizes the partition from `ROOTFS_IMAGE_BYTES`
+// (`layout::ROOT_SECTORS`) and `build_image` refuses a root image that is not
+// exactly that long (`Error::RootLength`). (Until pre-Phase-7 chunk 9 an assert
+// here bounded it by the ramdisk's VA window as well.)
+//
+// It must be a whole number of blocks, which it is by construction — but the
+// driver's root check and mkimage's sector arithmetic lean on it, so state it.
 const _: () = assert!(ROOTFS_IMAGE_BYTES.is_multiple_of(BDEV_BLOCK_SIZE));
 const _: () = assert!(ROOTFS_IMAGE_BLOCKS > 0);
 
@@ -583,7 +594,7 @@ mod tests {
         assert_eq!(ROOTFS_IMAGE_BYTES, 2 * 1024 * 1024);
         assert_eq!(ROOTFS_IMAGE_BYTES / BDEV_BLOCK_SIZE, 512);
         assert_eq!(ROOTFS_TAIL_BLOCK, 511);
-        // The `[ramdisk] … len=2097152 pages=512` boot marker is these numbers.
+        // `vblk`'s `root ok blocks=512 tail=1` boot marker is this number.
         assert_eq!(ROOTFS_IMAGE_BYTES / 4096, 512);
         // Four inode-table blocks: 64 inodes of 64 bytes to a 4 KiB block.
         assert_eq!(ROOTFS_NINODES, 256);
@@ -894,14 +905,5 @@ mod tests {
             0xC9, 0x3B,
         ];
         assert_ne!(ROOT_PARTITION_TYPE_GUID, esp);
-    }
-
-    #[test]
-    fn the_image_fits_the_ramdisk_window() {
-        assert_eq!(
-            (ROOTFS_IMAGE_BYTES as u64).min(RAMDISK_WINDOW_SIZE),
-            ROOTFS_IMAGE_BYTES as u64,
-            "the image does not fit the VA window reserved for it"
-        );
     }
 }

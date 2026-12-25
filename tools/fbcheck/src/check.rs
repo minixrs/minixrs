@@ -1963,7 +1963,6 @@ mod tests {
             b"[efault deliver] x\r\n",
             b"[fb] ok pa=0x4c7a0000 w=800 h=600\r\n",
             b"[mair x]\r\n",
-            b"[ramdisk x]\r\n",
             // A line end of the other kind, and none at all yet.
             b"[ipc 100] caller=17\n",
             b"[ipc 100] call",

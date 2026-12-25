@@ -279,8 +279,9 @@ pub(crate) fn deliver_irq(
         // `HARDWARE`-filtered `RECEIVE` when the line fires (measured for the
         // two root-check completions; one landing between `notify` and that
         // receive defers instead, which is equally correct) — and slice 6.3's
-        // mutation 7 is the proof: with this arm disabled the disk boot stops
-        // at the driver's first read while the ramdisk boot is unmoved.
+        // mutation 7 is the proof: with this arm disabled the disk boot stopped
+        // at the driver's first read (and the ramdisk boot of the day, which
+        // had no such driver in its path, was unmoved).
         build_notify_message(
             owner,
             hardware_e,

@@ -560,7 +560,7 @@ iov-end
 minix.rs hello: iov ok match=1
 
 # ---------------------------------------------------------------------------
-# Slice 5.7: the BDEV band, the `memory` ramdisk driver, and the root image.
+# Slice 5.7: the BDEV band, the `memory` driver, and the root image.
 # ---------------------------------------------------------------------------
 #
 # Every marker below is identical with and without `boot-stubs` AND with and
@@ -569,13 +569,13 @@ minix.rs hello: iov ok match=1
 # name of every C program, so a content-sized image would make
 # len/pages/blocks config-dependent -- the slice-5.5/5.6 "right in one config,
 # vacuous in the other" trap.
-
-# The kernel copies the archive's `rootfs` blob into fresh RAM frames and maps
-# them into the memory driver's address space, page by page. Every field is a
-# constant (uspace::RAMDISK_VA, rootfs::ROOTFS_IMAGE_BYTES / _BLOCKS), so all
-# three are asserted. Unlike the tty device page these are ordinary RAM mapped
-# Prot::RW_DATA -- no `prot.device` carve-out is involved anywhere.
-[ramdisk] mem va=0x80000000 len=2097152 pages=512
+#
+# From this slice until pre-Phase-7 chunk 9 the kernel copied the image out of
+# the boot archive into 512 frames mapped in the memory driver, and printed
+# `[ramdisk] mem va=0x80000000 len=2097152 pages=512`, required here. The
+# ramdisk root is retired: the image is no archive module, nothing is copied,
+# and no code prints the line (so it is not forbidden either -- a forbidden
+# line no code can print catches nothing).
 
 # The driver announces itself on the kernel debug channel, exactly like the six
 # SEF servers and the tty driver. This line and slice 5.11's /dev/null and
@@ -763,8 +763,8 @@ minix.rs hello: iov ok match=1
 #   mkfs (build time) -> MXBI blob -> RAM frames -> memory driver -> BDEV_READ
 #   -> MFS -> magic grant -> the battery's buffer -> VFS_WRITE -> TTY -> serial
 #
-# That was the path when the milestone was reached, and is the path of a boot
-# whose disk carries no root. On every checked boot the first half is instead
+# That was the path when the milestone was reached, through a ramdisk root
+# that is retired (pre-Phase-7 chunk 9). The first half is now
 #   mkfs (build time) -> rootfs.img -> mkimage -> the root partition of the
 #   GPT boot disk -> virtio-blk (minor 0) -> BDEV_READ
 #
