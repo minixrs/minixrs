@@ -605,11 +605,12 @@ follows is the engine and the policy.
   running out panics with the existing message. The hole is `Framebuffer::range()` — the physical
   range rounded outward to whole pages — and the seed `assert!`s it non-empty and 4 KiB-aligned,
   because `subtract` treats a malformed hole as "remove nothing", which would silently leave the
-  screen's frames allocatable. **No boot runs the carve**: QEMU's memory map reports `ramfb`'s
-  framebuffer as its own kind, so `usable=0`; and since slice 6.10 no checked boot has a firmware
-  framebuffer at all (the default display is the GPU; `MINIXRS_FB=ramfb` is hand-run), so the carve
-  is not even reached by CI. The arithmetic is host-tested in `memrange`; the call is held by
-  reading
+  screen's frames allocatable. **No boot proves the carve**: QEMU's memory map reports `ramfb`'s
+  framebuffer as its own kind, so the call removes nothing and the line reads `usable=0`. The call
+  is *reached* by one CI boot — the `MINIXRS_FB=ramfb` one, since pre-Phase-7 chunk 9, whose marker
+  set requires `usable=0` (from slice 6.10 until then no checked boot had a firmware framebuffer at
+  all) — and a non-zero value there would be the first machine that puts the framebuffer inside
+  usable RAM. The arithmetic is host-tested in `memrange`; the call is held by reading
 - **The mapping class follows the source.** `load_boot_server`'s TTY arm maps `fb.pages` —
   `ceil(pitch * height / 4096)` — pages at `uspace::FB_VA`, with the same four answers as the other
   arms (not in `load_exec_image`, no TLB maintenance, no cache maintenance — the kernel never reads

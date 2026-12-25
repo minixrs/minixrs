@@ -436,6 +436,13 @@ jobs:
     # of boots. The stubs boot needs a second build of the kernel and of PM
     # (`--features boot-stubs`), made inside the boot step but outside any
     # boot's `timeout`; 56 is rounded up to 60 for it.
+    #
+    # Pre-Phase-7 chunk 9 (60 kept): still four boots and the same four
+    # timeouts. The third is no longer the rootless-disk fallback boot but a
+    # full boot of the firmware-framebuffer machine (MINIXRS_FB=ramfb), fed,
+    # typed and screen-checked as the first is and given the same 180 s, so
+    # the sum is the same 540 s and nothing here moves. One step went (the
+    # comparison of the two root backends' logs), which was seconds.
     timeout-minutes: 60
     steps:
       # submodules: external/musl is the musl fork (slice 5.6). Without it
@@ -478,15 +485,19 @@ jobs:
             qemu-system-aarch64 -M none -netdev help || true
             exit 1
           fi
-          # Every boot's display is a virtio-gpu-device (slice 6.10). A QEMU
-          # that lacks it (a distribution may ship display devices as
-          # loadable modules in another package) refuses the device only once
-          # the boot runs, so it too is asked for here, by name.
-          if ! qemu-system-aarch64 -M none -device help | grep -q '"virtio-gpu-device"'; then
-            echo "::error::this runner's qemu-system-aarch64 has no virtio-gpu-device, which every boot's display needs; its display devices:"
-            qemu-system-aarch64 -M none -device help | grep -i -A200 '^Display devices' || true
-            exit 1
-          fi
+          # The display of every boot but the third is a virtio-gpu-device
+          # (slice 6.10), and the third's is `ramfb` (pre-Phase-7 chunk 9; it
+          # was every boot's from slice 6.7 until 6.10). A QEMU that lacks
+          # either (a distribution may ship display devices as loadable
+          # modules in another package) refuses the device only once the boot
+          # runs, so both are asked for here, by name.
+          for dev in virtio-gpu-device ramfb; do
+            if ! qemu-system-aarch64 -M none -device help | grep -q "\"$dev\""; then
+              echo "::error::this runner's qemu-system-aarch64 has no $dev, which a boot's display needs; its display devices:"
+              qemu-system-aarch64 -M none -device help | grep -i -A200 '^Display devices' || true
+              exit 1
+            fi
+          done
       - name: Fetch Limine bootloader (pinned commit)
         run: make -C external/limine
       # The musl sysroot is expensive (a full libc build) and changes only when
@@ -537,24 +548,36 @@ jobs:
       # fourth is of a kernel built with them. The machine always boots from ONE
       # disk now: a GPT image written by tools/mkimage, attached as a modern
       # virtio-blk device on virtio-mmio, which the firmware reads the kernel
-      # from and the vblk driver then brings up. What is ON the image selects
-      # the root (phase decision H5):
+      # from and the vblk driver then brings up. The image carries the ESP and
+      # the root partition on every boot here; vblk finds the root by its GPT
+      # type and MFS mounts through it. What differs is the MACHINE and the
+      # image's age:
       #
-      #   disk     the image carries the ESP and the root partition; vblk finds
-      #            the root by its GPT type and MFS mounts through it.
+      #   disk     the default machine -- the display is the virtio GPU, in
+      #            the network card's register page -- on a freshly built
+      #            image. Fed, typed at and screen-checked. Its files keep the
+      #            name `disk` (qemu-disk.log, fb-disk.*, net-disk.pcap); the
+      #            checker calls its kind `gpu`, for the machine.
       #   reboot   the image the disk boot just WROTE TO, attached as-is with no
       #            rebuild (MINIXRS_VBLK_IMAGE=target/disk.img). It must print
-      #            `persist gen=1` -- a write that survived into a second boot,
-      #            which the ramdisk could never show. Short: it is asked for
-      #            nothing after that line and is checked against its own
-      #            marker pair.
-      #   ramdisk  the same image WITHOUT the root partition. A disk is still
-      #            attached (the firmware needs somewhere to read the kernel
-      #            from); vblk brings it up, finds no root partition, and MFS
-      #            falls back to the ramdisk. This is the no-root fallback boot,
-      #            and it keeps the ramdisk root green for the whole phase (H7).
-      #   stubs    the disk image again, under a kernel built with `--features
-      #            boot-stubs`: the demo stubs A-D, off by default since
+      #            `persist gen=1` -- a write that survived into a second boot.
+      #            Short: it is asked for nothing after that line and is
+      #            checked against its own marker pair.
+      #   ramfb    the OTHER machine (MINIXRS_FB=ramfb), again on a freshly
+      #            built image: `-device ramfb` instead of the GPU, so the
+      #            firmware sets a mode, Limine reports a framebuffer, the
+      #            kernel maps it into TTY as device memory, vgpu finds no
+      #            device, and the network card -- alone in its register page
+      #            -- is mapped instead of reached through SYS_DEVIO. Fed,
+      #            typed at and screen-checked exactly as the first boot is.
+      #            It is the only boot of slice 6.7's firmware-framebuffer
+      #            path, which no boot ran between slice 6.10 and pre-Phase-7
+      #            chunk 9. Until that chunk the third boot was `ramdisk`:
+      #            the image WITHOUT its root partition, on which MFS fell
+      #            back to the ramdisk. That boot left this job with the chunk.
+      #   stubs    the default machine and a fresh image again, under a kernel
+      #            built with `--features boot-stubs`: the demo stubs A-D, off
+      #            by default since
       #            pre-Phase-7 chunk 6 because A, B and C never block and a
       #            boot that has them can never go idle -- which the default
       #            boot is now required to (`[idle] wake ok`). They are still
@@ -564,18 +587,28 @@ jobs:
       #            fed, not typed at, not screen-checked; checked against
       #            tests/qemu-boot.stubs.expected -- eleven lines, all printed
       #            while the servers are still starting -- and the common
-      #            forbidden file with the stubs' own.
+      #            forbidden file with the default machine's and the stubs' own.
       #
-      # No boot here attaches no disk at all, and none uses virtio-blk-PCI: that
-      # is MINIXRS_ROOT=nodisk, hand-run only.
+      # No boot here has a disk without a root partition, none attaches no
+      # disk at all, and none uses virtio-blk-PCI: the last is
+      # MINIXRS_ROOT=nodisk, hand-run only.
       #
-      # The reboot comes IMMEDIATELY after the disk boot, before anything else
-      # runs. Every disk boot REBUILDS target/disk.img, so the image the reboot
-      # needs exists only between that boot and the next one of its kind. The
-      # ramdisk boot writes a different file (target/disk-rootless.img) and
-      # would not destroy it today, but the order should not depend on that
-      # staying true. The stubs boot IS a disk boot and does rebuild
-      # target/disk.img, which is one of two reasons it is LAST. The other is
+      # THE ORDER IS LOAD-BEARING. tools/qemu-run.sh REBUILDS target/disk.img
+      # on every MINIXRS_ROOT=disk boot that does not name MINIXRS_VBLK_IMAGE,
+      # and attaches the named file as-is, building nothing, on one that
+      # does. So the image the reboot needs exists only between the disk boot
+      # and the next boot that builds one -- and the ramfb boot is such a
+      # boot: it is a plain disk boot of another machine, and it OVERWRITES
+      # target/disk.img. (The ramdisk boot it replaced wrote a different file,
+      # target/disk-rootless.img, and would not have; the order did not depend
+      # on that then and must not be changed on the strength of it now.) The
+      # reboot therefore comes IMMEDIATELY after the disk boot, before
+      # anything else runs. That same rebuild is what gives the ramfb boot
+      # the FRESH image its marker set needs (`persist gen=0`, a write
+      # battery run against files that do not exist yet): it names no
+      # MINIXRS_VBLK_IMAGE, so it cannot be handed the image two boots have
+      # already written to. The stubs boot rebuilds the image too, which is
+      # one of two reasons it is LAST. The other is
       # the build: the stubs' kernel is a second build of the kernel and of PM
       # in the same target directory, and going back to the default build
       # afterwards would rebuild part of it again -- inside a default boot's
@@ -586,9 +619,10 @@ jobs:
       # Sequential in ONE job, not a matrix: a matrix would rename the required
       # "QEMU boot smoke" check and two QEMUs on one runner would starve each
       # other. Each full boot is checked against the common marker lists plus
-      # its own backend's and its machine's (tools/check-boot-log.sh), then
-      # tools/diff-backends.sh
-      # proves the filesystem's output is the same on both.
+      # its own machine's (tools/check-boot-log.sh): the two machines' sets
+      # each require what the other forbids, so a third boot that lost its
+      # MINIXRS_FB on the way to QEMU fails its check instead of passing as a
+      # second default boot.
       #
       # MEASURED ON THIS RUNNER (pre-Phase-7 chunk 5, from four merged runs):
       # Debian's QEMU_EFI.fd (2024.02, under QEMU 8.2.2) boots from a modern
@@ -599,7 +633,16 @@ jobs:
       # every marker missing. The fallback recorded in
       # docs/plans/phase-6-virtio.md is a second, firmware-only attachment of
       # the same image.
-      - name: Boot in QEMU — disk, a reboot of that image, the rootless-disk fallback, the demo stubs
+      #
+      # NOT YET READ ON THIS RUNNER (pre-Phase-7 chunk 9): the ramfb boot.
+      # What is known is older than the boot: from slice 6.7 until 6.10 every
+      # boot here had `ramfb` as its display, and Debian's firmware set the
+      # 800x600, pitch-3200 mode on it that the marker files and the screen
+      # check were written for -- the mode tests/qemu-boot.ramfb.expected
+      # requires. If the third boot fails on `[fb] ok w=800 h=600 ...` alone,
+      # with a different mode printed, that is the firmware having changed its
+      # choice, not the kernel; the line's commentary says what else moves.
+      - name: Boot in QEMU — disk, a reboot of that image, the firmware-framebuffer machine, the demo stubs
         id: boot
         env:
           QEMU_EFI_AARCH64: /usr/share/qemu-efi-aarch64/QEMU_EFI.fd
@@ -617,6 +660,11 @@ jobs:
           # every process and a rotation that forked for ever -- kept because
           # the method and the mistakes are in it. Its numbers, percentages
           # and marker names are of their slices, not of this file's boots.
+          # So is every "ramdisk boot" from here to the end of this comment:
+          # until pre-Phase-7 chunk 9 the second full boot was of a disk with
+          # no root partition, with the root on the ramdisk. It is the ramfb
+          # boot now (the "PRE-PHASE-7 CHUNK 9" paragraph, last), and no
+          # figure below was measured on it.
           #
           # 45 s until slice 5.9, 120 s until slice 5.10a, 240 s until slice
           # 5.10b. Every raise was the same story: a slice made the boot
@@ -755,6 +803,20 @@ jobs:
           # Each timeout is burned whole, so the four cost 540 s where three
           # cost 2580.
           #
+          # PRE-PHASE-7 CHUNK 9 (no number moves). The second full boot is the
+          # ramfb machine's instead of the ramdisk root's: the same build, the
+          # same disk root as the first boot, the same feeder and the same
+          # typing, on a different display. Read from the dumper's own clock
+          # (dev machine, QEMU 11.0.3, in-tree musl, 2026-12-25, this step's
+          # four boots run in this order at 60 s each): the battery's `kbd
+          # ok` and the screen check's passing look came 25 s after the
+          # script started on the ramfb boot and 25 s on the disk boot before
+          # it -- the two boots are the same length, as they should be: what
+          # differs is who copies the pixels, not what the guest runs. So the
+          # ramfb boot takes the full boots' 180 s unchanged. That is a local
+          # reading, to the dumper's whole seconds; the first runs here are
+          # the runner's.
+          #
           # After the first runs here, read the runner the way chunk 5 did --
           # the artifact's logs, and the feeder's and the dumper's own "after
           # <n>s" lines in the step's output and fb-*.verdict, since a byte
@@ -776,7 +838,7 @@ jobs:
             fi
           }
 
-          # The two full boots are FED (slices 6.5, 6.6): tools/feed-console.sh
+          # The two full boots -- disk and ramfb -- are FED (slices 6.5, 6.6): tools/feed-console.sh
           # first waits for the guest's line on the virtio console's FIFO
           # (target/hvc0.out, made by tools/qemu-run.sh) and writes the hvc0
           # string to target/hvc0.in; then it watches the boot's own log and,
@@ -806,7 +868,8 @@ jobs:
           # init: battery ok`, which needs the battery's last child to have
           # read them -- waits for the battery's
           # `kbd ok`, and at once pauses the guest, dumps the screen
-          # (the virtio-gpu's since slice 6.10; ramfb's before)
+          # (the virtio-gpu's on the disk boot, `ramfb`'s on the ramfb boot:
+          # QMP's `screendump` dumps the machine's one display)
           # and has fbcheck decode it against the same log and find the
           # typed row on it, exactly: `typed=yes`, the proof that TTY echoed
           # what was typed. It also needs a dump to pass OF A SCREEN THAT
@@ -877,17 +940,23 @@ jobs:
             > qemu-reboot.log 2>&1 || status=$?
           expect_timeout reboot "$status"
 
+          # The other machine, on a FRESH image: MINIXRS_ROOT=disk with no
+          # MINIXRS_VBLK_IMAGE makes the runner rebuild target/disk.img, so
+          # this boot is not handed the image the two boots above wrote to
+          # (and from here on that image is gone -- which is why the reboot
+          # is not after this). Fed, typed at and screen-checked as the disk
+          # boot is; only MINIXRS_FB differs.
           MINIXRS_FBCHECK=target/release/minixrs-fbcheck \
-            tools/screendump.sh qemu-ramdisk.log fb-ramdisk.ppm > fb-ramdisk.verdict 2>&1 &
+            tools/screendump.sh qemu-ramfb.log fb-ramfb.ppm > fb-ramfb.verdict 2>&1 &
           screen_pid=$!
           status=0
-          MINIXRS_ROOT=ramdisk MINIXRS_NETDUMP=net-ramdisk.pcap \
+          MINIXRS_FB=ramfb MINIXRS_ROOT=disk MINIXRS_NETDUMP=net-ramfb.pcap \
             timeout 180 cargo run -p minixrs-kernel \
             --target aarch64-unknown-none --release \
-            < <(FEED_CONSOLE_CEILING=280 tools/feed-console.sh qemu-ramdisk.log) \
-            > qemu-ramdisk.log 2>&1 || status=$?
-          finish_screen ramdisk "$screen_pid"
-          expect_timeout ramdisk "$status"
+            < <(FEED_CONSOLE_CEILING=280 tools/feed-console.sh qemu-ramfb.log) \
+            > qemu-ramfb.log 2>&1 || status=$?
+          finish_screen ramfb "$screen_pid"
+          expect_timeout ramfb "$status"
 
           # The stubs boot, LAST (the comment above the step says why). Its
           # kernel is built here, outside the boot's `timeout`, so `cargo
@@ -905,8 +974,9 @@ jobs:
           expect_timeout stubs "$status"
       # All four logs are checked even if an earlier one fails, so one run
       # shows the whole story; the step fails if any does. The disk boot's
-      # kind is `gpu`: the checker names a full boot for its MACHINE since
-      # pre-Phase-7 chunk 9, and `disk` is refused. `reboot` is checked
+      # kind is `gpu` and the third boot's `ramfb`: the checker names a full
+      # boot for its MACHINE since pre-Phase-7 chunk 9, and refuses `disk`
+      # and `ramdisk`. `reboot` is checked
       # against its own marker pair only, and `stubs` against its own expected
       # file with the common and the `gpu` forbidden files beside its own
       # (tools/check-boot-log.sh says why).
@@ -915,7 +985,7 @@ jobs:
           rc=0
           tools/check-boot-log.sh gpu qemu-disk.log || rc=1
           tools/check-boot-log.sh reboot qemu-reboot.log || rc=1
-          tools/check-boot-log.sh ramdisk qemu-ramdisk.log || rc=1
+          tools/check-boot-log.sh ramfb qemu-ramfb.log || rc=1
           tools/check-boot-log.sh stubs qemu-stubs.log || rc=1
           # The screen check's verdicts (slices 6.7, 6.8), per full boot.
           # The script must have exited 0, AND its output must hold both
@@ -927,7 +997,7 @@ jobs:
           # without having typed from passing here. A `FAIL typed row not on
           # screen` line also holds the text `scrolled=yes`, which is why
           # each pattern starts at the verdict word.
-          for boot in disk ramdisk; do
+          for boot in disk ramfb; do
             cat "fb-$boot.verdict" || true
             why=""
             if [ "$(cat "fb-$boot.rc" 2>/dev/null)" != 0 ]; then
@@ -943,10 +1013,6 @@ jobs:
             fi
           done
           exit "$rc"
-      - name: Compare the two backends
-        run: |
-          tools/diff-backends.sh --self-test
-          tools/diff-backends.sh qemu-disk.log qemu-ramdisk.log
       # The host's half of the network round trip (slice 6.9): each full
       # boot's capture must hold the driver's boot frame -- the ARP request
       # for 10.0.2.2, byte for byte -- and, after it, slirp's reply to the
@@ -958,16 +1024,21 @@ jobs:
       # checked even if the first fails, as the logs are. The reboot's and the
       # stubs boot's captures are not (the boot step says why).
       #
-      # It runs whenever the boots did, even after a failed log check or
-      # backend comparison -- which is why it comes after both, so its own
-      # failure skips neither: a missing `tx ok` beside a good capture says
-      # the driver's report is what broke, not the frame. After a failed boot
-      # step there is nothing to read.
+      # The two captures are of two TRANSPORTS since pre-Phase-7 chunk 9: on
+      # the disk boot vnet reaches the card through SYS_DEVIO, on the ramfb
+      # boot through its mapped register page. The frames are the driver's
+      # either way and the checker asks the same of both.
+      #
+      # It runs whenever the boots did, even after a failed log check --
+      # which is why it comes after it, so its own failure does not skip it:
+      # a missing `tx ok` beside a good capture says the driver's report is
+      # what broke, not the frame. After a failed boot step there is nothing
+      # to read.
       - name: Check the network captures
         if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         run: |
           rc=0
-          for boot in disk ramdisk; do
+          for boot in disk ramfb; do
             if ! python3 -I tools/check-netdump.py "net-$boot.pcap"; then
               echo "::error::$boot boot: the network capture check failed — see net-$boot.pcap in the qemu-boot-log artifact"
               rc=1
@@ -982,7 +1053,7 @@ jobs:
           path: |
             qemu-disk.log
             qemu-reboot.log
-            qemu-ramdisk.log
+            qemu-ramfb.log
             qemu-stubs.log
             fb-*.ppm
             fb-*.verdict

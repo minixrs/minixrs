@@ -101,22 +101,31 @@ wait "$dumper"   # 0 only with a typed=yes and a scrolled=yes verdict
 #                         brings it up, prints `root FAIL no root partition`, MFS
 #                         prints `bdev.root vblk rc=-6 fallback=memory` and mounts
 #                         the `memory` ramdisk. This is the no-root FALLBACK boot.
+#                         Hand-run only since pre-Phase-7 chunk 9: CI no longer
+#                         boots it, its marker pair is deleted, and its log
+#                         fails `check-boot-log.sh gpu` by design.
 #   MINIXRS_ROOT=nodisk   the rootless image as virtio-blk-PCI: the firmware
 #                         reads it, minix.rs has no PCI, so `vblk` prints `no
 #                         device` and MFS finds no `vblk` in DS. Hand-run only --
 #                         CI does not boot it and it has no marker pair (how its
-#                         log fares against the marker files is under "The
-#                         no-device state has no checked boot" in
+#                         log fares against the marker files is under "A boot
+#                         without a disk root has no checked boot" in
 #                         ./testing-and-markers.md#markers).
 #
-# A slice that touches the block path, MFS or VFS owes both full boots AND the
-# reboot below (the Definition of done, ./docs-and-workflow.md#slice-workflow
-# step 4, is the rule) -- the ramdisk backend stays green for the whole phase
-# (H7). Keep the logs apart; the checker and tools/diff-backends.sh each want to
-# be told which is which.
-tools/screendump.sh ramdisk.log ramdisk.ppm & dumper=$!
-MINIXRS_SDK=/nonexistent MINIXRS_ROOT=ramdisk timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
-  < <(tools/feed-console.sh ramdisk.log) > ramdisk.log 2>&1
+# THE OTHER MACHINE (pre-Phase-7 chunk 9). `MINIXRS_FB=ramfb` attaches the
+# firmware's framebuffer INSTEAD of the virtio GPU ("The display and the QMP
+# socket" below): same build, same disk root, a different screen, and the
+# network card mapped instead of reached through SYS_DEVIO. It is the second
+# full boot every slice owes, with the reboot below (the Definition of done,
+# ./docs-and-workflow.md#slice-workflow step 4, is the rule), and CI's third
+# boot. Fed and typed exactly as the default boot is; only the variable
+# differs. Keep the logs apart: the checker wants to be told which machine a
+# log is from (`gpu` or `ramfb`), and each fails the other's check. It is a
+# plain disk boot, so it REBUILDS target/disk.img -- run it after the reboot,
+# never between the default boot and its reboot.
+tools/screendump.sh ramfb.log ramfb.ppm & dumper=$!
+MINIXRS_SDK=/nonexistent MINIXRS_FB=ramfb timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
+  < <(tools/feed-console.sh ramfb.log) > ramfb.log 2>&1
 wait "$dumper"
 
 # The image is BUILT ON EVERY RUN by the host tool tools/mkimage, which the
@@ -150,8 +159,8 @@ wait "$dumper"
 # as-is, and check it against the reboot marker pair. It must print
 # `minix.rs battery: persist gen=1`. THE REBOOT-ORDERING RULE: it MUST run
 # before anything rebuilds target/disk.img -- every plain disk boot does, the
-# stubs boot below included -- so it comes immediately after the disk boot whose
-# image it reads. And RUN IT ONCE PER DISK BOOT: each boot of the image stores
+# ramfb boot above and the stubs boot below included -- so it comes immediately
+# after the disk boot whose image it reads. And RUN IT ONCE PER DISK BOOT: each boot of the image stores
 # the next digit, so a second reboot of the same image prints gen=2 and fails
 # the reboot set by design; take a fresh disk boot first. It needs only that one
 # line, which comes early in the boot (the reading, and what CI gives the
@@ -209,8 +218,7 @@ tools/check-boot-log.sh reboot reboot.log
 # the reboot, print `[virtio] slot=0 pa=0xa000000 id=2 ver=2 drv=vblk` and the driver's
 # `[diag vblk] virtio ok features=0x100000200 capacity=77824 ...` line; 77824 is
 # the whole disk in sectors (tools/mkimage's `layout::DISK_SECTORS`), the same on
-# both images, and tests/qemu-boot.{disk,ramdisk}.expected are the other holders
-# of that number.
+# both images, and tests/qemu-boot.expected is the other holder of that number.
 #
 # A SECOND DISK, for a driver verdict the firmware would not let you reach (a disk
 # with no ESP, a damaged GPT): boot `nodisk`, so the firmware has the rootless
@@ -330,22 +338,20 @@ tools/check-boot-log.sh stubs stubs.log
 #   tools/check-boot-log.sh gpu     <log>   (a default boot; `disk` until
 #                                            pre-Phase-7 chunk 9, now refused)
 #   tools/check-boot-log.sh ramfb   <log>   (a MINIXRS_FB=ramfb boot)
-#   tools/check-boot-log.sh ramdisk <log>   (a MINIXRS_ROOT=ramdisk boot)
 #   tools/check-boot-log.sh reboot  <log>   (the reboot above)
 #   tools/check-boot-log.sh stubs   <log>   (the `--features boot-stubs` boot above)
-# The three full-boot kinds each check tests/qemu-boot.expected/.forbidden plus
-# the root backend's pair (tests/qemu-boot.disk.* for `gpu` and `ramfb`,
-# tests/qemu-boot.ramdisk.* for `ramdisk`) plus the machine's
-# (tests/qemu-boot.ramfb.* for `ramfb`, tests/qemu-boot.gpu.* for the other
-# two); `reboot` checks tests/qemu-boot.reboot.expected/.forbidden and nothing
-# else; `stubs` checks tests/qemu-boot.stubs.expected, and
-# tests/qemu-boot.stubs.forbidden with the common and the `gpu` forbidden
-# files. Then, with one default-machine full-boot log of each backend:
-#   tools/diff-backends.sh <gpu-log> <ramdisk-log>
+# `gpu` and `ramfb` each check tests/qemu-boot.expected/.forbidden plus that
+# machine's own tests/qemu-boot.<machine>.expected/.forbidden; `reboot` checks
+# tests/qemu-boot.reboot.expected/.forbidden and nothing else; `stubs` checks
+# tests/qemu-boot.stubs.expected, and tests/qemu-boot.stubs.forbidden with the
+# common and the `gpu` forbidden files. (`ramdisk` is refused too: no marker
+# set describes a boot without a disk root any more, and tools/diff-backends.sh,
+# which compared the two backends' logs, is gone with the second backend's
+# checked boot.)
 # Update the marker files in the same PR when trace formats or the boot roster
 # change, or the qemu-smoke CI job goes red. For the marker-file contract itself
-# (which file a marker belongs in, partial-log behavior, PASS-total counting,
-# what the diff can and cannot see), see ./testing-and-markers.md.
+# (which file a marker belongs in, partial-log behavior, PASS-total counting),
+# see ./testing-and-markers.md.
 
 # (There is no `kernel-x86_64` alias: `forced-target` pins the kernel to
 # aarch64, so such an alias would silently build aarch64 instead of failing.
@@ -624,18 +630,20 @@ hold the detail; the rules:
     geometry in the marker files is therefore a constant of this repository now**, not the
     firmware's; `xres`/`yres` only ask the device for a display of the same size. Until `vgpu`'s
     `SET_SCANOUT` a `screendump` is QEMU's 800×600 "display output is not active" placeholder
-    (measured, 6.10 Task 0), which the screen check refuses. Every checked boot is this one.
+    (measured, 6.10 Task 0), which the screen check refuses. Three of CI's four boots are this one.
   - **`ramfb`**: `-device ramfb` **instead** — never both, since QMP `screendump` with no device
     named dumps the *first* graphic console on the command line, and the GPU ahead of `ramfb` dumped
     the placeholder (6.10 Task 2). The firmware sets the mode (800×600 at 32 bpp with Homebrew's
     edk2 under QEMU 11.0.3, measured at 6.7 Task 0), Limine reports it, the kernel prints `[fb] ok …
     usable=0`, TTY draws on it with no notify, `vgpu` prints `no device`, and `vnet`'s page holds
-    one device again, so it is mapped (`[devmap] vnet` returns). Since pre-Phase-7 chunk 9 it has a
-    marker pair of its own, `tests/qemu-boot.ramfb.*`, and its log is checked with
-    `check-boot-log.sh ramfb` — fed and typed like any full boot, `MINIXRS_FB=ramfb` on the boot
-    command and `tools/screendump.sh` beside it unchanged (QMP `screendump` dumps `ramfb` when it is
-    the only display). Its log fails `check-boot-log.sh gpu` by design, and a default boot's fails
-    `ramfb`. It is the only way to put TTY on a firmware framebuffer.
+    one device again, so it is mapped (`[devmap] vnet` returns). Since pre-Phase-7 chunk 9 it is
+    **CI's third boot** and has a marker pair of its own, `tests/qemu-boot.ramfb.*`: its log is
+    checked with `check-boot-log.sh ramfb` — fed and typed like any full boot, `MINIXRS_FB=ramfb` on
+    the boot command and `tools/screendump.sh` beside it unchanged (QMP `screendump` dumps `ramfb`
+    when it is the only display). Its log fails `check-boot-log.sh gpu` by design, and a default
+    boot's fails `ramfb`. It is the only way to put TTY on a firmware framebuffer, and so the only
+    boot of 6.7's device mapping of the screen. (It does **not** run F5's carve: QEMU's memory map
+    reports the framebuffer as its own kind, `usable=0` — see [`kernel.md`](./kernel.md).)
   - Anything else is refused, exit 64.
 - **The no-display path is reached only by hand, with no runner switch** — the runner has no
   display-less mode any more: run QEMU from the command line the runner prints, minus the display

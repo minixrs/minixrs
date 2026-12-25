@@ -1,10 +1,12 @@
 # tests/qemu-boot.expected -- required substrings for a healthy QEMU boot log.
-# This is the COMMON set, required on every full boot; each root backend adds
-# its own pair beside it (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden})
-# and, since pre-Phase-7 chunk 9, so does each MACHINE
-# (tests/qemu-boot.{gpu,ramfb}.{expected,forbidden}: the default one, whose
-# display is the virtio GPU, and MINIXRS_FB=ramfb's, the firmware's
-# framebuffer). A full boot is checked against all three pairs of its kind.
+# This is the COMMON set, required on every full boot; each MACHINE adds its
+# own pair beside it (tests/qemu-boot.{gpu,ramfb}.{expected,forbidden}: the
+# default one, whose display is the virtio GPU, and MINIXRS_FB=ramfb's, the
+# firmware's framebuffer). A full boot is checked against this pair and its
+# machine's. (Until pre-Phase-7 chunk 9 the second pair was per ROOT BACKEND,
+# tests/qemu-boot.{disk,ramdisk}.*; that chunk retired the ramdisk root's
+# checked boot, folded the disk pair into this one, and made the split the
+# machine's.)
 # (Two checked boots are NOT held to this set. The reboot of a used disk image
 # is checked against tests/qemu-boot.reboot.{expected,forbidden} alone -- that
 # file says why. And the short boot with the demo stubs on, `--features
@@ -47,9 +49,9 @@ minix.rs booting on aarch64
 # lookup). Both lookups fall back to boot_endpoint and say so, so a reordering
 # turns those two markers red rather than hanging the boot. vblk sits between
 # memory and mfs because MFS looks `vblk` up first (slice 6.3); a miss there has
-# no FAIL line and is caught by the per-backend files instead, both of which
-# need MFS to have found `vblk` (tests/qemu-boot.disk.expected requires
-# `name=vblk`, tests/qemu-boot.ramdisk.expected the `bdev.root vblk` fallback).
+# no FAIL line and is caught by `[diag mfs] bdev.ds ok name=vblk ep=` going
+# missing (the virtio-blk block near the end of this file) and by the
+# forbidden file's `name=memory`.
 # vcon sits directly after vblk; all its place has to satisfy is vcon < vfs
 # (VFS's `vcon.ds` lookup, which falls back and says so like the others -- the
 # marker is in the slice 6.6 block near the end of this file).
@@ -623,20 +625,21 @@ minix.rs hello: iov ok match=1
 # because build.rs packs memory and vblk before mfs) and the same distinguishable
 # `bdev.ds FAIL ... fallback=` line. Since slice 6.3 the line names the driver
 # chosen: `name=vblk` when a disk carrying a root is attached, `name=memory`
-# otherwise. WHICH name is required is the per-backend files' business
-# (tests/qemu-boot.{disk,ramdisk}.expected). The two boots' [diag mfs] output
-# differs by this line and, since slice 6.4, by the one `bdev.root vblk rc=-6
-# fallback=memory` line the ramdisk boot prints before it and by the verdict of
-# the `bdev.minor` probe (`ok minor=1 mbr=1` on the disk, `absent minor=1
-# rc=-6` on the ramdisk) -- and by nothing else, which tools/diff-backends.sh
-# checks.
+# otherwise. Every checked full boot has such a disk, so the name is asserted
+# too -- `[diag mfs] bdev.ds ok name=vblk ep=`, in the virtio-blk block near
+# the end of this file -- and `name=memory` is forbidden. (Until pre-Phase-7
+# chunk 9 WHICH name was the per-backend files' business, and
+# tools/diff-backends.sh checked that the two backends' [diag mfs] output
+# differed by this line, by the ramdisk boot's one fallback line and by the
+# verdict of the `bdev.minor` probe, and by nothing else. Nothing checks that
+# any more: there is one checked backend.)
 [diag mfs] bdev.ds ok name=
 
 # The mount: block 0 read over BDEV, its superblock decoded at byte 1024 and
 # VALIDATED as MinixFS v3. All three fields are constants, so all three are
 # asserted. `blocks=512` comes from the superblock's own s_zones, while the
-# serving driver's own line (`ramdisk ok blocks=512` above for `memory`, `root ok
-# blocks=512` for `vblk` on a disk boot) comes from the image HEADER -- two
+# serving driver's own line (`[diag vblk] root ok blocks=512`, in the virtio-blk
+# block near the end of this file) comes from the image HEADER -- two
 # independently derived numbers that must agree, which is what makes the pair
 # worth more than either. This is also what retires 5.7's `bdev.read`/`bdev.head`:
 # a driver that replied OK, or returned the wrong page, fails to decode here.
@@ -775,7 +778,8 @@ minix.rs hello: iov ok match=1
 #   mkfs (build time) -> MXBI blob -> RAM frames -> memory driver -> BDEV_READ
 #   -> MFS -> magic grant -> the battery's buffer -> VFS_WRITE -> TTY -> serial
 #
-# That is the ramdisk boot. On the default disk boot the first half is instead
+# That was the path when the milestone was reached, and is the path of a boot
+# whose disk carries no root. On every checked boot the first half is instead
 #   mkfs (build time) -> rootfs.img -> mkimage -> the root partition of the
 #   GPT boot disk -> virtio-blk (minor 0) -> BDEV_READ
 #
@@ -997,7 +1001,7 @@ minix.rs battery: exec.deny ok n=19
 # not ENOSYS is `minix.rs battery: pm.enosys FAIL rc=<N>` (forbidden), the
 # number signed: `rc=0` is a PM that took the number for a request it serves.
 #
-# Common: nothing in it depends on the root backend. It needs no host help,
+# Nothing in it depends on the machine. It needs no host help,
 # forks nothing and moves no fork slot. What it does not prove: anything about
 # a number PM might one day assign, or about PM_GRANT_TEST's refusal of a
 # sender that is not VFS (EPERM), which no user process can observe as
@@ -1383,7 +1387,7 @@ minix.rs args: two-file ok sum=350
 #
 #     ... cargo run ... < <(tools/feed-console.sh qemu.log) > qemu.log 2>&1
 #
-# The disk and ramdisk full boots are fed. An unfed boot (stdin at EOF, or a
+# Every full boot is fed. An unfed boot (stdin at EOF, or a
 # terminal nobody types at) prints the first two and never the other three,
 # and the reboot and the stubs boot, which are not fed, are not checked against
 # this file at all.
@@ -1539,15 +1543,123 @@ minix.rs battery: stdin ok n=15
 # case=0 rc=<ENOENT>`.
 [diag tty] getinfo.deny ok n=2
 
-# virtio-blk's own markers -- the boot probe, the register page, the DMA run and
-# the driver's verdicts -- exist only when a virtio-mmio disk is attached. Since
-# slice 6.4 both checked boots attach one (the machine boots from it), so the
-# bring-up lines are in tests/qemu-boot.disk.expected AND
-# tests/qemu-boot.ramdisk.expected, and what the two files differ in is the
-# root: `root ok` and `name=vblk` against `root FAIL no root partition` and the
-# fallback to `name=memory`. They are not in this file because the hand-run
-# no-device boot (MINIXRS_ROOT=nodisk, `[diag vblk] no device`) has none of them
-# and must still pass the common set.
+# ---------------------------------------------------------------------------
+# Slices 6.2-6.4: virtio-blk and the disk root.
+# ---------------------------------------------------------------------------
+
+# Since slice 6.4 the machine boots from one GPT disk image (tools/mkimage: a
+# FAT32 ESP and the MinixFS root partition) attached as a single virtio-blk
+# device, and since pre-Phase-7 chunk 9 EVERY checked full boot has its root on
+# that disk -- the default machine's and the MINIXRS_FB=ramfb machine's alike
+# -- so the eight lines of this block are common. Until that chunk they were
+# tests/qemu-boot.disk.expected, one of two per-backend files: the other,
+# tests/qemu-boot.ramdisk.expected, belonged to a checked boot of the same
+# image WITHOUT its root partition, on which `vblk` declined the disk and MFS
+# fell back to the ramdisk. That boot left CI with the chunk, and its file and
+# the script that compared the two backends' output (tools/diff-backends.sh)
+# went with it. What follows from the fold: a boot with no virtio-mmio disk
+# (the hand-run MINIXRS_ROOT=nodisk, `[diag vblk] no device`) or with no root
+# on it no longer passes ANY marker set -- it fails this block and the
+# forbidden file's, by design.
+#
+# Everything the filesystem proves -- mount, read, write, create/truncate, the
+# hole probe, exec from the root -- is elsewhere in this file and is proved
+# over `vblk` on every full boot.
+
+# virtio-blk, the first consumer of driver-rt (spec T4, T5, T7, T12). The kernel's
+# boot probe finds the disk tools/qemu-run.sh pins to bus 0 -- transport slot 0,
+# PA 0xa000000 (measured, spec T14) -- and assigns it to vblk; `ver=2` is the
+# modern transport `-global virtio-mmio.force-legacy=false` selects.
+[virtio] slot=0 pa=0xa000000 id=2 ver=2 drv=vblk
+
+# The register page, asserted whole: every value follows from the bus pinning in
+# tools/qemu-run.sh (BUS_VBLK=0 -> slot 0 -> PA 0xa000000, in-page offset 0, INTID
+# 48 + 0 = 48), mapped at VIRTIO_MMIO_PAGE_VA (0x40001000). A prefix would also
+# match va=0x40000000 -- TTY's UART page, the off-by-one-page mapping this line
+# exists to catch.
+[devmap] vblk va=0x40001000 pa=0xa000000 intid=48
+
+# The 16-page DMA run at DMA_VA. va= and pages= are asserted; pa= follows them and
+# is not. pa= read 0x40000000 in every local boot, stubs on or off -- the
+# probe's reservation is the first bump from the first usable region -- but that
+# region's base comes from the firmware's memory map, which CI's edk2 build may
+# draw differently (the reason ttbr0_pa is never asserted either). pages= is
+# printed before pa= precisely so the run size is pinned: a wrong size also
+# trips the driver, whose `vblk_layout` refuses a run without its three pages
+# (`virtio FAIL step=queue`, forbidden).
+[dma] vblk va=0xc0000000 pages=16
+
+# The driver's verdict on T12's eight steps: the mapping, the DMA cookie (VA and PA
+# name the same memory), the magic/version/DeviceID, the negotiation, the
+# generation-stable capacity read, queue 0 enabled at the run's PA with DRIVER_OK
+# read back, and its interrupt claim plus the INTID+1 refusal. features= is exactly
+# VIRTIO_F_VERSION_1 (bit 32) | VIRTIO_BLK_F_FLUSH (bit 9), measured on QEMU
+# 11.0.3 with a writable raw drive (slice 6.4, spec P8/P11.4). The driver asks
+# for two optional bits, F_FLUSH and F_RO (bit 5); a writable drive does not
+# offer F_RO, so 0x...220 here would be a read-only disk and any other bit
+# something the negotiation was not asked for. capacity= is the WHOLE disk in
+# 512-byte sectors -- 38 MiB: the 1 MiB GPT lead-in, the 34 MiB ESP, the 2 MiB
+# root partition and the backup GPT's 33 sectors, rounded up to a whole
+# mebibyte -- every term derived from constants in tools/mkimage, and the same
+# on the rootless image. (75776, 37 MiB, until pre-Phase-7 chunk 7 doubled the
+# root image.) qsize= is driver-rt's QUEUE_SIZE (8) under the device's QueueNumMax.
+# slot= is not asserted. A failing step prints `virtio FAIL step=<step>` instead
+# (forbidden).
+[diag vblk] virtio ok features=0x100000200 capacity=77824 qsize=8
+
+# The root check (slice 6.3, spec B6; moved onto the partition in slice 6.4,
+# spec P5-P7). After bring-up the driver reads the GPT -- blocks 0-4 of the
+# whole disk -- THROUGH THE QUEUE, each read completed by a real interrupt it
+# blocked in receive for, selects the one partition carrying the root type GUID
+# (kernel-shared's ROOT_PARTITION_TYPE_GUID), and applies the memory driver's
+# device-level checks to THAT extent: the image label in its first block, the
+# header's block count against the partition's, and the tail label in its last
+# block. blocks= is the partition's size (ROOTFS_IMAGE_BLOCKS = 512). part=2 is
+# the GPT entry, counted from 1 (the ESP is 1). lba=71680 is the partition's
+# first sector -- 35 MiB in, the first 1 MiB boundary after the ESP -- and is
+# asserted because it is the proof that the root's block 0 is NOT the disk's:
+# a driver that dropped the extent base would read the protective MBR and print
+# `root FAIL label`. The line is printed whole and asserted whole.
+# These reads are also the first proof that the DMA run's data page is the
+# memory the device writes (the 6.2 cookie proved only the run's first page).
+# Mutation-tested in 6.3: dropping the IRQ re-arm hangs the boot before this
+# line, and addressing sector = block (not 8 * block) fails the check.
+[diag vblk] root ok blocks=512 tail=1 part=2 lba=71680
+
+# Slice 6.4: the flush (spec P8). The device accepted VIRTIO_BLK_F_FLUSH, so
+# every BDEV_WRITE that reached it is followed by a VIRTIO_BLK_T_FLUSH before
+# the reply. The first one that succeeds prints this line, once (n= is the
+# driver's own count at that moment, never a running total). It shows that a
+# write reached the device and that the flush request completed with status 0
+# -- not that anything reached stable storage, which a raw image under QEMU
+# cannot show.
+[diag vblk] flush ok n=1
+
+# Slice 6.3: MFS chose the disk (spec B1/B2, phase decision H5). It found `vblk`
+# in DS, probed it with one zero-length read, and mounted its root through it.
+# This line, with the forbidden file's `name=memory`, is what closes H5's
+# silent fallback: a broken virtio path that fell back to the ramdisk would
+# otherwise pass every filesystem marker. (It subsumes the `bdev.ds ok name=`
+# line of the slice 5.8 block above.)
+[diag mfs] bdev.ds ok name=vblk ep=
+
+# Slice 6.4: the minor table, opened once (spec P6). The driver serves minor 0
+# (the root partition), minor 1 (the whole disk) and minor 1+n (GPT partition
+# n), and the filesystem only ever opens minor 0 -- so MFS's prologue issues the
+# system's one request for another minor: a whole-block BDEV_READ of block 0 of
+# minor 1. That block starts with LBA 0, and the line is printed only if the
+# reply was one whole block carrying a PROTECTIVE MBR: the 55 AA boot signature
+# at offset 510, a first partition record of type 0xEE at offset 450, and not
+# the root image's label at offset 0 (minixrs_mfs::minor::classify, host-
+# tested). The root partition's block 0 has zeroes at both offsets, and the
+# ESP's has the signature but no 0xEE record, so a driver that answered minor 1
+# from either extent prints `bdev.minor FAIL mbr` instead (forbidden; both were
+# run -- spec mutation 11 is the root case, and the ESP case showed that
+# without the 0xEE check the probe reports a false `ok`). minor= is
+# BDEV_MINOR_WHOLE_DISK, the constant the driver's table is built from.
+# `bdev.minor absent` -- ENXIO for minor 1, what a driver with no whole-disk
+# minor answers -- is forbidden.
+[diag mfs] bdev.minor ok minor=1 mbr=1
 
 # ---------------------------------------------------------------------------
 # Slice 6.4: the persistence probe -- the boot counter, generation zero.
@@ -1561,9 +1673,8 @@ minix.rs battery: stdin ok n=15
 # fs.trunc and fs.write already issue (spec P9).
 #
 # gen=0 is what a FRESH image holds, so it is required of every boot this set
-# is applied to: the disk boot, whose image tools/qemu-run.sh rebuilds on every
-# run, and the ramdisk boot, whose root is rebuilt from the boot archive on
-# every boot and can never print anything else. Here the line proves the file
+# is applied to: each is a disk boot whose image tools/qemu-run.sh rebuilds on
+# every run. Here the line proves the file
 # is in the image, that the probe read exactly one digit out of it (an empty
 # file, a longer one or a non-digit is `persist FAIL value`, forbidden), and --
 # through the forbidden `persist FAIL` -- that the rewrite's truncate, write
@@ -1763,8 +1874,8 @@ minix.rs battery: persist gen=0
 # 6 block at the end of this file) -- from the later of which no process
 # writes to the console until the keys have been read -- it sends the
 # fourteen keys of `Minix.rs kbd!` and return to the virtio keyboard, half a
-# second apart (the script's header says what bounds the pace). The disk and
-# ramdisk full boots are typed at; the demo stubs need not be on, as they had
+# second apart (the script's header says what bounds the pace). Every full
+# boot is typed at; the demo stubs need not be on, as they had
 # to be until pre-Phase-7 chunk 6. A fed boot run WITHOUT the script loses
 # these three and `minix.rs init: battery ok`, and nothing else: the read(0)
 # child prints `stdin ok` and then stays parked in its second read for the rest
@@ -1968,7 +2079,7 @@ minix.rs battery: kbd ok n=14
 # of a whole line; it keeps no stdio buffer, so nothing is printed twice by a
 # forked child.
 #
-# All eight lines hold on both root backends and need no host help: an unfed
+# All eight lines hold on both machines and need no host help: an unfed
 # boot prints them. In the sysroot-absent fallback `worker` is packed as
 # /bin/spawn too, so the seven that `spawn` and its child cause go missing --
 # the same way hello's, fileio's and args's do -- and the battery's own
@@ -2073,8 +2184,9 @@ minix.rs battery: spawn ok
 # The lines above that begin `minix.rs battery: ` are the proofs init used to
 # make itself; `[idle] wake ok` (the slice 6.1 block) and the fork-slot lines
 # (near the top) are this chunk's too. The three lines here are what the split
-# added to the END of a boot. All three hold on both root backends -- nothing
-# in them depends on which driver serves the root -- so they are common.
+# added to the END of a boot. All three hold on both machines -- nothing in
+# them depends on the display or on how a driver reaches its registers -- so
+# they are common.
 # (Pre-Phase-7 chunk 8's block, above, comes between the first of them and the
 # second in the log: the battery runs `spawn` after its rotation and before
 # it waits for its proof children.)

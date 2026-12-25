@@ -69,24 +69,22 @@ child.
 
 ## Markers
 
-`tools/check-boot-log.sh <gpu|ramfb|ramdisk|reboot|stubs> <log>` greps a captured boot log against
-the marker files (see [`build-and-boot.md`](./build-and-boot.md) for how to produce the log, which
-machine and backend a boot ran with, and how long to budget). Update those marker files in the same
-PR when trace formats or the boot roster change, or the `qemu-smoke` CI job goes red. The mode is
-named for the **machine** since pre-Phase-7 chunk 9: `gpu` is the boot that was called `disk` until
-then, and `disk` is refused by name.
+`tools/check-boot-log.sh <gpu|ramfb|reboot|stubs> <log>` greps a captured boot log against the
+marker files (see [`build-and-boot.md`](./build-and-boot.md) for how to produce the log, which
+machine a boot ran on, and how long to budget). Update those marker files in the same PR when trace
+formats or the boot roster change, or the `qemu-smoke` CI job goes red. A full boot's kind is named
+for its **machine** since pre-Phase-7 chunk 9: `gpu` is the boot that was called `disk` until then,
+and `disk` and `ramdisk` are each refused by name.
 
-There are seven pairs of files — fourteen files since pre-Phase-7 chunk 9 added a pair per machine,
-ten from chunk 6 until then, eight from slice 6.4 — and the checker reads three pairs for a full
-boot (the common one, its root backend's, its machine's), one for the reboot, and one pair and two
-forbidden files for the stubs boot:
+There are five pairs of files — ten files, as from pre-Phase-7 chunk 6 (eight from slice 6.4 until
+then), though not the same ten: chunk 9 deleted the ramdisk root's pair, folded the disk root's into
+the common one and added a pair per machine — and the checker reads two pairs for a full boot, one
+for the reboot, and one pair and two forbidden files for the stubs boot:
 
 | Pair                                      | Checked for                                           | Holds                                                                                                                    |
 | ----------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `tests/qemu-boot.expected` / `.forbidden` | every full boot; the `.forbidden` half, the stubs too | everything that must hold whichever driver serves the root and whichever screen the machine has                          |
-| `tests/qemu-boot.disk.*`                  | a `gpu` or a `ramfb` boot                             | the device's bring-up, `root ok`, the flush, `name=vblk`; forbids the fallback                                           |
-| `tests/qemu-boot.ramdisk.*`               | a `ramdisk` boot                                      | the same bring-up, `root FAIL no root partition`, the fallback line, `name=memory`                                       |
-| `tests/qemu-boot.gpu.*`                   | a `gpu` or a `ramdisk` boot; the `.forbidden`, stubs  | `[fb] gpu`, `vnet`'s and `vgpu`'s `access=devio`, `vgpu`'s bring-up; forbids `[devmap] vnet` and `[diag vgpu] no device` |
+| `tests/qemu-boot.expected` / `.forbidden` | every full boot; the `.forbidden` half, the stubs too | everything that must hold on either machine — the disk root included; forbids the fallback to the ramdisk                |
+| `tests/qemu-boot.gpu.*`                   | a `gpu` boot; the `.forbidden` half, the stubs too    | `[fb] gpu`, `vnet`'s and `vgpu`'s `access=devio`, `vgpu`'s bring-up; forbids `[devmap] vnet` and `[diag vgpu] no device` |
 | `tests/qemu-boot.ramfb.*`                 | a `ramfb` boot                                        | `[fb] ok … usable=0`, `[devmap] vnet …`, `[diag vgpu] no device`; forbids `[fb] gpu`, `access=devio`, `vgpu`'s bring-up  |
 | `tests/qemu-boot.reboot.*`                | the reboot only                                       | `persist gen=1` and the two lines saying the root is the disk's; forbids `persist gen=0`                                 |
 | `tests/qemu-boot.stubs.*`                 | the stubs boot only                                   | the eleven lines only the demo stubs cause; forbids `[idle] wake ok`                                                     |
@@ -109,23 +107,28 @@ execs) and begins `minix.rs battery: `.
   default-machine log fails `ramfb` on three missing and six forbidden lines, and a ramfb log fails
   `gpu` on seven missing and two forbidden. The stubs boot is of the default machine and still reads
   the two forbidden lines, from the `gpu` file.
-- **Every full boot attaches the boot disk.** Since slice 6.4 the machine boots from its disk, so
-  the `ramdisk` boot is the **no-root fallback** boot: the same image without the root partition,
-  which `vblk` brings up and declines and MFS falls back from. The device's four bring-up lines are
-  therefore required by *both* per-backend files, and they are not in the common file only because
-  the hand-run `MINIXRS_ROOT=nodisk` boot has none of them and must still pass the common set.
-- **The no-device state has no checked boot.** `[diag vblk] no device` and a DS miss in MFS are
-  reached only with `MINIXRS_ROOT=nodisk`, by hand; both per-backend files forbid `no device`, so
-  that log passes the common pair and fails both backends' by design.
-- **The backend argument is required, and there is no way to check the common pair alone.** The
-  common files cannot tell a disk boot that silently fell back to the ramdisk from a healthy one:
-  every filesystem marker passes either way. What closes that is the **forbidden** half of the
-  per-backend pair — a `disk` boot forbids `bdev.ds ok name=memory`, `bdev.root vblk`, `[diag vblk]
-  no device`, `[diag vblk] root FAIL` and `bdev.minor absent`; a `ramdisk` boot forbids `bdev.ds ok
-  name=vblk`, `[diag vblk] root ok`, `[diag vblk] no device`, `[diag vblk] flush ok` and `bdev.minor
-  ok`. Each requires a line the other forbids, so each boot fails the other backend's set.
-- **The reboot is checked against its own pair and nothing else** — not the common pair, not the
-  disk pair. It is the second boot of the image a disk boot wrote, and the write battery was
+- **Every full boot has its root on the boot disk, and the common pair says so** (pre-Phase-7 chunk
+  9). The device's bring-up, `[diag vblk] root ok …`, the flush, `bdev.ds ok name=vblk` and
+  `bdev.minor ok` are required of every full boot, and the five lines of a root that did not come
+  from the disk are forbidden: `bdev.ds ok name=memory`, `bdev.root vblk`, `[diag vblk] no device`,
+  `[diag vblk] root FAIL` and `bdev.minor absent`. That forbidden half is what closes H5's silent
+  fallback — the filesystem markers all pass whichever driver serves the root, so without it a disk
+  boot that fell back to the ramdisk would look healthy. Until chunk 9 these thirteen lines were a
+  per-backend pair, `tests/qemu-boot.disk.*`, beside a second one for a **checked ramdisk boot**
+  (the same image without its root partition, which `vblk` brings up and declines and MFS falls back
+  from) that required three of the five; that boot left CI, its pair was deleted, and the disk pair
+  was folded in. The stubs boot reads the common forbidden file, so it forbids the five as well.
+- **A boot without a disk root has no checked boot and passes no marker set.** The no-root fallback
+  (`MINIXRS_ROOT=ramdisk`) and the no-device state (`MINIXRS_ROOT=nodisk`: `[diag vblk] no device`,
+  a DS miss in MFS) are reached by hand only, and each log fails `check-boot-log.sh gpu` by design,
+  on the lines above — measured for the fallback on 2026-12-25: four missing (`root ok`, `flush ok`,
+  `name=vblk`, `bdev.minor ok`) and four forbidden (`name=memory`, `bdev.root vblk`, `root FAIL`,
+  `bdev.minor absent`), nothing else.
+- **The kind argument is required, and there is no way to check the common pair alone.** The common
+  files cannot tell one machine from the other, and a log checked as the wrong machine must fail:
+  each machine's pair requires a line the other's forbids (the rule above).
+- **The reboot is checked against its own pair and nothing else** — not the common pair, not a
+  machine's. It is the second boot of the image a `gpu` boot wrote, and the write battery was
   designed against a fresh image: it creates files that must not exist, fills a file that ships
   empty, grows a directory that ships exactly full. What it does on its own leftovers is not
   defined, so a full check of a used image would judge behaviour nobody specified. The persistence
@@ -137,7 +140,8 @@ execs) and begins `minix.rs battery: `.
   and making *it* safe to run on its own leftovers was looked at in pre-Phase-7 chunk 6 and not done
   — 6.4's debt 4 in [`phase-6-virtio.md`](../plans/phase-6-virtio.md#open-debts-at-phase-6s-close).)
 - **The stubs boot is checked against its own expected file, and against the common forbidden file
-  with its own** (pre-Phase-7 chunk 6). It is the short boot of a kernel built with `--features
+  and the `gpu` one with its own** (pre-Phase-7 chunk 6; the `gpu` file since chunk 9, whose two
+  lines were common until then). It is the short boot of a kernel built with `--features
   boot-stubs`: disk root, unfed, untyped, not screen-checked (the command and where it goes in the
   order of the boots are in [`build-and-boot.md`](./build-and-boot.md), "THE STUBS BOOT"). **Why it
   exists:** the four demo stubs were in every boot until that chunk turned the feature off by
@@ -325,12 +329,12 @@ execs) and begins `minix.rs battery: `.
   whole of `spawn` is `spawn: fork FAIL child=a errno=38` and `battery: spawn FAIL status=0xa00`,
   and the boot still reaches `init: battery ok`. In the worker-fallback flavour `battery: spawn ok`
   prints without `spawn` having run ([`ci.md`](./ci.md)).
-- **A new marker goes in the common pair unless it exists because of one backend or one machine.**
-  Everything the filesystem proves — mount, read, write, create/truncate, the hole probe, exec from
-  the root — is common and therefore required of both drivers. A marker moved into a per-backend or
-  per-machine file stops being required of the other, so that is a decision, not a tidy-up — and a
-  line that is healthy on one machine and a failure on the other goes in **both** machines' files,
-  required by one and forbidden by the other, as `[devmap] vnet` and `[diag vgpu] no device` are.
+- **A new marker goes in the common pair unless it exists because of one machine.** Everything the
+  filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
+  common and therefore required on both. A marker moved into a per-machine file stops being required
+  of the other machine, so that is a decision, not a tidy-up — and a line that is healthy on one
+  machine and a failure on the other goes in **both** machines' files, required by one and forbidden
+  by the other, as `[devmap] vnet` and `[diag vgpu] no device` are.
 - **The forbidden `FAIL` lines are derived from source, and a new one carries its speaker's full
   prefix** (pre-Phase-7 chunk 4). `tools/derive-fail-markers.sh` reads every Rust and C source under
   `servers/`, `drivers/`, `fs/`, `userland/` and `kernel/src`, takes each string literal of live
@@ -355,10 +359,11 @@ execs) and begins `minix.rs battery: `.
     hid a gap: `[diag vfs] grant.test FAIL` was forbidden and PM's line of the same text was not,
     and a sweep that compared the text without its prefix took PM's for covered.
   - **Which file is a reading, not a derivation.** A family goes in the common file unless a healthy
-    boot of one backend prints it, and then it goes in the *other* backend's file only. Read the
-    print sites before placing it: the `ramdisk` boot is the no-root fallback and fails by design
-    (`[diag vblk] root FAIL no root partition`). The script counts a family as covered when *any*
-    forbidden file has it, so it cannot check the placement; the two full boots do.
+    boot of one machine prints it, and then it goes in the *other* machine's file only. No `FAIL`
+    family is in a per-machine file today (`[diag vgpu] no device` is not a `FAIL` line); `[diag
+    vblk] root FAIL`, which the checked ramdisk boot required one spelling of until pre-Phase-7
+    chunk 9, is common now. The script counts a family as covered when *any* forbidden file has it,
+    so it cannot check the placement; the two full boots do.
   - **Its stated limits** (the script's header has them in full). It does not know whether a literal
     is ever printed: a `const`, a `Display` arm and a dead function all count, and a library's
     literals are attributed to every crate that links it — which is why `[diag tty] virtio FAIL` is
@@ -367,24 +372,8 @@ execs) and begins `minix.rs battery: `.
     tests;` kept in its own file outside `tests/`, or a library's library. A `.S` file holding
     `FAIL` is not parsed, and a fragment it cannot follow to a whole line is listed under "could not
     derive" rather than dropped. A variant that a marker only *continues* (the marker is longer than
-    the variant) is reported as partially covered and does not fail the run.
-- **`tools/diff-backends.sh <disk-log> <ramdisk-log>` checks what the marker files cannot: that
-  nothing *else* differs.** It takes each log's `[diag mfs]` lines and `[diag vfs]` lines as two
-  separate streams, keeps the first occurrence of each line in order, and fails unless the VFS
-  streams are identical and the MFS streams differ in exactly the `bdev.ds ok name=` line — with two
-  further allowances since slice 6.4, each for one exact line: the ramdisk side may carry `bdev.root
-  vblk rc=-6 fallback=memory` (at most once; allowed, not required — requiring it is the marker
-  file's job), and the `bdev.minor` verdict is each backend's own (`ok minor=1 mbr=1` on the disk
-  side, `absent minor=1 rc=-6` on the ramdisk side, at the same place in the two streams, at most
-  once each). Another `rc`, a longer line, a `FAIL`, or either line on the wrong side still fails.
-  The shape was measured, not chosen: two boots of the *same* backend differ in the raw interleaved
-  stream (the servers interleave differently from boot to boot, and VFS prints one `pm-exit reset`
-  line per exit for as long as the boot runs), and agree per server by first occurrence. What it
-  therefore **cannot** see is a backend-dependent change in how often a line repeats, or in the
-  order of lines between the two servers. `--self-test` proves it still fails on a difference; CI
-  runs that before the comparison.
-
-A few properties of the checker matter when you're reading its output rather than just running it:
+    the variant) is reported as partially covered and does not fail the run. A few properties of the
+    checker matter when you're reading its output rather than just running it:
 
 - **The marker files test first occurrences only**, never counts — keep expectations timing-robust,
   since CI's host and the local one run the boot at different speeds (the runner reaches the markers
@@ -422,9 +411,11 @@ A few properties of the checker matter when you're reading its output rather tha
   committed and observed on 2026-12-23: 159 + 124 common, 8 + 5 per backend, 3 + 4 for the reboot,
   11 + 1 for the stubs; pre-Phase-7 chunk 9 moved seven expected and two forbidden lines out of the
   common pair into the `gpu` pair and wrote the `ramfb` pair, four expected and six forbidden, so
-  still **296** for a `gpu` or a `ramdisk` boot, **297** for a `ramfb` one, still 7 and still
-  **136** — counted from the files and observed on 2026-12-25: 152 + 122 common, 8 + 5 per backend,
-  7 + 2 `gpu`, 4 + 6 `ramfb`, 3 + 4, 11 + 1); count the marker files rather than quoting a number
+  still **296** for a `gpu` boot and **297** for a `ramfb` one, still 7 and still 136; the same
+  chunk then deleted the ramdisk pair and folded the disk pair into the common one, which moves no
+  full boot's total and adds the disk root's five forbidden lines to the stubs kind, **141** —
+  counted from the files and observed on 2026-12-25: 160 + 127 common, 7 + 2 `gpu`, 4 + 6 `ramfb`,
+  3 + 4 for the reboot, 11 + 1 for the stubs); count the marker files rather than quoting a number
   from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,

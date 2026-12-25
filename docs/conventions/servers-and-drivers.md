@@ -163,10 +163,10 @@ TTY, the one process that sends it anything, notifies it by boot endpoint — a 
 process not yet in its receive loop is latched, not lost. The `vblk < mfs` link is the one with **no
 fallback line behind it**: MFS reads a missing `vblk` as "no virtio-mmio disk attached" and mounts
 the ramdisk without a word, so a `vblk` that had not published when MFS looked would give a ramdisk
-root, not a FAIL line. Only the per-backend marker pairs catch it, and since slice 6.4 both do: the
-disk boot requires `bdev.ds ok name=vblk` and forbids `name=memory`, and the ramdisk boot requires
-the `bdev.root vblk rc=-6 fallback=memory` line, which MFS prints only after finding `vblk` (slices
-6.3 and 6.4 — see [the 6.3 design](../superpowers/specs/2026-11-21-virtio-blk-design.md) and
+root, not a FAIL line. Only the marker files catch it: every full boot requires `bdev.ds ok
+name=vblk` and forbids `name=memory` (the common pair, since pre-Phase-7 chunk 9 folded the disk
+root's pair into it; slices 6.3 and 6.4 — see
+[the 6.3 design](../superpowers/specs/2026-11-21-virtio-blk-design.md) and
 [the 6.4 design](../superpowers/specs/2026-11-21-mkimage-gpt-disk-design.md)).
 
 ## DS: discovering peers
@@ -192,9 +192,9 @@ that keeps the rest of the proof alive while only the `*.ds ok` marker for that 
 **A lookup whose miss is a healthy answer is the exception, and it needs a different guard.** MFS's
 `vblk` lookup has no boot-endpoint fallback and prints nothing on a miss, because "no `vblk` in DS"
 is how a boot with no virtio-mmio disk looks (since slice 6.4 only the hand-run
-`MINIXRS_ROOT=nodisk` boot; both CI boots attach the boot disk). A silent miss cannot also be the
-alarm, so the alarm is moved to the marker files: each checked backend requires a line MFS prints
-only after a hit (see [`testing-and-markers.md`](./testing-and-markers.md#markers)).
+`MINIXRS_ROOT=nodisk` boot; every CI boot attaches the boot disk). A silent miss cannot also be the
+alarm, so the alarm is moved to the marker files: every checked boot requires a line MFS prints only
+after a hit (see [`testing-and-markers.md`](./testing-and-markers.md#markers)).
 
 **A server publishes before anything in it can block.** The publish goes in `init_fresh` and nothing
 ahead of it may wait on a device, a peer or an interrupt. A server that blocks first is descheduled
@@ -916,20 +916,21 @@ Beyond the shared contracts above, the driver-specific rules:
   `ENOENT` has no device: it prints `no device` and stays in its receive loop, answering `ENXIO`.
   For `vblk` that is healthy, not a failure; for `vcon`, `vinput`, `vnet` and `vgpu` the line is
   forbidden, because the runner attaches a console, a keyboard, a network card and (unless
-  `MINIXRS_FB=ramfb`, a hand-run boot) a GPU to every boot. The one thing that **does** belong in
-  `init_fresh` is the DS publish, and nothing in it touches the device. **Whether a driver publishes
-  at all, and whether it does without a device, is decided by what a miss means to its client.**
-  `vblk` publishes only when `GET_VIRTIO_MMIO` assigned it a device, because MFS reads a miss as "no
-  disk" (see [Block drivers](#block-drivers)). `vcon` publishes unconditionally (slice 6.6, C4):
-  nothing selects between consoles, so a miss would carry no meaning, and with the name always there
-  VFS's lookup keeps the ordinary rule — a `boot_endpoint` fallback and a distinguishable line.
-  `vinput` publishes unconditionally too (slice 6.8, K2), for a weaker reason: nothing looks its
-  name up at all, and it is there because every process in the boot image can be found; so does
-  `vnet` (slice 6.9). **`vgpu` does not publish at all** (slice 6.10's ruling): nothing looks it up,
-  TTY names it by boot endpoint, no boot driver can restart so a lookup could never answer anything
-  else, and DS's table is a fixed `[Entry; 16]` — 13 keys are in use with `vgpu` out of it (12
-  publishers and DS's own), so publishing would have spent one of three spare slots on a name nobody
-  reads. **Not every virtio driver publishes**; a driver that has a client to find it does
+  `MINIXRS_FB=ramfb`, whose marker set requires `[diag vgpu] no device` instead) a GPU to every
+  boot. The one thing that **does** belong in `init_fresh` is the DS publish, and nothing in it
+  touches the device. **Whether a driver publishes at all, and whether it does without a device, is
+  decided by what a miss means to its client.** `vblk` publishes only when `GET_VIRTIO_MMIO`
+  assigned it a device, because MFS reads a miss as "no disk" (see [Block drivers](#block-drivers)).
+  `vcon` publishes unconditionally (slice 6.6, C4): nothing selects between consoles, so a miss
+  would carry no meaning, and with the name always there VFS's lookup keeps the ordinary rule — a
+  `boot_endpoint` fallback and a distinguishable line. `vinput` publishes unconditionally too (slice
+  6.8, K2), for a weaker reason: nothing looks its name up at all, and it is there because every
+  process in the boot image can be found; so does `vnet` (slice 6.9). **`vgpu` does not publish at
+  all** (slice 6.10's ruling): nothing looks it up, TTY names it by boot endpoint, no boot driver
+  can restart so a lookup could never answer anything else, and DS's table is a fixed `[Entry; 16]`
+  — 13 keys are in use with `vgpu` out of it (12 publishers and DS's own), so publishing would have
+  spent one of three spare slots on a name nobody reads. **Not every virtio driver publishes**; a
+  driver that has a client to find it does
 - **Read a device's configuration space before `DRIVER_OK`, never after** (slice 6.8, measured on
   QEMU 11.0.3). A selector write to a *live* virtio device is a configuration change, and the device
   reports it: one write to `virtio-input`'s `select` after `DRIVER_OK` moved `ConfigGeneration` 0 →
@@ -1816,10 +1817,11 @@ under [Block drivers](#block-drivers)). Four rules for that prologue:
   holds nothing read/write over the buffer for the rest of the boot.
 - **Name the selected device on exactly one line** (`bdev.ds ok name=<vblk|memory> ep=<ep>`),
   printed after the probe so it never names a device MFS then declined. The two backends' `[diag
-  mfs]` output may differ by that line, by the ramdisk boot's one fallback line, and by the verdict
-  of the `bdev.minor` probe below — and by nothing else, which `tools/diff-backends.sh` enforces. So
-  a new `[diag mfs]` line must not depend on the backend, and one that has to needs an explicit
-  allowance there with self-test cases (slice 6.3 — see
+  mfs]` output may differ by that line, by the fallback's one line, and by the verdict of the
+  `bdev.minor` probe below — and by nothing else. **Nothing enforces that any more**:
+  `tools/diff-backends.sh` did, comparing a disk boot's log with a ramdisk boot's, until pre-Phase-7
+  chunk 9 took the ramdisk boot out of CI and deleted the script. A new `[diag mfs]` line should
+  still not depend on the backend (slice 6.3 — see
   [the design](../superpowers/specs/2026-11-21-virtio-blk-design.md)).
 - **One prologue probe opens a minor other than the root** (`bdev.minor`, slice 6.4): a whole-block
   read of block 0 of `BDEV_MINOR_WHOLE_DISK`, after `bdev.partial` and before the denial battery.
@@ -1828,8 +1830,9 @@ under [Block drivers](#block-drivers)). Four rules for that prologue:
   offset 510 **and** type `0xEE` at offset 450 **and** no image label at offset 0. The signature
   alone is not enough — the ESP's boot sector ends in the same two bytes, and with the `0xEE` check
   removed a mutation that served the ESP as minor 1 printed a false `ok`. `memory` answers `ENXIO`,
-  which prints `absent minor=1 rc=-6` and is the healthy line on the ramdisk boot. The verdict is
-  `minor::classify`, in the library, for the same reason `root::select` is.
+  which prints `absent minor=1 rc=-6` — the healthy line of a boot whose root is the ramdisk, and a
+  forbidden one in the marker files, which describe no such boot. The verdict is `minor::classify`,
+  in the library, for the same reason `root::select` is.
 
 ### Two copies, not one
 
