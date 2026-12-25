@@ -422,8 +422,13 @@ execs) and begins `minix.rs battery: `.
   chunk then deleted the ramdisk pair and folded the disk pair into the common one, which moves no
   full boot's total and adds the disk root's five forbidden lines to the stubs kind, **141** —
   counted from the files and observed on 2026-12-25: 160 + 127 common, 7 + 2 `gpu`, 4 + 6 `ramfb`,
-  3 + 4 for the reboot, 11 + 1 for the stubs); count the marker files rather than quoting a number
-  from a plan.
+  3 + 4 for the reboot, 11 + 1 for the stubs; and the chunk's last three code tasks took three
+  expected lines out of the common pair (`bdev.ds ok name=`, which `name=vblk ep=` subsumes, `[diag
+  memory] ramdisk ok` and the kernel's `[ramdisk]` line) and three forbidden ones (`bdev.ds FAIL`,
+  `name=memory` and `[diag memory] ramdisk FAIL`, none of which any code can print now), so **290**
+  for a `gpu` boot, **291** for a `ramfb` one, still 7, and **138** for the stubs kind — 157 + 124
+  common, the other four pairs unchanged); count the marker files rather than quoting a number from
+  a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the

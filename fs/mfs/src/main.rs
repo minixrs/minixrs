@@ -78,7 +78,8 @@
 //!
 //! **Degraded, never fatal, and never a panic.** Past `sef_startup` every failure
 //! leaves the server answering: a failed mount leaves the [`Mount`] as `None` and
-//! every FS request answers `ENODEV`. A boot with no root to mount — no `vblk`,
+//! every FS request answers `ENODEV` (but `FS_READSUPER`, which tries the mount
+//! again and answers what that attempt did). A boot with no root to mount — no `vblk`,
 //! or one that refuses the root — is that same state, reached on purpose: it is
 //! reported on one `bdev.root FAIL` line and the server goes on replying. A
 //! spinning or panicking MFS would block VFS, which would block the battery, which

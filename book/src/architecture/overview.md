@@ -41,7 +41,7 @@ Everything else runs as an ordinary user-space process that communicates only th
 | wait   | lseek  | mmap   |        | try    |                     |
 | signal |        |        |        |        |                     |
 +--------+--------+--------+--------+--------+---------------------+
-|  Drivers (TTY, ramdisk, VirtIO) and MFS — live; PFS — planned    |
+|  Drivers (TTY, memory, VirtIO) and MFS — live; PFS — planned     |
 +------------------------------------------------------------------+
         |  IPC messages (SEND / RECEIVE / SENDREC / NOTIFY / SENDNB)
         v
@@ -112,10 +112,10 @@ IPC. The full treatment is in [Servers](../servers/overview.md); in brief:
 | **SCHED** | user-space scheduling policy                   | real                                         |
 | **VFS**   | file-operation switch, exec staging            | real (no `stat`, `unlink`, `chdir`, `mount`) |
 
-Device drivers and file-system servers are user-space processes in the same model. TTY, the ramdisk
-(`memory`), virtio-blk, virtio-console, virtio-input, virtio-net, virtio-gpu and MFS run today (see
-[Drivers](../drivers/overview.md)); PFS exists only as a stub and belongs to later work (see
-[Roadmap](../roadmap.md)).
+Device drivers and file-system servers are user-space processes in the same model. TTY, `memory`
+(`/dev/null` and `/dev/zero`), virtio-blk, virtio-console, virtio-input, virtio-net, virtio-gpu and
+MFS run today (see [Drivers](../drivers/overview.md)); PFS exists only as a stub and belongs to
+later work (see [Roadmap](../roadmap.md)).
 
 ## The two call paths
 
@@ -126,8 +126,8 @@ responsible server (`fork` → PM, file ops → VFS, `mmap` → VM). The program
 kernel for these; it uses `SENDREC` to send a request and block for the reply. Rust programs drive
 this path directly through the `minixrs-ipc` crate (`init`, `battery` and `worker` do); C programs
 reach it through the musl fork, which turns the file and memory calls into these messages (see
-[The C toolchain and the musl port](../libc/overview.md)) — of the process calls, only `exit` is
-routed so far.
+[The C toolchain and the musl port](../libc/overview.md)) and, since pre-Phase-7 chunk 8, the
+process calls `fork`, `execve`, `waitpid`, `kill`, `getpid` and `exit`.
 
 **Kernel calls (`SYS_*`)** — servers ask the kernel for privileged operations (edit a page table,
 fork a process slot, raise a signal) by sending a `SENDREC` to the `SYSTEM` task. Each call is gated

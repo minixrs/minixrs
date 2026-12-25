@@ -16,8 +16,8 @@ slice 6.7, the screen as well. Everything interesting about this chapter follows
 
 There are seven drivers with an ELF today: **TTY** (`drivers/tty/`), the console — the serial line,
 since slice 6.7 [a screen](#the-screen), and since slice 6.8 [a keyboard](#the-keyboard) it reads
-through another driver; **`memory`** (`drivers/memory/`), the boot ramdisk plus, since slice 5.11,
-the [`/dev/null` and `/dev/zero` character minors](#the-character-minors); since slice 6.2,
+through another driver; **`memory`** (`drivers/memory/`), which owns no device and serves the
+[`/dev/null` and `/dev/zero` character minors](#the-character-minors); since slice 6.2,
 **`virtio-blk`** (`drivers/virtio-blk/`), which [brings a virtio disk up](#virtio-drivers) and,
 since slice 6.3, [serves it as a block device](#virtio-blk) — since slice 6.4 the machine's GPT boot
 disk, whose partitions it serves as minors when the disk carries a minix.rs root partition, and none
@@ -35,13 +35,11 @@ memory, the virtqueue, a GPT parser for block drivers, the pure half of the char
 contract, and two small helpers every virtio driver needs.
 
 `memory` is worth contrasting with the others up front, because it is the counter-example to the
-paragraph above: **its window is ordinary RAM, not MMIO**. It owns no hardware at all. What makes it
-a driver rather than a server is its *protocol* — it answers
-[BDEV](#the-bdev-protocol-and-the-memory-ramdisk) requests for the ramdisk and
-[CDEV](#the-cdev-protocol) requests for its null/zero minors, and knows nothing about what its
-blocks contain. That is the property that lets `virtio-blk` serve the same root image underneath an
-unchanged MFS: the filesystem asks whichever of the two it selected at boot for blocks, in the same
-band, and cannot tell them apart.
+paragraph above: **it owns no hardware at all, and the kernel hands it nothing** — no register page,
+no window, no `SYS_GETINFO` answer. What makes it a driver rather than a server is its *protocol*:
+it answers [CDEV](#the-cdev-protocol) requests for its null and zero minors, the way TTY answers
+them for the console. (Until pre-Phase-7 chunk 9 it was a block driver as well, serving a ramdisk
+copy of the root image; the one block driver now is [`virtio-blk`](#virtio-blk).)
 
 ## The device window
 
@@ -60,13 +58,15 @@ wrong value gets a request rejected. This is an *address* ABI: the kernel instal
 user code dereferences it, with no message in between, and a wrong value is a data abort.
 
 `0x4000_0000` is chosen to be a whole L1 slot (1 GiB-aligned, so the window costs exactly one L1
-entry) and to sit clear of every occupied user VA — server images at 1 MiB, server stacks at 2 MiB,
-demo-stub code and stacks at 4 and 8 MiB, VM's heap origin at 16 MiB, VM's mmap arena at 32 MiB.
+entry) and to sit clear of every occupied user VA — server images at 1 MiB, demo-stub code and
+stacks at 4 and 8 MiB, each process's heap at its image end and its mmap arena 16 MiB above that,
+both bounded at `USER_REGION_LIMIT` (`0x3FFE_F000`), and the 16-page stack flush beneath the window
+at `0x3FFF_0000`.
 
 Two of those grow on request, and a compile-time assert on their *bases* would prove only where they
 start. The heap's end is whatever `brk` last asked for, and the mmap arena is a bump allocator that
 never reuses addresses — so `servers/vm/src/region.rs` bounds both with a runtime `REGION_LIMIT`
-check (`ENOMEM` past it) rather than trusting the 992 MiB of slack. That matters even though nothing
+check (`ENOMEM` past it) rather than trusting the slack beneath it. That matters even though nothing
 is exploitable today: the window's whole purpose is to be kernel-owned in *every* address space, so
 the kernel can pre-map a device page into any driver without first asking whether VM already
 promised that VA to the process's heap. Page 0 is TTY's UART by convention; page 1,
@@ -237,13 +237,13 @@ keyboard would stop every file operation in the system. The next section is what
 instead.
 
 **Minors are a per-driver namespace.** TTY's console is 0; the memory driver's `/dev/null` and
-`/dev/zero` are CDEV minors 3 and 5 (MINIX 3's `NULL_DEV` and `ZERO_DEV`), on the same driver as
-BDEV minor 0's ramdisk — the request band, not the minor value, tells those apart. And
-`virtio-console`'s one port is minor 0 too, `CDEV_MINOR_HVC0`, and so is the keyboard's,
-`CDEV_MINOR_KBD`: the same number on three different drivers, each with its own name so that none is
-taken for another. Which driver a request goes to is decided by the descriptor, in
-[VFS](../servers/overview.md#the-descriptor-table) — except for the keyboard, which no descriptor
-reaches: its one client is TTY, which names it directly ([below](#the-keyboard)).
+`/dev/zero` are CDEV minors 3 and 5 (MINIX 3's `NULL_DEV` and `ZERO_DEV`). `virtio-console`'s one
+port is minor 0 too, `CDEV_MINOR_HVC0`, and so is the keyboard's, `CDEV_MINOR_KBD`: the same number
+on three different drivers, each with its own name so that none is taken for another. (A block
+driver's minors are a namespace of their own again: the root is `BDEV_MINOR_ROOT`, also 0, and the
+request band tells it from a character minor.) Which driver a request goes to is decided by the
+descriptor, in [VFS](../servers/overview.md#the-descriptor-table) — except for the keyboard, which
+no descriptor reaches: its one client is TTY, which names it directly ([below](#the-keyboard)).
 
 ### Notify-then-pull: a read with nothing to give
 
@@ -381,7 +381,7 @@ re-raised by every byte anyone transmits.
 sets an idling flag, executes `wfi`, polls the GIC through `irq_dispatch` on the kernel stack with
 `PSTATE.I` still set, and tries again until a process is picked. The timer tick does only
 timekeeping while idling, and a due alarm or a device interrupt is what wakes the system. The first
-time the kernel leaves the idle loop it prints `[idle] wake ok`, once, and every default boot is
+time the kernel leaves the idle loop it prints `[idle] wake ok`, once, and every full boot is
 required to print it: the boot idles early, the first time every process is blocked behind a disk
 request, and again for good once its proofs are over. Until pre-Phase-7 chunk 6 no checked boot
 idled at all — the demo stubs and an endless fork rotation always left something runnable — and the
@@ -443,9 +443,9 @@ The probe prints one line per present device:
 (`skip=no-module for=<name>` and `skip=duplicate for=<name>` are the other two skips.) A mapped
 device's line is as it has been since slice 6.2; a devio one ends in `access=devio`. Until slice
 6.10 a page holding two devices assigned **neither**, and the probe printed a `[virtio] refuse …
-shared` line for each; that verdict and its line are gone, and the line is forbidden in every marker
-set so that a stale kernel is caught. The kernel does not judge `Version`: it prints it and leaves a
-legacy transport's refusal to the driver, which is the one place that knows what the version means
+shared` line for each; that verdict and its line are gone, and the line is forbidden in the common
+file so that a stale kernel is caught. The kernel does not judge `Version`: it prints it and leaves
+a legacy transport's refusal to the driver, which is the one place that knows what the version means
 and can name the QEMU flag that fixes it.
 
 For that reason `tools/qemu-run.sh` passes `-global virtio-mmio.force-legacy=false` and pins every
@@ -461,10 +461,11 @@ machine **`vnet` and `vgpu` both reach their registers through the kernel** and 
 `vinput` through their pages. The GPU went beside the card rather than beside the disk, whose every
 block request would pay three kernel calls, or the keyboard, whose proofs are timed keystrokes; the
 card's proof is a capture of the wire, which does not care how the frame got there. Like the console
-and the keyboard, the network card and the GPU are attached to **every** boot, so there is no
-machine without them to keep working — except a `MINIXRS_FB=ramfb` boot, run by hand, which swaps
-the GPU for slice 6.7's `ramfb`; its network card is then alone in its page again and is mapped as
-before.
+and the keyboard, the network card is attached to **every** boot. The GPU is attached to every boot
+of the default machine; a `MINIXRS_FB=ramfb` boot — CI's third, since pre-Phase-7 chunk 9 — swaps it
+for slice 6.7's `ramfb`, and on that machine the network card is alone in its page again and is
+mapped: `[virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet`, with no `access=devio`, and no
+`drv=vgpu` line at all.
 
 ### `SYS_DEVIO`: a shared page is mapped to nobody
 
@@ -505,14 +506,13 @@ is `vnet`'s and `vgpu`'s cost, and nobody else's.
 
 ### What the kernel hands over
 
-For a driver the probe assigned, `load_boot_server` adds one arm beside TTY's and the ramdisk's. For
-a mapped device it maps the register page `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA`; for a devio
-device it maps nothing. Either way it pushes the device's INTID onto the driver's `Priv::irqs` — so
-the allow-list is exactly one line long — and maps the driver's
-[DMA run](../memory/overview.md#the-dma-window) at `DMA_VA`. It logs a `[devmap]` line for a mapped
-device and a `[dma]` line for every assigned one. The runner attaches all five devices to every
-boot, so both full boots print all of these (the hand-run `nodisk` boot puts the disk on PCI, so its
-`vblk` has no device and prints neither of its two):
+For a driver the probe assigned, `load_boot_server` adds one arm beside TTY's. For a mapped device
+it maps the register page `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA`; for a devio device it maps
+nothing. Either way it pushes the device's INTID onto the driver's `Priv::irqs` — so the allow-list
+is exactly one line long — and maps the driver's [DMA run](../memory/overview.md#the-dma-window) at
+`DMA_VA`. It logs a `[devmap]` line for a mapped device and a `[dma]` line for every assigned one.
+The default machine has all five devices, and a boot of it prints all of these (the hand-run
+`nodisk` boot puts the disk on PCI, so its `vblk` has no device and prints neither of its two):
 
 ```text
 [devmap] vblk va=0x40001000 pa=0xa000000 intid=48
@@ -526,10 +526,13 @@ boot, so both full boots print all of these (the hand-run `nodisk` boot puts the
 ```
 
 The drivers' virtual addresses are the same numbers because each has its own address space; `pa=`
-and `intid=` are what tell the lines apart. All of them are required markers of both full boots.
-There is no `[devmap] vnet` to require: since slice 6.10 the card's page is shared and never mapped,
-and the line is forbidden, like the refusal line, because printing it would mean the shared page had
-been mapped.
+and `intid=` are what tell the lines apart. The first seven are required markers of both full boots;
+`[dma] vgpu` is required of the default machine's alone (`tests/qemu-boot.gpu.expected`). On that
+machine there is no `[devmap] vnet` to require: the card's page is shared and never mapped, and the
+line is forbidden there (`tests/qemu-boot.gpu.forbidden`), because printing it would mean the shared
+page had been mapped. The `ramfb` machine is the other way round: its card has the page to itself,
+`[devmap] vnet va=0x40001000 pa=0xa003000 intid=72` is required of it, and it has no GPU to give a
+DMA run to.
 
 The driver learns what it was given through two more `SYS_GETINFO` selectors,
 [`GET_VIRTIO_MMIO` (65) and `GET_DMA` (66)](../reference/syscalls.md#sys_getinfo-selectors). Both
@@ -740,16 +743,15 @@ written.
 
 ### `virtio-blk`
 
-`drivers/virtio-blk/` is the first consumer of `driver-rt` and the second driver on the
-[BDEV band](#the-bdev-protocol-and-the-memory-ramdisk). It publishes itself under its proc name,
-`vblk`. Since slice 6.4 its disk is the machine's
-[boot disk](../boot/overview.md#disk-image-and-qemu): a GPT image whose ESP the firmware has already
-read the kernel from, and whose partitions the driver serves as minors. Its pure half is host-tested
-— block-to-sector arithmetic, the request header's bytes, what a status byte means, the shape of a
-write, when a write is flushed and what a failed flush does to its reply, every root verdict and its
-text (`blk.rs`); the minor table and the translation from a request to a sector (`part.rs`); the
-feature bits and where the buffers sit in the DMA run (`bringup.rs`). `main.rs` does the kernel
-calls, the queue and the interrupt around it.
+`drivers/virtio-blk/` is the first consumer of `driver-rt` and the one driver on the
+[BDEV band](#the-bdev-protocol). It publishes itself under its proc name, `vblk`. Since slice 6.4
+its disk is the machine's [boot disk](../boot/overview.md#disk-image-and-qemu): a GPT image whose
+ESP the firmware has already read the kernel from, and whose partitions the driver serves as minors.
+Its pure half is host-tested — block-to-sector arithmetic, the request header's bytes, what a status
+byte means, the shape of a write, when a write is flushed and what a failed flush does to its reply,
+every root verdict and its text (`blk.rs`); the minor table and the translation from a request to a
+sector (`part.rs`); the feature bits and where the buffers sit in the DMA run (`bringup.rs`).
+`main.rs` does the kernel calls, the queue and the interrupt around it.
 
 #### Publishing, then the verdict
 
@@ -767,11 +769,11 @@ Bring-up and the root check therefore run after `sef_startup`, before the receiv
 The order is the point. Publishing only after the verdict would lose a race on every boot: while the
 driver blocked for its first completion, MFS — packed after it in
 [packing order](../boot/overview.md#boot-modules), behind `virtio-console`, `virtio-input` and
-`virtio-net` — would ask DS for `vblk`, find nothing, and mount the ramdisk. Published first, the
-name is there when MFS looks, and MFS's first SENDREC to the driver then blocks in the kernel until
-the driver reaches its receive loop, which is after the verdict. So a DS entry for `vblk` means
-"there is a disk", not "there is a root": a driver with a device and no root answers every BDEV
-request `ENXIO`, and that answer is what
+`virtio-net` — would ask DS for `vblk`, find nothing, and conclude there is no disk. Published
+first, the name is there when MFS looks, and MFS's first SENDREC to the driver then blocks in the
+kernel until the driver reaches its receive loop, which is after the verdict. So a DS entry for
+`vblk` means "there is a disk", not "there is a root": a driver with a device and no root answers
+every BDEV request `ENXIO`, and that answer is what
 [MFS's selection](../servers/overview.md#choosing-the-root-device) reads.
 
 #### Bring-up
@@ -780,7 +782,7 @@ Bring-up runs once, in eight steps, and prints exactly one verdict line. Steps 1
 [`driver-rt`'s `adopt`](#driver-rt), which prints their failure lines itself:
 
 1. `GET_VIRTIO_MMIO`; `ENOENT` prints `no device`. Since the machine boots from its virtio-mmio
-   disk, only the hand-run [`MINIXRS_ROOT=nodisk`](../boot/overview.md#the-root-backend) boot, whose
+   disk, only the hand-run [`MINIXRS_ROOT=nodisk`](../boot/overview.md#the-root-device) boot, whose
    disk is on PCI, prints it.
 2. `GET_DMA`, then check the kernel's stamp. The kernel wrote `pa ^ DMA_COOKIE` into the run's first
    eight bytes through the HHDM; `adopt` takes the run as a `DmaRegion`, reads the word through it
@@ -868,8 +870,8 @@ bad checksum.
 
 **Only the primary header and entry array are consulted.** The backup copy at the end of the disk is
 never read. A disk whose primary table is damaged has no root as far as this driver is concerned,
-and MFS falls back; recovering from the backup means deciding which copy to believe and writing the
-repair, which is a tool's job. In practice the firmware
+and MFS mounts nothing; recovering from the backup means deciding which copy to believe and writing
+the repair, which is a tool's job. In practice the firmware
 [does that job first](../boot/overview.md#the-firmware-writes-to-the-disk-too) on a writable disk,
 so these refusals are seen only on a read-only one.
 
@@ -879,16 +881,16 @@ not "the first one": selecting by type exists so that position does not matter, 
 by position would bring it back.
 
 **A read-only disk is declined, not mounted.** Nothing above the driver can mount a filesystem
-read-only, so a disk that reports `VIRTIO_BLK_F_RO` is refused as a root and MFS falls back to the
-ramdisk. The check comes after the table and before the labels: a disk with no acceptable table is
-refused for that first.
+read-only, so a disk that reports `VIRTIO_BLK_F_RO` is refused as a root and the boot has none. The
+check comes after the table and before the labels: a disk with no acceptable table is refused for
+that first.
 
-**The label checks are the `memory` driver's**
-[device-level checks](#the-driver-has-no-unsafe-block), applied to the root *partition*: its first
-block must start with the image label and carry a block count equal to the partition's own, and its
-last block must start with the tail label. The driver decodes no superblock and does not depend on
-the filesystem format. These reads are also the first proof that the run's *data* page is the memory
-the device writes by DMA; the cookie in step 2 proved that only for the run's first page.
+**The label checks are [device-level](#where-the-blocks-come-from), not format-level**, and are
+applied to the root *partition*: its first block must start with the image label and carry a block
+count equal to the partition's own, and its last block must start with the tail label. The driver
+decodes no superblock and does not depend on the filesystem format. These reads are also the first
+proof that the run's *data* page is the memory the device writes by DMA; the cookie in step 2 proved
+that only for the run's first page.
 
 #### Minors
 
@@ -911,7 +913,7 @@ request before it touches the device, in one function (`MinorTable::locate`) and
 
 1. the minor has no extent → `ENXIO`;
 2. `server-rt`'s shared `bdev::validate_range`, against **that extent's** block count → `EINVAL` for
-   a bad length, grant id or block — the same checks, in the same order, that `memory` runs;
+   a bad length, grant id or block;
 3. a zero-length request → answered `0`;
 4. otherwise the extent's first block is added, by `checked_add`, and the result converted to a
    sector.
@@ -922,8 +924,11 @@ extent a second time on its own, so a request can never reach past its partition
 **With no root there are no minors at all.** A driver with a device but no root answers `ENXIO` on
 every minor — the whole disk included, and a zero-length request too, which is the request MFS
 probes the driver with. That gate is decided first, by the same pure function that then applies the
-four steps above (`part::locate`), so host tests hold it; no boot marker can, because on the
-rootless boot MFS's one request for another minor goes to `memory`.
+four steps above (`part::locate`), so host tests hold it. No checked boot reaches it: a disk with no
+root is the hand-run [`MINIXRS_ROOT=rootless`](../boot/overview.md#the-root-device) boot, on which
+MFS's zero-length probe is the one request the driver is sent — MFS
+[mounts nothing](../servers/overview.md#choosing-the-root-device) after the `ENXIO` and sends the
+driver nothing more.
 
 Nothing in the system mounts any minor but 0. So that the table is not code no boot runs, MFS's
 prologue issues the system's one request for another minor,
@@ -966,7 +971,7 @@ On top of that, the three request shapes:
   never written.
 - **`BDEV_WRITE` of part of a block**: read the block into the bounce buffer, pull the client's
   bytes over its first `len`, write it back — two device round trips, so that the rest of the block
-  survives as [the protocol requires](#the-bdev-protocol-and-the-memory-ramdisk).
+  survives as [the protocol requires](#the-bdev-protocol).
 
 A zero-length request of either kind is answered `0` with no grant use and no device I/O.
 
@@ -1009,8 +1014,8 @@ of it is taken on its status byte.
 
 - **`ENXIO`** for every BDEV request, on every minor, when there is no root — no device, a failed
   bring-up, or any `root FAIL` above — and for a minor that has no extent on a disk that has a root.
-- **`EINVAL`** for a malformed request on a minor that exists, decided by the range checks `memory`
-  shares.
+- **`EINVAL`** for a malformed request on a minor that exists, decided by `server-rt`'s shared range
+  checks.
 - **`EIO`** when the device failed a well-formed request: a status byte other than `0` — the
   device's `IOERR` or `UNSUPP`, or the preset `0xFF` still there because the device completed the
   request without writing it — a failed flush after a write, or a broken device.
@@ -1521,8 +1526,9 @@ gateway, and with a `filter-dump` writing every frame that crosses it to a captu
 sits in the next slot of the same page, so on the default machine the card's registers are reached
 through [`SYS_DEVIO`](#sys_devio-a-shared-page-is-mapped-to-nobody), not a mapped page. The driver
 did not change for it above `adopt`: it is generic over `Transport` and was handed a devio one, and
-slice 6.9's proofs, unchanged, are its proof on the new transport. On a hand-run `MINIXRS_FB=ramfb`
-boot the card is alone in its page again and is mapped as before.
+slice 6.9's proofs, unchanged, are its proof on the new transport. On a `MINIXRS_FB=ramfb` boot the
+card is alone in its page again and is mapped as before; since pre-Phase-7 chunk 9 CI runs one, so
+both transports carry the same proofs on every PR.
 
 The crate has `virtio-input`'s shape. The pure half is host-tested: the feature word, the queue
 indices, where the MAC sits in configuration space and where the queues and buffers sit in the DMA
@@ -1670,7 +1676,7 @@ a `SENDREC` must not be left waiting. The driver never polls, and, like every vi
 
 #### What the boot log says about the network
 
-Every boot, fed or not and with the stubs on or off, prints:
+Every boot of the default machine, fed or not and with the stubs on or off, prints:
 
 ```text
 [virtio] slot=24 pa=0xa003000 id=1 ver=2 drv=vnet access=devio
@@ -1681,8 +1687,11 @@ Every boot, fed or not and with the stubs on or off, prints:
 [diag vnet] tx ok len=42
 ```
 
-All six are required markers of both full boots. There is no `[devmap] vnet` line on the default
-machine — nothing is mapped — and the line is forbidden there.
+The last five are required markers of both full boots. The first is the default machine's: there the
+probe line ends in `access=devio`, nothing is mapped, and `[devmap] vnet` is forbidden. On the
+`ramfb` machine the probe line stops at `drv=vnet` — the marker `tests/qemu-boot.ramfb.expected`
+holds, a prefix of the other machine's line — `[devmap] vnet va=0x40001000 pa=0xa003000 intid=72` is
+required, and `access=devio` is forbidden anywhere in the log.
 
 `getinfo.deny ok n=2` is two gates in the kernel, not in the driver. `GET_FRAMEBUFFER` is TTY's
 alone — the kernel maps the screen into one address space — and, since slice 6.10, `GET_SCANOUT` is
@@ -1714,11 +1723,12 @@ the screen [TTY draws](#the-screen), and nothing else. TTY's renderer did not ch
 still stores pixels into memory mapped at `FB_VA`; what changed is whose memory that is, and that
 somebody now has to tell the device to look at it.
 
-The device is a QEMU `virtio-gpu-device` asked for an 800×600 display, attached to **every** boot on
-`virtio-mmio-bus.25`, beside the network card in the fourth page — so its registers are reached
-through [`SYS_DEVIO`](#sys_devio-a-shared-page-is-mapped-to-nobody), like the card's. It replaced
-`ramfb` as the machine's display; a `MINIXRS_FB=ramfb` boot, run by hand, attaches `ramfb` instead
-and no GPU (see [the build chapter](../build.md#the-screen)).
+The device is a QEMU `virtio-gpu-device` asked for an 800×600 display, attached to every boot of the
+default machine on `virtio-mmio-bus.25`, beside the network card in the fourth page — so its
+registers are reached through [`SYS_DEVIO`](#sys_devio-a-shared-page-is-mapped-to-nobody), like the
+card's. It replaced `ramfb` as the default machine's display; a `MINIXRS_FB=ramfb` boot attaches
+`ramfb` instead and no GPU (see [the build chapter](../build.md#the-screen)), and on it the driver
+prints `no device` and serves nothing.
 
 The crate has `virtio-input`'s shape. The pure half is host-tested: every command and response the
 driver sends or reads, encoded and decoded as bytes against the virtio 1.2 §5.7 layouts (`cmds.rs`);
@@ -1840,10 +1850,13 @@ Every boot the runner makes by default prints:
 [diag vgpu] flush ok n=1
 ```
 
-All of them are required markers of both full boots, each as far as its last asserted field (the
-`pa=` fields follow the firmware's memory map). The format is in `scanout ok` on purpose: the
-console is grey on black, whose channels are equal, so a red/blue swap is invisible to the screen
-check, and only the line can say which format the device was given.
+All of them are required markers of the default machine's full boot, each as far as its last
+asserted field (the `pa=` fields follow the firmware's memory map); the fourth, fifth and eighth are
+in the common file and so required of the `ramfb` boot too, and the rest are in
+`tests/qemu-boot.gpu.expected`. The `ramfb` boot's own pair requires `[diag vgpu] no device` and
+forbids `drv=vgpu`, `[fb] gpu` and the driver's three success lines. The format is in `scanout ok`
+on purpose: the console is grey on black, whose channels are equal, so a red/blue swap is invisible
+to the screen check, and only the line can say which format the device was given.
 
 `deny ok n=2` is the driver's battery of two gates the kernel must hold, run after bring-up whatever
 its verdict: `GET_FRAMEBUFFER`, TTY's selector, must answer `EPERM`; and a `SYS_DEVIO` read at
@@ -1852,13 +1865,13 @@ boot where no device was adopted, since without a devio assignment the kernel re
 before it looks at the offset.
 
 **That the right pixels reach the display is proved from the host**, by the same
-[screen check](../build.md#the-screen-check) slice 6.7 built for `ramfb`, now run on the GPU: it
-dumps the display QEMU shows — the scanned-out resource — decodes every cell with TTY's renderer and
-finds the text in the serial log. Both of its verdicts, `typed=yes` and `scrolled=yes`, need flushes
-long after bring-up, so a TTY that stopped notifying, or a driver that stopped flushing, leaves a
-screen that never scrolls. Before the first `SET_SCANOUT` QEMU shows a placeholder of its own —
-"display output is not active", in grey on black — which the check refuses as not glyphs, so a dump
-taken too early uses up one try and cannot pass.
+[screen check](../build.md#the-screen-check) slice 6.7 built for `ramfb` (and still runs on it, on
+CI's `ramfb` boot), here run on the GPU: it dumps the display QEMU shows — the scanned-out resource
+— decodes every cell with TTY's renderer and finds the text in the serial log. Both of its verdicts,
+`typed=yes` and `scrolled=yes`, need flushes long after bring-up, so a TTY that stopped notifying,
+or a driver that stopped flushing, leaves a screen that never scrolls. Before the first
+`SET_SCANOUT` QEMU shows a placeholder of its own — "display output is not active", in grey on black
+— which the check refuses as not glyphs, so a dump taken too early uses up one try and cannot pass.
 
 ### A virtio driver cannot exit
 
@@ -2498,10 +2511,10 @@ attribute is proved by construction and assertion, not empirically. The same is 
 literal substrings and cannot express a carriage return).
 
 Receive is proved end to end, by a byte that really travels the wire. QEMU's serial port is its
-standard input, so the two full boots CI checks are *fed*: a small script
-([`tools/feed-console.sh`](../build.md#feeding-the-console)) watches the boot's own log and, at the
-right moment, writes `minix.rs stdin` and a newline to QEMU — in two pieces, a few seconds apart,
-for a reason that comes at the end. (Since slice 6.6 the script feeds
+standard input, so the two full boots CI checks — the default machine's and the `ramfb` machine's —
+are *fed*: a small script ([`tools/feed-console.sh`](../build.md#feeding-the-console)) watches the
+boot's own log and, at the right moment, writes `minix.rs stdin` and a newline to QEMU — in two
+pieces, a few seconds apart, for a reason that comes at the end. (Since slice 6.6 the script feeds
 [the second console](#the-proof-on-a-fed-boot) first and the serial one after; what follows is the
 serial half.) Four lines tell the story in order:
 
@@ -2583,7 +2596,8 @@ rule that a fault ends the keyboard for the boot are held by host tests on `pull
 reading; a record ring that overflows in `vinput` prints nothing anywhere; and TTY's drop of a
 non-notification from `vinput` has no boot that could show it, because no such message is ever sent.
 
-Since slice 6.7 three more lines, required of every full boot, say that the console has a screen:
+Since slice 6.7 three more lines say that the console has a screen — these are the default
+machine's:
 
 ```text
 [fb] gpu w=800 h=600 pitch=3200 r=16 g=8 b=0 pages=469 pa=0x...
@@ -2591,16 +2605,17 @@ Since slice 6.7 three more lines, required of every full boot, say that the cons
 [diag tty] fb ok w=800 h=600 cols=100 rows=37
 ```
 
-The first is the kernel allocating [the GPU surface](#the-surface-is-the-kernels) (since slice 6.10;
-until then it was `[fb] ok … usable=0`, the kernel accepting
-[the bootloader's framebuffer](../boot/overview.md#the-boot-framebuffer), which is still what a
-hand-run `MINIXRS_FB=ramfb` boot prints), the second the loader mapping it into TTY, the third
-[TTY's own verdict](#asking-for-it). The two kernel lines end in the one field that follows the
-firmware's memory map, `pa=`, so that everything before it can be asserted; TTY's line has no such
-field and is asserted whole. The numbers are the GPU surface's fixed mode, `GPU_SURFACE_WIDTH` and
-`GPU_SURFACE_HEIGHT` in `kernel-shared::framebuffer`, which were chosen to be the mode `ramfb` was
-measured at, so the second and third lines read the same on either display. `[fb] none` — no display
-at all — is forbidden.
+The first is the kernel allocating [the GPU surface](#the-surface-is-the-kernels), the second the
+loader mapping it into TTY, the third [TTY's own verdict](#asking-for-it). On the `ramfb` machine
+the first line is instead `[fb] ok w=800 h=600 pitch=3200 r=16 g=8 b=0 usable=0 pa=0x...`, the
+kernel accepting [the bootloader's framebuffer](../boot/overview.md#the-boot-framebuffer). The two
+kernel lines end in the one field that follows the firmware's memory map, `pa=`, so that everything
+before it can be asserted; TTY's line has no such field and is asserted whole. The numbers are the
+GPU surface's fixed mode, `GPU_SURFACE_WIDTH` and `GPU_SURFACE_HEIGHT` in
+`kernel-shared::framebuffer`, which were chosen to be the mode `ramfb` was measured at, so the
+second and third lines read the same on either display and are required of both full boots; each
+machine's first line is required of it, and the `ramfb` pair forbids `[fb] gpu`. `[fb] none` — no
+display at all — is forbidden of both.
 
 Those lines are serial evidence, and the most they can say is that TTY believed it had a screen and
 that its stores did not fault. **That the right pixels arrived is not something a driver can print
@@ -2636,7 +2651,7 @@ the drivers in this chapter; the rest is in [the build chapter](../build.md#the-
   because the script typed in a quiet stretch that only the stubs' load made long enough, and
   without them an endless fork rotation kept the console busy. The gate above needs neither.
 
-## The BDEV protocol and the `memory` ramdisk
+## The BDEV protocol
 
 Block drivers answer requests in the `BDEV_RQ_BASE = 0xA00` band — between VFS (`0x800`) and CDEV
 (`0xB00`), with FS (`0x900`) between VFS and BDEV. Two requests are defined:
@@ -2656,29 +2671,29 @@ arm knows which way the bytes go. The driver never checks the access bit itself,
 kernel's `verify_grant` does, and a driver that re-derived the grant rules would be a second place
 for them to drift.
 
-Two drivers serve the band: `memory`, described in the rest of this section, and
-[`virtio-blk`](#virtio-blk). On both, minor 0 is "the root filesystem this driver serves" —
-`BDEV_MINOR_ROOT`, an alias of the older `BDEV_MINOR_RAMDISK` with the same value — so a client
-names the root the same way whichever driver backs it. Which *other* minors exist is each driver's
-own: `memory` has none and answers `ENXIO` for any other, while `virtio-blk` serves the whole disk
-as minor 1 (`BDEV_MINOR_WHOLE_DISK`) and each GPT partition after it ([Minors](#minors)), and
-answers `ENXIO` for a minor with nothing behind it.
+One driver serves the band: [`virtio-blk`](#virtio-blk). Minor 0 is "the root filesystem this driver
+serves", `BDEV_MINOR_ROOT`, so a client names the root without knowing how the driver found it.
+Which *other* minors exist is the driver's own: `virtio-blk` serves the whole disk as minor 1
+(`BDEV_MINOR_WHOLE_DISK`) and each GPT partition after it ([Minors](#minors)), and answers `ENXIO`
+for a minor with nothing behind it. `memory`, which served a ramdisk on this band until pre-Phase-7
+chunk 9, answers a `BDEV_READ` or `BDEV_WRITE` `ENOSYS` now, as it answers any request type it does
+not know.
 
-**The parse and the validation are shared, not copied.** `server-rt::bdev`'s `parse_read` serves
-both drivers, and so do the checks, which run in a fixed order — minor, negative length, over-long
-length, invalid grant id, zero length (answered `0`), then the block range — so both drivers refuse
-the same request with the same errno, which is what lets MFS's denial battery read identically on
-either. Since slice 6.4 they are two functions, because the first check is the one thing that
-differs by driver. `validate_range(req, blocks)` is everything after the minor check, against a
-block count, and never reads the minor. `validate_read(req, blocks)` is the minor check for a driver
-whose only minor is the root, followed by `validate_range`; `memory` calls it with the image's block
-count, as it always has. `virtio-blk` resolves the minor to a partition's extent itself and then
-calls `validate_range` with that extent's block count. On the CDEV band every driver shares the
-parse through `server-rt::cdev`; TTY, `virtio-console` and `virtio-input` also share a validator, in
-`driver-rt`, and the memory driver keeps its own.
+**The parse and the validation live in `server-rt`, not in the driver.** `server-rt::bdev`'s
+`parse_read` decodes the four fields, and the checks run in a fixed order — minor, negative length,
+over-long length, invalid grant id, zero length (answered `0`), then the block range — so that any
+block driver refuses the same request with the same errno. They are two functions, because the first
+check is the one thing that differs by driver. `validate_range(req, blocks)` is everything after the
+minor check, against a block count, and never reads the minor; `virtio-blk` resolves the minor to a
+partition's extent itself and then calls it with that extent's block count. `validate_read(req,
+blocks)` is the minor check for a driver whose only minor is the root, followed by `validate_range`.
+Its one caller was `memory`; no driver in the tree calls it now, and it stays in the published
+crate, held by its unit tests, for the next driver with one minor. On the CDEV band every driver
+shares the parse through `server-rt::cdev`; TTY, `virtio-console` and `virtio-input` also share a
+validator, in `driver-rt`, and the memory driver keeps its own.
 
 Most of that table repeats CDEV's rules — no granter field, and the reply `m_type` *is* the byte
-count. Four things are deliberately different:
+count. Three things are deliberately different:
 
 **An over-long request is `EINVAL`, not a short read.** A short *write* is a POSIX contract every
 client already loops over. A short *block read* is useless: a filesystem cannot interpret half a
@@ -2686,163 +2701,130 @@ block, so clamping would push a retry loop into every caller for nothing.
 
 **An out-of-range block is `EINVAL`, not `EIO`.** A block device's size is known to its client — MFS
 reads it from the superblock's `s_zones` — so asking past the end is a caller bug. `EIO` means the
-request was well-formed and the *device* failed. `virtio-blk` answers it for a failed transfer, a
-failed flush after a write, or a broken device; `memory` has no device to fail and never does.
+request was well-formed and the *device* failed: a failed transfer, a failed flush after a write, or
+a broken device.
 
 **A short write replaces the start of the block and leaves the rest alone.** A `BDEV_WRITE` of fewer
 than 4096 bytes stores its bytes at the beginning of the block and must not disturb the remainder.
-On `memory` that is simply a shorter copy into the ramdisk; on a sector device it is a
-read-modify-write. MFS never issues one — it always stores a whole block — so its boot prologue
-carries a probe that does, [`bdev.partial`](#what-the-boot-log-proves-1).
-
-**`BDEV_WRITE` was numbered three slices before it worked.** From 5.7 to 5.10a the arm answered
-`EROFS` rather than `ENOSYS`, because `ENOSYS` is already the unknown-`m_type` answer and reusing it
-would have made "this driver has never heard of writes" and "this driver knows about writes and
-refuses them" indistinguishable to a client. Keeping the arm dispatched also kept it probed — and
-the prediction held exactly: making the ramdisk writable changed one line inside it, the direction
-handed to `sys_safecopy`.
+On a sector device that is a read-modify-write. MFS never issues one — it always stores a whole
+block — so its boot prologue carries a probe that does,
+[`bdev.partial`](#what-the-boot-log-proves-1).
 
 ### Where the blocks come from
 
 `kernel/build.rs` builds a MinixFS v3 image at compile time (`tools/mkfs-mfs`, called as a
-build-dependency library) and packs it into the MXBI archive as a **non-ELF blob** named `rootfs`.
-It writes the same bytes, from the same call, to `rootfs.img` beside the kernel ELF, which is the
-file `tools/mkimage` copies into
-[the boot disk's root partition](../boot/overview.md#the-disk-image) — so the two drivers serve one
-image and cannot differ in content.
+build-dependency library) and writes it to `rootfs.img` beside the kernel ELF. That file is the
+image's only destination: `tools/mkimage` copies it, byte for byte, into
+[the boot disk's root partition](../boot/overview.md#the-disk-image), and refuses an image that is
+not exactly `ROOTFS_IMAGE_BYTES` long — the partition is sized from that constant. The image is not
+in the boot archive, and the kernel never sees it. (Until pre-Phase-7 chunk 9 the archive carried
+the same bytes as a module named `rootfs`, which the kernel copied into RAM and mapped into `memory`
+as a second root. That is why the retired `SYS_GETINFO` selector 64 and the empty L1 slot at 2 GiB
+exist; see [the syscall reference](../reference/syscalls.md#sys_getinfo-selectors) and
+[the DMA window](../memory/overview.md#the-dma-window).)
 
-At boot the kernel copies the blob, page by page, into freshly allocated frames and maps them into
-the `memory` driver's address space — in the same `load_boot_server` arm the UART page uses, and for
-the same reason: the driver has no way to ask.
+The image carries two things a block driver can check **without knowing the filesystem format**.
+`mkfs-mfs` writes a 32-byte image header into block 0's boot block (bytes `0..1024`, which MinixFS
+never reads) — a label, the image's block count and two more fields — and a **tail label**, whose
+text differs from the header's, into the image's reserved last block. `kernel-shared::rootfs` holds
+both layouts. `virtio-blk`'s [root check](#the-root-check) reads the first and last block of the
+partition it found and requires the label, a block count equal to the partition's own, and the tail
+label: `root ok blocks=512 tail=1`. A driver that decoded a superblock instead would depend on the
+filesystem above it; what licenses the shortcut is a host test in `tools/mkfs-mfs` asserting the
+header's three fields equal the real superblock's. The tail label is what tells "the image is here"
+from "its first block is here": a partition shorter than the image, or an extent whose end is
+misplaced, passes every header check.
 
-The window is declared beside the device window, and is **ordinary RAM**:
+### What the boot log proves
 
-```rust
-pub const RAMDISK_WINDOW_BASE: u64 = 0x8000_0000;   // 2 GiB — one whole L1 slot
-pub const RAMDISK_WINDOW_SIZE: u64 = 0x0040_0000;   // 4 MiB
-pub const RAMDISK_VA: u64 = RAMDISK_WINDOW_BASE;    // page 0 of the window
+```
+[diag vblk] root ok blocks=512 tail=1 part=2 lba=71680
+[diag mfs] bdev.ds ok name=vblk ep=11
+[diag mfs] mount ok root=1 bs=4096 blocks=512
+[diag mfs] bdev.tail ok match=1
+[diag mfs] bdev.partial ok n=16
+[diag mfs] bdev.minor ok minor=1 mbr=1
+[diag mfs] bdev.deny ok n=9
 ```
 
-Two choices there are worth stating. It sits **above** the device window on purpose:
-`region::REGION_LIMIT` is the base of the *lowest* kernel-owned window, so placing every new window
-above that low-water mark means VM needs no edit at all when one is added — and
-`assert!(USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE <= RAMDISK_WINDOW_BASE)` is what keeps
-that true. And the pages are mapped `Prot::RW_DATA`, not device: none of the `prot.device` machinery
-above applies, and these frames take the ordinary `free_frame` path in every leaf sweep. (RW rather
-than RO so slice 5.10's write path is a change in the driver rather than in the kernel.)
+MFS, not VFS, is the band's client — since slice 5.8, when the filesystem server took over the band.
+`bdev.ds` names the driver MFS [mounted through](../servers/overview.md#choosing-the-root-device),
+after the driver's answer to its probe. `mount ok root=1 bs=4096 blocks=512`, the superblock decoded
+out of the block MFS asked for, is what retired the earlier `bdev.read`/`bdev.head` pair: a driver
+that replied `OK` to the wrong block, or returned the header for both, fails to decode there instead
+of printing a marker of its own. `bdev.tail` is the one thing `mount` cannot subsume — it reads the
+image's reserved *last* block, whose label differs from the header's, and so proves that a request's
+`block` field reaches the right block of the device. `bdev.partial` is the short-write contract: MFS
+reads block 0, which leaves a superblock in whatever buffer the driver staged it through, then
+writes the tail block's own first 16 bytes back to it as a partial `BDEV_WRITE`, reads the tail
+again, and requires the label intact and every byte past the header still zero. A sector driver that
+skipped the read half of its read-modify-write would have stored block 0's bytes there
+(`bdev.partial FAIL clobbered`); the first read is what makes that visible, and the probe checks
+that block 0 really is non-zero past its header rather than assuming it. `bdev.minor` is the one
+request in the system for a minor other than the root: a whole-block read of block 0 of minor 1, the
+whole disk. `virtio-blk` answers it with the disk's first block, and MFS prints `ok minor=1 mbr=1`
+only if that block starts with a **protective** MBR — the `55 AA` signature at offset 510, a first
+partition record of type `0xEE` at offset 450, and no image label at offset 0. The three checks tell
+the whole disk from the two extents a wrong minor table could have served instead: the root
+partition's block 0 has neither the signature nor the record, and the ESP's has the signature — a
+FAT boot sector ends in the same two bytes — but no `0xEE` record (`bdev.minor FAIL mbr`). An
+`ENXIO` reply is `bdev.minor absent minor=1 rc=-6`, which `minor::classify` in MFS's library still
+tells apart from a failed read and which is forbidden of every full boot: the one block driver there
+is has that minor. Any other reply is `bdev.minor FAIL read rc=<rc>`. The verdict is host-tested.
+The nine refusals in `bdev.deny` include the one grant check slice 5.3 could not reach — a
+`CPF_READ`-only grant used as a copy *destination* — plus, since slice 5.10a, two `BDEV_WRITE`
+probes aimed at the write path, refused by the kernel's grant-direction check and by the driver's
+own minor check. The two probes of the minor check, one read and one write, name `BDEV_MINOR_NONE` —
+a minor no block driver serves, whatever is on its disk — and not a small literal, which
+`virtio-blk`'s partition minors could grow to reach.
 
-The 4 MiB size comes from the *format*, not from today's image: seven direct zones plus one
-single-indirect block address `7 + 1024` zones at 4 KiB, which is 4.03 MiB. An image that fits the
-window is therefore an image `fs/mfs`'s reader can address without a double-indirect arm.
+A boot with no root — the hand-run `rootless` and `nodisk` boots — prints none of the lines above
+but the driver's own. MFS prints `bdev.root FAIL …`, and each probe then prints its `FAIL`:
+[the servers chapter](../servers/overview.md#choosing-the-root-device) has the lines.
 
-The driver learns where it is through a new `SYS_GETINFO` selector, `GET_RAMDISK`, which returns
-`(va, len)` and is **gated on the caller being `MEM_PROC_NR`**: the ramdisk is mapped into exactly
-one address space, so the VA is meaningless — and actively misleading — anywhere else.
+Every one of those markers is identical with and without the `boot-stubs` feature, with and without
+the musl sysroot, and on both machines. That is what the fixed image size buys — 2 MiB, 512 blocks,
+since pre-Phase-7 chunk 7 doubled it: in the sysroot-absent build the image holds a 15 KB `worker`
+ELF under each C program's name, so a content-sized image would make every size-derived marker
+config-dependent — passing in one configuration and proving nothing in the other.
 
-### The driver has no `unsafe` block
+## The `memory` driver
 
-`drivers/memory/` never dereferences its mapping. Client transfers go through `SYS_SAFECOPY`, and
-even the boot self-check reads the image through `SYS_COPY(SELF → SELF)` rather than a raw load. So
-a page the kernel failed to map surfaces as an `EFAULT` *return value* from a kernel call — a better
-diagnostic than TTY's equivalent, which is an EL0 data abort — and there is no MMIO sibling module
-to exclude from coverage.
-
-The self-check is deliberately **device-level, not format-level**: it reads a 32-byte image header
-that `mkfs-mfs` writes into block 0's boot block (bytes `0..1024`, which MinixFS never reads), never
-a superblock. A block driver that decoded a superblock would depend on the filesystem format, and
-`virtio-blk` would then have needed the same dependency to serve the same image; instead it applies
-these same checks to the root partition it reads off the disk. What licenses that shortcut is a host
-test in `tools/mkfs-mfs` asserting the header's three fields equal the real superblock's.
-
-It also reads a **tail label** from the image's reserved last block, whose text differs from the
-header's. That is not decoration: a kernel copy loop that failed to advance would map 512 pages of
-block 0 and pass every header check. The tail is the only thing in the boot that proves the copy
-reached the end of the blob — confirmed by mutation, where sourcing every page from block 0 moved
-exactly one marker, `ramdisk FAIL tail label`.
+`drivers/memory/` serves `/dev/null` (CDEV minor 3) and `/dev/zero` (minor 5), as MINIX 3's memory
+driver does beside its ramdisks, and nothing else. It publishes itself to DS under its proc name,
+which is how VFS finds it; it makes no `SYS_GETINFO` call and has no mapping the kernel built for
+it. Its `cdev::classify` refuses minor 0, which on this band is TTY's console.
 
 ### The character minors
-
-Since slice 5.11 the same driver serves `/dev/null` (CDEV minor 3) and `/dev/zero` (minor 5), as
-MINIX 3's memory driver does beside its ramdisks. Minors are a per-driver namespace, and on a driver
-serving two bands, the band tells them apart — so `cdev::classify` refuses minor 0 here, which is
-TTY's console, and the BDEV ramdisk's minor 0 never meets these two.
 
 Both minors discard a `CDEV_WRITE` and answer the **whole** count with no copy at all; `/dev/null`
 answers a `CDEV_READ` with `0`, and `/dev/zero` fills the whole request from a 256-byte static,
 walking the grant in `CDEV_MAX_IO` steps. Nothing is clamped: `CDEV_MAX_IO` protects TTY's stack
 staging buffer, and there is no staging here. Two consequences worth knowing. A `/dev/null` write
 with an unmapped buffer *succeeds*, as it does on Linux, because nothing reads the buffer — so no
-bad-buffer probe may ever be aimed at it. And the driver still has no `unsafe` block: the only copy
-is a kernel call.
+bad-buffer probe may ever be aimed at it. And the driver has no `unsafe` block: its only transfer is
+a `SYS_SAFECOPY` out of a constant, so a client buffer that is not mapped surfaces as an `EFAULT`
+*return value* from a kernel call, and there is no MMIO sibling module to exclude from coverage.
 
-VFS probes the validator from its prologue (`[diag vfs] mem.deny ok n=5`), because VFS's own device
-table maps only minors that exist and could never send a bad one. One of those five is the first
-such refusal on the CDEV band: a `CDEV_READ` through a read-only grant, refused by the kernel's
-`verify_grant` and relayed as `EPERM`. MFS's `bdev.deny` battery already exercises the same
-`CPF_WRITE` check against a `BDEV_READ` (its `read-only` probe), so this is a CDEV-band first, not a
-kernel-wide one.
+Every other request type is answered `ENOSYS` — replied to, not dropped, because the caller is
+inside a SENDREC. That includes the block band's two requests.
 
 ### What the boot log proves
 
 ```
-[ramdisk] mem va=0x80000000 len=2097152 pages=512
-[diag memory] ramdisk ok blocks=512 tail=1
-[diag mfs] bdev.root vblk rc=-6 fallback=memory
-[diag mfs] bdev.ds ok name=memory ep=3
-[diag mfs] bdev.tail ok match=1
-[diag mfs] bdev.partial ok n=16
-[diag mfs] bdev.minor absent minor=1 rc=-6
-[diag mfs] bdev.deny ok n=10
+[diag memory] sef ready
+[diag vfs] mem.ds ok ep=3
+[diag vfs] mem.deny ok n=5
+minix.rs battery: dev.zero ok n=64
+minix.rs battery: dev.null ok n=33
 ```
 
-Those are the lines of a `MINIXRS_ROOT=ramdisk` boot, where the boot disk carries no root partition
-and MFS fell back. On the default boot, whose disk does carry one, the first two still print,
-because the ramdisk is built and checked on every boot; the `bdev.root` line is absent; the
-`bdev.ds` line reads `name=vblk ep=11`, naming the driver MFS
-[selected](../servers/overview.md#choosing-the-root-device); and the `bdev.minor` line reads `ok
-minor=1 mbr=1`. Every other `[diag mfs]` line is the same on both. (With no virtio-mmio disk at all
-— the hand-run `nodisk` boot — the listing is the ramdisk boot's without its `bdev.root` line.)
-
-`blocks=512` cross-checks the header's own block count against the length `GET_RAMDISK` reported —
-two independently derived numbers, binding the build-time image geometry to the kernel's runtime
-copy.
-
-MFS, not VFS, is this driver's BDEV client — since slice 5.8, when the filesystem server took over
-the band. Its own `mount ok root=1 bs=4096 blocks=512` marker, the superblock decoded out of the
-block it asked for, is what retired the earlier `bdev.read`/`bdev.head` pair: a driver that replied
-`OK` to the wrong page, or returned the header for both, fails to decode there instead of printing a
-marker of its own. `bdev.tail` is the one thing `mount` cannot subsume — it reads the image's
-reserved *last* block, whose label differs from the header's, and so proves that a request's `block`
-field reaches the right block of the device. It is not the proof that the kernel's copy loop reached
-the end of the blob: that is the driver's own `tail=1` (above), and on a disk boot `bdev.tail` never
-touches the ramdisk at all. `bdev.partial` is the short-write contract: MFS reads block 0, which
-leaves a superblock in whatever buffer the driver staged it through, then writes the tail block's
-own first 16 bytes back to it as a partial `BDEV_WRITE`, reads the tail again, and requires the
-label intact and every byte past the header still zero. A sector driver that skipped the read half
-of its read-modify-write would have stored block 0's bytes there (`bdev.partial FAIL clobbered`);
-the first read is what makes that visible, and the probe checks that block 0 really is non-zero past
-its header rather than assuming it. `bdev.minor` is the one request in the system for a minor other
-than the root: a whole-block read of block 0 of minor 1, the whole disk. `virtio-blk` answers it
-with the disk's first block, and MFS prints `ok minor=1 mbr=1` only if that block starts with a
-**protective** MBR — the `55 AA` signature at offset 510, a first partition record of type `0xEE` at
-offset 450, and no image label at offset 0. The three checks tell the whole disk from the two
-extents a wrong minor table could have served instead: the root partition's block 0 has neither the
-signature nor the record, and the ESP's has the signature — a FAT boot sector ends in the same two
-bytes — but no `0xEE` record (`bdev.minor FAIL mbr`). `memory` has no such minor and answers
-`ENXIO`, which is the healthy `absent minor=1 rc=-6` of the ramdisk boot; any other reply is
-`bdev.minor FAIL read rc=<rc>`. The verdict is `minor::classify` in MFS's library, host-tested. The
-ten refusals in `bdev.deny` include the one grant check slice 5.3 could not reach — a
-`CPF_READ`-only grant used as a copy *destination* — plus, since slice 5.10a, two `BDEV_WRITE`
-probes aimed at the write path this driver now really implements, refused by the kernel's
-grant-direction check and by the driver's own minor check rather than by a since-retired `EROFS`
-stub. The two probes of the minor check, one read and one write, name `BDEV_MINOR_NONE` — a minor no
-block driver serves, whatever is on its disk — and not a small literal, which `virtio-blk`'s
-partition minors could grow to reach.
-
-Every one of those markers is identical with and without the `boot-stubs` feature **and** with and
-without the musl sysroot, and all but the three backend-specific lines — `bdev.root`, the `name=` of
-`bdev.ds`, and the `bdev.minor` verdict — are identical on both root backends. That is what the
-fixed image size buys — 2 MiB, 512 blocks, since pre-Phase-7 chunk 7 doubled it: in the
-sysroot-absent build the image holds a 15 KB `worker` ELF under each C program's name, so a
-content-sized image would make every size-derived marker config-dependent — passing in one
-configuration and proving nothing in the other.
+The driver prints nothing of its own past the SEF line every server prints. `mem.ds` is VFS finding
+it in DS. `mem.deny` is VFS probing the validator from its prologue, because VFS's own device table
+maps only minors that exist and could never send a bad one. One of those five is the first such
+refusal on the CDEV band: a `CDEV_READ` through a read-only grant, refused by the kernel's
+`verify_grant` and relayed as `EPERM`. MFS's `bdev.deny` battery already exercises the same
+`CPF_WRITE` check against a `BDEV_READ` (its `read-only` probe), so this is a CDEV-band first, not a
+kernel-wide one. The two battery lines are a user process reading and writing the devices through
+VFS; they print on a boot with no root too, since neither device is a file. No boot sends this
+driver a BDEV request, so its `ENOSYS` for one is held by reading the dispatch arm.

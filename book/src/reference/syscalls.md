@@ -66,18 +66,25 @@ The selector is the first four bytes of the payload. Any other value is `EINVAL`
 | Selector          | Value | Caller         | Reply payload                                                                                            |
 | ----------------- | ----: | -------------- | -------------------------------------------------------------------------------------------------------- |
 | `GET_WHOAMI`      |    12 | any            | `0..4` endpoint, `4..8` priv flags, `8..12` init flags, `12..28` name                                    |
-| `GET_RAMDISK`     |    64 | `memory`       | `0..8` ramdisk VA (u64), `8..16` length in bytes (u64)                                                   |
+| *(retired)*       |    64 | —              | none: answered `EINVAL`, like any unknown selector                                                       |
 | `GET_VIRTIO_MMIO` |    65 | virtio drivers | `0..8` register base VA (u64), `8..12` INTID (u32), `12..16` transport slot (u32), `16..20` access (u32) |
 | `GET_DMA`         |    66 | virtio drivers | `0..8` run VA (u64), `8..16` run PA (u64), `16..24` run length in bytes (u64)                            |
 | `GET_FRAMEBUFFER` |    67 | TTY            | the framebuffer's mapping, geometry, pixel format and source — table below                               |
 | `GET_SCANOUT`     |    68 | `vgpu`         | the GPU surface's physical address, geometry and pixel format — table below                              |
 
 A selector gated to a caller answers `EPERM` to anyone else, because the addresses mean nothing in
-another address space. `GET_RAMDISK`, `GET_VIRTIO_MMIO`, `GET_DMA`, `GET_FRAMEBUFFER` and
-`GET_SCANOUT` answer `ENOENT` to a permitted caller that has nothing to report (no ramdisk module;
-no assigned device; no framebuffer; no GPU surface). "Virtio drivers" means the five proc numbers
-11–15. None of those five selectors is emitted into the generated C headers: a selector that only a
-Rust driver can call would freeze a value under the ABI freeze for no reader.
+another address space. `GET_VIRTIO_MMIO`, `GET_DMA`, `GET_FRAMEBUFFER` and `GET_SCANOUT` answer
+`ENOENT` to a permitted caller that has nothing to report (no assigned device; no framebuffer; no
+GPU surface). "Virtio drivers" means the five proc numbers 11–15. None of those four selectors is
+emitted into the generated C headers: a selector that only a Rust driver can call would freeze a
+value under the ABI freeze for no reader.
+
+**Selector 64 is retired, not free.** It was `GET_RAMDISK` — where the kernel had mapped the boot
+ramdisk into the `memory` driver, and how long it was — from slice 5.7 until pre-Phase-7 chunk 9
+retired the ramdisk root. The kernel has no arm for it and answers `EINVAL`. `kernel-shared` keeps
+the number as a private constant, asserted unequal to every live selector, so that a new selector
+cannot take it and answer a binary built against the old ABI with a reply of another shape. Nothing
+in the tree sends it, and no boot probes the answer.
 
 `GET_VIRTIO_MMIO`'s `access` (slice 6.10) says how the driver reaches its registers: 0 for a page
 mapped at the reported VA, 1 for

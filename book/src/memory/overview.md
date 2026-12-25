@@ -29,9 +29,14 @@ kernel image and Limine's direct map; `TTBR0_EL1` (the lower half) holds the cur
 0xFFFF_FFFF_........   kernel image (.text / .rodata / .data / .bss, embedded boot image)
 0xFFFF_8000_0000_0000   HHDM base — all physical memory mapped at phys + hhdm_offset
         ... non-canonical hole ...
-0x0000_7FFF_FFFF_FFFF   user ceiling (stack region, grows down)
-0x0000_0000_0200_0000   MMAP_BASE — anonymous mmap arena (bump-allocated up)
-0x0000_0000_0100_0000   HEAP_BASE — heap region (brk grows up)
+0x0000_0001_0000_0000   framebuffer window (16 MiB)
+0x0000_0000_C000_0000   DMA window (1 MiB)
+0x0000_0000_8000_0000   retired L1 slot — unused
+0x0000_0000_4000_0000   device window (16 MiB); the stack's top
+0x0000_0000_3FFF_0000   stack base — 16 pages, one guard page beneath
+0x0000_0000_3FFE_F000   USER_REGION_LIMIT — heap and mmap stop here
+      image end + 16 MiB   anonymous mmap arena (bump-allocated up)
+      image end            heap origin (brk grows up)
 0x0000_0000_0010_0000   user load base — text/rodata/data/bss (servers, init, battery, worker)
 0x0000_0000_0000_0000
 ```
@@ -130,9 +135,10 @@ copy machinery is needed at this stage.
 ## The DMA window
 
 A virtio device reads and writes guest-physical addresses, so a driver needs memory whose physical
-address it knows and whose frames are contiguous. `kernel-shared/src/uspace.rs` declares the third
-kernel-owned window for it, above the ramdisk window like the ramdisk window is above the device
-window, so `USER_REGION_LIMIT` does not move and VM needs no edit:
+address it knows and whose frames are contiguous. `kernel-shared/src/uspace.rs` declares a
+kernel-owned window for it in the L1 slot at 3 GiB, above the device window at 1 GiB, so
+`USER_REGION_LIMIT` — derived from the lowest kernel-owned window — does not move and VM needs no
+edit:
 
 ```rust
 pub const DMA_WINDOW_BASE: u64 = 0xC000_0000;   // 3 GiB — one whole L1 slot
@@ -146,6 +152,13 @@ assigns a device, before the first `free_frame`, so the runs do not fragment the
 servers then bump from. A driver with no device gets no run. The run is mapped `Prot::RW_DATA` at
 `DMA_VA` by the same `load_boot_server` arm that maps the register page; these are ordinary RAM
 frames, so the RAM/device invariant of `map_page_in` holds without any device machinery.
+
+**The L1 slot between the two, at 2 GiB (`0x8000_0000`), is retired and unused.** Until pre-Phase-7
+chunk 9 its first 4 MiB were the ramdisk window, where the kernel mapped a copy of the root image
+into the `memory` driver. Nothing is mapped there in any address space now, and nothing may be: the
+whole slot is kept as a private constant in `uspace.rs`, and const assertions keep every live window
+out of it, so the windows above did not move and a binary built against the old map finds nothing at
+the address it knew.
 
 Before mapping, the kernel writes `pa ^ DMA_COOKIE` into the run's first eight bytes through the
 HHDM. The driver reads that word through `DMA_VA`, compares it with the physical address
@@ -166,7 +179,7 @@ needs a device-reset path that runs before the run is freed.
 
 ## The framebuffer window
 
-The fourth kernel-owned window holds the screen (slice 6.7). When the bootloader reports a
+The highest kernel-owned window holds the screen (slice 6.7). When the bootloader reports a
 framebuffer the kernel accepts — [Boot](../boot/overview.md#the-boot-framebuffer) has the conditions
 — or, since slice 6.10, when the kernel allocates the GPU surface in its place, its pages are mapped
 into the TTY driver's address space, and no other, at the base of a window one L1 slot above the DMA
@@ -178,12 +191,13 @@ pub const FB_WINDOW_SIZE: u64 = 0x0100_0000;    // 16 MiB
 pub const FB_VA: u64 = FB_WINDOW_BASE;          // page 0 of the window
 ```
 
-Like the two before it, it sits above the device window, so `USER_REGION_LIMIT` does not move and VM
-needs no edit. With four windows `uspace.rs` no longer relies on each one being asserted against its
-neighbour: compile-time asserts check all six pairs for overlap, so a fifth window placed between
-two others cannot pass by clearing only one of them. Sixteen mebibytes is room for 1920×1080 at 32
-bits per pixel (8.3 MiB); a framebuffer whose `pitch * height` does not fit is refused, and the
-machine boots without a screen.
+Like the DMA window, it sits above the device window, so `USER_REGION_LIMIT` does not move and VM
+needs no edit. `uspace.rs` does not rely on each window being asserted against its neighbour:
+compile-time asserts check all six pairs among the three live windows and the retired 2 GiB slot, so
+a new window placed between two others cannot pass by clearing only one of them, and none can be
+placed in the retired slot. Sixteen mebibytes is room for 1920×1080 at 32 bits per pixel (8.3 MiB);
+a framebuffer whose `pitch * height` does not fit is refused, and the machine boots without a
+screen.
 
 **Its mapping class follows its source.** `load_boot_server`'s TTY arm maps `ceil(pitch * height
 / 4096)` pages, and how depends on where they came from:
@@ -238,11 +252,12 @@ That order is why
 [the kernel reads the framebuffer before it seeds the allocator](../boot/overview.md#boot-flow-aarch64).
 
 On QEMU the count is zero. Its memory map reports `ramfb`'s framebuffer under a kind of its own, not
-as usable RAM, so no entry overlaps the hole and the carve removes nothing. Since slice 6.10 no boot
-CI runs has a firmware framebuffer at all — the default display is the GPU, and `ramfb` is attached
-only by a hand-run `MINIXRS_FB=ramfb` boot, which prints `usable=0` — so the carve is not even
-*reached* by a checked boot. The arithmetic is held by `memrange`'s host tests and the wiring by
-reading.
+as usable RAM, so no entry overlaps the hole and the carve removes nothing. The default display is
+the GPU, which has no firmware framebuffer; the one checked boot that has one is CI's
+`MINIXRS_FB=ramfb` boot (since pre-Phase-7 chunk 9), which calls the carve and prints `usable=0`. So
+a checked boot reaches the call, and none makes it remove a page: the arithmetic is held by
+`memrange`'s host tests, and the wiring past the call — a split region, a carve that removes
+something — by reading.
 
 ## `SYS_VMCTL`: kernel mechanism, VM policy
 
@@ -271,8 +286,10 @@ MAX_CLIENTS]`, keyed by process number, each holding up to `MAX_REGIONS = 16` re
 is the shared `NR_SERVED_PROCS` ceiling (32), so the table covers every process PM can fork. A
 region is a half-open virtual range `[start, end)` tagged with a `Kind`:
 
-- `Heap` — grown by `brk`, based at the fixed `HEAP_BASE` (`0x0100_0000`).
-- `Mmap` — anonymous mappings, bump-allocated from `MMAP_BASE` (`0x0200_0000`).
+- `Heap` — grown by `brk`, based at the page-aligned image end `VM_EXEC` recorded (the legacy
+  `HEAP_BASE`, `0x0100_0000`, only for a process that never exec'd).
+- `Mmap` — anonymous mappings, bump-allocated from 16 MiB above the heap's origin (the legacy
+  `MMAP_BASE`, `0x0200_0000`, likewise).
 - `Unused` — a free slot.
 
 A page fault is satisfied **only** if its address lies inside one of the faulting process's regions:

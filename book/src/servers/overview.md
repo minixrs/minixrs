@@ -45,7 +45,7 @@ take; it has to find a home outside that span.
 | `PM_RQ_BASE`    | `0x700` | PM: `PM_GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC` / `KILL`                                     |
 | `VFS_RQ_BASE`   | `0x800` | VFS: `VFS_WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE`                                      |
 | `FS_RQ_BASE`    | `0x900` | File systems: `FS_READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC` (MFS)            |
-| `BDEV_RQ_BASE`  | `0xA00` | Block drivers: `BDEV_READ` / `BDEV_WRITE` (`memory`, `virtio-blk`)                               |
+| `BDEV_RQ_BASE`  | `0xA00` | Block drivers: `BDEV_READ` / `BDEV_WRITE` (`virtio-blk`)                                         |
 | `CDEV_RQ_BASE`  | `0xB00` | Character drivers: `CDEV_WRITE` / `CDEV_READ` (TTY, memory driver, virtio-console, virtio-input) |
 | `VM_RQ_BASE`    | `0xC00` | VM: `VM_PAGEFAULT` / `BRK` / `MMAP` / `MUNMAP` / `FORK`                                          |
 | `SEF_RQ_BASE`   | `0xD00` | SEF control messages (ping / signal / init)                                                      |
@@ -573,12 +573,10 @@ blocking call on a fifth process, which is why `vinput` is
 and it is the piece that makes a path resolve to bytes: VFS asks `FS_LOOKUP` for an inode, `FS_READ`
 for its contents, `FS_WRITE` to replace them, `FS_CREATE` to name a new one, and `FS_TRUNC` to
 discard one's contents, and MFS answers by moving blocks to and from a block driver over BDEV —
-`virtio-blk`'s disk or the `memory` ramdisk, [chosen once at boot](#choosing-the-root-device) —
-decoding them with the `minixrs-mfs` format library (`superblock`, `inode`, `layout`, `dirent`,
-`read`, 5.10a's `write`, and 5.10b's allocator) that slice 5.7 began and host-tested. The two
-backends differ in one thing a filesystem cares about. The ramdisk lives in RAM and is rebuilt from
-the boot archive on every boot, so a write to it survives only until the machine stops. The disk is
-a file: a write to the disk root is still there when the same image is booted again, and
+`virtio-blk`'s disk, [probed once at boot](#choosing-the-root-device) — decoding them with the
+`minixrs-mfs` format library (`superblock`, `inode`, `layout`, `dirent`, `read`, 5.10a's `write`,
+and 5.10b's allocator) that slice 5.7 began and host-tested. The disk is a file on the host: a write
+to the root is still there when the same image is booted again, and
 [the persistence probe](#the-persistence-probe) shows it. (The runner builds a fresh image for every
 ordinary run, so a boot starts from the same filesystem each time unless it is told to reuse one.)
 
@@ -586,8 +584,8 @@ The crate is split unusually hard. Its `[[bin]]` carries `required-features = ["
 format library stays a one-dependency crate the kernel's build script can use for free — and the
 price is that **the binary is invisible to every CI job except the QEMU boot smoke test**. So every
 line with a decision in it lives in the library (`proto.rs` for the wire codec, `walk.rs` for
-traversal and read policy, `root.rs` for which block driver the root comes from, `minor.rs` for the
-verdict of the whole-disk probe), and `main.rs` is SEF/IPC/grant glue.
+traversal and read policy, `root.rs` for whether there is a block driver to mount the root through,
+`minor.rs` for the verdict of the whole-disk probe), and `main.rs` is SEF/IPC/grant glue.
 
 Three things characterise the server itself:
 
@@ -605,8 +603,9 @@ Three things characterise the server itself:
   the same reader, but it materializes a whole directory into a `Vec`; MFS asks about one block at a
   time and keeps nothing but a `u32`. The `fs.selfcheck` boot marker is the one place the two
   readers meet over a real image.
-- **Degraded, never fatal.** Past `sef_startup` nothing panics and nothing spins: a failed mount
-  answers `ENODEV` to every request, and every device-derived loop bound has a cap, because a
+- **Degraded, never fatal.** Past `sef_startup` nothing panics and nothing spins: with nothing
+  mounted every request is answered `ENODEV` — except `FS_READSUPER`, which tries the mount again
+  and answers what the attempt did — and every device-derived loop bound has a cap, because a
   corrupt inode claiming `size = i32::MAX` would otherwise spin MFS — which would block VFS, which
   would block every user process.
 
@@ -618,55 +617,81 @@ caller's side.
 
 ### Choosing the root device
 
-Two drivers can serve the root — `vblk`, which is `virtio-blk` and a disk, and `memory`, the ramdisk
-— and MFS picks one in its prologue, before it mounts anything. It prefers the disk:
+One driver can serve the root — `vblk`, which is `virtio-blk` and a disk — and MFS decides in its
+prologue, before it mounts anything, whether to mount through it or to mount nothing:
 
-1. Ask DS for `vblk`. A miss means the driver was given no virtio-mmio device; it is healthy and
-   prints nothing. Any other DS failure on this lookup is treated the same way. Since slice 6.4 the
-   machine boots from a virtio-mmio disk, so only the hand-run
-   [`MINIXRS_ROOT=nodisk`](../boot/overview.md#the-root-backend) boot takes this path.
+1. Ask DS for `vblk`. A miss means the driver was given no virtio-mmio device and published nothing;
+   any other DS failure on this lookup is treated the same way. Since slice 6.4 the machine boots
+   from a virtio-mmio disk, so only the hand-run
+   [`MINIXRS_ROOT=nodisk`](../boot/overview.md#the-root-device) boot takes this path.
 2. On a hit, grant the block buffer to that endpoint and send **one** request: a zero-length
    `BDEV_READ` of `BDEV_MINOR_ROOT`. The shared BDEV validation answers that `0` with no grant use
    and no device I/O, and a `virtio-blk` that has a device but found no minix.rs root on it answers
    `ENXIO` to everything. A reply of `0` selects `vblk`: the root is the disk's root partition.
-3. Any other reply — `ENXIO`, another errno, even a positive count — prints `bdev.root vblk rc=<rc>
-   fallback=memory`, revokes the grant just issued so the declined driver holds nothing over the
-   block buffer, and falls through to the `memory` lookup. That lookup keeps its own fallback: if DS
-   cannot resolve `memory`, MFS uses the driver's boot endpoint and prints `bdev.ds FAIL rc=<rc>
-   fallback=<ep>`. This is the path of the `MINIXRS_ROOT=ramdisk` boot, which CI runs: its disk has
-   no root partition, the driver answers `ENXIO`, and the line reads `bdev.root vblk rc=-6
-   fallback=memory`.
+3. Any other reply — `ENXIO`, another errno, even a positive count — is a refusal.
 
-The device selected is named on exactly one line, `[diag mfs] bdev.ds ok name=vblk ep=<ep>` or
-`name=memory ep=<ep>`, and every later request goes to that endpoint with `BDEV_MINOR_ROOT`. Nothing
-else in MFS knows which driver it got: no FS-band handler, no library module besides `root.rs`, and
-no line of VFS differs between the two.
+The device selected is named on exactly one line, `[diag mfs] bdev.ds ok name=vblk ep=<ep>`, printed
+after the probe, and every later request goes to that endpoint with `BDEV_MINOR_ROOT`.
 
 A DS entry for `vblk` is deliberately **not** treated as a root. The driver publishes as soon as the
 kernel assigns it a device, before it has read a sector, because a later publish would lose the race
 with step 1 (see [the drivers chapter](../drivers/overview.md#virtio-blk)). What says whether the
 disk carries a root is the driver's *answer*, and the probe in step 2 cannot be answered early: the
 SENDREC blocks in the kernel until the driver reaches its receive loop, which is after its own root
-check. The decision itself — only `0` selects the disk — is `root::select`, in the library, because
-CI lints `main.rs` (a clippy step passes the `server` feature) and boots it, but no host test, Miri
-or coverage job sees it.
+check. The decision itself is `root::select`, in the library, because CI lints `main.rs` (a clippy
+step passes the `server` feature) and boots it, but no host test, Miri or coverage job sees it. It
+returns the driver's endpoint or a `Refusal` — `Absent` for the miss, `Answered { rc }` for a reply
+that was not `0` — and its host tests hold that nothing but `0` yields an endpoint.
 
-A fallback is quiet by design, which is what makes it dangerous: a broken virtio path that fell back
-to the ramdisk would pass every filesystem marker. The boot-log checker therefore takes the backend
-the boot was run with and applies a per-backend marker pair on top of the common one. A `disk` boot
-requires `bdev.ds ok name=vblk` and forbids `name=memory` and `bdev.root vblk`; a `ramdisk` boot
-requires the fallback line and `name=memory`, and forbids `name=vblk`.
+**No root is a failure MFS names, not a fallback.** Nothing stands behind `vblk`. (Until pre-Phase-7
+chunk 9 the `memory` driver did, serving a ramdisk copy of the image, and a refusal selected it.) On
+a refusal MFS prints one of two lines, the reply verbatim when there was one:
 
-Once the device is chosen and the root mounted, the prologue runs a few probes against the block
-driver itself, described with
-[the BDEV protocol](../drivers/overview.md#what-the-boot-log-proves-1): `bdev.tail`, `bdev.partial`,
-and — since slice 6.4, between `bdev.partial` and the denial battery — `bdev.minor`, a read of block
-0 of minor 1. It is the one request in the system for a minor other than the root, there so that
-`virtio-blk`'s [minor table](../drivers/overview.md#minors) is run by a boot and not by host tests
-alone. On the disk boot it must find a protective MBR (`bdev.minor ok minor=1 mbr=1`); on the
-ramdisk boot `memory` has no such minor and the healthy line is `bdev.minor absent minor=1 rc=-6`.
-That line, the fallback line and the `name=` are the only places the two boots' `[diag mfs]` output
-may differ, which `tools/diff-backends.sh` checks.
+```text
+[diag mfs] bdev.root FAIL vblk=absent
+[diag mfs] bdev.root FAIL vblk rc=-6
+```
+
+It revokes the grant a refusing `vblk` was issued, so a driver it declined holds nothing over the
+block buffer, and keeps a `Blocks` that names no driver at all — `endpoint::NONE` and no grant. The
+kernel refuses a send to `NONE` in the trap, so from here on no message of MFS's reaches any
+process, the refusing driver included, and every block fetch fails. The server stays up and goes on
+replying. Its prologue's later steps are not skipped; each runs against that token and prints its
+own failure, so a boot with no root prints fourteen `[diag mfs]` failure lines in a row, the
+`bdev.root` line first:
+
+```text
+[diag mfs] bdev.root FAIL vblk rc=-6
+[diag mfs] mount FAIL rc=-5
+[diag mfs] bdev.tail FAIL rc=-5
+[diag mfs] bdev.partial FAIL prime rc=-5
+[diag mfs] bdev.minor FAIL read rc=-216
+[diag mfs] bdev.deny FAIL bad-minor rc=-216
+```
+
+and eight more `bdev.deny FAIL <name> rc=-216` lines, one per remaining probe. `-216` is
+`EBADSRCDST`, the trap refusing `NONE`; `-5` is the `EIO` MFS turns a failed fetch into.
+
+**What a client sees is `EIO`.** VFS mounts the root lazily and does not cache a failure: each
+`open` sends `FS_READSUPER` again, MFS re-reads the superblock through the same token, and the
+answer is `EIO` every time. VFS's own prologue prints `[diag vfs] fs.mount FAIL rc=-5`, then
+`exec.stage FAIL setup mount` and `fs.deny FAIL setup mount`. The boot goes on without a filesystem:
+`init` starts the proof battery, which is in the boot archive, and the battery prints a `FAIL` for
+each file proof and each exec of a program on the root (`rc=-5`), passes the proofs that need no
+file (`/dev/zero`, `/dev/null`, the console), and — in a fed boot, as the two hand-run ones were —
+comes to rest at `kbd wait`. Nothing panics.
+
+`bdev.root FAIL` is in the common forbidden file, so it fails every full boot and the stubs boot,
+and in the reboot's own. No marker set describes a boot without a root: the two that reach this path
+— `MINIXRS_ROOT=rootless`, a disk with no root partition, and `nodisk` — are
+[run by hand](../boot/overview.md#the-root-device), and nothing in CI boots either.
+
+Once the root is mounted, the prologue runs a few probes against the block driver itself, described
+with [the BDEV protocol](../drivers/overview.md#what-the-boot-log-proves-1): `bdev.tail`,
+`bdev.partial`, and — since slice 6.4, between `bdev.partial` and the denial battery — `bdev.minor`,
+a read of block 0 of minor 1. It is the one request in the system for a minor other than the root,
+there so that `virtio-blk`'s [minor table](../drivers/overview.md#minors) is run by a boot and not
+by host tests alone. It must find a protective MBR (`bdev.minor ok minor=1 mbr=1`).
 
 ### The write path
 
@@ -1151,11 +1176,10 @@ empty file, a longer one or any other byte is `persist FAIL value`, never a gues
 saturates at 9 rather than wrapping, so a much-booted image cannot read as a fresh one.
 
 The line is printed after the read and before the rewrite, and that order is the proof's shape:
-`gen=<n>` says what was on the device when this boot started. A freshly built image prints `gen=0`,
-and so does every boot from the ramdisk, which is rebuilt from the boot archive each time. A second
-boot of [the same disk image](../boot/overview.md#booting-the-same-image-twice) prints `gen=1`,
-which nothing can print unless the first boot's truncate and write went through VFS, MFS and
-`virtio-blk` into the root partition and were still there after the machine was gone.
+`gen=<n>` says what was on the device when this boot started. A freshly built image prints `gen=0`.
+A second boot of [the same disk image](../boot/overview.md#booting-the-same-image-twice) prints
+`gen=1`, which nothing can print unless the first boot's truncate and write went through VFS, MFS
+and `virtio-blk` into the root partition and were still there after the machine was gone.
 
 A failing step prints `minix.rs battery: persist FAIL <step>` and ends the probe: `open`, `read`,
 `value`, `close`, then the rewrite's `reopen`, `write`, `short` and `close2`, with `rc=` where the

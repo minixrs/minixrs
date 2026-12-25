@@ -480,8 +480,10 @@ follows is the engine and the policy.
   `EINVAL`, as any selector it does not know; `callnr.rs` keeps the number as a private
   `RETIRED_GETINFO_SELECTOR` asserted unequal to every live selector, and it keeps its row in
   `every_getinfo_selector_is_pairwise_distinct`. A new selector takes the next number above the
-  latest. **No boot marker would notice 64 being answered again** (chunk 9's mutation moved nothing:
-  no process asks) — the asserts and review are what hold it
+  latest. **A kernel that answers 64 again fails no host test and no boot marker** (chunk 9's
+  mutation moved nothing: no process asks for it, and the kernel is never host-built). The asserts
+  hold the number against *reuse by a new selector* only; the arm's absence is held by review. A
+  start-up probe requiring `EINVAL` for 64 would close the gap and has not been written
 - **The device window stays the lowest kernel-owned window**: `region::REGION_LIMIT` derives from
   its base, so VM needs **no edit** when a window is added above it. `uspace.rs` asserts the device
   window's end against the retired slot and both live windows. That also makes every window's

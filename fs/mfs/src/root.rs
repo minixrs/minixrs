@@ -27,7 +27,9 @@
 //! second driver stood behind this one — `memory`, serving a ramdisk — and a
 //! [`Refusal`] selected it. Nothing stands there now: the server prints one
 //! `bdev.root FAIL` line saying which refusal it was (the reply verbatim, when
-//! there was one), mounts nothing, and answers `ENODEV`.
+//! there was one), mounts nothing, and answers `ENODEV` — to every FS request
+//! but `FS_READSUPER`, which retries the mount and answers `EIO`, so `EIO` is
+//! what a client of VFS sees.
 
 use minixrs_kernel_shared::endpoint::Endpoint;
 use minixrs_kernel_shared::error::OK;
