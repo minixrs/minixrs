@@ -11,12 +11,13 @@ chunk 3 (the crates.io release) follows chunk 2, so the release is built by the 
 chunk 2 (the dependency refresh) goes early, because a new compiler moves the sizes and timings the
 later chunks measure, and the rest are independent. Chunk 6 (the proof battery out of `init`) and
 chunk 7 (the userland build pipeline) should land **before** any Phase 7 program; chunk 8 (processes
-from C) needs chunk 7. Chunk 9 is a ruling, not code, and chunk 10 (the Phase 7 design + slicing
-session) gates starting Phase 7 proper. Chunk 11 (the Limine major) is the last chunk of the prep
-and lands before Phase 7's first slice; it waits on nothing but chunk 10's place in the order, and
-stands alone: chunk 2 left the bootloader where it was so that no boot measurement of this prep had
-two variables. The per-chunk design and plan documents go in `docs/superpowers/{specs,plans}/` as
-usual; this file tracks status and links to them rather than restating them.
+from C) needs chunk 7. Chunk 9 was a ruling for the user and the PR that ruling cost — the ramdisk
+root is retired — and chunk 10 (the Phase 7 design + slicing session) gates starting Phase 7 proper.
+Chunk 11 (the Limine major) is the last chunk of the prep and lands before Phase 7's first slice; it
+waits on nothing but chunk 10's place in the order, and stands alone: chunk 2 left the bootloader
+where it was so that no boot measurement of this prep had two variables. The per-chunk design and
+plan documents go in `docs/superpowers/{specs,plans}/` as usual; this file tracks status and links
+to them rather than restating them.
 
 > **Status convention.** A chunk's status is a GFM checkbox — `- [ ]` not started, `- [x]` done —
 > checked by the PR that does the work, in that same PR. The first unchecked box in plan order is
@@ -38,7 +39,8 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 6** — the proof battery out of `init`; the default boot idles
 - [x] **Chunk 7** — userland build pipeline: many programs, many files, a bigger exec
 - [x] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
-- [ ] **Chunk 9** — the ramdisk ruling (H7) and the firmware-framebuffer boot
+- [x] **Chunk 9** — the ramdisk ruling (H7): the ramdisk root retired, and a firmware-framebuffer CI
+      boot in its place
 - [ ] **Chunk 10** — Phase 7 tracker + slicing session
 - [ ] **Chunk 11** — Limine: `v9.x` to the current major
 
@@ -1131,10 +1133,17 @@ either way — it serves `/dev/null` and `/dev/zero`.
 
 **Recommended:** retire the ramdisk **root** — stop packing the blob, drop the fallback boot and
 `diff-backends.sh` — and spend the freed CI boot on the path that has none: a `MINIXRS_FB=ramfb`
-boot, which pays 6.10's "no CI boot covers the firmware framebuffer path" and with it 6.7 debts 2, 5
-and 13. Keep `memory`'s BDEV code only if a host test can hold it; otherwise delete it with its
-markers. If this is wrong, the cost is the D3 proof, recoverable by reverting one PR while the code
-is fresh.
+boot, which pays 6.10's "no CI boot covers the firmware framebuffer path". Keep `memory`'s BDEV code
+only if a host test can hold it; otherwise delete it with its markers. If this is wrong, the cost is
+the D3 proof, recoverable by reverting one PR while the code is fresh.
+
+(This paragraph said the `ramfb` boot would pay 6.7 debts 2, 5 and 13 "with it". It does not, and
+the design corrected it before any code
+([R10](../superpowers/specs/2026-12-25-ramdisk-retirement-design.md#r10-what-the-ramfb-boot-pays-and-what-it-does-not)):
+QEMU reports the framebuffer as a memory-map kind of its own, so the boot prints `usable=0` — the
+carve is called and removes nothing. Debts 2 and 13 stay open with their owner, whoever first boots
+on a machine that reports the framebuffer as usable RAM; debt 5, the 0x400 bytes past the
+framebuffer, has no owner and is unchanged.)
 
 The alternative — keep everything, add another boot — cost twenty minutes of CI when this was
 written. Since chunk 6 it costs three: `qemu-smoke` already has a fourth boot (the demo stubs'), a
@@ -1143,6 +1152,178 @@ backends' upkeep, not the minutes.
 
 **Also decided here: 6.4 debt 2**, the no-device state with no standing boot, which the tracker ties
 to this question.
+
+**Ruled** (the user's, 2026-12-25; everything above this line is the question as it was put).
+
+1. **Retire the ramdisk root, and spend the freed boot on `ramfb`.**
+2. **Delete `memory`'s block-device half; the no-device state gets no standing boot.** 6.4 debt 2
+   closes by ruling: the state is held by `root::select`'s host tests and a hand-run boot recorded
+   here.
+
+**Done (2026-12-25).** Design and plan:
+[the spec](../superpowers/specs/2026-12-25-ramdisk-retirement-design.md) (R1–R11, and §7 for what
+the build corrected) and [the plan](../superpowers/plans/2026-12-25-ramdisk-retirement.md) (its
+ledger, and the rulings made during the build). The working rules are in
+[`kernel.md`](../conventions/kernel.md#the-retired-ramdisk-window-and-selector-64),
+[`abi.md`](../conventions/abi.md),
+[`servers-and-drivers.md`](../conventions/servers-and-drivers.md),
+[`testing-and-markers.md`](../conventions/testing-and-markers.md#markers),
+[`build-and-boot.md`](../conventions/build-and-boot.md) and [`ci.md`](../conventions/ci.md); how it
+works now is in the book's
+[servers chapter](../../book/src/servers/overview.md#choosing-the-root-device),
+[drivers chapter](../../book/src/drivers/overview.md#the-bdev-protocol) and
+[boot chapter](../../book/src/boot/overview.md#the-root-device).
+
+- **One driver can serve the root, and no root is a failure.** `root::select` returns `vblk`'s
+  endpoint or a `Refusal`. On a DS miss or any reply but `0` to its zero-length probe MFS prints
+  `bdev.root FAIL vblk=absent` or `bdev.root FAIL vblk rc=<n>`, revokes the grant a refusing driver
+  held, and keeps a `Blocks` that names no driver (`endpoint::NONE`) and no grant. It mounts nothing
+  and goes on replying. The line is forbidden of every checked boot.
+- **`memory` is a character driver.** `/dev/null` and `/dev/zero` and nothing else: no
+  `SYS_GETINFO`, no kernel-built mapping, no self-check. A BDEV request is answered `ENOSYS`, the
+  unknown-request arm.
+- **The kernel packs, maps and answers nothing for a ramdisk.** `kernel/build.rs` still builds the
+  image and writes `rootfs.img`, which `tools/mkimage` puts in the disk's root partition; the boot
+  archive is eighteen ELFs again. The loader's ramdisk arm, the `[ramdisk]` line and `fill_ramdisk`
+  are gone.
+- **The ABI names are removed; the number and the address are retired, not freed.** `kernel-shared`
+  lost `GET_RAMDISK`, `GETINFO_RAMDISK_VA_OFF`, `GETINFO_RAMDISK_LEN_OFF`, `BDEV_MINOR_RAMDISK`,
+  `uspace::RAMDISK_WINDOW_BASE` / `_SIZE`, `RAMDISK_VA` and `com::ROOTFS_MODULE_NAME`. `SYS_GETINFO`
+  selector 64 is answered `EINVAL` and kept as a private constant asserted unequal to every live
+  selector; the whole L1 slot at 2 GiB is kept the same way, out of every live window's reach.
+  `BDEV_MINOR_ROOT` is the literal 0. No existing value moved. None of the names was ever in a
+  generated C header and the headers are byte-identical before and after, which is why this
+  deliberate, source-incompatible ABI change touches one repository; it is in `CHANGELOG.md` under
+  the unreleased version.
+- **The marker sets are named for the machine.** Still ten files, five pairs: common, `gpu`,
+  `ramfb`, the reboot's, the stubs'. The disk root's pair is folded into the common one and the
+  ramdisk root's is deleted. `tools/check-boot-log.sh <gpu|ramfb|reboot|stubs>`; `disk` and
+  `ramdisk` are refused by name.
+- **CI's third boot is the firmware framebuffer's**: `MINIXRS_FB=ramfb MINIXRS_ROOT=disk`, 180 s,
+  fed, typed, screen-checked and capture-checked like the first. The job is still four boots, 180 +
+  90 + 180 + 90 s, under the same `timeout-minutes`. `tools/diff-backends.sh` and its self-test are
+  deleted.
+- **`MINIXRS_ROOT` is `disk`, `rootless` or `nodisk`**; `ramdisk` is refused, exit 64, before
+  anything is built.
+
+**Measured** (2026-12-25, one dev machine, in-tree musl; bytes). The kernel ELF went from 5,308,448
+to 3,209,248 (2 MiB and 2,048 less) and the boot archive from 3,805,968 to 1,708,784 (2 MiB and 32
+less); `rootfs.img` and `disk.img` are unchanged at 2,097,152 and 39,845,888. A boot allocates
+**514** fewer frames, not the 512 the image took: every `ttbr0_pa` the log prints after `memory`'s
+fell by `0x202000`. Two more is what one L2 and one L3 table for the retired slot cost; the two
+frames were not identified individually. No required marker printed a frame count or a size, so
+nothing was re-pinned.
+
+**Observed** (2026-12-25; in-tree musl, `MINIXRS_SDK=/nonexistent`; every boot 60 s, fed and typed
+where a full boot; each task's checks were run on the tree that task committed).
+
+| At commit           | What ran                                                                                                                        | Result                                                                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `17bb4267` (task 1) | the new sets against the two logs taken before any change                                                                       | the default machine's log passes `gpu` 296 of 296; the `ramfb` log passes `ramfb` 297 of 297; each fails the other's kind (below)          |
+| `d31867b5` (task 2) | CI's step, its four boots in its order                                                                                          | `gpu` 296 of 296, `reboot` 7 of 7 (`persist gen=1`), `ramfb` 297 of 297 (`persist gen=0`), `stubs` 141 of 141                              |
+| `9317670a` (task 3) | `gpu`, `reboot`, `ramfb`; the two no-root boots by hand                                                                         | 293 of 293, 7 of 7, 294 of 294; the two below                                                                                              |
+| `74d703b0` (task 4) | `gpu`                                                                                                                           | 291 of 291; `dev.zero ok n=64`, `dev.null ok n=33`, `mem.ds ok ep=3` and `mem.deny ok n=5` unchanged                                       |
+| `884b6887` (task 5) | `gpu`, `reboot`, `ramfb`, `stubs`; the workspace's host tests; the generated C headers against the copy taken before any change | **290 of 290**, 7 of 7 (`persist gen=1` after `gen=0`), **291 of 291**, **138 of 138**; 1,742 passed, 0 failed, 1 ignored; `diff -r` empty |
+
+Both screen verdicts came at look 1 on every full boot (25 to 29 s after the dumper started), and
+`check-netdump.py` printed `ok tx=1 rx=1` for both full boots' captures at task 2 — the `ramfb`
+one's taken over the mapped transport. `tools/derive-fail-markers.sh` exited 0 with none uncovered
+at tasks 1, 2, 3, 4 and 5: 117 families through task 3, 116 from task 4 (`[diag memory] ramdisk
+FAIL` has no code left to print it). At task 5 `cargo fmt --all --check`, clippy on the workspace,
+on MFS with `--features server` and on the kernel with and without `boot-stubs`, and rustdoc of the
+five published crates under `-D warnings` were clean. Every `[as] <name> nr=<n>` line of the task-5
+`gpu` and `ramfb` logs is identical to task 3's. Marker totals at the end, counted from the files:
+157 expected and 124 forbidden in the common pair, 7 and 2 in `gpu`, 4 and 6 in `ramfb`, 3 and 4 for
+the reboot, 11 and 1 for the stubs.
+
+- **Each machine's set fails the other machine's log** (task 1, on the two logs taken before any
+  change). A `ramfb` log under `gpu`: seven `MISSING` (`[fb] gpu …`, `vnet`'s and `vgpu`'s
+  `access=devio` lines, `[dma] vgpu`, `vgpu`'s `virtio ok`, `scanout ok` and `flush ok`) and two
+  `FORBIDDEN` (`[devmap] vnet`, `[diag vgpu] no device`). A default log under `ramfb`: three
+  `MISSING` (`[fb] ok … usable=0`, `[devmap] vnet va=0x40001000 pa=0xa003000 intid=72`, `[diag vgpu]
+  no device`) and six `FORBIDDEN` (`[fb] gpu`, `drv=vgpu`, `access=devio`, and `vgpu`'s three
+  success lines).
+- **The two boots with no root**, by hand at task 3, fed and not typed, 60 s each. Neither log holds
+  a kernel panic; they are 20,955 and 20,469 bytes, growing only by the trace samplers once the
+  battery is waiting. Neither log is in the tree.
+
+  `MINIXRS_ROOT=rootless`, the disk without its root partition:
+
+  ```text
+  [diag vblk] root FAIL no root partition
+  [diag mfs] bdev.root FAIL vblk rc=-6
+  [diag vfs] fs.mount FAIL rc=-5
+  ```
+
+  `MINIXRS_ROOT=nodisk`, no virtio-mmio disk at all:
+
+  ```text
+  [diag vblk] no device
+  [diag mfs] bdev.root FAIL vblk=absent
+  [diag vfs] fs.mount FAIL rc=-5
+  ```
+
+  After its `bdev.root` line each prints the same: `mount FAIL rc=-5`, `bdev.tail FAIL rc=-5`,
+  `bdev.partial FAIL prime rc=-5`, `bdev.minor FAIL read rc=-216` and nine `bdev.deny FAIL <name>
+  rc=-216` — fourteen `[diag mfs]` failure lines with the first, at lines 192 to 205 of a 351-line
+  log and 173 to 188 of a 345-line one — then VFS's `fs.mount FAIL rc=-5`, `exec.stage FAIL setup
+  mount` and `fs.deny FAIL setup mount`. `init` prints `hello via VFS write`; the battery, which is
+  in the boot archive, runs, prints a `FAIL` for each file proof and each exec (`rc=-5`), prints
+  `dev.zero ok n=64` and `dev.null ok n=33`, and comes to rest at `kbd wait`. Against `gpu` the two
+  logs are 63 missing and 21 forbidden, and 67 and 21.
+- **The mutations**, each applied, observed and reverted:
+
+| Mutation                                          | Host tests                                                  | Boot                                                                                                                                                                                                  |
+| ------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root::select` accepting any answer               | four of `root::tests`' seven fail (they were written first) | on `rootless`: no `bdev.root FAIL`; `bdev.ds ok name=vblk ep=11` after `vblk`'s `root FAIL`; the probes reach the driver — `bdev.minor absent minor=1 rc=-6`, six `bdev.deny FAIL` lines with `rc=-6` |
+| Selector 64 re-admitted (`64 => fill_whoami(..)`) | none can see the kernel                                     | **nothing moves**: fed and not typed, the log lacks only the four lines every untyped boot lacks                                                                                                      |
+
+**What is lost** (the spec's R9; the user ruled knowing it).
+
+- **D3's proof.** Nothing now shows MFS behaving identically over two block drivers. Phase 6 showed
+  it for eight slices; if retiring it was wrong, the cost is one revert while the code is fresh.
+- **`vblk`'s refusal path has no standing boot** — `root FAIL no root partition`, `ENXIO` to every
+  request, MFS's revoke of the grant it had issued. It was CI's third boot; it is hand-run under
+  `rootless` now, and [6.4 debt 10](phase-6-virtio.md#open-debts-at-phase-6s-close) is wider by it.
+- **`memory`'s BDEV paths and the kernel copy loop's tail-label proof**, with the code they proved.
+
+**What it pays, and what it does not.** Paid: 6.10's "no CI boot covers the firmware framebuffer
+path". Closed by ruling, not paid: 6.4 debt 2, and H7. Not paid: 6.7 debts 2, 5 and 13 (above). The
+`ramfb` boot also gives `vnet`'s device-mapped transport a boot on every PR, which nothing had asked
+for.
+
+**What it found that the scope above did not say:**
+
+- **A client of a boot with no root sees `EIO`, not `ENODEV`.** MFS answers `ENODEV` to every FS
+  request but one: `FS_READSUPER` re-reads the superblock and answers `EIO`, and VFS sends it again
+  before each open.
+- **The no-root line is the first of fourteen, not the last line of the log.** MFS's device probes
+  still run against a token that names no driver and each prints its `FAIL`; they were not collapsed
+  into one line.
+- **The machines differ in two ways, not one.** Without the GPU beside it the network card has its
+  register page to itself and is mapped, so the `ramfb` pair also pins the probe's `drv=vnet`
+  assignment and forbids `drv=vgpu` and `access=devio`.
+- **The `ramfb` boot rebuilds `target/disk.img`**, as any plain disk boot does, so the reboot's
+  place — second, straight after the boot whose image it needs — became load-bearing. The ramdisk
+  boot it replaced wrote another file.
+- **Nothing catches a kernel that answers selector 64 again.** No process asks for it, so no marker
+  can notice, and the kernel has no host tests. What holds the number is the const assertion in
+  `kernel-shared` against its reuse by a new selector, and review. A start-up probe requiring
+  `EINVAL` for 64 would close it and was not added: it needs the retired number nameable outside
+  `callnr.rs`.
+- **`server-rt::bdev::validate_read` has no caller left.** It is a published crate's API and stays,
+  held by its unit tests.
+- **CI's first boot keeps `disk` in its file names** (`qemu-disk.log`, `fb-disk.*`, `net-disk.pcap`)
+  though its check is `gpu`; the boot-scope filter never named the deleted script, so R11's edit
+  there had nothing to do; and the install step now asks QEMU for `ramfb` by name.
+
+**Left open when this record was written.** The runner has not booted the `ramfb` machine: every
+figure above is a dev machine's, and the workflow's comment says what to read on the first run. The
+SDK flavour (row 1 of the matrix) is red until chunk 8's tooling hand-off runs, as it was before
+this chunk. Three checks the spec's §5 lists have no row in the plan's ledger and belong to its last
+task, the definition of done: the mutation that drops `-device ramfb` from the `ramfb` boot, the
+hand-run stubs-on full boot, and row 3 of the flavour matrix. The rulings made past the spec are in
+the plan, each with what it costs if wrong.
 
 ## Chunk 10: Phase 7 tracker + slicing session
 
@@ -1232,10 +1413,11 @@ since. Upstream's current release is v12.11.3 (2026-11-28), three majors on.
 - **`tools/mkimage`** writes the ESP Limine is read from; check nothing about the layout it expects
   has moved.
 
-**Proof:** the full Definition of done's boots — disk, reboot, ramdisk, stubs — with both screen
-verdicts, and a `MINIXRS_FB=ramfb` boot, since that is the path on which Limine hands the kernel a
-framebuffer — by hand, unless chunk 9's ruling has given it a CI boot by then. The boot budget is
-re-read against the merge base: Limine's own time is in front of the kernel's first byte.
+**Proof:** the full Definition of done's boots — `gpu`, reboot, `ramfb`, stubs — with both screen
+verdicts on both full boots. The `ramfb` boot is the one that matters most here: it is the path on
+which Limine hands the kernel a framebuffer, and since chunk 9 it is a CI boot with a marker pair of
+its own, not a hand-run one. The boot budget is re-read against the merge base: Limine's own time is
+in front of the kernel's first byte.
 
 **Out of scope:** a second bootloader; x86_64 (Phase 8 picks up whatever this chunk pins).
 
@@ -1251,21 +1433,21 @@ required marker.
 
 ## Capacity: what is already raised, and what is not
 
-| Limit                                    | Value             | Note                                                                                                                    |
-| ---------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stub slots leave **12** fork slots; the battery holds 8 at its widest |
-| VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                                                             |
-| VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                                                      |
-| `VFS_EXEC_MAX`                           | 512 KiB           | Bounds the installed, stripped file since chunk 7; the largest (`fileio`) is 152,872 B                                  |
-| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                                                     |
-| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B (one page) | The whole exec frame — `argc`, `argv`, `envp`, auxv and the strings; `E2BIG` past it. 256 B until chunk 8               |
-| `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                                                 |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 (2 MiB) / 256 | Since chunk 7; 343 zones and 179 inodes free (musl, four C programs, chunk 8); 62 inodes are the `/full` fixture        |
-| MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                                                               |
-| `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread; `init` drains it once the battery has ended                                       |
-| DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                                                         |
-| virtqueue depth                          | 8                 | One request in flight per driver; first felt by a `cp` of a large file                                                  |
-| qemu-smoke                               | 4 boots, 60 min   | 180 + 90 + 180 + 90 s since chunk 6; a full boot rests ~25 s in locally. Chunk 9                                        |
+| Limit                                    | Value             | Note                                                                                                                      |
+| ---------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `NR_SERVED_PROCS`                        | 32                | Shared PM/VM/SCHED/VFS ceiling; 16 boot slots + 4 stub slots leave **12** fork slots; the battery holds 8 at its widest   |
+| VM `MAX_REGIONS`                         | 16                | musl's shim caps a process at 14 live `mmap`s because of it                                                               |
+| VFS `NR_FDS`                             | 8                 | 0/1/2 pre-opened; a shell holding a pipe and two redirects is at 7                                                        |
+| `VFS_EXEC_MAX`                           | 512 KiB           | Bounds the installed, stripped file since chunk 7; the largest (`fileio`) is 152,872 B                                    |
+| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                | Absolute paths only                                                                                                       |
+| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B (one page) | The whole exec frame — `argc`, `argv`, `envp`, auxv and the strings; `E2BIG` past it. 256 B until chunk 8                 |
+| `USER_STACK_BYTES`                       | 64 KiB            | Copied eagerly on every `fork` (no CoW)                                                                                   |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 (2 MiB) / 256 | Since chunk 7; 343 zones and 179 inodes free (musl, four C programs, chunk 8); 62 inodes are the `/full` fixture          |
+| MFS max file / directory                 | ~4.03 MiB / 7 blk | No double-indirect; a directory holds 7 blocks of entries                                                                 |
+| `TTY_INPUT_MAX`                          | 256               | Echo stops when 256 bytes sit unread; `init` drains it once the battery has ended                                         |
+| DS `CAP`                                 | 16                | 13 in use; PFS or a clock server takes one each                                                                           |
+| virtqueue depth                          | 8                 | One request in flight per driver; first felt by a `cp` of a large file                                                    |
+| qemu-smoke                               | 4 boots, 60 min   | 180 + 90 + 180 + 90 s since chunk 6; a full boot rests ~25 s in locally. The third is the `ramfb` machine's since chunk 9 |
 
 ## Carried, still unpaid
 
