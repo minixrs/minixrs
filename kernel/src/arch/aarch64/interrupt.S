@@ -91,9 +91,10 @@ el0_64_irq_entry:
     // Save FPCR/FPSR and q0..q31 (spec M19) before any Rust runs: the kernel
     // target enables NEON, so kernel code itself clobbers `q` registers.
     // x13/x14 are free for the same reason as above. These EL1 FP accesses
-    // do not trap: the kernel never writes CPACR_EL1, and FPEN arrives as
-    // 0b11 from UEFI/Limine — the only encoding under which both the kernel's
-    // own NEON code (EL1) and the servers' (EL0) run, which they do. The
+    // do not trap: `_start` (entry.S) sets CPACR_EL1.FPEN = 0b11 before any
+    // Rust runs and nothing writes the register again — the only encoding
+    // under which both the kernel's own NEON code (EL1) and the servers'
+    // (EL0) run, which they do. The
     // QEMU virt machine has no EL2/EL3, so no CPTR_EL2/EL3 trap applies.
     // REGS_Q_OFFSET is 16-aligned and the last pair's +0x1E0 stays within
     // stp's +1008 reach (both asserted in context.rs).

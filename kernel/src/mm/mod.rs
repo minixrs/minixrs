@@ -29,10 +29,11 @@ use core::cell::UnsafeCell;
 
 /// Translate a physical address to its kernel HHDM virtual address.
 ///
-/// The HHDM offset is captured at `init` time from Limine's response;
-/// all of `[0, 4 GiB)` is mapped under base revision 2 (see
-/// `arch::aarch64::limine`). Out-of-range PAs will produce a kernel VA
-/// that faults on access.
+/// The HHDM offset is captured at `init` time from Limine's response.
+/// What is mapped there is RAM — the memory-map regions Limine's base
+/// revision maps (see `arch::aarch64::limine`) — and the device pages
+/// `arch::aarch64::kmmio` adds. Any other PA produces a kernel VA that
+/// faults on access.
 pub fn phys_to_hhdm(pa: u64) -> *mut u8 {
     (pa + hhdm_offset()) as *mut u8
 }

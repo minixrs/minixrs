@@ -414,10 +414,23 @@ follows is the engine and the policy.
 
 (slice 5.3, D1 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
 
+- **The kernel maps its own devices, and a new one needs a row.** Limine maps no device (base
+  revision 6; revision 2's `[0, 4 GiB)` map went with pre-Phase-7 chunk 11). `kmmio::init` — the
+  first statement of `kmain`, before the UART — installs the rows of `kmmio::WINDOWS` (PL011, GICD,
+  GICR, the virtio-mmio slots) into Limine's TTBR1 tree at `hhdm + phys`, as 4 KiB Device pages, EL1
+  read-write, never executable. **Kernel code that touches a device not in that table takes a
+  translation fault**, and so does any stray access below RAM: add the row, built from the driver
+  module's own constant. It **fills invalid slots only** — a block or a valid entry in the way is a
+  refusal (a panic once the UART is up), never an overwrite, which is why it owes no TLBI. It may
+  not allocate or print: tables come from a six-page pool in `.bss` (four used on `virt`), so a row
+  in a 2 MiB region no existing row shares costs a pool page. A device only a *driver* touches gets
+  no row; that is `[devmap]`, the driver's own TTBR0 mapping
 - **Device memory comes from reading `MAIR_EL1`, never writing it:** writing byte *i* retroactively
-  retypes every live mapping using `AttrIndx=i`, including Limine's TTBR1 kernel/HHDM mappings whose
-  indices this repo cannot enumerate. `mmu::init_device_attr_idx` (called once from
-  `userland_bootstrap`, before any device mapping) scans bytes **1..8** for `0x04` (Device-nGnRE,
+  retypes every live mapping using `AttrIndx=i`, including Limine's TTBR1 kernel/HHDM mappings (base
+  revision 6 names the indices Limine uses, 0 and 1, so the rule is now a choice, not a necessity —
+  reading is still enough). `mmu::find_device_attr_idx` — called by `kmmio::init` for the kernel's
+  pages and again by `mmu::init_device_attr_idx` (once, from `userland_bootstrap`, before any
+  driver's device mapping), with the same answer — scans bytes **1..8** for `0x04` (Device-nGnRE,
   preferred) else `0x00` (nGnRnE) — sufficient because an *unprogrammed* MAIR byte reads `0x00`,
   which is itself a valid MMIO encoding, so "already Device" and "unused" coincide. Only those two
   qualify: nGRE would gather two `DR` stores into one lost character, GRE would let the `DR` store
@@ -439,8 +452,9 @@ follows is the engine and the policy.
   its loud out-of-range assert deliberately — a silent skip would demote a forged-PA/double-free
   into an untraceable leak
 - Fork **re-maps** a device leaf rather than copying it (MMIO is shared, and a `memcpy` through the
-  cacheable HHDM alias would read side-effecting registers into RAM), and
-  `mm::uaccess::resolve_copyable` rejects a device leaf as copy source *or* destination (`EFAULT`)
+  HHDM would read side-effecting registers into RAM, or fault where the kernel maps no such device),
+  and `mm::uaccess::resolve_copyable` rejects a device leaf as copy source *or* destination
+  (`EFAULT`)
 - `teardown_addrspace` is `pub(crate)` (and `system::do_exit` a `pub(crate) mod`) returning `(freed,
   devs)` — hence `devs=` on `[ksys SYS_EXIT]` — for `userland::device_teardown_selftest`, which is
   **load-bearing, not decoration**: TTY never exits, so the device arm would otherwise be dead code
@@ -532,19 +546,20 @@ follows is the engine and the policy.
   driver has its page and needs no second door); width 4 needs `offset % 4 == 0 && offset < 0x200`,
   width 1 needs `0x100 <= offset < 0x200` (configuration space, the only place virtio permits a byte
   access); any other op, width or offset → **`EINVAL`**. `system/do_devio.rs` performs the admitted
-  access through the HHDM, volatile, at exactly the checked width, and **issues `dsb st` before
-  every write — before the store, not after** — so ring stores the driver made through its Normal
-  mapping reach the device before a `QueueNotify` does (`Transport::notify`'s promise). Keep any new
-  rule in `devio_check`, not in the kernel file
+  access at the slot's HHDM address (Device memory, `kmmio`'s `virtio-mmio` window), volatile, at
+  exactly the checked width, and **issues `dsb st` before every write — before the store, not
+  after** — so ring stores the driver made through its Normal mapping reach the device before a
+  `QueueNotify` does (`Transport::notify`'s promise). Keep any new rule in `devio_check`, not in the
+  kernel file
 - **The `SYS_DEVIO` bit is in the five virtio driver rows' `k_call_mask` only.** `populate_priv`
   fills every `SRV_T` row with the full mask and then clears `SYS_DEVIO` from every row that is not
   a virtio slot, so any other server hears `ECALLDENIED` before `devio_check` runs. **No `SRV_T` row
   holds the full kernel-call mask any more**; "every server gets every call" is now "every call but
   `SYS_DEVIO`". A new device-touching call gated to one class of driver is cleared the same way
-- **The devio access goes through the cacheable HHDM alias**, as the probe's reads do — no new risk
-  on QEMU, since the kernel already writes the PL011 and the GIC through it, but **a hardware port
-  must give the kernel Device mappings for all three** (debt; owner Phase 8 or the first non-QEMU
-  target)
+- **The devio access goes through a Device mapping**, as the probe's reads, the PL011's writes and
+  the GIC's do: `kmmio` maps all of them (pre-Phase-7 chunk 11, which paid 6.10's cacheable-alias
+  debt). The windows are QEMU `virt`'s addresses, as the driver modules' constants are; a hardware
+  port changes the constants and the table follows
 - **The boundaries are bug containment, not isolation.** There is no IOMMU on QEMU `virt` here, so a
   driver with a `DRIVER_OK` queue writes raw physical addresses the device will DMA to: it can make
   its device read or write any guest-physical page. A virtio driver is in the TCB for memory

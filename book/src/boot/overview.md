@@ -9,8 +9,16 @@ under QEMU. The x86_64 path is design intent, part of the planned port (see
 minix.rs boots via the [Limine](https://github.com/limine-bootloader/limine) boot protocol
 (BSD-licensed, so it fits the project's BSD-3-Clause-only rule). Limine handles firmware
 initialization and the mode transition, and hands the kernel a clean 64-bit environment: 4-level
-translation tables already set up, all physical memory mapped through a Higher-Half Direct Map
-(HHDM), and a valid stack.
+translation tables already set up, RAM mapped through a Higher-Half Direct Map (HHDM), and a valid
+stack. It maps no device: the kernel maps the few it touches itself, as its first act
+([The kernel's device mappings](../memory/overview.md#the-kernels-device-mappings)).
+
+The loader is a pinned release — v12.12.0, in `external/limine/Makefile`, which checks the download
+against a SHA-256 before extracting it — and the kernel asks it for **base revision 6** of the
+protocol, the only one Limine 11 and later support on aarch64. The base revision fixes what the
+kernel may assume at entry; the kernel prints the one it was granted and panics on any other, so a
+loader that predates revision 6 says so instead of misbehaving. (Which Limine 11 or 12 it is, the
+kernel cannot tell; the Makefile's hash check of the extracted binary is what holds that.)
 
 The kernel communicates with Limine through request structs placed in a `.limine_requests` ELF
 section. Limine scans the kernel binary for these (identified by magic IDs), fills in response
@@ -31,12 +39,15 @@ Limine  (external/limine/dist/BOOTAA64.EFI)
   │  loads the kernel ELF, sets up 4-level tables + HHDM, fills Limine responses
   ▼
 _start  (kernel/src/arch/aarch64/entry.S)
-  │  CPU at EL1, MMU on, interrupts masked, SP = Limine-allocated stack
-  │  zero the frame pointer, branch to kmain()
+  │  CPU at EL1, MMU on, interrupts masked, FP/SIMD off, SP = Limine-allocated stack
+  │  zero the frame pointer, enable FP/SIMD (CPACR_EL1.FPEN), switch to SP_EL1, branch to
+  │  kmain()
   ▼
 kmain()  (kernel/src/main.rs)
-  │  1. resolve the PL011 UART base through the HHDM; arch::init()
-  │  2. print "minix.rs booting on aarch64" and the HHDM offset
+  │  1. kmmio::init() — map the PL011, the GIC and the virtio-mmio slots as Device pages at
+  │     their HHDM addresses; resolve the UART base there; arch::init()
+  │  2. print "minix.rs booting on aarch64", "[limine] base revision 6 el=1" (or panic on any
+  │     other revision or level) and the HHDM offset
   │  3. proc::init() — clear the process/privilege tables; dump them
   │  4. framebuffer::init() — read and validate Limine's framebuffer; allocates nothing
   │  5. mm::set_hhdm_offset() + mm::init_from_limine_memmap(hole) — seed the frame allocator
@@ -61,10 +72,18 @@ because of the order the modules are packed in, which is therefore load-bearing 
 
 When Limine branches to `_start` on aarch64:
 
-- Exception level **EL1**, MMU **enabled** with Limine's translation tables.
+- Exception level **EL1**, MMU **enabled** with Limine's translation tables. (Base revision 6
+  permits entry at EL2 where the firmware runs the loader there on a core with VHE; QEMU `virt` as
+  the runner starts it has no EL2, and the kernel panics at any level but EL1.)
 - Interrupts **masked** (all `DAIF` bits set).
+- **FP/SIMD disabled** (`CPACR_EL1` = 0). The kernel is built with NEON and saves `q0`–`q31` on
+  every trap, so `_start` sets `FPEN` = `0b11` — both levels — before any Rust runs.
 - `SP` points to a valid Limine-allocated stack.
-- All physical memory is reachable at `phys + hhdm_offset`.
+- RAM is reachable at `phys + hhdm_offset`: the memory-map regions that are usable,
+  bootloader-reclaimable, the kernel and its modules, a framebuffer, ACPI, or "reserved, mapped".
+  **No device is**, and neither is anything else below RAM.
+- `MAIR_EL1` index 0 is Normal write-back and index 1 is the framebuffer's type; the other six are
+  unused and read as Device-nGnRnE.
 
 ## The boot framebuffer
 

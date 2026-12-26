@@ -222,8 +222,9 @@ fn copy_addrspace(parent_ttbr0: u64) -> Result<(u64, u64), MapError> {
             // which is sufficient: MMIO is inherently shared, so there is no
             // "copy" of a UART's registers to make; and `alloc_frame` +
             // `copy_nonoverlapping` here would `memcpy` 4 KiB of live device
-            // registers *through a cacheable HHDM alias*, reading side-effecting
-            // registers and writing the result into RAM. `map_page_in` re-checks
+            // registers *through the HHDM* — reading side-effecting registers
+            // into RAM where the kernel maps that device itself (`kmmio`), and
+            // faulting where it does not. `map_page_in` re-checks
             // the RAM/device invariant on the child's leaf.
             child.map_page(va, pa, prot)?;
             pages += 1;

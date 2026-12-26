@@ -2539,7 +2539,8 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 - **6.10 — a skipped `SET_SCANOUT` is caught only by the screen check.** `scanout ok` and `flush ok`
   still print, because QEMU answers `RESOURCE_FLUSH` on an unscanned resource with OK.
 - **6.10 — the `dsb st` before a devio write is held by reading only**; TCG does not reorder. Owed
-  to Phase 8's hardware bring-up, with the HHDM cacheable-alias debt.
+  to Phase 8's hardware bring-up. (The HHDM cacheable-alias debt it was paired with is paid:
+  pre-Phase-7 chunk 11.)
 
 **Phase 7 — userland.**
 
@@ -2586,9 +2587,11 @@ branch; the tracker records no reading of any of them, so they are listed as sti
 - **6.3 debt 6** — `vblk` is a DS name any server could publish. Owner: Phase 8, with the DS trust
   model.
 - **6.4 debt 11** — every server can rewrite the boot disk. Owner: Phase 8, with the trust model.
-- **6.10: the kernel touches device registers through the cacheable HHDM alias** — `SYS_DEVIO`'s
+- ~~**6.10: the kernel touches device registers through the cacheable HHDM alias** — `SYS_DEVIO`'s
   accesses, like the PL011's and the GIC's before them. Harmless under QEMU; a hardware port must
-  give the kernel Device mappings for all three. Owner: Phase 8, or the first non-QEMU target.
+  give the kernel Device mappings for all three. Owner: Phase 8, or the first non-QEMU target.~~
+  **Paid by pre-Phase-7 chunk 11:** Limine's base revision 6 maps no device, so the kernel maps all
+  three itself, as Device memory (`kmmio.rs`).
 - **6.7 debt 4** — a firmware framebuffer's range is not checked against the memory map's non-usable
   kinds. Owner: whoever ports to real hardware, or the x86_64 port.
 - **6.3 debt 2 / 6.5 debt 15** — the interrupt orderings (acknowledge before the walk or the drain,

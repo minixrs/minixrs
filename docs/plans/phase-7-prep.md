@@ -42,7 +42,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 9** — the ramdisk ruling (H7): the ramdisk root retired, and a firmware-framebuffer CI
       boot in its place
 - [x] **Chunk 10** — Phase 7 tracker + slicing session
-- [ ] **Chunk 11** — Limine: `v9.x` to the current major
+- [x] **Chunk 11** — Limine: `v9.x` to the current major (v12.12.0, base revision 6)
 
 ---
 
@@ -1433,38 +1433,80 @@ C programs — so the choice is this chunk's.
 
 ## Chunk 11: Limine, `v9.x` to the current major
 
+**Done 2026-12-26.** Design: [the spec](../superpowers/specs/2026-12-26-limine-v12-design.md);
+steps, mutations and rulings: [the plan](../superpowers/plans/2026-12-26-limine-v12.md).
+
 **Goal:** the bootloader is a supported release. Chunk 2 recorded the pin and left it — the user's
 ruling (2026-12-13) was to upgrade at the end of this prep, as a task of its own, so that a
 bootloader change is never the second variable in another chunk's boot measurement.
 
-**Where it stands.** `external/limine/Makefile` pins `ee5d29c`, "Binary release v9.6.7"
-(2025-09-13). That is still the head of the `v9.x-binary` branch: the 9 line has had no release
-since. Upstream's current release is v12.11.3 (2026-11-28), three majors on.
+**What this section said, and what was true.** It offered "staying on revision 2 under a newer
+Limine" as the small change. There is no such option: Limine 11.0.0 dropped every aarch64 base
+revision but 6, and the loader panics on a lower one. It also said to move the pin "to a commit of
+the new major's binary branch"; since 12.0.0 there is none — binaries are release assets, and
+`limine.h` ships only in the separate `limine-protocol` repository. The user's ruling (2026-12-26):
+**v12.12.0 with base revision 6**, over v10.8.5 on revision 2 (the last line that allows it, with no
+release since March) and over a kernel-only PR first.
 
-**Scope:**
+**What landed:**
 
-- **Read three majors of `ChangeLog`** for what this boot depends on: the `limine.conf` syntax
-  `tools/limine.conf` uses, the base revision the kernel's request block asks for (revision 2, whose
-  `[0, 4 GiB)` blanket map is what covers the PL011 before the kernel's own tables), the six
-  requests the kernel makes — HHDM, memory map, framebuffer, paging mode, stack size, kernel address
-  (the magic IDs in `kernel/src/arch/aarch64/limine.rs` are copied from `limine.h`), and where the
-  aarch64 UEFI binary and `limine.h` sit in a binary-branch archive (the Makefile extracts both by
-  path).
-- **Move the pin** to a commit of the new major's binary branch, recorded as release and SHA, the
-  way the Makefile does today.
-- **Decide the base revision.** Staying on revision 2 under a newer Limine is the small change;
-  moving to a later revision changes what the kernel may assume at entry and is a kernel change with
-  its own proof.
-- **`tools/mkimage`** writes the ESP Limine is read from; check nothing about the layout it expects
-  has moved.
+- **The pin** is v12.12.0's `limine-binary.tar.gz`, by tag and SHA-256, and `limine.h` from
+  `limine-protocol` `877c2d4c` — the commit that release builds against — by SHA-256 too. Each is
+  checked before anything is extracted. `tools/qemu-run.sh` runs the Makefile before every image
+  build, and the Makefile checks the extracted `BOOTAA64.EFI` against its own hash every time —
+  timestamps alone let a loader from another pin survive, which the whole-branch review found.
+- **The kernel asks for base revision 6** and says what it got: `[limine] base revision 6 el=1` is a
+  required marker, and any other revision or exception level is a panic.
+- **`_start` enables FP/SIMD.** Revision 6 enters with `CPACR_EL1` = 0; the kernel is built with
+  NEON and had been relying on the firmware's setting arriving untouched.
+- **The kernel maps its own devices** (`kernel/src/arch/aarch64/kmmio.rs`). Revision 2's `[0, 4
+  GiB)` direct map is gone, and the PL011, the GIC and the virtio-mmio slots were all reached
+  through it. They are now 4 KiB Device pages the kernel installs in Limine's TTBR1 tree, at the
+  same addresses, before the UART is touched. **This pays 6.10's debt** — the kernel touching device
+  registers through a cacheable alias — which Phase 8 owned.
+- **`tools/limine.conf` and `tools/mkimage` did not change.** The four keys the config uses still
+  exist, and Limine 12's stricter GPT validation accepts the image as `mkimage` writes it.
 
-**Proof:** the full Definition of done's boots — `gpu`, reboot, `ramfb`, stubs — with both screen
-verdicts on both full boots. The `ramfb` boot is the one that matters most here: it is the path on
-which Limine hands the kernel a framebuffer, and since chunk 9 it is a CI boot with a marker pair of
-its own, not a hand-run one. The boot budget is re-read against the merge base: Limine's own time is
-in front of the kernel's first byte.
+**The order was the ruling's third option inside one PR.** v9.6.7 supports revision 3, which already
+withholds the direct map, so the FP enable and the device mappings were built and proved under the
+old loader first; the last code commit moved only the loader and the number 3 to 6.
 
-**Out of scope:** a second bootloader; x86_64 (Phase 8 picks up whatever this chunk pins).
+**Proof.** The four boots at each step, in-tree musl, fed and typed: `gpu` 291 checks, `ramfb` 292,
+reboot 7, stubs 138, each full boot failing the other's kind, both screens `typed=yes scrolled=yes`
+at look 1. Eight mutations, each observed and reverted — three device rows removed, the FP enable
+removed, the request put back to 2, the old loader under the new kernel, the recorded hash zeroed,
+the table pool shrunk to two pages (the plan's ledger has what each printed). One has no proof: the
+mapper's refusal to overwrite an occupied slot, which nothing on this machine can make it meet.
+
+**Measured, v9.6.7 at revision 2 against v12.12.0 at revision 6** (2026-12-26, this machine):
+
+| What                                          | Before                       | After                        |
+| --------------------------------------------- | ---------------------------- | ---------------------------- |
+| Memory-map entries                            | 48                           | 25 (`gpu`), 28 (`ramfb`)     |
+| `MEMMAP_USABLE` regions (`MAX_REGIONS` = 16)  | 9                            | 10                           |
+| Usable frames, `gpu`                          | 54533                        | 54526                        |
+| Reserved entries below RAM (flash, the PL031) | 2, mapped by the blanket map | 2, unmapped                  |
+| HHDM `L1[0]` (the first gibibyte)             | a 1 GiB block                | empty; the kernel's table    |
+| Log bytes before the kernel's banner          | 3022 / 2683                  | 2761 / 2655                  |
+| Screen check passes (look 1), `gpu` / `ramfb` | 27 s / 26 s                  | 25 s / 25 s                  |
+| `[fb] ok …` line on `ramfb`                   | —                            | byte-identical               |
+| `[mair] device attr_idx`, `gpu` / `ramfb`     | 1 / 2                        | 1 / 2                        |
+| `TCR_EL1`                                     | `0x4a5102510`                | `0x4b5103510` (SH now Inner) |
+
+No marker moved, and the boot budget is unchanged: the two full boots reach their screen verdict
+within two seconds of where they did, on the fast side.
+
+**What else moved in the tables Limine hands over**, read in its source and not measured here: since
+12.9.1 none of Limine's mappings is global (every kernel and HHDM leaf is `nG`), and since 12.9.0
+non-executable ones are `PXN` as well as `UXN`. Neither is a correctness change for this kernel. The
+first has a cost nobody has measured: every kernel translation is now tagged with the current ASID,
+so the `tlbi aside1` in `switch_ttbr0_with_asid` discards the kernel's own entries on each
+address-space switch (`kmmio`'s device pages, which are global, excepted). The boot is no slower for
+it. Owner: Phase 8, with a kernel-owned TTBR1 tree.
+
+**Left as found:** x86_64 (Phase 8 picks up this pin; on x86 revisions 4 and 5 still exist); entry
+at EL2, which revision 6 permits on a VHE core and the kernel refuses; a kernel-owned TTBR1 tree.
+The CI runner has not booted this yet — its firmware, not this machine's, is what runs there.
 
 ---
 

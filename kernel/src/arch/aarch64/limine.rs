@@ -45,27 +45,51 @@ static REQUESTS_END_MARKER: [u64; 2] = [0xadc0e0531bb10d03, 0x9572709f31764c62];
 
 // --- Base revision -------------------------------------------------------
 
-// Format: [magic_a, magic_b, requested_revision]. The bootloader sets index
-// [2] to 0 if it supports the requested revision, otherwise leaves it
-// non-zero. Index [1] may be replaced by the loaded revision.
-//
-// We request revision 2 (not 3) deliberately: under revision 3, Limine
-// drops the 0..4 GiB blanket HHDM map and only maps explicit memmap
-// regions. QEMU virt's PL011 at phys 0x0900_0000 is *not* in the memmap
-// as a usable type, so revision 3 leaves it unmapped and any early UART
-// write data-aborts before we have an MMU helper to fix it. Revision 2
-// keeps the [0, 4 GiB) → HHDM mapping, which covers PL011 directly.
-// Phase 2 (proper MMU + device-memory mapping) will move this back to 3.
+/// The one base revision this kernel runs under (pre-Phase-7 chunk 11).
+///
+/// Limine 11 and later support no other on aarch64, and the pinned loader
+/// (`external/limine/Makefile`) is one of those. What the kernel takes from
+/// it, against the protocol specification's revision summary:
+///
+/// - **The HHDM maps memory-map regions only** (from revision 3; revision 4
+///   adds ACPI and "reserved, mapped" regions). No device is in one, so the
+///   kernel maps its own — see `kmmio`.
+/// - **`MAIR_EL1` is specified** (from 4): Attr0 is Normal write-back, Attr1
+///   is the framebuffer's type, and the rest are unused, reading as
+///   Device-nGnRnE. `mmu::find_device_attr_idx` reuses one of those; the
+///   kernel still never writes the register.
+/// - **`CPACR_EL1` is 0 at entry** (6): `_start` enables FP/SIMD itself.
+/// - **Entry is at EL1 unless the firmware ran Limine at EL2 on a VHE core**
+///   (6), which QEMU `virt` as `tools/qemu-run.sh` starts it never does.
+///   `kmain` refuses any other level.
+pub const BASE_REVISION_WANTED: u64 = 6;
+
+// Format: [magic_a, magic_b, requested_revision]. A loader that supports the
+// requested revision sets index [2] to 0 and otherwise leaves it; any loader
+// that knows revision 3 or later also overwrites index [1] with the revision
+// it actually used.
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static BASE_REVISION: [AtomicU64; 3] = [
     AtomicU64::new(0xf9562b2d5c95a6c8),
     AtomicU64::new(0x6a7b384944536bdc),
-    AtomicU64::new(2),
+    AtomicU64::new(BASE_REVISION_WANTED),
 ];
 
-pub fn base_revision_supported() -> bool {
-    BASE_REVISION[2].load(Ordering::Relaxed) == 0
+/// The base revision the loader used, or `None` if it did not grant the one
+/// asked for — an older loader boots the kernel under its own newest
+/// revision and says so only by leaving the tag's third word alone.
+pub fn base_revision_granted() -> Option<u64> {
+    if BASE_REVISION[2].load(Ordering::Relaxed) != 0 {
+        return None;
+    }
+    Some(BASE_REVISION[1].load(Ordering::Relaxed))
+}
+
+/// The revision word as the loader left it, whatever it means: for the panic
+/// that reports a refusal.
+pub fn base_revision_raw() -> u64 {
+    BASE_REVISION[1].load(Ordering::Relaxed)
 }
 
 // --- HHDM ---------------------------------------------------------------

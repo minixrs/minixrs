@@ -214,8 +214,9 @@ impl AddrSpace {
 /// 1. `do_exit::teardown_addrspace` — the live one; counts device leaves instead
 ///    of freeing them.
 /// 2. `do_fork::copy_addrspace`'s copy loop — re-maps a device leaf rather than
-///    copying it (MMIO is shared, and a `memcpy` through the cacheable HHDM alias
-///    would read side-effecting registers into RAM).
+///    copying it (MMIO is shared, and a `memcpy` through the HHDM would read
+///    side-effecting registers into RAM, or fault where the kernel has no
+///    mapping of that device).
 /// 3. `do_fork::copy_addrspace`'s **out-of-memory unwind** sweep — distinct from
 ///    (2), and easy to miss: it frees the leaves the copy loop had already
 ///    installed, including any device leaf (2) re-mapped.

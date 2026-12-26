@@ -23,8 +23,9 @@
 //! | GICR (CPU 0 RD page)  | `0x080A_0000`    | 64 KB |
 //! | GICR (CPU 0 SGI page) | `0x080A_0000+0x10000` | 64 KB |
 //!
-//! Both bases fall inside Limine base-revision-2's `[0, 4 GiB)` blanket
-//! map, so we reach them through `HHDM_offset + phys`.
+//! The kernel maps all three frames itself, as Device memory, at
+//! `HHDM_offset + phys` (`kmmio`'s `gicd` and `gicr` windows); Limine maps
+//! no device.
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
