@@ -274,7 +274,7 @@ struct Blocks<'a> {
     ///
     /// [`GRANT_INVALID`] if that grant could not be issued, or if there is no
     /// root device to issue it to ([`no_device`]), in which case every read
-    /// fails and the server degrades to `ENODEV`.
+    /// fails: `FS_READSUPER` answers `EIO` and every other request `ENODEV`.
     gid: i32,
 }
 

@@ -117,9 +117,10 @@ Decisions made during the run on the user's behalf, each with what it costs if w
 - **B3. The install step requires QEMU to offer `ramfb`** (task 2). *If wrong:* a runner image
   without the device fails the job at install, not at the third boot — which is the intent; the cost
   is a red job on a QEMU that names the device otherwise.
-- **B4. The stubs mode reads the `gpu` forbidden file, and forbids five more lines than it did**
-  (tasks 1 and 2), the disk root's having been folded into the common file. *If wrong:* a stubs boot
-  on the `ramfb` machine cannot be checked with this mode; nobody runs one.
+- **B4. The stubs mode reads the `gpu` forbidden file** (tasks 1 and 2), the disk root's having been
+  folded into the common file. It forbade five more lines than before at task 2; at the tip the
+  check is 138 lines against 136 before the chunk, later tasks having deleted forbidden lines. *If
+  wrong:* a stubs boot on the `ramfb` machine cannot be checked with this mode; nobody runs one.
 - **B5. The no-root `Blocks` names `endpoint::NONE` in both states, and the fourteen probe lines
   were not collapsed into one** (task 3). A refusing `vblk` is sent nothing after its refusal. *If
   wrong:* a no-root log is fourteen lines of noise behind the one that matters, and a reader must
@@ -130,7 +131,7 @@ Decisions made during the run on the user's behalf, each with what it costs if w
 - **B7. The whole L1 slot at 2 GiB is retired, not the window's 4 MiB** (task 5). *If wrong:* 1 GiB
   of user address space is held from a future window that would have fitted beside the old one; the
   constant is private and one line.
-- **B8. `server-rt::bdev::validate_read` is kept with no caller** (task 5), as a published crate's
+- **B8. `server-rt::bdev::validate_read` is kept with no caller** (task 4), as a published crate's
   API. *If wrong:* dead code ships in `minixrs-server-rt` until the next source-incompatible release
   removes it.
 - **B9. No probe was added for the retired selector 64** (task 5). The mutation re-admitting it

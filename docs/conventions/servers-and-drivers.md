@@ -194,9 +194,10 @@ MFS's `vblk` lookup is the one. "No `vblk` in DS" is how a boot with no virtio-m
 (since slice 6.4 only the hand-run `MINIXRS_ROOT=nodisk` boot; every CI boot attaches the boot
 disk), so guessing a boot endpoint would send requests to a driver with no device. The miss is
 reported instead — `bdev.root FAIL vblk=absent`, forbidden in every marker set — and nothing is
-mounted. Every checked boot also requires a line MFS prints only after a hit (see
-[`testing-and-markers.md`](./testing-and-markers.md#markers)). Until pre-Phase-7 chunk 9 the miss
-was healthy and silent, because MFS then mounted `memory`'s ramdisk.
+mounted. The `gpu`, `ramfb` and `reboot` checks also require a line MFS prints only after a hit (see
+[`testing-and-markers.md`](./testing-and-markers.md#markers)); the `stubs` check only forbids the
+failure line. Until pre-Phase-7 chunk 9 the miss was healthy and silent, because MFS then mounted
+`memory`'s ramdisk.
 
 **A server publishes before anything in it can block.** The publish goes in `init_fresh` and nothing
 ahead of it may wait on a device, a peer or an interrupt. A server that blocks first is descheduled
