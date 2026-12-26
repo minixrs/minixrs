@@ -7,10 +7,10 @@
 //! 8-N-1 / 115200, so we only need to poll the TX-FIFO-full flag and write
 //! the data register.
 //!
-//! Under Limine protocol revision 3 on aarch64, device memory is *not*
-//! identity-mapped; physical addresses are reached through the Higher Half
-//! Direct Map (HHDM). `set_base(virt)` records the post-HHDM virtual base
-//! before any UART use. Calling `Pl011::new()` before `set_base` returns a
+//! Limine maps no device memory (base revision 3 and later). The kernel maps
+//! the PL011's page itself, as Device memory, at its Higher Half Direct Map
+//! alias (`kmmio`, the first thing `kmain` does); `set_base(virt)` records
+//! that address before any UART use. Calling `Pl011::new()` before `set_base` returns a
 //! sink that silently drops writes -- this prevents the panic handler from
 //! triple-faulting during very early bootstrap.
 //!
@@ -61,8 +61,8 @@ impl Pl011 {
             return; // uninitialised; drop the byte
         }
         // SAFETY: `base` was set via `set_base` from a virtual address that
-        // points at PL011 MMIO (either the identity map or HHDM_offset +
-        // PL011_PHYS_BASE). Polling FR.TXFF before writing DR is the
+        // points at PL011 MMIO (HHDM_offset + PL011_PHYS_BASE, which `kmmio`
+        // mapped as Device memory before `kmain` set it). Polling FR.TXFF before writing DR is the
         // documented send sequence (ARM PL011 TRM r1p5 section 3.3).
         unsafe {
             let fr = (self.base + FR_OFFSET) as *mut u32;

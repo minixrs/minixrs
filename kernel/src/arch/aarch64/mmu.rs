@@ -83,9 +83,10 @@ pub const MAIR_NORMAL_BYTE: u8 = 0xFF;
 //
 // **The kernel must not write `MAIR_EL1`.** Changing byte *i* retroactively
 // changes the memory type of every live mapping that uses `AttrIndx=i` — and
-// that includes Limine's TTBR1 kernel and HHDM mappings, whose indices this
-// repo has no way to enumerate. Turning the HHDM into Device memory would be
-// silent, unrecoverable corruption.
+// that includes Limine's TTBR1 kernel and HHDM mappings. Turning the HHDM
+// into Device memory would be silent, unrecoverable corruption. (Limine base
+// revision 6 does say which indices it uses — 0, and 1 for a framebuffer — so
+// a write to another would be legal; reading is still enough.)
 //
 // So we read and reuse instead. The observation that makes that sufficient: an
 // *unprogrammed* MAIR byte reads `0x00`, and `0x00` is itself a valid MMIO
@@ -116,6 +117,41 @@ pub const MAIR_DEVICE_NGNRNE: u8 = 0x00;
 /// mapping attempted before this ran.
 static DEVICE_ATTR_IDX: AtomicU64 = AtomicU64::new(ATTR_IDX_NORMAL);
 
+fn read_mair() -> u64 {
+    let mair: u64;
+    // SAFETY: MAIR_EL1 is readable at EL1; no side effects, and a read cannot
+    // perturb any live mapping.
+    unsafe {
+        asm!("mrs {0}, mair_el1", out(reg) mair, options(nomem, nostack, preserves_flags));
+    }
+    mair
+}
+
+/// The MAIR index a device mapping may use, and the byte found there: an
+/// exact [`MAIR_DEVICE_NGNRE`] in bytes **1..8** if there is one, else the
+/// first [`MAIR_DEVICE_NGNRNE`]. `None` if all seven are programmed to
+/// something else. Byte 0 is Normal-WB and is never a candidate.
+///
+/// Reads `MAIR_EL1` and nothing else, so it may run before anything is set
+/// up: `kmmio::init` calls it for the kernel's own device pages, before the
+/// UART, and [`init_device_attr_idx`] calls it again for the drivers'. Both
+/// get the same answer, because nothing writes the register in between — or
+/// ever.
+pub fn find_device_attr_idx() -> Option<(u64, u8)> {
+    let mair = read_mair();
+    let byte_at = |i: u32| ((mair >> (8 * i)) & 0xFF) as u8;
+    // Prefer nGnRE, then nGnRnE. Two passes rather than one, so a board that
+    // happens to program both gets the encoding D1 asked for.
+    for want in [MAIR_DEVICE_NGNRE, MAIR_DEVICE_NGNRNE] {
+        for i in 1..8u32 {
+            if byte_at(i) == want {
+                return Some((i as u64, want));
+            }
+        }
+    }
+    None
+}
+
 /// Pick the MAIR index device mappings will use, and record it for
 /// [`device_attr_idx`]. Call once from `userland_bootstrap`, before any
 /// `Prot::DEVICE_RW` mapping is installed.
@@ -128,28 +164,8 @@ pub fn init_device_attr_idx() {
     use crate::arch::aarch64::uart::Pl011;
     use core::fmt::Write;
 
-    let mair: u64;
-    // SAFETY: MAIR_EL1 is readable at EL1; no side effects, and a read cannot
-    // perturb any live mapping.
-    unsafe {
-        asm!("mrs {0}, mair_el1", out(reg) mair, options(nomem, nostack, preserves_flags));
-    }
-    let byte_at = |i: u32| ((mair >> (8 * i)) & 0xFF) as u8;
-
-    // Prefer nGnRE, then nGnRnE. Two passes rather than one, so a board that
-    // happens to program both gets the encoding D1 asked for.
-    let mut found: Option<(u64, u8)> = None;
-    for want in [MAIR_DEVICE_NGNRE, MAIR_DEVICE_NGNRNE] {
-        for i in 1..8u32 {
-            if byte_at(i) == want {
-                found = Some((i as u64, want));
-                break;
-            }
-        }
-        if found.is_some() {
-            break;
-        }
-    }
+    let mair = read_mair();
+    let found = find_device_attr_idx();
 
     let (idx, value) = match found {
         Some(v) => v,
@@ -250,8 +266,9 @@ pub fn assert_tcr_el1_ttbr0_ready() {
 
 /// Clear `TCR_EL1.EPD0` so the MMU starts walking TTBR0 on EL0 accesses.
 ///
-/// Limine leaves EPD0 set by default; until this runs, every EL0 address
-/// access translation-faults. Must be called exactly once during
+/// Belt and braces: Limine base revision 6 guarantees the bit clear (and it
+/// measures clear), so this changes nothing today; were it set, every EL0
+/// address access would translation-fault. Must be called exactly once during
 /// `userland_bootstrap`, before any proc is enqueued onto the scheduler.
 ///
 /// Bit 7 (EPD0) is the only TCR_EL1 field we perturb; the TTBR1-side

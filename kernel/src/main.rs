@@ -38,23 +38,62 @@ const TICK_HZ: u64 = 100;
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
-    // Resolve the UART MMIO virtual address before any output. Limine maps
-    // PL011 into the HHDM (under base revision 2, the [0, 4 GiB) blanket
-    // map covers device memory); we fall back to the physical address if
-    // the bootloader didn't populate the response.
+    // Map the devices the kernel itself touches, before anything touches
+    // one. Under the base revision the kernel asks for, the HHDM holds
+    // memory-map regions only, and no device is in one; `kmmio` installs
+    // the PL011, the GIC and the virtio-mmio slots at `hhdm + phys`, where
+    // their modules look for them. Nothing can be printed yet, so a refusal is kept and reported
+    // below — the PL011's row is first, and a refusal of *that* row leaves
+    // no way to say so.
+    // SAFETY: the first statement of single-threaded boot, at EL1 on
+    // Limine's tables with interrupts masked; the only call.
+    let kmmio = unsafe { arch::aarch64::kmmio::init() };
+
+    // Resolve the UART MMIO virtual address before any output: the HHDM
+    // alias `kmmio` just mapped. If the PL011's own row was refused there is
+    // no such mapping, so the base stays unset and `Uart` drops every write
+    // — the panic below included — rather than faulting on each one.
     let hhdm = arch::limine_hhdm_offset().unwrap_or(0);
-    arch::set_uart_base(hhdm as usize + arch::PL011_PHYS_BASE);
+    let uart_mapped = match &kmmio {
+        Ok(()) => true,
+        Err(r) => r.window != arch::aarch64::kmmio::WINDOWS[0].name,
+    };
+    if uart_mapped {
+        arch::set_uart_base(hhdm as usize + arch::PL011_PHYS_BASE);
+    }
 
     arch::init();
 
     let mut con = uart::Uart::new();
     let _ = writeln!(con, "minix.rs booting on aarch64");
 
-    if arch::limine_base_revision_supported() {
-        let _ = writeln!(con, "HHDM offset: {hhdm:#018x}");
-    } else {
-        let _ = writeln!(con, "Limine base revision unsupported (loader is too old)");
+    if let Err(r) = kmmio {
+        panic!("{r}");
     }
+
+    // The loader must have granted the one base revision this kernel is
+    // written for, and entered at EL1 (spec B7). Everything past this point
+    // assumes that revision's entry state; an older loader would have booted
+    // us under its own newest revision instead, and a newer protocol's EL2
+    // entry is not supported. Checked here, not earlier, so it can be said:
+    // every loader that gets this far has had the PL011 mapped by `kmmio`.
+    let el = arch::aarch64::current_el();
+    match arch::aarch64::limine::base_revision_granted() {
+        Some(rev) if rev == arch::aarch64::limine::BASE_REVISION_WANTED && el == 1 => {
+            let _ = writeln!(con, "[limine] base revision {rev} el={el}");
+        }
+        Some(rev) => panic!(
+            "limine: base revision {rev} at EL{el}; this kernel needs revision {} at EL1",
+            arch::aarch64::limine::BASE_REVISION_WANTED
+        ),
+        None => panic!(
+            "limine: the loader did not grant base revision {} (it used {}); \
+             it predates that revision — not the one external/limine/Makefile pins",
+            arch::aarch64::limine::BASE_REVISION_WANTED,
+            arch::aarch64::limine::base_revision_raw()
+        ),
+    }
+    let _ = writeln!(con, "HHDM offset: {hhdm:#018x}");
 
     proc::init();
     let _ = writeln!(con);

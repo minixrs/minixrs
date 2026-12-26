@@ -15,7 +15,8 @@
 //! Request and reply layouts are in `callnr::SYS_DEVIO`'s doc comment. Gated by
 //! `k_call_mask` to the virtio driver slots only (`proc::table::populate_priv`).
 //!
-//! The access goes through the HHDM, as the boot probe's `read_reg` does,
+//! The access goes through the slot's HHDM alias — Device memory, mapped by
+//! `kmmio` — as the boot probe's `read_reg` does,
 //! volatile, at exactly the checked width. **Before every write the kernel
 //! issues `dsb st`**: the caller filled its rings through its own Normal
 //! mapping of the DMA run, and those stores must be visible to the device
@@ -78,7 +79,7 @@ pub(super) fn do_devio(caller: &mut Proc, _caller_priv: &Priv, msg: &mut Message
             // SAFETY: `pa` is inside the caller's own transport slot
             // (`devio_check` bounded the offset by the slot size, which a
             // const assert in `virtio_mmio` pins to the stride) and 4-aligned;
-            // every slot lies in the blanket HHDM mapping the probe reads
+            // every slot lies in `kmmio`'s virtio-mmio window, which the probe reads
             // through. Volatile because this is MMIO.
             unsafe { read_volatile(va as *const u32) }
         }

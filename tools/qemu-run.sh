@@ -355,11 +355,12 @@ EOF
 fi
 
 if [[ -n "$BUILD_IMAGE" ]]; then
-    # Materialize the Limine binary if `make` hasn't been run yet.
-    if [[ ! -f "$LIMINE_BIN" ]]; then
-        echo "==> Fetching Limine binaries (one-time)..." >&2
-        make -C "$ROOT/external/limine" >&2
-    fi
+    # Bring the Limine binary to the pin, on EVERY build of an image and not
+    # only when the file is missing: a tree that booted before the pin moved
+    # still holds the old loader, and the kernel refuses any loader that does
+    # not grant its base revision -- but cannot tell apart two that do, so the
+    # Makefile checks the extracted loader against its own hash every time.
+    make -s -C "$ROOT/external/limine" >&2
 
     MKIMAGE_ARGS=("$BUILD_IMAGE")
     if [[ -n "$BUILD_ROOTFS" ]]; then

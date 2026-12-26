@@ -85,8 +85,8 @@ fn slot_pa(slot: usize) -> u64 {
 
 /// Read one 32-bit register of `slot` through the HHDM.
 ///
-/// SAFETY: the HHDM must be up; every virtio-mmio slot is inside the blanket
-/// `[0, 4 GiB)` HHDM mapping (measured readable without a fault on QEMU `virt`).
+/// SAFETY: `kmmio::init` must have run; its `virtio-mmio` window maps every
+/// slot at its HHDM alias, as Device memory.
 unsafe fn read_reg(slot: usize, off: usize) -> u32 {
     let pa = slot_pa(slot)
         .checked_add(off as u64)

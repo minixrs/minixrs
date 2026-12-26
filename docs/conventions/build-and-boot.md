@@ -12,6 +12,19 @@ with `-D warnings` over those nested server builds too. Two consequences: a neig
 not-yet-called code fails your build, and work split across agents cannot be isolated by `-p` target
 alone.
 
+**The bootloader is a pinned release, and the pin is a hash.** `external/limine/Makefile` names a
+Limine version and the SHA-256 of its `limine-binary.tar.gz` release asset, and a `limine-protocol`
+commit and the SHA-256 of its `limine.h`; each download is checked before anything is extracted,
+because a release asset can be replaced upstream where a commit cannot. `tools/qemu-run.sh` runs
+that Makefile before every image build (a no-op at the pin), so a tree that booted an older loader
+is brought forward without being asked. **Moving the pin is a kernel change, not a bump:** the
+kernel asks for one Limine base revision and panics unless the loader grants it at EL1 (`[limine]
+base revision 6 el=1` is a required marker), and what a revision promises at entry — what is mapped,
+`CPACR_EL1`, `MAIR_EL1`, the exception level — is what `entry.S`, `kmmio.rs` and `mmu.rs` are
+written against. Read upstream's `ChangeLog` between the two versions and the protocol's
+base-revision summary, re-hash both downloads, then run the four boots. Limine's `-binary` branches
+end at v11; Dependabot does not watch any of this.
+
 ```sh
 # Build kernel for aarch64 (primary target)
 cargo kernel-aarch64

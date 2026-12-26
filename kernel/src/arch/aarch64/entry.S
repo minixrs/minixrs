@@ -4,7 +4,8 @@
  * minix.rs aarch64 kernel entry point.
  *
  * Limine has already:
- *   - placed the CPU in EL1 with the MMU enabled and translation tables set up,
+ *   - placed the CPU in EL1 (on this machine; see kmain's check) with the MMU
+ *     enabled and translation tables set up,
  *   - allocated a stack and pointed SP at it,
  *   - masked interrupts (DAIF all set),
  *   - mapped this kernel image at its link address (higher half),
@@ -28,6 +29,19 @@
  * handling. Slice 2.4 will need a dedicated trap stack once IRQ
  * preemption can fire mid-kernel.
  *
+ * Before any of that, enable FP/SIMD. The kernel target enables NEON, so
+ * compiled kernel code uses `q` registers from kmain's first lines, and
+ * trap.S / interrupt.S save and restore them on every entry; the servers
+ * and every C program use them at EL0. Limine base revision 6 enters with
+ * CPACR_EL1 = 0, under which the first such instruction traps (ESR EC
+ * 0x07). Where that instruction falls is the compiler's choice: measured
+ * with the write removed, it was a kernel exception two lines after the
+ * banner; had it fallen before `arch::init` loads VBAR_EL1 it would have
+ * been a hang with no output. FPEN = 0b11 is the one encoding that traps
+ * neither level. This is the only write of CPACR_EL1 in the kernel. (Under
+ * base revisions below 6 the firmware's 0b11 arrived untouched and the
+ * write changes nothing.)
+ *
  * We don't return; if `kmain` ever does, we spin in WFE.
  */
 
@@ -37,6 +51,10 @@
 _start:
     mov     x29, xzr            // frame-pointer sentinel for stack unwinders
     mov     x30, xzr            // clear link register so a backtrace stops here
+
+    mov     x9, #(0b11 << 20)   // CPACR_EL1.FPEN = 0b11: FP/SIMD at EL1 and EL0
+    msr     cpacr_el1, x9
+    isb
 
     mov     x9, sp
     msr     SPSel, #1
