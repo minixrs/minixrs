@@ -123,12 +123,12 @@ Rust. `EBADSRCDST` is the one name modern MINIX lacks; it takes the value of tha
 These MINIX 3 areas have no working minix.rs counterpart yet; the paths below are the *intended*
 destinations (see [Roadmap](../roadmap.md)):
 
-| MINIX 3                          | minix.rs (planned)                                          |
-| -------------------------------- | ----------------------------------------------------------- |
-| `fs/pfs/`                        | `fs/pfs` (a placeholder crate; pipes are a Phase 7 design)  |
-| `commands/`, `bin/sh`            | `userland/sh`, `userland/coreutils` (placeholders; Phase 7) |
-| `lib/libc/sys/{fork,execve,…}.c` | further cases in the musl fork's `_syscall.c`               |
-| `net/lwip/` — the network stack  | none — no phase owns it                                     |
+| MINIX 3                          | minix.rs (planned)                                            |
+| -------------------------------- | ------------------------------------------------------------- |
+| `fs/pfs/`                        | `fs/pfs` (a placeholder crate until Phase 7 puts pipes there) |
+| `commands/`, `bin/sh`            | `userland/sh`, `userland/coreutils` (placeholders; Phase 7)   |
+| `lib/libc/sys/{fork,execve,…}.c` | further cases in the musl fork's `_syscall.c`                 |
+| `net/lwip/` — the network stack  | none — no phase owns it                                       |
 
 ## Concepts unchanged
 

@@ -66,9 +66,12 @@ and truncate to VFS over the `FS_*` request band, and VFS stages executables thr
 boots from, served by `virtio-blk`; there is no second root (see [Boot](boot/overview.md)).
 
 Ahead, in Phase 7: the requests a shell and its commands need (`stat`, directory reads, `unlink`,
-`mkdir`, `rename`), a working directory, descriptors shared across `fork`, and pipes. **PFS** — the
-Pipe File System, MINIX 3's in-memory server for pipes and FIFOs — is a placeholder crate with a
-reserved boot slot; whether pipes live there or inside VFS is a Phase 7 design decision.
+`mkdir`, `rename`), a working directory, descriptors shared across `fork`, pipes, signal handlers
+and job control, a line discipline, a wall clock, and uids with permission checks — under a shell
+and tools written in Rust (the slices are in the Phase 7 tracker, `docs/plans/phase-7-userland.md`).
+**PFS** — the Pipe File System, MINIX 3's in-memory server for pipes and FIFOs — is a placeholder
+crate with a reserved boot slot; Phase 7's design puts pipes there, with VFS owning the descriptors
+and the blocking.
 
 ## Device drivers
 
@@ -78,7 +81,8 @@ kernel (interrupts, I/O) and to VFS (device protocols) over IPC.
 
 - **Block drivers** answer the `BDEV_*` protocol and **character drivers** `CDEV_*`. Each band has
   `READ` and `WRITE` today; MINIX 3's `OPEN`, `CLOSE`, `IOCTL`, `SELECT` and scatter-gather requests
-  are not defined yet. Bulk data rides grants + `SYS_SAFECOPY`.
+  are not defined yet (Phase 7's line-discipline slice adds a character-device `IOCTL`). Bulk data
+  rides grants + `SYS_SAFECOPY`.
 - **Interrupts** arrive as `NOTIFY` messages from the `HARDWARE` endpoint after a driver registers a
   handler with `SYS_IRQCTL`. The kernel masks the line, notifies the driver, and the driver
   re-enables it — no interrupt storms.

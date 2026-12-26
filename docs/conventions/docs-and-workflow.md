@@ -19,9 +19,11 @@ slice summaries), and `docs/plans/` holds the full per-phase slice histories (`p
 slice plan (`phase-5-musl-fs.md` — locked decisions D1–D13 and slices 5.0–5.11 with per-slice
 scope/proof; read it before starting any Phase 5 slice), and its Phase 6 counterpart
 (`phase-6-virtio.md` — locked decisions H1–H12 and slices 6.1–6.10; read it before starting any
-Phase 6 slice). A pre-phase review belongs **in that tracker**, not in a loose `*-RECOMMEND.md` at
-the repo root: those drafts go stale silently because nothing links them and no PR is obliged to
-update them. Build locally with `mdbook build book`; output `book/book/` is gitignored.
+Phase 6 slice), and Phase 7's (`phase-7-userland.md` — locked decisions J1–J14 and slices 7.1–7.13;
+read it before starting any Phase 7 slice). A pre-phase review belongs **in that tracker**, not in a
+loose `*-RECOMMEND.md` at the repo root: those drafts go stale silently because nothing links them
+and no PR is obliged to update them. Build locally with `mdbook build book`; output `book/book/` is
+gitignored.
 
 To install mdBook or preview the book locally, use the `mdbook-preview` skill.
 
@@ -39,6 +41,10 @@ the two drift and the tracker is the one people read.
 an implementer reads the decision text, not the preface. Chunk 4's H2 first reached the IRQCTL spec
 as a banner over I4 and I9 that still described the driver-side probe H2 replaced; a review caught
 it.
+
+**Before naming a decision series, grep the docs for the letter.** `D`, `H` and `J` are the phase
+decisions, and `L`, `S`, `T`, `N`, `W` and `Q` are in use too (`L1`–`L3` are page-table levels).
+Phase 7's series was first drafted as `L1`–`L14` and had to be relabelled.
 
 Two habits from 5.10a worth keeping, both of which caught real defects that slice-level review
 missed. **Give a fresh reviewer the diff as a file** and ask it to verify arithmetic by hand rather

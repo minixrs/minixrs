@@ -41,7 +41,7 @@ holds the one list, and a chunk here names the debts it pays by that list's slic
 - [x] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [x] **Chunk 9** — the ramdisk ruling (H7): the ramdisk root retired, and a firmware-framebuffer CI
       boot in its place
-- [ ] **Chunk 10** — Phase 7 tracker + slicing session
+- [x] **Chunk 10** — Phase 7 tracker + slicing session
 - [ ] **Chunk 11** — Limine: `v9.x` to the current major
 
 ---
@@ -1355,6 +1355,23 @@ costs if wrong.
 
 ## Chunk 10: Phase 7 tracker + slicing session
 
+**Outcome** (2026-12-25): [`phase-7-userland.md`](phase-7-userland.md) — locked decisions `J1…J14`
+and slices 7.1–7.13. That file, not the table below, is what a Phase 7 slice follows. There is no
+spec or plan file: the chunk is a design session and the tracker is its product. It departs from
+what is written below in five ways, each the user's ruling in the session. **Signals go all the
+way** — handlers, `SIGCHLD`, process groups and job control, in two slices — where the question
+below leaned toward "do not wait". **Identity is real** — uids, gids and permission checks, with a
+`login` that sets them — where it could have been a prompt. **Time has a wall clock**, the PL031.
+**The shell and the tools are Rust**, not the C on musl recommended below and first chosen; the C
+library is kept in step by a musl case and a C proof in each slice that adds a request a POSIX call
+maps to. And **the phase is thirteen slices, not ten**: process identity and the capacity raise
+(`NR_SERVED_PROCS` 32 → 64) are a slice of their own ahead of the shell, and job control and
+identity each took one. The rest was ruled as recommended: the filp layer in VFS, pipes in PFS, the
+working directory in VFS, the line discipline in TTY, a shell written here rather than ported. The
+battery is installed on the root filesystem by the slice that brings `/etc/rc` (7.12), and every
+debt this file handed to the chunk has a slice or a named deferral in that file's Debt assignment
+table; the decisions made on the user's behalf are its Rulings to check.
+
 **Goal:** [`../plan.md`](../plan.md)'s Phase 7 is three bullets and a milestone, and there is no
 `docs/plans/phase-7-userland.md`. **This chunk gates starting Phase 7 proper.**
 
@@ -1483,13 +1500,14 @@ required marker.
   `create`'s inode-before-dirent. The last prep handed them to Phase 6's block driver as the first
   place a fault-injecting BDEV could exist; Phase 6 did not build one
   ([`phase-6-virtio.md`](phase-6-virtio.md), slice 6.3). Phase 7's `unlink` and `mkdir` add two more
-  multi-step FS operations with the same property. Owner: slice 7.6, which should build the injector
-  rather than add a third and fourth unproven ordering.
+  multi-step FS operations with the same property. Owner: slice 7.7 (7.6 in the decomposition
+  recommended above, before [`phase-7-userland.md`](phase-7-userland.md) renumbered it), which
+  should build the injector rather than add a third and fourth unproven ordering.
 - **The SDK-flavour CI job** (last prep, chunk 6) — still waiting on a Linux-hosted SDK build.
   Chunks 2, 6, 7 and 8 are each a mandatory local three-boot matrix because of it.
 - **Chunk 5's cheap fixes** in [`phase-6-prep.md`](phase-6-prep.md)'s Deferred tables. Phase 7 makes
   three of them due: M16 (`fork` duplicates descriptors — slice 7.1), `SEEK_END` (an FS-band stat —
-  slice 7.3), and the exec ceiling — **paid in chunk 7**: the installed ELFs are stripped, the cap
+  slice 7.4), and the exec ceiling — **paid in chunk 7**: the installed ELFs are stripped, the cap
   stays 512 KiB, and the streaming loader stays deferred until a stripped program nears it.
   `set_brk` crossing live `mmap` regions and `munmap`'s per-page sweep become reachable by any user
   at a shell prompt; M17's per-process memory cap likewise. Chunk 10 assigns or defers each by name.

@@ -515,19 +515,39 @@ the prep.
 - [x] **Chunk 8** — processes from C: `fork` / `execve` with arguments / `wait` / `kill`
 - [x] **Chunk 9** — the ramdisk ruling (H7): the ramdisk root retired, and a firmware-framebuffer CI
       boot in its place
-- [ ] **Chunk 10** — Phase 7 tracker + slicing session
+- [x] **Chunk 10** — Phase 7 tracker + slicing session
 - [ ] **Chunk 11** — Limine: `v9.x` to the current major
 
 ### Phase 7: Userland
 
-After the pre-Phase-7 chunks above. Starts from Phase 6's
-[open-debt list](plans/phase-6-virtio.md#open-debts-at-phase-6s-close).
+After the pre-Phase-7 chunks above. Design, locked decisions `J1`–`J14` and the per-slice scope and
+proof are in [`docs/plans/phase-7-userland.md`](plans/phase-7-userland.md); read it before starting
+a slice. Starts from Phase 6's
+[open-debt list](plans/phase-6-virtio.md#open-debts-at-phase-6s-close); the slice file's
+[Debt assignment](plans/phase-7-userland.md#debt-assignment) table gives each Phase 7 debt its
+slice.
 
-- `userland/init/`: Run /etc/rc, respawn gettys
-- `userland/sh/`: Simple shell (pipes, redirects, background jobs, builtins)
-- `userland/coreutils/`: Multi-call binary -- ls, cat, cp, mv, rm, mkdir, rmdir, echo, wc, head,
-  tail, grep, chmod, pwd, env, sleep, date, uname, kill, ps, true, false, test
-- **Milestone:** Login, navigate filesystem, run scripts
+- [ ] **7.1** — the descriptor model: a filp layer in VFS, `fork` inheritance, `dup`, close-on-exec
+- [ ] **7.2** — process identity and capacity: reparenting, pids, 64 process slots
+- [ ] **7.3** — the line discipline and `termios`: canonical input, `isatty`, a prompt that shows
+- [ ] **7.4** — the working directory, `stat` and `getdents`
+- [ ] **7.5** — the shell, part 1: prompt, `fork`/`exec`/`wait`, builtins — **sub-milestone: a
+      command typed at a prompt**
+- [ ] **7.6** — PFS: pipes, and redirections in the shell
+- [ ] **7.7** — namespace writes: `unlink`, `mkdir`, `rmdir`, `rename`, `link`
+- [ ] **7.8** — signals, part 1: dispositions, handlers, `SIGCHLD`, process groups, `^C`
+- [ ] **7.9** — signals, part 2: job control
+- [ ] **7.10** — time: the PL031 wall clock, `SYS_TIMES`, `sleep`, timestamps
+- [ ] **7.11** — identity: uids and gids, permission checks, `/etc/passwd`, `login`
+- [ ] **7.12** — `init` runs `/etc/rc` and respawns a getty — **sub-milestone: the boot ends at a
+      login prompt**
+- [ ] **7.13** — coreutils fill-out and scripts — **milestone**
+- **Milestone:** the boot ends at a login prompt; a user logs in, navigates the filesystem under
+  permission checks, runs pipelines and background jobs with job control, and runs a script from the
+  disk. The shell (`userland/sh/`) and a multi-call `userland/coreutils/` — ls, cat, cp, mv, rm,
+  mkdir, rmdir, echo, wc, head, tail, grep, chmod, pwd, env, sleep, date, uname, kill, ps, true,
+  false, test — are `no_std` Rust on a shared userland runtime. musl is kept in step: a slice that
+  adds a request a POSIX call maps to also adds its musl case and a C proof.
 - **Debt carried in from 6.1, paid before the phase starts:** pre-Phase-7 chunk 6 made the default
   boot idle, `[idle] wake ok` a required marker, and deleted the `idle-probe` feature
   ([I14](superpowers/specs/2026-09-29-sys-irqctl-design.md#i14--the-idle-path-is-proved-under-an-opt-in-idle-probe-feature)).
