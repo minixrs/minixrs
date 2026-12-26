@@ -1363,14 +1363,14 @@ way** — handlers, `SIGCHLD`, process groups and job control, in two slices —
 below leaned toward "do not wait". **Identity is real** — uids, gids and permission checks, with a
 `login` that sets them — where it could have been a prompt. **Time has a wall clock**, the PL031.
 **The shell and the tools are Rust**, not the C on musl recommended below and first chosen; the C
-library is kept in step by a C proof in each slice. And **the phase is thirteen slices, not ten**:
-process identity and the capacity raise (`NR_SERVED_PROCS` 32 → 64) are a slice of their own ahead
-of the shell, and job control and identity each took one. The rest was ruled as recommended: the
-filp layer in VFS, pipes in PFS, the working directory in VFS, the line discipline in TTY, a shell
-written here rather than ported. The battery is installed on the root filesystem by the slice that
-brings `/etc/rc` (7.12), and every debt this file handed to the chunk has a slice or a named
-deferral in that file's Debt assignment table; the decisions made on the user's behalf are its
-Rulings to check.
+library is kept in step by a musl case and a C proof in each slice that adds a request a POSIX call
+maps to. And **the phase is thirteen slices, not ten**: process identity and the capacity raise
+(`NR_SERVED_PROCS` 32 → 64) are a slice of their own ahead of the shell, and job control and
+identity each took one. The rest was ruled as recommended: the filp layer in VFS, pipes in PFS, the
+working directory in VFS, the line discipline in TTY, a shell written here rather than ported. The
+battery is installed on the root filesystem by the slice that brings `/etc/rc` (7.12), and every
+debt this file handed to the chunk has a slice or a named deferral in that file's Debt assignment
+table; the decisions made on the user's behalf are its Rulings to check.
 
 **Goal:** [`../plan.md`](../plan.md)'s Phase 7 is three bullets and a milestone, and there is no
 `docs/plans/phase-7-userland.md`. **This chunk gates starting Phase 7 proper.**

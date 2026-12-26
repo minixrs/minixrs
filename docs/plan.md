@@ -546,8 +546,8 @@ slice.
   permission checks, runs pipelines and background jobs with job control, and runs a script from the
   disk. The shell (`userland/sh/`) and a multi-call `userland/coreutils/` — ls, cat, cp, mv, rm,
   mkdir, rmdir, echo, wc, head, tail, grep, chmod, pwd, env, sleep, date, uname, kill, ps, true,
-  false, test — are `no_std` Rust on a shared userland runtime; musl keeps pace with a C proof a
-  slice
+  false, test — are `no_std` Rust on a shared userland runtime. musl is kept in step: a slice that
+  adds a request a POSIX call maps to also adds its musl case and a C proof.
 - **Debt carried in from 6.1, paid before the phase starts:** pre-Phase-7 chunk 6 made the default
   boot idle, `[idle] wake ok` a required marker, and deleted the `idle-probe` feature
   ([I14](superpowers/specs/2026-09-29-sys-irqctl-design.md#i14--the-idle-path-is-proved-under-an-opt-in-idle-probe-feature)).

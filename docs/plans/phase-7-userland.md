@@ -62,11 +62,15 @@ from a slice document.
   `0x700` up to `NOTIFY_MESSAGE` is allocated; Phase 7 grows bands and opens none.
 - **Descriptors.** VFS's table (`servers/vfs/src/fd.rs`) is `NR_FDS` = 8 entries per process, each
   owning its own offset; every row starts with 0, 1 and 2 on the console; exit resets a row
-  (`VFS_PM_EXIT`), `fork` duplicates nothing, and VFS is told of neither a fork nor an exec.
+  (`VFS_PM_EXIT`), `fork` duplicates nothing, and VFS hears of no fork. It hears of an exec only as
+  `VFS_EXEC_STAGE`, the request to stage the file; the one lifecycle message is `VFS_PM_EXIT`, and
+  nothing could apply a close-on-exec.
 - **Paths.** `VFS_OPEN` names its path by address and length and VFS reads it with `SYS_COPY`;
   `FS_PATH_MAX` and `PM_EXEC_PATH_MAX` are 64, and `PM_EXEC` and `VFS_EXEC_STAGE` carry their path
-  **inline**, in the message; a relative path is refused; the four `/dev` names (`console`, `null`,
-  `zero`, `hvc0`) are a string table in `servers/vfs/src/dev.rs`, not inodes.
+  **inline**, in the message; VFS refuses a relative path (`EINVAL`), and PM reads a `PM_EXEC` name
+  with no leading `/` as a boot module's (`servers/pm/src/path.rs`), so a relative program path
+  cannot travel in that field at all; the four `/dev` names (`console`, `null`, `zero`, `hvc0`) are
+  a string table in `servers/vfs/src/dev.rs`, not inodes.
 - **Processes.** `NR_SERVED_PROCS` is 32 and sizes the tables of PM, VM, SCHED and VFS; the fork
   pool is slots 20 to 31. PM keys children on the parent's slot, gives a fork one more than the
   highest pid any live or zombie entry holds, and reparents nobody
@@ -138,8 +142,9 @@ VM's `MAX_REGIONS` (16), the eager-copy `fork`, `VFS_EXEC_MAX`, `TTY_INPUT_MAX`,
 depth.
 
 *Rejected:* staying at 12 slots and making `EAGAIN` from `fork` a tested shell path — the battery
-alone holds eight of the twelve at its widest, so a shell with a three-stage pipeline and two
-background jobs (six) does not fit beside it, and nothing says the two never overlap.
+alone holds eight of the twelve at its widest, and from 7.12 it runs under the shell that runs
+`/etc/rc` — nine, before that script starts anything else — while a later session's shell, a
+three-stage pipeline and two background jobs are six with the battery gone.
 
 ### J4. Pipes live in PFS
 
@@ -147,10 +152,11 @@ background jobs (six) does not fit beside it, and nothing says the two never ove
 FS band's read and write for them; VFS owns the two descriptors, the blocking of a reader on an
 empty pipe and a writer on a full one, the wake-up, and `EPIPE`; `SIGPIPE` is raised through PM
 without VFS waiting on it (PM already calls VFS, so a request back would close a cycle — the shape
-is 7.8's spec). VFS therefore talks to **two** file servers, which is the proof D3's second block
-driver used to give from the other side until
-[chunk 9](phase-7-prep.md#chunk-9-the-ramdisk-ruling-h7-and-the-firmware-framebuffer-boot) retired
-it. PFS is found through DS and takes one of DS's three spare keys.
+is 7.8's spec, and until 7.8 a write to a pipe with no reader answers `EPIPE` and signals nobody).
+VFS therefore talks to **two** file servers, a thing no boot has shown. (It does not repay what
+[chunk 9](phase-7-prep.md#chunk-9-the-ramdisk-ruling-h7-and-the-firmware-framebuffer-boot) gave up:
+that was one file server over two block drivers.) PFS is found through DS and takes one of DS's
+three spare keys.
 
 *Rejected:* pipes inside VFS (fewer messages and no new server, but VFS grows a buffer store it does
 not otherwise have, and slot 8 stays a name with nothing behind it).
@@ -158,17 +164,20 @@ not otherwise have, and slot 8 stays a name with nothing behind it).
 ### J5. The working directory is VFS's
 
 Each process has a working-directory inode in VFS, the root at boot and inherited at `fork`; `chdir`
-is a VFS request; a relative path is looked up from it. With it the path limits grow: `PATH_MAX` 256
-for a path a process hands VFS, 60 bytes a component (MinixFS v3's directory entry). How a long path
-travels from VFS to a file server — whole, through a grant, or a component at a time — is 7.4's
-spec. `getcwd` is answered by VFS walking `..` from the inode.
+is a VFS request; a relative path is looked up from it. With it comes a limit for a path named **by
+address**: `PATH_MAX` 256, and 60 bytes a component (MinixFS v3's directory entry). `FS_PATH_MAX`
+and `PM_EXEC_PATH_MAX` — one constant, the inline field's width — stay 64: 256 bytes do not fit a
+message, and widening the field would move `PM_EXEC`'s argument offsets. How a long path travels
+from VFS to a file server — whole, through a grant, or a component at a time — is 7.4's spec.
+`getcwd` is answered by VFS walking `..` from the inode.
 
 **`exec`'s path is the one existing layout this touches.** `PM_EXEC` carries its path inline and an
 assertion in `callnr.rs` holds it to 64 bytes ahead of the argument block's fields; a longer or a
-relative program path needs the path named by address, as `VFS_OPEN`'s is, and `VFS_EXEC_STAGE` told
-whose working directory to start from. 7.4 owns that as a deliberate change to a C-reachable
-payload, under [J13](#j13-d8-every-slice-that-adds-a-c-reachable-number-is-a-deliberate-abi-change),
-with the inline form still accepted.
+relative program path (which the inline field reads as a module name) needs the path named by
+address, as `VFS_OPEN`'s is, and `VFS_EXEC_STAGE` told whose working directory to start from. 7.4
+owns that as a deliberate change to a C-reachable payload, under
+[J13](#j13-d8-every-slice-that-adds-a-c-reachable-number-is-a-deliberate-abi-change), with the
+inline form still accepted.
 
 *Rejected:* a string in libc prepended by the shim (no VFS change, but the directory crosses `exec`
 only through the environment and VFS can never refuse to remove a directory that is in use).
@@ -208,8 +217,10 @@ The user's ruling. PM owns a process's dispositions, mask and pending set, in MI
 kernel gains what is needed to **run a handler** — build a signal frame on the user stack, and
 restore the interrupted context on return — as new kernel calls PM alone may make. musl's
 `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`, `rt_sigpending` and `rt_sigsuspend` get cases onto
-PM. `SIGCHLD` is raised; `SIGINT`, `SIGQUIT`, `SIGPIPE`, `SIGHUP` and `SIGALRM` are named. PM gains
-process groups and sessions (`setpgid`, `getpgid`, `setsid`), and TTY a foreground group.
+PM, and the Rust runtime gets the same: a registration wrapper and the trampoline a Rust handler
+returns through, which the shell uses for `SIGINT` and `SIGCHLD`. `SIGCHLD` is raised; `SIGINT`,
+`SIGQUIT`, `SIGPIPE`, `SIGHUP` and `SIGALRM` are named. PM gains process groups and sessions
+(`setpgid`, `getpgid`, `setsid`), and TTY a foreground group.
 
 Job control is its own slice (7.9): a **stopped** state in PM and the kernel, `SIGSTOP` / `SIGTSTP`
 / `SIGCONT` given their real default actions (they are ignored today), `SIGTTIN` and `SIGTTOU` for a
@@ -252,13 +263,13 @@ groups, and `su`.
 The user's ruling, changed the day it was made: first C on musl, then Rust. The shell and the tools
 are `no_std` Rust programs on the IPC ABI, as `init` and the battery are, filling the two
 placeholder crates `userland/sh` and `userland/coreutils`. They stand on a **shared userland runtime
-crate** — entry, the request wrappers for PM and VFS, an allocator, formatted output, the argument
-vector — which lands with the first tool (7.4) and which `init` and the battery move onto. The
-build's program table learns to install a Rust program on the root filesystem in the same slice. The
-shell is **written for minix.rs** — a bounded POSIX subset: simple commands, pipelines,
-redirections, `&`, `;`, `&&` / `||`, quoting, variables, `if` / `while` / `for`, the builtins a
-shell must have, and job control. The tools are one **multi-call binary**, each applet a hard link
-to it that `mkfs-mfs` makes when it builds the image.
+crate** — entry, the request wrappers for PM, VFS and VM, an allocator that grows through `VM_BRK`
+or `VM_MMAP`, formatted output, the argument vector — which lands with the first tool (7.4) and
+which `init` and the battery move onto. The build's program table learns to install a Rust program
+on the root filesystem in the same slice. The shell is **written for minix.rs** — a bounded POSIX
+subset: simple commands, pipelines, redirections, `&`, `;`, `&&` / `||`, quoting, variables, `if` /
+`while` / `for`, the builtins a shell must have, and job control. The tools are one **multi-call
+binary**, each applet a hard link to it that `mkfs-mfs` makes when it builds the image.
 
 The C library does not stop:
 [J13](#j13-d8-every-slice-that-adds-a-c-reachable-number-is-a-deliberate-abi-change) keeps musl in
@@ -368,64 +379,73 @@ What each slice owes beyond its row:
   the canonical line's limit; the screen check's typed look moves from the battery's gate to
   whatever now reads the line. Canonical mode, echo and `termios` only: the signal characters and
   the group ioctls are 7.8's.
-- **7.4** — `FS_PATH_MAX` and how a path reaches the file server; `SEEK_END`; `getcwd`; `PM_EXEC`'s
-  path by address (J5); the shared Rust runtime crate, the program table's Rust row,
-  `userland/coreutils` with its first applet, and hard links in `mkfs-mfs` so an applet is a name
-  and not a copy.
-- **7.5** — 6.8 debt 2 (something finally *uses* what is typed); `userland/sh` is filled in. `init`
-  starts `/bin/sh` on the console once the battery has ended — an interim arrangement 7.12 replaces
-  with `/etc/rc` and the getty. The shell has no pipes, redirections, `&` or job control yet and
-  says so in its own errors.
+- **7.4** — how a path longer than the inline 64 bytes reaches the file server (the inline field is
+  not widened); `SEEK_END`; `getcwd`; `PM_EXEC`'s path by address (J5); the shared Rust runtime
+  crate, the program table's Rust row, `userland/coreutils` with its first applet, `ls`, and hard
+  links in `mkfs-mfs` so an applet is a name and not a copy.
+- **7.5** — 6.8 debt 2 (something finally *uses* what is typed); `userland/sh` is filled in. `echo`
+  is a builtin, and `sh -c` exists because musl's `system` is `posix_spawn` of it. `init` starts
+  `/bin/sh` on the console once the battery has ended — an interim arrangement 7.12 replaces with
+  `/etc/rc` and the getty. The shell has no pipes, redirections, `&` or job control yet and says so
+  in its own errors.
 - **7.6** — DS's `CAP` or a ruling (PFS is the 14th key of 16); the PFS boot markers; `posix_spawn`;
-  a `/tmp` in the image.
+  a `/tmp` in the image; the `cat` and `wc` applets. A write to a pipe with no reader answers
+  `EPIPE` and does **not** call PM: `SIGPIPE` is 7.8's.
 - **7.7** — the fault-injecting BDEV and the **four** write-back orderings (the two carried from
   Phase 5, `unlink`'s and `mkdir`'s); 6.4 debt 4 (the battery restores the image, so the reboot is
-  checked against the full set); a rootfs deeper than one level if a slice needs it.
+  checked against the full set); the `mkdir`, `rmdir`, `cp`, `mv` and `rm` applets; a rootfs deeper
+  than one level if a slice needs it.
 - **7.8** — the kernel's signal frame is a kernel change proved in QEMU, with its own mutation rows;
   6.5 debt 12 (a process killed while parked in a VFS read); a second reader of the console (6.5
   debt 6 / 6.6 debt 8), first reachable here because `&` is; TTY's signal characters and group
-  ioctls.
+  ioctls; the runtime's handler registration and return trampoline, with the handler proof run in
+  Rust and in C; the non-blocking raise of `SIGPIPE`.
 - **7.9** — nothing can stop today, so the stopped state touches PM, the kernel's run-queue flags,
   SCHED's accounting and `wait`.
-- **7.10** — a device page for the RTC under H2's rule that the allow-list follows the mapping.
+- **7.10** — the `sleep` and `date` applets; a device page for the RTC under H2's rule that the
+  allow-list follows the mapping.
 - **7.11** — every refusal is a marker, and each new guard has a mutation; `PM_KILL`'s check.
 - **7.12** — `init`'s markers move once, under the sequencing rule; the feeder and the dumper learn
   to log in.
-- **7.13** — the requests the applet list still lacks: a process listing from PM for `ps`, and
-  `uname`; the phase's release chunk and close-out follow it, in a prep file of their own.
+- **7.13** — the applets no earlier slice needed (`head`, `tail`, `grep`, `chmod`, `pwd`, `env`,
+  `uname`, `kill`, `ps`, `true`, `false`, `test`) and the requests they still lack: a process
+  listing from PM for `ps`, and `uname`; the phase's release chunk and close-out follow it, in a
+  prep file of their own.
 
 ## Debt assignment
 
-| Debt                                                                | Owner                                                                                                 |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| 6.5 debt 5 — no line discipline                                     | 7.3                                                                                                   |
-| 6.8 debt 2 — nothing reads the console after the proof              | 7.5                                                                                                   |
-| 6.8 debt 3 — US layout, main block only, no auto-repeat             | **Deferred**: a line-oriented shell needs none; owner, the first slice that wants arrow keys          |
-| 6.8 debt 5 — `vinput` silent when its ring drops a record           | 7.3                                                                                                   |
-| 6.8 debt 23 — a dropped keyboard byte suppresses `rx overflow`      | 7.3                                                                                                   |
-| 6.8 debt 1, serial echo only                                        | 7.3 (the rest of the debt stays Phase 8's)                                                            |
-| 6.4 debt 4 — the reboot is checked against 7 lines                  | 7.7                                                                                                   |
-| 6.5 debt 12 — `do_pm_exit`'s free of a parked read                  | 7.8                                                                                                   |
-| 6.5 debt 6 / 6.6 debt 8 — one waiter, last asker wins               | 7.8                                                                                                   |
-| 6.6 debt 13 — PM discards its `VFS_PM_EXIT` result                  | 7.1                                                                                                   |
-| 6.3 debt 3 — `fs.trunc ok n=0` cannot see a dropped truncate        | 7.7                                                                                                   |
-| 6.10 — DS's margin is three keys                                    | 7.6                                                                                                   |
-| Phase 5's two write-back orderings                                  | 7.7, with the injector                                                                                |
-| M16 — `fork` duplicates descriptors                                 | 7.1                                                                                                   |
-| `SEEK_END` is `EINVAL`                                              | 7.4                                                                                                   |
-| `set_brk` ignores `mmap` regions                                    | 7.2                                                                                                   |
-| `munmap` sweeps every page; M17's per-process memory cap            | **Deferred** to Phase 8's trust model: self-inflicted until users are mutually distrusting in earnest |
-| M15, M7, M4, M19 (pre-fault, forged fault, `mprotect`, lazy FP)     | **Deferred**, as [`phase-6-prep.md`](phase-6-prep.md) left them                                       |
-| Chunk 8 — slot-keyed children, pid reuse, no reparenting            | 7.2                                                                                                   |
-| Chunk 8 — `__clone`'s raw trap behind `posix_spawn` / `system`      | 7.6                                                                                                   |
-| Chunk 7 — `mkfs-mfs` hard links; the rootfs one level deep          | 7.4 the links; the depth, the first slice that needs it                                               |
-| Chunks 6 and 7 — the battery is a boot module `/etc/rc` cannot name | 7.12                                                                                                  |
-| Chunk 6 — helpers copied between `init` and the battery             | 7.4, the runtime crate                                                                                |
-| Chunk 7 — the streaming exec loader                                 | **Deferred**, trigger unchanged: a stripped program near `VFS_EXEC_MAX`                               |
-| The SDK-flavour CI job; the SDK's documented image base             | The tooling repository, as [`phase-7-prep.md`](phase-7-prep.md) records                               |
+| Debt                                                                  | Owner                                                                                                 |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| 6.5 debt 5 — no line discipline                                       | 7.3                                                                                                   |
+| 6.8 debt 2 — nothing reads the console after the proof                | 7.5                                                                                                   |
+| 6.8 debt 3 — US layout, main block only, no auto-repeat               | **Deferred**: a line-oriented shell needs none; owner, the first slice that wants arrow keys          |
+| 6.8 debt 5 — `vinput` silent when its ring drops a record             | 7.3                                                                                                   |
+| 6.8 debt 23 — a dropped keyboard byte suppresses `rx overflow`        | 7.3                                                                                                   |
+| 6.8 debt 1, serial echo only                                          | 7.3 (the rest of the debt stays Phase 8's)                                                            |
+| 6.4 debt 4 — the reboot is checked against 7 lines                    | 7.7                                                                                                   |
+| 6.5 debt 12 — `do_pm_exit`'s free of a parked read                    | 7.8                                                                                                   |
+| 6.5 debt 6 / 6.6 debt 8 — one waiter, last asker wins                 | 7.8                                                                                                   |
+| 6.6 debt 13 — PM discards its `VFS_PM_EXIT` result                    | 7.1                                                                                                   |
+| 6.5 debt 11 / 6.6 debt 4 — TTY's consume-after-copy order is unproved | 7.3, which rewrites `do_read` and is the owner the debt names                                         |
+| 6.3 debt 3 — `fs.trunc ok n=0` cannot see a dropped truncate          | 7.7                                                                                                   |
+| 6.10 — DS's margin is three keys                                      | 7.6                                                                                                   |
+| Phase 5's two write-back orderings                                    | 7.7, with the injector                                                                                |
+| M16 — `fork` duplicates descriptors                                   | 7.1                                                                                                   |
+| `SEEK_END` is `EINVAL`                                                | 7.4                                                                                                   |
+| `set_brk` ignores `mmap` regions                                      | 7.2                                                                                                   |
+| `munmap` sweeps every page; M17's per-process memory cap              | **Deferred** to Phase 8's trust model: self-inflicted until users are mutually distrusting in earnest |
+| M15, M7, M4, M19 (pre-fault, forged fault, `mprotect`, lazy FP)       | **Deferred**, as [`phase-6-prep.md`](phase-6-prep.md) left them                                       |
+| Chunk 8 — slot-keyed children, pid reuse, no reparenting              | 7.2                                                                                                   |
+| Chunk 8 — `__clone`'s raw trap behind `posix_spawn` / `system`        | 7.6                                                                                                   |
+| Chunk 7 — `mkfs-mfs` hard links; the rootfs one level deep            | 7.4 the links; the depth, the first slice that needs it                                               |
+| Chunks 6 and 7 — the battery is a boot module `/etc/rc` cannot name   | 7.12                                                                                                  |
+| Chunk 6 — helpers copied between `init` and the battery               | 7.4, the runtime crate                                                                                |
+| Chunk 7 — the streaming exec loader                                   | **Deferred**, trigger unchanged: a stripped program near `VFS_EXEC_MAX`                               |
+| The SDK-flavour CI job; the SDK's documented image base               | The tooling repository, as [`phase-7-prep.md`](phase-7-prep.md) records                               |
 
 Debts the list files under Phase 8, driver restart, the network band, hostile devices, the runner,
-the marker files and the firmware framebuffer keep the owners it gives them; Phase 7 takes none.
+the marker files, the firmware framebuffer and proofs held by reading keep the owners it gives them;
+Phase 7 takes none but the rows above.
 
 ## Capacity
 
@@ -433,8 +453,8 @@ the marker files and the firmware framebuffer keep the owners it gives them; Pha
 | ---------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- |
 | `NR_SERVED_PROCS`                        | 32 (12 fork slots) | **64** (44) in 7.2                                                                                             |
 | VFS `NR_FDS`                             | 8                  | **16** in 7.1, with a system-wide filp table sized in its spec                                                 |
-| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                 | **256** for a process's path in 7.4; 60 a component                                                            |
-| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B             | Unchanged; the shell reports `E2BIG`. First felt by a glob over a large directory                              |
+| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                 | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                     |
+| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B             | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all           |
 | VM `MAX_REGIONS`                         | 16                 | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                          |
 | `fork`                                   | Eager copy         | Unchanged; CoW stays deferred unless 7.6's pipelines are measured too slow                                     |
 | `VFS_EXEC_MAX`                           | 512 KiB            | Unchanged; re-read against the Rust multi-call binary in 7.13                                                  |
@@ -453,37 +473,44 @@ C on musl, changed by the user the same day); the working directory in VFS (J5);
 process slots (J3); a shell written here (J11). Everything below was decided on the user's behalf in
 writing this file.
 
-| Ruling                                                                                                             | If wrong                                                                            |
-| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| Thirteen slices in this order, where the prep recommended ten                                                      | Reordering costs nothing before a slice's spec is written                           |
-| Signals are two slices (7.8, 7.9) and identity one (7.11)                                                          | A slice too large is split by its own spec, as 5.10 and 6.1 allowed                 |
-| `NR_FDS` 16                                                                                                        | A VFS-local constant; one line and its tests                                        |
-| `PATH_MAX` 256, 60 a component                                                                                     | C-reachable once in `limits.h`; raising it later is additive                        |
-| `/dev` stays VFS's string table (J6)                                                                               | `mknod` and device inodes become a slice; `ls /dev` is synthetic until then         |
-| `init` stays its own small program and runs `/bin/sh /etc/rc` (J12)                                                | `/etc/rc` cannot run before 7.5                                                     |
-| musl keeps pace: each slice hands off its musl case and adds a C proof (J13)                                       | Dropping it saves a hand-off a slice; the libc port then stops at chunk 8's surface |
-| One shared runtime crate for Rust programs, landing in 7.4, `init` and the battery moved onto it                   | Each program goes on carrying its own wrappers, as the two do today                 |
-| The battery moves to `/bin/battery` in 7.12, not before                                                            | Until then it is a boot module and no script can start it                           |
-| Applets are image-time hard links made by `mkfs-mfs` (7.4); the `link` request is 7.7's for its own sake           | Without the first each applet is a copy; without the second there is no `ln`        |
-| `PM_EXEC`'s path gains a by-address form in 7.4 (J5)                                                               | `execve` stays at 64 bytes and absolute paths                                       |
-| Time and sleep go through PM, not a clock server; the RTC is read once at boot (J9)                                | A clock server is a boot slot and a DS key; a drifting clock needs a second read    |
-| VFS, not PFS, owns a pipe's blocking and `EPIPE` (J4)                                                              | PFS grows a suspend table of its own                                                |
-| TTY and VFS reach PM for a signal without blocking on it (J4, J7)                                                  | The shape is 7.8's to design either way                                             |
-| Pids come from a forward counter that skips what is in use (J2)                                                    | PM-local; any scheme that does not reuse at once will do                            |
-| The shell's language subset: variables, `if` / `while` / `for`, no functions or globbing promised (J11)            | The milestone script is written to what the shell has                               |
-| `&` waits for process groups (7.8); 7.5 and 7.6 refuse it                                                          | A plain "do not wait" could ship in 7.5, with two readers on the console            |
-| `init` starts `/bin/sh` itself from 7.5 to 7.11; the getty is a separate program from 7.12                         | The interim line in `init` is thrown away once                                      |
-| The SDK flavour's matrix row is red by design after nearly every slice, and `0.3.0` is cut only at the close (J13) | A tooling rebuild per slice, or a release per ABI change                            |
-| 6.5 debt 12 and 6.5 debt 6 / 6.6 debt 8 go to 7.8, 6.3 debt 3 to 7.7                                               | Each is a probe; it can ride any slice that touches its file                        |
-| No FIFOs by name, no `mount` from the shell                                                                        | Each is additive                                                                    |
-| `login` checks a password; the hash is 7.11's spec                                                                 | A name-only `login` is a smaller slice                                              |
-| No set-uid bit, supplementary groups or `su`                                                                       | `su` and `passwd` cannot exist; each is additive later                              |
-| `munmap`'s sweep and the memory cap deferred to Phase 8 though users become distrusting                            | One logged-in user can stall or starve the rest from 7.11 on                        |
-| Serial input is echoed by TTY from 7.3, ahead of K17's framebuffer-primary slice                                   | The echo moves back behind a `termios` flag only the framebuffer console sets       |
-| Keyboard layout and auto-repeat deferred                                                                           | A held key types once                                                               |
-| Reparenting and pids go ahead of the shell (7.2), not with signals                                                 | None found: it is PM-only work with host tests                                      |
-| `set_brk`'s fix rides 7.2                                                                                          | It can move to any slice that touches VM                                            |
-| Decision labels are `J1…J14`                                                                                       | A relabel of one file                                                               |
+| Ruling                                                                                                                                                                                                      | If wrong                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Thirteen slices in this order, where the prep recommended ten                                                                                                                                               | Reordering costs nothing before a slice's spec is written                                                          |
+| Signals are two slices (7.8, 7.9) and identity one (7.11)                                                                                                                                                   | A slice too large is split by its own spec, as 5.10 and 6.1 allowed                                                |
+| `NR_FDS` 16                                                                                                                                                                                                 | A VFS-local constant; one line and its tests                                                                       |
+| A by-address `PATH_MAX` of 256, 60 a component; the inline 64 untouched                                                                                                                                     | C-reachable once in `limits.h`; raising the by-address limit later is additive, widening the inline field never is |
+| `/dev` stays VFS's string table (J6)                                                                                                                                                                        | `mknod` and device inodes become a slice; `ls /dev` is synthetic until then                                        |
+| `init` stays its own small program and runs `/bin/sh /etc/rc` (J12)                                                                                                                                         | `/etc/rc` cannot run before 7.5                                                                                    |
+| musl keeps pace: a slice that adds a request a POSIX call maps to hands off its musl case and adds a C proof (J13); 7.2, 7.5, 7.9 and 7.12 are expected to add none                                         | Dropping it saves a hand-off a slice; the libc port then stops at chunk 8's surface                                |
+| One shared runtime crate for Rust programs, landing in 7.4, `init` and the battery moved onto it                                                                                                            | Each program goes on carrying its own wrappers, as the two do today                                                |
+| The battery moves to `/bin/battery` in 7.12, not before                                                                                                                                                     | Until then it is a boot module and no script can start it                                                          |
+| Applets are image-time hard links made by `mkfs-mfs` (7.4); the `link` request is 7.7's for its own sake                                                                                                    | Without the first each applet is a copy; without the second there is no `ln`                                       |
+| `PM_EXEC`'s path gains a by-address form in 7.4 (J5)                                                                                                                                                        | `execve` stays at 64 bytes and absolute paths                                                                      |
+| Time and sleep go through PM, not a clock server; the RTC is read once at boot (J9)                                                                                                                         | A clock server is a boot slot and a DS key; a drifting clock needs a second read                                   |
+| VFS, not PFS, owns a pipe's blocking and `EPIPE` (J4)                                                                                                                                                       | PFS grows a suspend table of its own                                                                               |
+| TTY and VFS reach PM for a signal without blocking on it (J4, J7)                                                                                                                                           | The shape is 7.8's to design either way                                                                            |
+| Pids come from a forward counter that skips what is in use (J2)                                                                                                                                             | PM-local; any scheme that does not reuse at once will do                                                           |
+| The shell's language subset: variables, `if` / `while` / `for`, no functions or globbing promised (J11)                                                                                                     | The milestone script is written to what the shell has                                                              |
+| `&` waits for process groups (7.8); 7.5 and 7.6 refuse it                                                                                                                                                   | A plain "do not wait" could ship in 7.5, with two readers on the console                                           |
+| `init` starts `/bin/sh` itself from 7.5 to 7.11; the getty is a separate program from 7.12                                                                                                                  | The interim line in `init` is thrown away once                                                                     |
+| The SDK flavour's matrix row is red by design after nearly every slice, and `0.3.0` is cut only at the close (J13)                                                                                          | A tooling rebuild per slice, or a release per ABI change                                                           |
+| 6.5 debt 12 and 6.5 debt 6 / 6.6 debt 8 go to 7.8, 6.3 debt 3 to 7.7                                                                                                                                        | Each is a probe; it can ride any slice that touches its file                                                       |
+| No FIFOs by name, no `mount` from the shell                                                                                                                                                                 | Each is additive                                                                                                   |
+| `__clone`'s raw trap is fixed in 7.6, when `pipe2` first exposes it, not in 7.2                                                                                                                             | Until 7.6 it is unreachable; fixing it early is a fork hand-off with no proof                                      |
+| `MAX_REGIONS`, `VFS_EXEC_MAX`, the virtqueue depth and the eager-copy `fork` stay; CoW only if 7.6 measures a pipeline too slow (J3)                                                                        | Each is one constant or a deferred project; none blocks a slice                                                    |
+| A zombie orphan is reaped by PM at once, not handed to `init` to `wait` for (J2)                                                                                                                            | `init` sees fewer exits; the other shape is a line in PM                                                           |
+| Raw mode stays reachable through `termios`, and the battery's byte-exact proofs set it (J7)                                                                                                                 | Those proofs are rewritten for canonical input                                                                     |
+| Rust programs catch signals through the runtime (J8); `trap` is not promised                                                                                                                                | Handlers stay C-only and the shell survives `^C` by ignoring it                                                    |
+| The Rust allocator grows through VM (J11)                                                                                                                                                                   | A fixed arena, with its size a capacity row                                                                        |
+| **Not locked**, the slice's spec decides: where the permission check sits (7.11); which process reads the PL031 (7.10); how a long path reaches the file server (7.4); how TTY and VFS raise a signal (7.8) | Nothing yet                                                                                                        |
+| `login` checks a password; the hash is 7.11's spec                                                                                                                                                          | A name-only `login` is a smaller slice                                                                             |
+| No set-uid bit, supplementary groups or `su`                                                                                                                                                                | `su` and `passwd` cannot exist; each is additive later                                                             |
+| `munmap`'s sweep and the memory cap deferred to Phase 8 though users become distrusting                                                                                                                     | One logged-in user can stall or starve the rest from 7.11 on                                                       |
+| Serial input is echoed by TTY from 7.3, ahead of K17's framebuffer-primary slice                                                                                                                            | The echo moves back behind a `termios` flag only the framebuffer console sets                                      |
+| Keyboard layout and auto-repeat deferred                                                                                                                                                                    | A held key types once                                                                                              |
+| Reparenting and pids go ahead of the shell (7.2), not with signals                                                                                                                                          | None found: it is PM-only work with host tests                                                                     |
+| `set_brk`'s fix rides 7.2                                                                                                                                                                                   | It can move to any slice that touches VM                                                                           |
+| Decision labels are `J1…J14`                                                                                                                                                                                | A relabel of one file                                                                                              |
 
 ## Non-goals for Phase 7
 
