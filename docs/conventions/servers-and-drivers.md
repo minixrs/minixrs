@@ -352,11 +352,11 @@ would be wrong. An ignored signal replies `OK`. Every other number terminates: P
 kernel's errno verbatim if the exit was refused. **There is no permission check between user
 processes**: there are no uids yet.
 
-Two things the table does not protect against, both handed to
-[chunk 10](../plans/phase-7-prep.md#chunk-10-phase-7-tracker--slicing-session): **pids are reused at
-once** (a fork takes the highest current pid plus one), so "that pid names no process" holds only
-until the next fork; and **there is no reparenting**, so a process forked into a dead parent's slot
-finds that parent's orphans among its own children.
+Two things the table does not protect against, both owned by slice 7.2
+([J2](../plans/phase-7-userland.md#j2-pm-gives-a-process-an-identity-that-outlives-its-slot)):
+**pids are reused at once** (a fork takes the highest current pid plus one), so "that pid names no
+process" holds only until the next fork; and **there is no reparenting**, so a process forked into a
+dead parent's slot finds that parent's orphans among its own children.
 
 ### `mproc` keeps its logic host-testable
 

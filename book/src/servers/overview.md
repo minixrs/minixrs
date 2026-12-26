@@ -194,8 +194,8 @@ produces one.
 ### Signals
 
 PM is the signal manager for user processes, and there are **no handlers** — no `sigaction`, no
-masks; how far signals go is a Phase 7 design decision. So a signal has only its default
-disposition, with one departure from POSIX:
+masks — yet: Phase 7's design adds handlers and job control. Until then a signal has only its
+default disposition, with one departure from POSIX:
 
 | Signals                                    | What PM does                    |
 | ------------------------------------------ | ------------------------------- |
@@ -231,7 +231,7 @@ target directly.
 Two limits are worth knowing before leaning on any of it. **Pids are reused at once** — a fork is
 given the highest current pid plus one — so a pid that has been reaped can name a different process
 at the very next fork. And **orphans are not reparented**: a child whose parent has gone still names
-that parent's slot, and is never reaped. Both are Phase 7's to settle.
+that parent's slot, and is never reaped. Both are settled by Phase 7's second slice (7.2).
 
 ## VFS: the write, read, and exec-staging paths
 

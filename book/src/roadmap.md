@@ -68,7 +68,8 @@ boots from, served by `virtio-blk`; there is no second root (see [Boot](boot/ove
 Ahead, in Phase 7: the requests a shell and its commands need (`stat`, directory reads, `unlink`,
 `mkdir`, `rename`), a working directory, descriptors shared across `fork`, and pipes. **PFS** — the
 Pipe File System, MINIX 3's in-memory server for pipes and FIFOs — is a placeholder crate with a
-reserved boot slot; whether pipes live there or inside VFS is a Phase 7 design decision.
+reserved boot slot; Phase 7's design puts pipes there, with VFS owning the descriptors and the
+blocking.
 
 ## Device drivers
 
