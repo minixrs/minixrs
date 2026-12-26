@@ -83,9 +83,10 @@ pub const MAIR_NORMAL_BYTE: u8 = 0xFF;
 //
 // **The kernel must not write `MAIR_EL1`.** Changing byte *i* retroactively
 // changes the memory type of every live mapping that uses `AttrIndx=i` — and
-// that includes Limine's TTBR1 kernel and HHDM mappings, whose indices this
-// repo has no way to enumerate. Turning the HHDM into Device memory would be
-// silent, unrecoverable corruption.
+// that includes Limine's TTBR1 kernel and HHDM mappings. Turning the HHDM
+// into Device memory would be silent, unrecoverable corruption. (Limine base
+// revision 6 does say which indices it uses — 0, and 1 for a framebuffer — so
+// a write to another would be legal; reading is still enough.)
 //
 // So we read and reuse instead. The observation that makes that sufficient: an
 // *unprogrammed* MAIR byte reads `0x00`, and `0x00` is itself a valid MMIO
@@ -265,8 +266,9 @@ pub fn assert_tcr_el1_ttbr0_ready() {
 
 /// Clear `TCR_EL1.EPD0` so the MMU starts walking TTBR0 on EL0 accesses.
 ///
-/// Limine leaves EPD0 set by default; until this runs, every EL0 address
-/// access translation-faults. Must be called exactly once during
+/// Belt and braces: Limine base revision 6 guarantees the bit clear (and it
+/// measures clear), so this changes nothing today; were it set, every EL0
+/// address access would translation-fault. Must be called exactly once during
 /// `userland_bootstrap`, before any proc is enqueued onto the scheduler.
 ///
 /// Bit 7 (EPD0) is the only TCR_EL1 field we perturb; the TTBR1-side

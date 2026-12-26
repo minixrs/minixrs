@@ -15,6 +15,7 @@ Run `make` here to download a pinned upstream release and extract:
 
 The pin is `LIMINE_VERSION` and `LIMINE_PROTOCOL_COMMIT` in the Makefile, each
 with a SHA-256 the download is checked against before anything is extracted.
-`tools/qemu-run.sh` runs `make` here before every boot.
+`tools/qemu-run.sh` runs `make` here before every image build, and `make` re-checks the extracted
+loader against its own hash each time.
 
 The `dist/` directory is gitignored; no Limine artifacts are checked in.

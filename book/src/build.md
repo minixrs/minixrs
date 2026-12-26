@@ -19,7 +19,7 @@ the C programs itself. A host tool, `tools/mkimage`, writes the boot disk image,
 
 ```sh
 # Fetch the pinned Limine release into external/limine/dist/, checked against the
-# SHA-256 in the Makefile. Optional: the runner does this before every boot.
+# SHA-256 in the Makefile. Optional: the runner does this before every image build.
 make -C external/limine
 
 # Build the kernel for aarch64 (the primary target)
@@ -78,6 +78,7 @@ one and types at the other (see [The screen](#the-screen)). Early serial output 
 
 ```text
 minix.rs booting on aarch64
+[limine] base revision 6 el=1
 HHDM offset: 0xffff000000000000
 ```
 

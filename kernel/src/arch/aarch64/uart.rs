@@ -61,8 +61,8 @@ impl Pl011 {
             return; // uninitialised; drop the byte
         }
         // SAFETY: `base` was set via `set_base` from a virtual address that
-        // points at PL011 MMIO (either the identity map or HHDM_offset +
-        // PL011_PHYS_BASE). Polling FR.TXFF before writing DR is the
+        // points at PL011 MMIO (HHDM_offset + PL011_PHYS_BASE, which `kmmio`
+        // mapped as Device memory before `kmain` set it). Polling FR.TXFF before writing DR is the
         // documented send sequence (ARM PL011 TRM r1p5 section 3.3).
         unsafe {
             let fr = (self.base + FR_OFFSET) as *mut u32;

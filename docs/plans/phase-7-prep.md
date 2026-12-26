@@ -1453,7 +1453,8 @@ release since March) and over a kernel-only PR first.
 - **The pin** is v12.12.0's `limine-binary.tar.gz`, by tag and SHA-256, and `limine.h` from
   `limine-protocol` `877c2d4c` — the commit that release builds against — by SHA-256 too. Each is
   checked before anything is extracted. `tools/qemu-run.sh` runs the Makefile before every image
-  build, so a tree holding the old loader is brought to the pin.
+  build, and the Makefile checks the extracted `BOOTAA64.EFI` against its own hash every time —
+  timestamps alone let a loader from another pin survive, which the whole-branch review found.
 - **The kernel asks for base revision 6** and says what it got: `[limine] base revision 6 el=1` is a
   required marker, and any other revision or exception level is a panic.
 - **`_start` enables FP/SIMD.** Revision 6 enters with `CPACR_EL1` = 0; the kernel is built with
@@ -1472,7 +1473,7 @@ old loader first; the last code commit moved only the loader and the number 3 to
 
 **Proof.** The four boots at each step, in-tree musl, fed and typed: `gpu` 291 checks, `ramfb` 292,
 reboot 7, stubs 138, each full boot failing the other's kind, both screens `typed=yes scrolled=yes`
-at look 1. Nine mutations, each observed and reverted — three device rows removed, the FP enable
+at look 1. Seven mutations, each observed and reverted — three device rows removed, the FP enable
 removed, the request put back to 2, the old loader under the new kernel, the recorded hash zeroed
 (the plan's ledger has what each printed). One has no proof: the mapper's refusal to overwrite an
 occupied slot, which nothing on this machine can make it meet.
@@ -1494,6 +1495,14 @@ occupied slot, which nothing on this machine can make it meet.
 
 No marker moved, and the boot budget is unchanged: the two full boots reach their screen verdict
 within two seconds of where they did, on the fast side.
+
+**What else moved in the tables Limine hands over**, read in its source and not measured here: since
+12.9.1 none of Limine's mappings is global (every kernel and HHDM leaf is `nG`), and since 12.9.0
+non-executable ones are `PXN` as well as `UXN`. Neither is a correctness change for this kernel. The
+first has a cost nobody has measured: every kernel translation is now tagged with the current ASID,
+so the `tlbi aside1` in `switch_ttbr0_with_asid` discards the kernel's own entries on each
+address-space switch (`kmmio`'s device pages, which are global, excepted). The boot is no slower for
+it. Owner: Phase 8, with a kernel-owned TTBR1 tree.
 
 **Left as found:** x86_64 (Phase 8 picks up this pin; on x86 revisions 4 and 5 still exist); entry
 at EL2, which revision 6 permits on a VHE core and the kernel refuses; a kernel-owned TTBR1 tree.

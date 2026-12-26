@@ -27,7 +27,7 @@ kernel image and Limine's direct map; `TTBR0_EL1` (the lower half) holds the cur
 
 ```text
 0xFFFF_FFFF_........   kernel image (.text / .rodata / .data / .bss, embedded boot image)
-0xFFFF_8000_0000_0000   HHDM base — RAM, and the kernel's device pages, at phys + hhdm_offset
+0xFFFF_0000_0000_0000   HHDM base — RAM, and the kernel's device pages, at phys + hhdm_offset
         ... non-canonical hole ...
 0x0000_0001_0000_0000   framebuffer window (16 MiB)
 0x0000_0000_C000_0000   DMA window (1 MiB)
@@ -73,11 +73,11 @@ KiB pages of **Device** memory, read-write at EL1 only and never executable:
 | `gicr`        | `0x080A_0000`, 128 KiB | CPU 0's redistributor, both frames |
 | `virtio-mmio` | `0x0A00_0000`, 16 KiB  | the boot probe and `SYS_DEVIO`     |
 
-`kmmio::init()` is the first statement of `kmain`, because the second is a write to the UART. That
-fixes what it can use: no allocator and no output. Intermediate tables come from a pool of six
-zeroed pages in the kernel's `.bss` (on QEMU `virt` it uses four — one level-2 table and three
-level-3), and a failure is kept and reported as a panic once the UART is up; the `pl011` row is
-first for that reason.
+`kmmio::init()` is the first statement of `kmain`, ahead of the first write to the UART. That fixes
+what it can use: no allocator and no output. Intermediate tables come from a pool of six zeroed
+pages in the kernel's `.bss` (on QEMU `virt` it uses four — one level-2 table and three level-3),
+and a failure is kept and reported as a panic once the UART is up; the `pl011` row is first for that
+reason.
 
 The walk **fills, it never replaces**. It descends through any table Limine already has, installs a
 pool page only in an invalid slot, and refuses — rather than overwrites — a block or a valid page

@@ -6,10 +6,10 @@
 //! not make: Limine base revision 2 maps the whole of `[0, 4 GiB)` into the
 //! Higher Half Direct Map, device registers included, as Normal write-back
 //! memory. From revision 3 — and the kernel asks for 6 — the HHDM maps
-//! memory-map regions only, and QEMU `virt`'s devices are in none. [`init`] installs the ones the kernel itself
-//! touches — the rows of [`WINDOWS`] — into the TTBR1 tree Limine handed over,
-//! as 4 KiB pages of **Device** memory, read-write at EL1 only and never
-//! executable.
+//! memory-map regions only, and QEMU `virt`'s devices are in none. [`init`]
+//! installs the ones the kernel itself touches — the rows of [`WINDOWS`] —
+//! into the TTBR1 tree Limine handed over, as 4 KiB pages of **Device**
+//! memory, read-write at EL1 only and never executable.
 //!
 //! Each device stays where its driver module already looks for it, at
 //! `hhdm + phys`, so nothing but this module knows who made the mapping. A
@@ -101,7 +101,8 @@ const _: () = {
         assert!(w.base.is_multiple_of(PAGE));
         assert!(w.len > 0 && w.len.is_multiple_of(PAGE));
         // Below RAM, which starts at 1 GiB on `virt`: a row inside RAM would
-        // be a device mapping over memory Limine already maps as Normal.
+        // meet Limine's own mapping of it and be refused at boot; say so at
+        // build time instead.
         assert!(w.base + w.len <= 0x4000_0000);
         i += 1;
     }
@@ -187,11 +188,25 @@ const DEVICE_LEAF: u64 = PTE_VALID | PTE_TABLE | PTE_AF | PTE_PXN | PTE_UXN;
 const _: () = assert!(DEVICE_LEAF & (0b11 << 6) == 0); // AP: EL1 read-write only
 const _: () = assert!(DEVICE_LEAF & (1 << 11) == 0); // nG clear
 const _: () = assert!(DEVICE_LEAF & PTE_ADDR_MASK == 0);
+const _: () = assert!(DEVICE_LEAF & 0b11 == 0b11); // valid, and a page at level 3
+const _: () = assert!(DEVICE_LEAF & (1 << 10) != 0); // AF
+const _: () = assert!(DEVICE_LEAF & (1 << 53) != 0 && DEVICE_LEAF & (1 << 54) != 0); // PXN, UXN
+const _: () = assert!(DEVICE_LEAF & (0b11 << 8) == 0); // SH = 0
 
 /// Index into the table at `level` (0–3) for `va`.
 const fn index(va: u64, level: u8) -> usize {
     ((va >> (39 - 9 * level as u32)) & (PTES_PER_LEVEL as u64 - 1)) as usize
 }
+
+// The walk's arithmetic, worked for the HHDM base Limine uses under 4-level
+// paging and the PL011: L0 0, L1 0, L2 72 (0x0900_0000 >> 21), L3 0. Limine
+// may slide the HHDM, but only by whole gibibytes, so L2 and L3 never move.
+const _: () = {
+    let va = 0xFFFF_0000_0000_0000 + PL011_PHYS_BASE as u64;
+    assert!(index(va, 0) == 0 && index(va, 1) == 0 && index(va, 2) == 72 && index(va, 3) == 0);
+    let va = 0xFFFF_0000_0000_0000 + GICR_PHYS_BASE as u64;
+    assert!(index(va, 2) == 64 && index(va, 3) == 160);
+};
 
 /// Map every row of [`WINDOWS`]. Stops at the first refusal; rows before it
 /// stay mapped.

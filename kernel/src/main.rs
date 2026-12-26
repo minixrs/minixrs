@@ -50,10 +50,15 @@ extern "C" fn kmain() -> ! {
     let kmmio = unsafe { arch::aarch64::kmmio::init() };
 
     // Resolve the UART MMIO virtual address before any output: the HHDM
-    // alias `kmmio` just mapped. Without an HHDM response `kmmio` refused
-    // and mapped nothing, so the base stays unset and `Uart` drops writes.
+    // alias `kmmio` just mapped. If the PL011's own row was refused there is
+    // no such mapping, so the base stays unset and `Uart` drops every write
+    // — the panic below included — rather than faulting on each one.
     let hhdm = arch::limine_hhdm_offset().unwrap_or(0);
-    if arch::limine_hhdm_offset().is_some() {
+    let uart_mapped = match &kmmio {
+        Ok(()) => true,
+        Err(r) => r.window != arch::aarch64::kmmio::WINDOWS[0].name,
+    };
+    if uart_mapped {
         arch::set_uart_base(hhdm as usize + arch::PL011_PHYS_BASE);
     }
 
@@ -83,7 +88,7 @@ extern "C" fn kmain() -> ! {
         ),
         None => panic!(
             "limine: the loader did not grant base revision {} (it used {}); \
-             it is older than the pin in external/limine/Makefile",
+             it predates that revision — not the one external/limine/Makefile pins",
             arch::aarch64::limine::BASE_REVISION_WANTED,
             arch::aarch64::limine::base_revision_raw()
         ),

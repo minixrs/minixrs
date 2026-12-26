@@ -150,7 +150,8 @@ The table is one `const` array, each row built from the constant its driver modu
   is.
 - **The MAIR index is read, never written** — the rule in `mmu.rs` stands. `init_device_attr_idx`'s
   scan moves into a function the early mapper calls too; under revision 6 it finds an unused byte
-  (Device-nGnRnE) at index 2. `userland_bootstrap` still prints the forensic `[mair]` line.
+  (Device-nGnRnE) at index 1 where there is no firmware framebuffer and at index 2 where there is.
+  `userland_bootstrap` still prints the forensic `[mair]` line.
 - **TLB.** The walker only fills entries that were invalid, so no break-before-make is owed; it ends
   with `dsb ishst; isb` so the new entries are visible to the next instruction.
 
@@ -176,9 +177,9 @@ behaviour.
 
 read from the tag's second word (which a revision-3-or-later loader sets to the revision it used)
 and from `CurrentEL`. A loader that did not grant 6, or an entry at any level but EL1, is a panic
-naming what was found — after the UART is up, since a v9 loader given this kernel still maps the
-PL011. The existing "base revision unsupported" `else` arm, which prints and carries on, becomes
-that panic.
+naming what was found — after the UART is up, which it is under a v9 loader too: that loader boots
+this kernel at revision 3, and `kmmio` maps the PL011 there as anywhere. The existing "base revision
+unsupported" `else` arm, which prints and carries on, becomes that panic.
 
 **Rejected:** supporting EL2 entry. It needs `CPTR_EL2` and a decision about running the kernel
 under VHE, and no machine this project boots enters there.
@@ -217,10 +218,10 @@ the pin and this section is corrected.
   would show.
 - **`kernel.md`'s rules about the cacheable alias are rewritten**, not annotated: the devio rule,
   the probe's, and the `MAIR` rule's account of what Limine programs.
-- **`[mair] device attr_idx=…`** will print a different index. It is forensic and unasserted.
+- **`[mair] device attr_idx=…`** could have printed a different index; it does not (1 on `gpu`, 2 on
+  `ramfb`, before and after). It is forensic and unasserted.
 - **A developer's `external/limine/dist/`** is refetched on the next boot (B3).
-- **`.github/dependabot.yml`'s comment** and CI's "Fetch Limine bootloader (pinned commit)" step
-  name describe the old fetch.
+- **CI's "Fetch Limine bootloader (pinned commit)" step name** describes the old fetch.
 
 ## 4. Out of scope
 
@@ -257,9 +258,11 @@ any request the kernel does not already make.
 
 `book/src/boot/overview.md` (the entry state, the boot sequence's first step, the pin),
 `book/src/memory/overview.md` ("Limine maps all physical memory" becomes what is mapped and by
-whom), `book/src/build.md`; `docs/conventions/kernel.md`, `build-and-boot.md` and `ci.md`;
-`phase-7-prep.md` (chunk 11 rewritten as built, and the measurements) and `plan.md` (the box, and
-the prep closed); `CHANGELOG.md`; the marker files' commentary; the comments named in §3.
+whom), `book/src/build.md`, `book/src/drivers/overview.md`; `docs/conventions/kernel.md` and
+`build-and-boot.md`; `phase-7-prep.md` (chunk 11 rewritten as built, and the measurements),
+`phase-6-virtio.md` (6.10's debt, paid) and `plan.md` (the box, and the prep closed); the marker
+files' commentary; the comments named in §3. No `CHANGELOG.md` entry: it is one per release of the
+library crates, and none of the five changed.
 
 ## 7. Rulings to check
 
@@ -296,3 +299,13 @@ plan's ledger has the detail and the rulings.
   print, then a kernel exception with EC `0x07`. §1 and §5's mutation row said "no output".
 - **A refusal is one panic line**, `kmmio: <window> page <pa> not mapped: <why>`.
 - **Nothing in B8's list moved a marker.** The numbers are in the phase file.
+- **B1 and B3 gained a second hash.** The whole-branch review found that the extracted
+  `BOOTAA64.EFI` was trusted by timestamp: a loader left by another pin, newer than this pin's
+  tarball, would be booted, and the kernel cannot tell two loaders that both grant revision 6 apart.
+  The Makefile now checks the extracted file against its own SHA-256 on every run and re-extracts on
+  a mismatch. It also uses `sha256sum` where there is one.
+- **§1's table of upstream changes missed two** in the tables Limine hands over — its mappings are
+  no longer global (12.9.1) and non-executable ones are `PXN` (12.9.0). Neither changes what was
+  built; the phase file records the first's unmeasured cost.
+- **`ci.md`, `CHANGELOG.md` and `dependabot.yml`'s comment were listed as owed and are not**:
+  nothing in them was falsified.

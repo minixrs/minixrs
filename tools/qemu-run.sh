@@ -358,7 +358,8 @@ if [[ -n "$BUILD_IMAGE" ]]; then
     # Bring the Limine binary to the pin, on EVERY build of an image and not
     # only when the file is missing: a tree that booted before the pin moved
     # still holds the old loader, and the kernel refuses any loader that does
-    # not grant its base revision. A no-op when the pinned files are present.
+    # not grant its base revision -- but cannot tell apart two that do, so the
+    # Makefile checks the extracted loader against its own hash every time.
     make -s -C "$ROOT/external/limine" >&2
 
     MKIMAGE_ARGS=("$BUILD_IMAGE")

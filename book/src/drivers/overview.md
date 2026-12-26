@@ -2509,9 +2509,9 @@ the line for the first one of a boot. Nothing is parked yet, so the retry it tri
 to do. Both lines print on every boot.
 
 One honest caveat: under QEMU's TCG the Device *attribute* is not observably load-bearing. QEMU's
-PL011 works through a Normal write-back mapping — which is why the kernel's own HHDM alias has
-always been one — so substituting the Normal attribute index changes no marker in the boot log. The
-attribute is proved by construction and assertion, not empirically. The same is true of the
+PL011 works through a Normal write-back mapping — the kernel's own alias of it was one until
+pre-Phase-7 chunk 11 — so substituting the Normal attribute index changes no marker in the boot log.
+The attribute is proved by construction and assertion, not empirically. The same is true of the
 `FR.TXFF` poll (TCG's FIFO never fills) and of the LF→CRLF translation (the log checker matches
 literal substrings and cannot express a carriage return).
 

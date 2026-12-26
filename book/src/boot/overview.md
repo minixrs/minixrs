@@ -17,7 +17,8 @@ The loader is a pinned release — v12.12.0, in `external/limine/Makefile`, whic
 against a SHA-256 before extracting it — and the kernel asks it for **base revision 6** of the
 protocol, the only one Limine 11 and later support on aarch64. The base revision fixes what the
 kernel may assume at entry; the kernel prints the one it was granted and panics on any other, so a
-tree still holding an older loader says so instead of misbehaving.
+loader that predates revision 6 says so instead of misbehaving. (Which Limine 11 or 12 it is, the
+kernel cannot tell; the Makefile's hash check of the extracted binary is what holds that.)
 
 The kernel communicates with Limine through request structs placed in a `.limine_requests` ELF
 section. Limine scans the kernel binary for these (identified by magic IDs), fills in response
