@@ -33,6 +33,15 @@
 # Kernel banner (kernel/src/main.rs)
 minix.rs booting on aarch64
 
+# The loader granted the one Limine base revision the kernel is written for,
+# and entered at EL1 (pre-Phase-7 chunk 11, spec B7). The line is whole: the
+# revision and the level are constants of the kernel and the machine, and any
+# other pair is a kernel panic instead -- a loader older than the pin in
+# external/limine/Makefile (which boots the kernel under its own newest
+# revision), or an entry at EL2. That it printed at all also says `_start`
+# enabled FP/SIMD and `kmmio` mapped the PL011: revision 6 does neither.
+[limine] base revision 6 el=1
+
 # Address-space bring-up: 14 servers + init (arch/aarch64/userland.rs). The tty
 # line is new in slice 5.3, the memory line in 5.7, the mfs line in 5.8, the
 # vblk line (the virtio-blk driver, proc slot 11) in 6.2, the vcon line (the

@@ -39,10 +39,10 @@ const TICK_HZ: u64 = 100;
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     // Map the devices the kernel itself touches, before anything touches
-    // one. From Limine base revision 3 the HHDM holds memory-map regions
-    // only, and no device is in one; `kmmio` installs the PL011, the GIC and
-    // the virtio-mmio slots at `hhdm + phys`, where their modules look for
-    // them. Nothing can be printed yet, so a refusal is kept and reported
+    // one. Under the base revision the kernel asks for, the HHDM holds
+    // memory-map regions only, and no device is in one; `kmmio` installs
+    // the PL011, the GIC and the virtio-mmio slots at `hhdm + phys`, where
+    // their modules look for them. Nothing can be printed yet, so a refusal is kept and reported
     // below — the PL011's row is first, and a refusal of *that* row leaves
     // no way to say so.
     // SAFETY: the first statement of single-threaded boot, at EL1 on
@@ -66,11 +66,29 @@ extern "C" fn kmain() -> ! {
         panic!("{r}");
     }
 
-    if arch::limine_base_revision_supported() {
-        let _ = writeln!(con, "HHDM offset: {hhdm:#018x}");
-    } else {
-        let _ = writeln!(con, "Limine base revision unsupported (loader is too old)");
+    // The loader must have granted the one base revision this kernel is
+    // written for, and entered at EL1 (spec B7). Everything past this point
+    // assumes that revision's entry state; an older loader would have booted
+    // us under its own newest revision instead, and a newer protocol's EL2
+    // entry is not supported. Checked here, not earlier, so it can be said:
+    // every loader that gets this far has had the PL011 mapped by `kmmio`.
+    let el = arch::aarch64::current_el();
+    match arch::aarch64::limine::base_revision_granted() {
+        Some(rev) if rev == arch::aarch64::limine::BASE_REVISION_WANTED && el == 1 => {
+            let _ = writeln!(con, "[limine] base revision {rev} el={el}");
+        }
+        Some(rev) => panic!(
+            "limine: base revision {rev} at EL{el}; this kernel needs revision {} at EL1",
+            arch::aarch64::limine::BASE_REVISION_WANTED
+        ),
+        None => panic!(
+            "limine: the loader did not grant base revision {} (it used {}); \
+             it is older than the pin in external/limine/Makefile",
+            arch::aarch64::limine::BASE_REVISION_WANTED,
+            arch::aarch64::limine::base_revision_raw()
+        ),
     }
+    let _ = writeln!(con, "HHDM offset: {hhdm:#018x}");
 
     proc::init();
     let _ = writeln!(con);

@@ -37,6 +37,12 @@ pub fn limine_hhdm_offset() -> Option<u64> {
     limine::hhdm_offset()
 }
 
-pub fn limine_base_revision_supported() -> bool {
-    limine::base_revision_supported()
+/// The exception level the kernel is running at (`CurrentEL[3:2]`).
+pub fn current_el() -> u64 {
+    let el: u64;
+    // SAFETY: CurrentEL is readable at EL1 and above; no side effects.
+    unsafe {
+        core::arch::asm!("mrs {0}, CurrentEL", out(reg) el, options(nomem, nostack, preserves_flags));
+    }
+    (el >> 2) & 0b11
 }

@@ -508,7 +508,7 @@ jobs:
               exit 1
             fi
           done
-      - name: Fetch Limine bootloader (pinned commit)
+      - name: Fetch Limine bootloader (pinned release, hash-checked)
         run: make -C external/limine
       # The musl sysroot is expensive (a full libc build) and changes only when
       # the submodule or the toolchain does — exactly what the key covers.

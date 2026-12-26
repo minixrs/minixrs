@@ -5,8 +5,8 @@
 //! Until this chunk the kernel reached every device through a mapping it did
 //! not make: Limine base revision 2 maps the whole of `[0, 4 GiB)` into the
 //! Higher Half Direct Map, device registers included, as Normal write-back
-//! memory. From revision 3 the HHDM maps memory-map regions only, and QEMU
-//! `virt`'s devices are in none. [`init`] installs the ones the kernel itself
+//! memory. From revision 3 — and the kernel asks for 6 — the HHDM maps
+//! memory-map regions only, and QEMU `virt`'s devices are in none. [`init`] installs the ones the kernel itself
 //! touches — the rows of [`WINDOWS`] — into the TTBR1 tree Limine handed over,
 //! as 4 KiB pages of **Device** memory, read-write at EL1 only and never
 //! executable.

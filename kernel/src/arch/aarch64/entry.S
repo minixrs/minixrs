@@ -32,12 +32,14 @@
  * compiled kernel code uses `q` registers from kmain's first lines, and
  * trap.S / interrupt.S save and restore them on every entry; the servers
  * and every C program use them at EL0. Limine base revision 6 enters with
- * CPACR_EL1 = 0, under which the first such instruction traps -- before
- * VBAR_EL1 is loaded and before the UART is reachable, so it would be a
- * hang with no output. FPEN = 0b11 is the one encoding that traps neither
- * level. This is the only write of CPACR_EL1 in the kernel. (Under base
- * revisions below 6 the firmware's 0b11 arrived untouched and the write
- * changes nothing.)
+ * CPACR_EL1 = 0, under which the first such instruction traps (ESR EC
+ * 0x07). Where that instruction falls is the compiler's choice: measured
+ * with the write removed, it was a kernel exception two lines after the
+ * banner; had it fallen before `arch::init` loads VBAR_EL1 it would have
+ * been a hang with no output. FPEN = 0b11 is the one encoding that traps
+ * neither level. This is the only write of CPACR_EL1 in the kernel. (Under
+ * base revisions below 6 the firmware's 0b11 arrived untouched and the
+ * write changes nothing.)
  *
  * We don't return; if `kmain` ever does, we spin in WFE.
  */

@@ -1,7 +1,8 @@
 # Pre-Phase-7 chunk 11 — Limine v12, and base revision 6
 
-**Status:** approved 2026-12-26. **Phase file:**
-[`phase-7-prep.md`](../../plans/phase-7-prep.md#chunk-11-limine-v9x-to-the-current-major).
+**Status:** approved 2026-12-26; amended the same day with what implementation found — the decisions
+below read as built, and [§9](#9-corrections-found-in-implementation) lists what changed. **Phase
+file:** [`phase-7-prep.md`](../../plans/phase-7-prep.md#chunk-11-limine-v9x-to-the-current-major).
 **Branch:** `chore/phase-7-prep-chunk-11`.
 
 **Goal:** the bootloader is a supported release. The pin moves from v9.6.7 to v12.12.0, and the
@@ -53,8 +54,8 @@ the header now lives only in the `limine-protocol` repository, at `include/limin
 1. **`CPACR_EL1` is 0.** The kernel target enables NEON, so compiled kernel code uses `q` registers,
    and `trap.S`/`interrupt.S` save and restore them on every entry. Both say why that works: "the
    kernel never writes `CPACR_EL1`, and FPEN arrives as `0b11` from UEFI/Limine". Under revision 6
-   the first FP instruction in `kmain` traps, before `VBAR_EL1` is loaded and before the UART is
-   reachable: a silent hang.
+   the first FP instruction the kernel executes traps (ESR EC `0x07`): a kernel exception if it
+   falls after the vectors are installed, a silent hang if before.
 2. **The `[0, 4 GiB)` direct map is gone.** From revision 3 the HHDM maps memory-map regions only,
    by type; from revision 4 that includes `RESERVED_MAPPED` and ACPI. QEMU `virt`'s devices are in
    no memory-map entry. The kernel reaches four of them at `hhdm + phys`, all through that map: the
@@ -240,8 +241,8 @@ any request the kernel does not already make.
 
   | Mutation                                   | Expected                                                    |
   | ------------------------------------------ | ----------------------------------------------------------- |
-  | the `CPACR_EL1` write removed (B5)         | no kernel output at all: `minix.rs booting on aarch64` lost |
-  | the PL011 row removed (B6)                 | the same                                                    |
+  | the `CPACR_EL1` write removed (B5)         | a kernel exception, EC `0x07`, before any server starts     |
+  | the PL011 row removed (B6)                 | no kernel output at all: `minix.rs booting on aarch64` lost |
   | the GICD row removed                       | a kernel data abort at GIC init, after the banner           |
   | the virtio-mmio row removed                | a kernel data abort at the probe                            |
   | the request put back to revision 2 (B4)    | Limine's own panic; no kernel output                        |
@@ -282,3 +283,16 @@ the shared MAIR scan, and the request moved to revision 3; the four boots and B6
 v9. (3) The Makefile, `qemu-run.sh`, CI's step, the request moved to 6, B7's line and panic; the
 four boots and the remaining mutations. (4) Book, conventions, trackers, changelog, comments. (5)
 Definition of done, B8 re-read, then a fresh whole-branch review of the diff.
+
+## 9. Corrections found in implementation
+
+The decisions above have been rewritten to say what was built; this is the list of what moved. The
+plan's ledger has the detail and the rulings.
+
+- **The module is `kmmio.rs`, not `devmap.rs`.** `[devmap]` already names a device page mapped into
+  a driver's address space.
+- **Without the `CPACR_EL1` write the kernel does not hang silently.** The first FP instruction this
+  build executes comes after the vectors are installed: the banner, B7's line and the HHDM line
+  print, then a kernel exception with EC `0x07`. §1 and §5's mutation row said "no output".
+- **A refusal is one panic line**, `kmmio: <window> page <pa> not mapped: <why>`.
+- **Nothing in B8's list moved a marker.** The numbers are in the phase file.
