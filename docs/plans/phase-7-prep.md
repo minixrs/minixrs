@@ -1473,10 +1473,10 @@ old loader first; the last code commit moved only the loader and the number 3 to
 
 **Proof.** The four boots at each step, in-tree musl, fed and typed: `gpu` 291 checks, `ramfb` 292,
 reboot 7, stubs 138, each full boot failing the other's kind, both screens `typed=yes scrolled=yes`
-at look 1. Seven mutations, each observed and reverted — three device rows removed, the FP enable
-removed, the request put back to 2, the old loader under the new kernel, the recorded hash zeroed
-(the plan's ledger has what each printed). One has no proof: the mapper's refusal to overwrite an
-occupied slot, which nothing on this machine can make it meet.
+at look 1. Eight mutations, each observed and reverted — three device rows removed, the FP enable
+removed, the request put back to 2, the old loader under the new kernel, the recorded hash zeroed,
+the table pool shrunk to two pages (the plan's ledger has what each printed). One has no proof: the
+mapper's refusal to overwrite an occupied slot, which nothing on this machine can make it meet.
 
 **Measured, v9.6.7 at revision 2 against v12.12.0 at revision 6** (2026-12-26, this machine):
 

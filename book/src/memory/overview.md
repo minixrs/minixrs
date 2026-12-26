@@ -82,7 +82,8 @@ reason.
 The walk **fills, it never replaces**. It descends through any table Limine already has, installs a
 pool page only in an invalid slot, and refuses — rather than overwrites — a block or a valid page
 where a device page should go. Since no existing translation changes, no TLB invalidation is owed; a
-`dsb ishst; isb` makes the new entries visible before the next instruction.
+`dsb ishst; isb` makes the new entries visible before the next instruction — on every return, a
+refusal included, because the refusal is reported through the UART page just installed.
 
 The memory type comes from the same rule drivers' device pages follow
 ([Device memory](../drivers/overview.md#device-memory-read-the-mair-never-write-it)): the kernel

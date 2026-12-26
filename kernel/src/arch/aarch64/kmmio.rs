@@ -209,13 +209,37 @@ const _: () = {
 };
 
 /// Map every row of [`WINDOWS`]. Stops at the first refusal; rows before it
-/// stay mapped.
+/// stay mapped — and usable: the barrier that makes new entries visible runs
+/// on **every** return, because a refusal after the PL011's row is reported
+/// through the page that row just installed.
 ///
 /// # Safety
 ///
 /// Once, first thing in single-threaded boot, at EL1 on the tables Limine
 /// handed over, with interrupts masked.
 pub unsafe fn init() -> Result<(), Refusal> {
+    // SAFETY: the caller's contract is `install`'s.
+    let result = unsafe { install() };
+
+    // Make whatever was installed visible to the walker before the next
+    // instruction touches a device: the architecture requires a DSB between
+    // writing a translation table entry and relying on it, and an ISB after.
+    // No TLBI: only invalid entries were filled. Deliberately NOT `nomem` —
+    // the stores this orders are memory writes, and that option would tell
+    // the compiler they may move across it.
+    // SAFETY: barriers only.
+    unsafe {
+        core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
+    }
+    result
+}
+
+/// The walk itself. Returns without a barrier; only [`init`] may call it.
+///
+/// # Safety
+///
+/// As for [`init`].
+unsafe fn install() -> Result<(), Refusal> {
     let first = &WINDOWS[0];
     let fail = |why| Refusal {
         window: first.name,
@@ -286,11 +310,5 @@ pub unsafe fn init() -> Result<(), Refusal> {
         }
     }
 
-    // Make the new entries visible to the walker before the next instruction
-    // touches a device. No TLBI: only invalid entries were filled.
-    // SAFETY: barriers only.
-    unsafe {
-        core::arch::asm!("dsb ishst", "isb", options(nomem, nostack, preserves_flags));
-    }
     Ok(())
 }

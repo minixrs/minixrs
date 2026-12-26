@@ -40,7 +40,8 @@ Limine  (external/limine/dist/BOOTAA64.EFI)
   ▼
 _start  (kernel/src/arch/aarch64/entry.S)
   │  CPU at EL1, MMU on, interrupts masked, FP/SIMD off, SP = Limine-allocated stack
-  │  enable FP/SIMD (CPACR_EL1.FPEN), zero the frame pointer, branch to kmain()
+  │  zero the frame pointer, enable FP/SIMD (CPACR_EL1.FPEN), switch to SP_EL1, branch to
+  │  kmain()
   ▼
 kmain()  (kernel/src/main.rs)
   │  1. kmmio::init() — map the PL011, the GIC and the virtio-mmio slots as Device pages at

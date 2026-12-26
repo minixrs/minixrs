@@ -153,7 +153,8 @@ The table is one `const` array, each row built from the constant its driver modu
   (Device-nGnRnE) at index 1 where there is no firmware framebuffer and at index 2 where there is.
   `userland_bootstrap` still prints the forensic `[mair]` line.
 - **TLB.** The walker only fills entries that were invalid, so no break-before-make is owed; it ends
-  with `dsb ishst; isb` so the new entries are visible to the next instruction.
+  with `dsb ishst; isb` — on every return, a refusal included, since a refusal is reported through
+  the PL011 page just installed — so the new entries are visible to the next instruction.
 
 This is the part of the chunk that is new kernel mechanism. What it buys beyond the upgrade: kernel
 MMIO becomes Device memory for the first time, and a stray kernel access below 4 GiB faults instead

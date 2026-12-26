@@ -60,7 +60,9 @@ all: $(LIMINE_TARBALL) $(LIMINE_H_PIN)
 		echo "==> Extracting Limine $(LIMINE_VERSION)..."; \
 		tar xzf $(LIMINE_TARBALL) --strip-components=1 -C $(DIST) limine-binary/BOOTAA64.EFI && \
 		echo "$(LIMINE_EFI_SHA256)  $(DIST)/BOOTAA64.EFI" | $(SHA256SUM) -c -; }
-	@cmp -s $(LIMINE_H_PIN) $(DIST)/limine.h || cp $(LIMINE_H_PIN) $(DIST)/limine.h
+	@echo "$(LIMINE_H_SHA256)  $(DIST)/limine.h" | $(SHA256SUM) -c - >/dev/null 2>&1 || { \
+		cp $(LIMINE_H_PIN) $(DIST)/limine.h && \
+		echo "$(LIMINE_H_SHA256)  $(DIST)/limine.h" | $(SHA256SUM) -c -; }
 
 # Download to a temporary name, verify, then rename: a file under the pinned
 # name has always passed its check.

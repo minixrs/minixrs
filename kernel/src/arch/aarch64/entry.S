@@ -4,7 +4,8 @@
  * minix.rs aarch64 kernel entry point.
  *
  * Limine has already:
- *   - placed the CPU in EL1 with the MMU enabled and translation tables set up,
+ *   - placed the CPU in EL1 (on this machine; see kmain's check) with the MMU
+ *     enabled and translation tables set up,
  *   - allocated a stack and pointed SP at it,
  *   - masked interrupts (DAIF all set),
  *   - mapped this kernel image at its link address (higher half),
