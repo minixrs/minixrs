@@ -1119,15 +1119,18 @@ bigprog ok: bss pages mapped
 # of the five (the fifth, in the boots read for this file).
 name=fileio src=grant entry=
 
-# open + read of /etc/motd, the bytes READ written to fd 1 behind the prefix --
-# printed only if they equal ROOTFS_MOTD, and only if read(fd, NULL, 0) also
-# answered 0 (a zero-length read must not pre-fault its buffer, or a NULL one
-# would kill the process). THE PREFIX IS REQUIRED: the battery already prints
-# ROOTFS_MOTD verbatim, and expectations match first occurrences, so a bare motd
-# line would be satisfied by the battery whether or not fileio ever ran. Mutation-
-# tested: a shim that stops stripping musl's O_LARGEFILE gets EINVAL from VFS's
-# O_KNOWN check on every open, and this turns into `read FAIL open`.
-minix.rs fileio: read minix.rs rootfs: motd from MFS
+# open + read of /etc/motd -- printed only if the bytes read equal ROOTFS_MOTD
+# (n= is their count), and only if read(fd, NULL, 0) also answered 0 (a
+# zero-length read must not pre-fault its buffer, or a NULL one would kill the
+# process). THE BYTES ARE NOT ECHOED: until pre-Phase-7 chunk 9 this line was
+# the prefix followed by the motd text, which made the battery's bare motd
+# marker above a substring of it -- and markers match by substring, so a boot
+# whose battery never printed the file still passed that marker. Mutation-
+# tested (chunk 9): a battery that skips its motd write now fails that marker
+# and nothing else. Mutation-tested: a shim that stops stripping musl's
+# O_LARGEFILE gets EINVAL from VFS's O_KNOWN check on every open, and this
+# turns into `read FAIL open`.
+minix.rs fileio: read ok n=31
 
 # VFS_LSEEK end to end from C: SEEK_CUR reports the 31 bytes the read consumed,
 # SEEK_SET 0 plus a re-read returns identical bytes, and a seek 2 MiB past end

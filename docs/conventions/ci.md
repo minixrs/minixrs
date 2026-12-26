@@ -576,7 +576,7 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   [fed](./build-and-boot.md#fed-boots), typed boot; one that lacks its feeder or its dumper loses
   the host-helped lines of [Markers](./testing-and-markers.md#markers) on top — `hello`'s five
   (`hello: Hello from C!`, `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok
-  match=1`), `fileio`'s ten (`fileio: read`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf
+  match=1`), `fileio`'s ten (`fileio: read ok`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf
   ok`, `seek-hole ok`, `brk ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two (`args: argc=1
   argv[0]=args`, `args: two-file ok sum=350`), VFS's `[diag vfs] pm-exit reset closed=1`, since
   `worker` leaves no descriptor open for the exit reset to close, and the seven pre-Phase-7 chunk 8

@@ -164,11 +164,13 @@ static void fail(const char *name, const char *what, long rc, int err)
 /* ------------------------------------------------------------------------- */
 
 /*
- * read: open + read of /etc/motd, written to fd 1 behind a prefix.
+ * read: open + read of /etc/motd, compared with the literal; the line gives
+ * the count read.
  *
- * The bytes printed are the bytes READ, not the literal -- the literal only
- * decides whether to print them. So the marker's tail is MFS's content
- * arriving at the console through this process.
+ * The bytes themselves are NOT echoed. They were, behind the prefix, and the
+ * battery's bare motd line was then a substring of this one: the boot check
+ * matches by substring, so this line satisfied the battery's marker whether
+ * or not the battery ever printed it.
  *
  * Also the zero-length read (Review Focus 2): read(fd, NULL, 0) must answer 0.
  * The shim must not pre-fault a zero-length buffer -- a NULL pre-fault would
@@ -207,7 +209,9 @@ static void check_read(void)
 
 	(void)close(fd);
 	begin("read");
-	put_bytes(buf, MOTD_LEN);
+	put_str("ok n=");
+	put_num((long)MOTD_LEN);
+	put_str("\n");
 	emit();
 }
 
