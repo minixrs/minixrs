@@ -7,6 +7,7 @@ pub mod exception;
 pub mod framebuffer;
 pub mod gic;
 pub mod irq;
+pub mod kmmio;
 pub mod limine;
 pub mod mmu;
 pub mod timer;

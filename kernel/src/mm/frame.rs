@@ -251,10 +251,10 @@ pub fn alloc_frame() -> Option<Frame> {
         // reused frame would seed page tables with garbage PTEs and leak one
         // address space's data into another. `next` is already captured above,
         // so wiping the intrusive node here is fine.
-        // SAFETY: HHDM covers this PA (Limine base revision 2 blanket-maps
-        // [0, 4 GiB)), the frame is exclusively ours now, and HHDM is cacheable
-        // normal memory — no MMIO side-channel that would require
-        // `write_volatile`.
+        // SAFETY: HHDM covers this PA (a frame of a `MEMMAP_USABLE` region,
+        // which every Limine base revision maps), the frame is exclusively
+        // ours now, and its HHDM alias is cacheable normal memory — no MMIO
+        // side-channel that would require `write_volatile`.
         unsafe {
             ptr::write_bytes(crate::mm::phys_to_hhdm(pa), 0, FRAME_SIZE);
         }
@@ -272,10 +272,11 @@ pub fn alloc_frame() -> Option<Frame> {
             // intermediate tables to start all-invalid, and zero pages are
             // what user-mode brk/mmap expects too. Cost: one 4 KiB memset,
             // amortized over the frame's lifetime.
-            // SAFETY: HHDM covers this PA (Limine base revision 2 blanket-maps
-            // [0, 4 GiB)), the frame is exclusively ours, and HHDM is
-            // cacheable normal memory — no MMIO side-channel that would
-            // require `write_volatile`.
+            // SAFETY: HHDM covers this PA (a frame of a `MEMMAP_USABLE`
+            // region, which every Limine base revision maps), the frame is
+            // exclusively ours, and its HHDM alias is cacheable normal
+            // memory — no MMIO side-channel that would require
+            // `write_volatile`.
             unsafe {
                 ptr::write_bytes(crate::mm::phys_to_hhdm(pa), 0, FRAME_SIZE);
             }

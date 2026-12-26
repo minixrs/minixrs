@@ -120,7 +120,7 @@ to every kernel crate with a boot-time cost of its own — not this chunk's.
 
 ### B6. The kernel maps its own devices, at the addresses it already uses
 
-A new `kernel/src/arch/aarch64/devmap.rs` installs four ranges into Limine's TTBR1 tree at `hhdm +
+A new `kernel/src/arch/aarch64/kmmio.rs` installs four ranges into Limine's TTBR1 tree at `hhdm +
 phys`, as **4 KiB pages of Device memory**, read-write, never executable, EL1 only:
 
 | Device      | Physical range               | Pages |
@@ -230,7 +230,7 @@ any request the kernel does not already make.
 ## 5. Verification
 
 - **Host:** fmt, both clippies, the workspace tests, rustdoc, DCO, dprint, links. The kernel has no
-  host tests; `devmap`'s index arithmetic is `const`-asserted where it can be.
+  host tests; `kmmio`'s index arithmetic is `const`-asserted where it can be.
 - **Boots, each fed and typed, at each of B9's two steps:** `gpu` full, the reboot, `ramfb` full,
   the stubs set — each full boot passing its own kind and failing the other's, both screen verdicts
   on both full boots. `ramfb` is the one that matters most: it is the boot on which Limine hands the
@@ -277,7 +277,7 @@ the prep closed); `CHANGELOG.md`; the marker files' commentary; the comments nam
 ## 8. Tasks, in outline
 
 The plan is written after approval. (0) Baseline on `main`: B8's measurements, and whether v9.6.7
-grants revision 3. (1) `entry.S`'s `CPACR_EL1` write; boots under v9, revision 2. (2) `devmap.rs`,
+grants revision 3. (1) `entry.S`'s `CPACR_EL1` write; boots under v9, revision 2. (2) `kmmio.rs`,
 the shared MAIR scan, and the request moved to revision 3; the four boots and B6's mutations under
 v9. (3) The Makefile, `qemu-run.sh`, CI's step, the request moved to 6, B7's line and panic; the
 four boots and the remaining mutations. (4) Book, conventions, trackers, changelog, comments. (5)

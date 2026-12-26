@@ -116,6 +116,41 @@ pub const MAIR_DEVICE_NGNRNE: u8 = 0x00;
 /// mapping attempted before this ran.
 static DEVICE_ATTR_IDX: AtomicU64 = AtomicU64::new(ATTR_IDX_NORMAL);
 
+fn read_mair() -> u64 {
+    let mair: u64;
+    // SAFETY: MAIR_EL1 is readable at EL1; no side effects, and a read cannot
+    // perturb any live mapping.
+    unsafe {
+        asm!("mrs {0}, mair_el1", out(reg) mair, options(nomem, nostack, preserves_flags));
+    }
+    mair
+}
+
+/// The MAIR index a device mapping may use, and the byte found there: an
+/// exact [`MAIR_DEVICE_NGNRE`] in bytes **1..8** if there is one, else the
+/// first [`MAIR_DEVICE_NGNRNE`]. `None` if all seven are programmed to
+/// something else. Byte 0 is Normal-WB and is never a candidate.
+///
+/// Reads `MAIR_EL1` and nothing else, so it may run before anything is set
+/// up: `kmmio::init` calls it for the kernel's own device pages, before the
+/// UART, and [`init_device_attr_idx`] calls it again for the drivers'. Both
+/// get the same answer, because nothing writes the register in between — or
+/// ever.
+pub fn find_device_attr_idx() -> Option<(u64, u8)> {
+    let mair = read_mair();
+    let byte_at = |i: u32| ((mair >> (8 * i)) & 0xFF) as u8;
+    // Prefer nGnRE, then nGnRnE. Two passes rather than one, so a board that
+    // happens to program both gets the encoding D1 asked for.
+    for want in [MAIR_DEVICE_NGNRE, MAIR_DEVICE_NGNRNE] {
+        for i in 1..8u32 {
+            if byte_at(i) == want {
+                return Some((i as u64, want));
+            }
+        }
+    }
+    None
+}
+
 /// Pick the MAIR index device mappings will use, and record it for
 /// [`device_attr_idx`]. Call once from `userland_bootstrap`, before any
 /// `Prot::DEVICE_RW` mapping is installed.
@@ -128,28 +163,8 @@ pub fn init_device_attr_idx() {
     use crate::arch::aarch64::uart::Pl011;
     use core::fmt::Write;
 
-    let mair: u64;
-    // SAFETY: MAIR_EL1 is readable at EL1; no side effects, and a read cannot
-    // perturb any live mapping.
-    unsafe {
-        asm!("mrs {0}, mair_el1", out(reg) mair, options(nomem, nostack, preserves_flags));
-    }
-    let byte_at = |i: u32| ((mair >> (8 * i)) & 0xFF) as u8;
-
-    // Prefer nGnRE, then nGnRnE. Two passes rather than one, so a board that
-    // happens to program both gets the encoding D1 asked for.
-    let mut found: Option<(u64, u8)> = None;
-    for want in [MAIR_DEVICE_NGNRE, MAIR_DEVICE_NGNRNE] {
-        for i in 1..8u32 {
-            if byte_at(i) == want {
-                found = Some((i as u64, want));
-                break;
-            }
-        }
-        if found.is_some() {
-            break;
-        }
-    }
+    let mair = read_mair();
+    let found = find_device_attr_idx();
 
     let (idx, value) = match found {
         Some(v) => v,

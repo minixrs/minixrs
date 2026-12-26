@@ -49,19 +49,17 @@ static REQUESTS_END_MARKER: [u64; 2] = [0xadc0e0531bb10d03, 0x9572709f31764c62];
 // [2] to 0 if it supports the requested revision, otherwise leaves it
 // non-zero. Index [1] may be replaced by the loaded revision.
 //
-// We request revision 2 (not 3) deliberately: under revision 3, Limine
-// drops the 0..4 GiB blanket HHDM map and only maps explicit memmap
-// regions. QEMU virt's PL011 at phys 0x0900_0000 is *not* in the memmap
-// as a usable type, so revision 3 leaves it unmapped and any early UART
-// write data-aborts before we have an MMU helper to fix it. Revision 2
-// keeps the [0, 4 GiB) → HHDM mapping, which covers PL011 directly.
-// Phase 2 (proper MMU + device-memory mapping) will move this back to 3.
+// We request revision 3: the HHDM maps only the memory-map regions that are
+// usable, bootloader-reclaimable, the kernel and its modules, or a
+// framebuffer. The `[0, 4 GiB)` blanket map of revisions 0-2 is gone, and
+// with it every device mapping the kernel used to inherit; `kmmio` installs
+// the kernel's own (pre-Phase-7 chunk 11, spec B6).
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static BASE_REVISION: [AtomicU64; 3] = [
     AtomicU64::new(0xf9562b2d5c95a6c8),
     AtomicU64::new(0x6a7b384944536bdc),
-    AtomicU64::new(2),
+    AtomicU64::new(3),
 ];
 
 pub fn base_revision_supported() -> bool {

@@ -38,17 +38,33 @@ const TICK_HZ: u64 = 100;
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
-    // Resolve the UART MMIO virtual address before any output. Limine maps
-    // PL011 into the HHDM (under base revision 2, the [0, 4 GiB) blanket
-    // map covers device memory); we fall back to the physical address if
-    // the bootloader didn't populate the response.
+    // Map the devices the kernel itself touches, before anything touches
+    // one. From Limine base revision 3 the HHDM holds memory-map regions
+    // only, and no device is in one; `kmmio` installs the PL011, the GIC and
+    // the virtio-mmio slots at `hhdm + phys`, where their modules look for
+    // them. Nothing can be printed yet, so a refusal is kept and reported
+    // below — the PL011's row is first, and a refusal of *that* row leaves
+    // no way to say so.
+    // SAFETY: the first statement of single-threaded boot, at EL1 on
+    // Limine's tables with interrupts masked; the only call.
+    let kmmio = unsafe { arch::aarch64::kmmio::init() };
+
+    // Resolve the UART MMIO virtual address before any output: the HHDM
+    // alias `kmmio` just mapped. Without an HHDM response `kmmio` refused
+    // and mapped nothing, so the base stays unset and `Uart` drops writes.
     let hhdm = arch::limine_hhdm_offset().unwrap_or(0);
-    arch::set_uart_base(hhdm as usize + arch::PL011_PHYS_BASE);
+    if arch::limine_hhdm_offset().is_some() {
+        arch::set_uart_base(hhdm as usize + arch::PL011_PHYS_BASE);
+    }
 
     arch::init();
 
     let mut con = uart::Uart::new();
     let _ = writeln!(con, "minix.rs booting on aarch64");
+
+    if let Err(r) = kmmio {
+        panic!("{r}");
+    }
 
     if arch::limine_base_revision_supported() {
         let _ = writeln!(con, "HHDM offset: {hhdm:#018x}");
