@@ -516,7 +516,8 @@ the prep.
 - [x] **Chunk 9** — the ramdisk ruling (H7): the ramdisk root retired, and a firmware-framebuffer CI
       boot in its place
 - [x] **Chunk 10** — Phase 7 tracker + slicing session
-- [ ] **Chunk 11** — Limine: `v9.x` to the current major
+- [x] **Chunk 11** — Limine: `v9.x` to the current major — v12.12.0 at base revision 6; the kernel
+      enables FP/SIMD and maps its own devices
 
 ### Phase 7: Userland
 

@@ -128,8 +128,9 @@ On aarch64 the memory type of a page comes from its descriptor's 3-bit `AttrIndx
 selects one of eight bytes in `MAIR_EL1`. The obvious move — program a byte with a Device encoding —
 is the one thing the kernel must not do. Changing byte *i* retroactively changes the memory type of
 **every live mapping** that uses `AttrIndx=i`, and that includes Limine's TTBR1 kernel and HHDM
-mappings, whose indices this codebase has no way to enumerate. Turning the HHDM into Device memory
-would be silent, unrecoverable corruption.
+mappings. Turning the HHDM into Device memory would be silent, unrecoverable corruption. (The base
+revision the kernel now asks for does say which indices Limine uses — 0 and 1 — so a write to
+another would be legal; reading is still sufficient, and the rule stands.)
 
 So `mmu::init_device_attr_idx()` **reads** `MAIR_EL1` and reuses an index that already encodes a
 Device type. The observation that makes reading sufficient: an *unprogrammed* MAIR byte reads
@@ -140,9 +141,12 @@ Reading changes nothing, so no barrier or TLB invalidation is needed.
 Only two encodings qualify. `0x04` (Device-nGnRE) is preferred; `0x00` (Device-nGnRnE) is stricter
 and accepted. Device-nGRE would permit *gathering*, so two data-register stores could merge into one
 and lose a character; Device-GRE would additionally permit reordering the store ahead of its poll.
-On QEMU with Limine today the scan settles on index 1 — reported as `[mair] device attr_idx=1
-byte=0x00`, which is forensic output and deliberately *not* a boot-log marker, since which index is
-free depends on the bootloader.
+On QEMU with Limine today the scan settles on index 1 on the default machine and index 2 on the
+`ramfb` one, where index 1 is the framebuffer's — reported as `[mair] device attr_idx=1 byte=0x00`,
+which is forensic output and deliberately *not* a boot-log marker, since which index is free depends
+on the bootloader and the machine. The kernel's own device pages
+([The kernel's device mappings](../memory/overview.md#the-kernels-device-mappings)) use the same
+index, found by the same scan before the UART is up.
 
 ## `Prot.device` and the RAM/device invariant
 
@@ -176,11 +180,11 @@ or double-free bug into an untraceable leak.
 Two further consequences:
 
 - **Fork re-maps a device leaf, it does not copy it.** MMIO is inherently shared, and copying 4 KiB
-  of live device registers through the cacheable HHDM alias would read side-effecting registers into
-  RAM.
+  of live device registers through the HHDM would read side-effecting registers into RAM — or fault,
+  since the kernel maps there only the devices it touches itself.
 - **`mm::uaccess` refuses a device leaf as copy source or destination** (`EFAULT`), closing the hole
-  where a process grants a peer its own register window and the kernel then touches MMIO through a
-  cacheable alias.
+  where a process grants a peer its own register window and the kernel then touches MMIO on its
+  behalf.
 
 Because TTY never exits, the teardown path's device arm would be untested code sitting on a live
 landmine — and a missing guard is a kernel panic, not a leak. So `userland_bootstrap` runs a small
@@ -492,13 +496,14 @@ The rules are a pure function, `kernel-shared::virtio::devio_check`, host-tested
 
 So the boundary is the **slot**, 0x200 bytes, not the page: the probe's rule that no driver is
 handed a neighbour's registers holds more tightly for a devio driver than for a mapped one. The
-kernel performs the admitted access through the HHDM, as the probe's own reads are made, volatile
-and at exactly the checked width (`kernel/src/system/do_devio.rs`). **Before every write it issues
-`dsb st`**: the driver filled its rings through its own Normal mapping of the DMA run, and those
-stores must reach the device before a write such as `QueueNotify` does — the ordering
-`Transport::notify` promises. Only the five virtio driver rows have the call in their kernel-call
-mask; every other `SRV_T` row has it cleared, so anyone else hears `ECALLDENIED` before the check
-runs.
+kernel performs the admitted access at the slot's HHDM address — Device memory, one of
+[the kernel's own device mappings](../memory/overview.md#the-kernels-device-mappings) — as the
+probe's own reads are made, volatile and at exactly the checked width
+(`kernel/src/system/do_devio.rs`). **Before every write it issues `dsb st`**: the driver filled its
+rings through its own Normal mapping of the DMA run, and those stores must reach the device before a
+write such as `QueueNotify` does — the ordering `Transport::notify` promises. Only the five virtio
+driver rows have the call in their kernel-call mask; every other `SRV_T` row has it cleared, so
+anyone else hears `ECALLDENIED` before the check runs.
 
 The price is a kernel call per register access: bring-up is a few dozen, and the steady state a
 handful per interrupt — read `InterruptStatus`, acknowledge it, notify. On the default machine that

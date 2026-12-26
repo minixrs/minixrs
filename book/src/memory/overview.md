@@ -27,7 +27,7 @@ kernel image and Limine's direct map; `TTBR0_EL1` (the lower half) holds the cur
 
 ```text
 0xFFFF_FFFF_........   kernel image (.text / .rodata / .data / .bss, embedded boot image)
-0xFFFF_8000_0000_0000   HHDM base — all physical memory mapped at phys + hhdm_offset
+0xFFFF_8000_0000_0000   HHDM base — RAM, and the kernel's device pages, at phys + hhdm_offset
         ... non-canonical hole ...
 0x0000_0001_0000_0000   framebuffer window (16 MiB)
 0x0000_0000_C000_0000   DMA window (1 MiB)
@@ -53,10 +53,43 @@ minix.rs uses a 4 KB granule with 4-level translation:
 | L3    | [20:12] | 4 KB            |
 
 `TTBR0_EL1` holds the current process's tables and is swapped (tagged with the process's ASID) on
-every context switch; `TTBR1_EL1` holds the shared kernel mapping and never changes. Limine maps all
-physical memory contiguously at `hhdm_offset`, so the kernel reaches any physical address as `phys +
-hhdm_offset` with no temporary mapping windows — every free frame, page table, and message buffer
-the kernel touches is addressed this way.
+every context switch; `TTBR1_EL1` holds the shared kernel mapping and is never rewritten. Limine
+maps RAM contiguously at `hhdm_offset`, so the kernel reaches any frame as `phys + hhdm_offset` with
+no temporary mapping windows — every free frame, page table, and message buffer the kernel touches
+is addressed this way.
+
+### The kernel's device mappings
+
+Limine maps memory, not devices. Under the base revision the kernel asks for, the direct map holds
+the memory map's RAM-like regions and nothing else; a kernel access to any other physical address
+faults. The kernel itself touches four device ranges, and `kernel/src/arch/aarch64/kmmio.rs` maps
+them — into the `TTBR1` tree Limine handed over, at the same `phys + hhdm_offset` addresses, as 4
+KiB pages of **Device** memory, read-write at EL1 only and never executable:
+
+| Window        | Physical range         | Used by                            |
+| ------------- | ---------------------- | ---------------------------------- |
+| `pl011`       | `0x0900_0000`, 4 KiB   | the kernel's console output        |
+| `gicd`        | `0x0800_0000`, 64 KiB  | the interrupt distributor          |
+| `gicr`        | `0x080A_0000`, 128 KiB | CPU 0's redistributor, both frames |
+| `virtio-mmio` | `0x0A00_0000`, 16 KiB  | the boot probe and `SYS_DEVIO`     |
+
+`kmmio::init()` is the first statement of `kmain`, because the second is a write to the UART. That
+fixes what it can use: no allocator and no output. Intermediate tables come from a pool of six
+zeroed pages in the kernel's `.bss` (on QEMU `virt` it uses four — one level-2 table and three
+level-3), and a failure is kept and reported as a panic once the UART is up; the `pl011` row is
+first for that reason.
+
+The walk **fills, it never replaces**. It descends through any table Limine already has, installs a
+pool page only in an invalid slot, and refuses — rather than overwrites — a block or a valid page
+where a device page should go. Since no existing translation changes, no TLB invalidation is owed; a
+`dsb ishst; isb` makes the new entries visible before the next instruction.
+
+The memory type comes from the same rule drivers' device pages follow
+([Device memory](../drivers/overview.md#device-memory-read-the-mair-never-write-it)): the kernel
+reads `MAIR_EL1` for an index that encodes a Device type and never writes the register.
+
+A device only a driver touches has no row here — its page is mapped into that driver's own address
+space. A row is owed by anything new that kernel code reads or writes directly.
 
 ## Physical frame allocator
 
