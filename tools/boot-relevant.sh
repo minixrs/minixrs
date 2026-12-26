@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
 # tools/boot-relevant.sh -- decide whether a change can affect the QEMU boot,
-# i.e. whether CI's `qemu-smoke` job has anything to prove.
+# i.e. whether CI's `qemu-smoke` job has anything to prove. The advisory `miri`
+# job skips on the same answer, so a path on the list must not be read by a
+# host test either.
 #
 #   usage: tools/boot-relevant.sh <range>      # e.g. <base-sha>...<head-sha>
 #          tools/boot-relevant.sh --self-test  # prove the classifier both ways

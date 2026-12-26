@@ -267,8 +267,8 @@ verification for kernel code, and CI smoke-boots it (below).
 
 `.github/workflows/ci.yml` runs on every PR and on pushes to `main`. It has thirteen jobs. Eleven
 are gates that run in parallel — the same eleven the repository's `docs/conventions/ci.md` counts;
-`qemu-smoke` first waits on `boot-scope`, which is a classifier rather than a gate, and `sonar`
-waits on `coverage`:
+`qemu-smoke` and `miri` first wait on `boot-scope`, which is a classifier rather than a gate, and
+`sonar` waits on `coverage`:
 
 | Job             | Blocking? | What it checks                                                                                                                                                                                                          |
 | --------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -281,7 +281,7 @@ waits on `coverage`:
 | `dco`           | yes       | every commit in the PR carries a `Signed-off-by:` trailer (pull requests only)                                                                                                                                          |
 | `geiger`        | advisory  | `unsafe` surface report (per package, kernel filtered out)                                                                                                                                                              |
 | `miri`          | advisory  | UB check on the host-testable crates                                                                                                                                                                                    |
-| `boot-scope`    | —         | classifies the change with `tools/boot-relevant.sh`; `qemu-smoke` skips the boots when it says docs-only                                                                                                                |
+| `boot-scope`    | —         | classifies the change with `tools/boot-relevant.sh`; `qemu-smoke` and `miri` skip when it says docs-only                                                                                                                |
 | `qemu-smoke`    | yes       | boots the kernel four times — the default machine, a reboot of that image, the `ramfb` machine, the demo stubs — greps the serial logs, types, checks the screen and the network captures                               |
 | `coverage`      | yes       | `cargo-llvm-cov` → `lcov.info` (kernel excluded)                                                                                                                                                                        |
 | `sonar`         | —         | feeds LCOV to SonarQube Cloud                                                                                                                                                                                           |

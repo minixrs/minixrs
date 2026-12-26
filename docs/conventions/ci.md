@@ -98,6 +98,11 @@ whole-project picture.
   whenever `boot-scope` did not *succeed*, so a broken classifier costs a boot rather than waving
   every PR through. Add a path to the skip list only if the kernel build provably never reads it,
   and add a self-test case with it
+- **`miri` skips on docs-only PRs too**, on `boot-scope`'s answer and with the same `if:` as
+  `qemu-smoke`, so it also runs whenever the classifier did not succeed. It is the slowest job
+  (about 20 minutes against the boot's 10), and on a docs PR it was the only thing left running. A
+  path on the skip list must therefore not be read by a host test of any crate on the `miri` job's
+  `-p` list either; none is today
 - `qemu-smoke` runs on the free `ubuntu-24.04-arm` runner and boots the kernel **four times**
   through the cargo runner (three until pre-Phase-7 chunk 6), each boot asserting exit 124, the
   timeout status a healthy run must produce:

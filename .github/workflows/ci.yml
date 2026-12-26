@@ -279,6 +279,16 @@ jobs:
 
   miri:
     name: miri (advisory)
+    needs: boot-scope
+    # Skipped on a docs-only PR, on the same answer and the same fail-safe
+    # reading as qemu-smoke below: it runs unless boot-scope *succeeded* and
+    # said docs-only. It is the slowest job (about 20 minutes), and a change
+    # confined to the classifier's skip list cannot alter a host test: no
+    # crate on the `-p` list reads a file from that list.
+    if: >-
+      !cancelled() &&
+      (needs.boot-scope.result != 'success' ||
+       needs.boot-scope.outputs.boot == 'true')
     runs-on: ubuntu-latest
     # Advisory: miri may be unavailable for the very latest nightly, and only the
     # pure crates below are testable under it (minixrs-ipc uses inline asm).
@@ -337,8 +347,8 @@ jobs:
           -p minixrs-mfs -p minixrs-mkfs-mfs -p minixrs-memory
           -p minixrs-driver-rt -p minixrs-virtio-net -p minixrs-virtio-gpu
 
-  # Decides whether qemu-smoke has anything to prove. A docs-only PR cannot
-  # change the boot, and the boot is a slow gate (every one of its four boots
+  # Decides whether qemu-smoke and miri have anything to prove. A docs-only PR
+  # cannot change the boot or a host test, and the boot is a slow gate (every one of its four boots
   # always burns its full timeout -- 9 minutes in all as of pre-Phase-7 chunk
   # 6, 43 before it -- on top of a full build), so it skips there -- see
   # tools/boot-relevant.sh for what counts as docs-only. Pushes to main always
