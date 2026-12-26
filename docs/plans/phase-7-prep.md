@@ -1340,6 +1340,13 @@ heaviest `kernel/build.rs`'s packing-order comment, which still gave MFS a looku
 silent fallback. All are corrected in `c719b23c`, comments and prose only; the `gpu` boot was run
 again after it.
 
+**The outside review** (grok, read-only, the same diff; it booted nothing) found no blocker and no
+major. Its three stale sentences are corrected in `ce9df19b`. Its one marker finding predates the
+chunk and is fixed in `aeb8d07b`: the battery's `minix.rs rootfs: motd from MFS` was a substring of
+`fileio`'s read line, and markers match by substring, so a battery that never printed the file
+passed. `fileio` now prints `read ok n=31`; a battery that skips its motd write fails exactly that
+marker, and the `gpu` and `ramfb` boots pass with the fix.
+
 **Left open when this record was written.** The runner has not booted the `ramfb` machine: every
 figure above is a dev machine's, and the workflow's comment says what to read on the first run. The
 SDK flavour (row 1 of the matrix) is red until chunk 8's tooling hand-off runs, as it was before
