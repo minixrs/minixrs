@@ -1039,6 +1039,12 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   panics on the nested server build, the log holds no kernel output at all, and `check-boot-log.sh`
   reports every marker MISSING. Before recording any observation, run `grep -a 'error\[E' <log>` or
   confirm unrelated markers still PASS — slice 5.4 nearly recorded a false result this way.
+- **A mutation whose expected result is silence proves nothing until the boot is shown to have
+  run.** Check the log for the `qemu-run: qemu-system-aarch64 …` line and boot an unmutated control
+  with the same harness. Write the harness as a bash script file, never a command held in a zsh
+  variable: zsh does not word-split `$RUN`, `timeout` fails with "No such file or directory", QEMU
+  never starts, and the empty log reads as the predicted hang (pre-Phase-7 chunk 11 recorded four
+  void results this way before one that should have printed a banner did not).
 - **Iterate and mutation-test on the default boot: it is the fast one now, and the checked one.**
   Since pre-Phase-7 chunk 6 the default build has no demo stubs, a fed and typed boot is over well
   inside its local timeout ([`build-and-boot.md`](./build-and-boot.md), "HOW LONG"), and

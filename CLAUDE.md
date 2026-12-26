@@ -75,17 +75,17 @@ These bind every task regardless of area. Everything else lives in
 
 Working rules — read the area file before touching that area:
 
-| Area                                                                | Covers                                                                                                |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [`build-and-boot.md`](docs/conventions/build-and-boot.md)           | build commands, the QEMU boot budget, the musl/SDK toolchain flavours, ELF and stack-frame inspection |
-| [`ci.md`](docs/conventions/ci.md)                                   | the eleven CI gates, which block, and what to run locally before pushing                              |
-| [`git-and-prs.md`](docs/conventions/git-and-prs.md)                 | branching, signing, DCO sign-off, merge policy, and what a PR owes the plan trackers                  |
-| [`kernel.md`](docs/conventions/kernel.md)                           | `kernel/src/` — crate shape, `unsafe` and static-table discipline, IPC, scheduling, memory, grants    |
-| [`servers-and-drivers.md`](docs/conventions/servers-and-drivers.md) | `servers/`, `drivers/`, `fs/`, `userland/` — crate build, SEF, DS discovery, per-band contracts       |
-| [`abi.md`](docs/conventions/abi.md)                                 | `kernel-shared` — message layouts, request bands, errno bands, generated C headers, the D8 freeze     |
-| [`rust-style.md`](docs/conventions/rust-style.md)                   | SPDX headers, overflow-safe arithmetic, `Display` width, clippy traps in `no_std` crates              |
-| [`testing-and-markers.md`](docs/conventions/testing-and-markers.md) | trace samplers, the boot-marker files, and the mutation-testing discipline                            |
-| [`docs-and-workflow.md`](docs/conventions/docs-and-workflow.md)     | which documentation tree owns what, the slice workflow, and the review sweeps                         |
+| Area                                                                | Covers                                                                                                                |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| [`build-and-boot.md`](docs/conventions/build-and-boot.md)           | build commands, the QEMU boot budget, the Limine pin, the musl/SDK toolchain flavours, ELF and stack-frame inspection |
+| [`ci.md`](docs/conventions/ci.md)                                   | the eleven CI gates, which block, and what to run locally before pushing                                              |
+| [`git-and-prs.md`](docs/conventions/git-and-prs.md)                 | branching, signing, DCO sign-off, merge policy, and what a PR owes the plan trackers                                  |
+| [`kernel.md`](docs/conventions/kernel.md)                           | `kernel/src/` — crate shape, `unsafe` and static-table discipline, IPC, scheduling, memory, grants                    |
+| [`servers-and-drivers.md`](docs/conventions/servers-and-drivers.md) | `servers/`, `drivers/`, `fs/`, `userland/` — crate build, SEF, DS discovery, per-band contracts                       |
+| [`abi.md`](docs/conventions/abi.md)                                 | `kernel-shared` — message layouts, request bands, errno bands, generated C headers, the D8 freeze                     |
+| [`rust-style.md`](docs/conventions/rust-style.md)                   | SPDX headers, overflow-safe arithmetic, `Display` width, clippy traps in `no_std` crates                              |
+| [`testing-and-markers.md`](docs/conventions/testing-and-markers.md) | trace samplers, the boot-marker files, and the mutation-testing discipline                                            |
+| [`docs-and-workflow.md`](docs/conventions/docs-and-workflow.md)     | which documentation tree owns what, the slice workflow, and the review sweeps                                         |
 
 Everything else:
 
