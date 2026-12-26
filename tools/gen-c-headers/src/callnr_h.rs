@@ -728,44 +728,56 @@ mod tests {
         );
     }
 
-    /// `GET_RAMDISK` and its reply offsets are deliberately **not** emitted, even
-    /// though `GET_WHOAMI` beside them is.
+    /// The names retired with the ramdisk root (pre-Phase-7 chunk 9) are in no
+    /// header, and never were.
     ///
-    /// The asymmetry is the point. `GET_WHOAMI` describes any process; a C program
-    /// linked against the fork could legitimately ask it. `GET_RAMDISK` is gated by
-    /// the kernel to `MEM_PROC_NR`, a Rust driver — so no C can ever call it
-    /// successfully, and past the slice-5.6 ABI freeze a header constant is a
-    /// promise that costs a two-repo PR to retract. Emitting it for symmetry would
-    /// buy nothing and freeze something.
-    ///
-    /// This test is the record of that decision, so the omission reads as
-    /// deliberate rather than forgotten — the `no_grant_struct_is_emitted_yet`
-    /// pattern. Emit it when a C caller exists, and delete this test in the same
-    /// commit.
+    /// `GET_RAMDISK` (selector 64) and its two reply offsets were held back from
+    /// C for the reason the driver-gated selectors below still are, and
+    /// `BDEV_MINOR_RAMDISK` because no C names a block minor. That is what let
+    /// the names be deleted from `kernel-shared` in one repository: the fork
+    /// never saw them, and the generated headers were byte-identical before and
+    /// after. This test keeps the other half true — nothing spelt `RAMDISK`
+    /// reaches `callnr.h`, so the retired names cannot come back as a C promise
+    /// (a new selector at the retired number is `callnr.rs`'s own tripwire).
     #[test]
-    fn no_ramdisk_selector_is_emitted_yet() {
+    fn the_retired_ramdisk_names_never_reach_the_header() {
         let text = render();
         assert!(
             builder::define_value(&text, "GET_WHOAMI").is_some(),
-            "GET_WHOAMI is emitted; only GET_RAMDISK is held back"
+            "GET_WHOAMI is emitted: the header does carry SYS_GETINFO selectors"
         );
         for name in [
             "GET_RAMDISK",
             "GETINFO_RAMDISK_VA_OFF",
             "GETINFO_RAMDISK_LEN_OFF",
+            "BDEV_MINOR_RAMDISK",
         ] {
             assert_eq!(
                 builder::define_value(&text, name),
                 None,
-                "{name} is a kernel-to-Rust-driver selector and must not be frozen into the C ABI"
+                "{name} was retired with the ramdisk root and must not be in the C ABI"
             );
         }
+        assert!(
+            !text.to_ascii_uppercase().contains("RAMDISK"),
+            "callnr.h names a ramdisk; the ramdisk root and its ABI names are retired"
+        );
     }
 
-    /// The 6.2 virtio selectors follow `GET_RAMDISK`'s rule: gated to Rust driver
-    /// proc numbers, so no C can call them, and emitting them would freeze their
-    /// values under D8 for no reader. Emit when a C caller exists and delete this
-    /// test in the same commit. Slice 6.7's `GET_FRAMEBUFFER`, gated to the Rust
+    /// The driver-gated `SYS_GETINFO` selectors are deliberately **not** emitted,
+    /// even though `GET_WHOAMI` beside them is.
+    ///
+    /// The asymmetry is the point. `GET_WHOAMI` describes any process; a C program
+    /// linked against the fork could legitimately ask it. The 6.2 virtio selectors
+    /// are gated by the kernel to Rust driver proc numbers — so no C can ever call
+    /// one successfully, and past the slice-5.6 ABI freeze a header constant is a
+    /// promise that costs a two-repo PR to retract. Emitting them for symmetry
+    /// would buy nothing and freeze their values under D8 for no reader.
+    ///
+    /// This test is the record of that decision, so the omission reads as
+    /// deliberate rather than forgotten — the `no_grant_struct_is_emitted_yet`
+    /// pattern. Emit one when a C caller exists and drop it from this list in
+    /// the same commit. Slice 6.7's `GET_FRAMEBUFFER`, gated to the Rust
     /// TTY driver, is held back by the same rule and listed here with them, and
     /// so are slice 6.10's `source` offset in its reply and `GET_SCANOUT`, gated
     /// to the Rust GPU driver.

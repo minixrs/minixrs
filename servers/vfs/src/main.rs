@@ -146,7 +146,7 @@
 //! there was no other client for the block device and no successful `SAFECOPY_TO`
 //! anywhere in the tree; MFS is now the real client, so the whole battery moved
 //! there verbatim (`bdev.ds` / `bdev.tail` / `bdev.deny` are `[diag mfs]` lines
-//! now). With them go VFS's `rootfs::*` / `BDEV_*` / `GET_RAMDISK` imports: VFS is
+//! now). With them went VFS's `rootfs::*` / `BDEV_*` / `SYS_GETINFO` selector imports: VFS is
 //! back to knowing nothing about block devices, which is the layering the FS band
 //! exists to create.
 //!
@@ -175,10 +175,10 @@ use core::cell::UnsafeCell;
 use minixrs_ipc::{ipc_send, ipc_sendrec};
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{
-    BDEV_MINOR_RAMDISK, CDEV_GRANT_OFF, CDEV_LEN_OFF, CDEV_MAX_IO, CDEV_MINOR_CONSOLE,
-    CDEV_MINOR_KBD, CDEV_MINOR_OFF, CDEV_MINOR_ZERO, CDEV_OFFSET_OFF, CDEV_READ, CDEV_WRITE,
-    FS_CREATE, FS_GRANT_OFF, FS_INO_OFF, FS_LEN_OFF, FS_LOOKUP, FS_MAX_IO, FS_MODE_OFF,
-    FS_PATH_MAX, FS_PATH_OFF, FS_POS_OFF, FS_READ, FS_READSUPER, FS_RQ_BASE, FS_SIZE_OFF,
+    BDEV_MINOR_ROOT, CDEV_GRANT_OFF, CDEV_LEN_OFF, CDEV_MAX_IO, CDEV_MINOR_CONSOLE, CDEV_MINOR_KBD,
+    CDEV_MINOR_OFF, CDEV_MINOR_ZERO, CDEV_OFFSET_OFF, CDEV_READ, CDEV_WRITE, FS_CREATE,
+    FS_GRANT_OFF, FS_INO_OFF, FS_LEN_OFF, FS_LOOKUP, FS_MAX_IO, FS_MODE_OFF, FS_PATH_MAX,
+    FS_PATH_OFF, FS_POS_OFF, FS_READ, FS_READSUPER, FS_RQ_BASE, FS_SIZE_OFF,
     FS_SUPER_BLOCK_SIZE_OFF, FS_SUPER_BLOCKS_OFF, FS_SUPER_MINOR_OFF, FS_SUPER_ROOT_OFF, FS_TRUNC,
     FS_WRITE, NR_FS_MSGS, PM_GRANT_TEST, SYS_GETINFO_NAME_LEN, VFS_CLOSE, VFS_EXEC_GRANT_OFF,
     VFS_EXEC_MAX, VFS_EXEC_STAGE, VFS_FD_OFF, VFS_LSEEK, VFS_OFFSET_OFF, VFS_OPEN, VFS_PM_EXIT,
@@ -807,7 +807,7 @@ fn ensure_mounted(mount: &mut Option<Mount>, mfs: Endpoint) -> Result<Mount, i32
     if let Some(m) = *mount {
         return Ok(m);
     }
-    let m = fs_readsuper(mfs, BDEV_MINOR_RAMDISK)?;
+    let m = fs_readsuper(mfs, BDEV_MINOR_ROOT)?;
     *mount = Some(m);
     Ok(m)
 }

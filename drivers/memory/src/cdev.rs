@@ -3,11 +3,10 @@
 //! `/dev/null` and `/dev/zero` — the memory driver's character minors, and the
 //! pure logic behind them (slice 5.11).
 //!
-//! MINIX 3's memory driver owns these two devices beside its ramdisks, and so
-//! does this one, under MINIX's minor numbers (`NULL_DEV` 3, `ZERO_DEV` 5).
-//! Minors are a per-driver namespace, and on a driver serving two bands, the
-//! band tells them apart — never the minor value — so `BDEV_MINOR_RAMDISK` 0
-//! and these two never meet.
+//! MINIX 3's memory driver owns these two devices, and so does this one, under
+//! MINIX's minor numbers (`NULL_DEV` 3, `ZERO_DEV` 5). Minors are a per-driver
+//! namespace: the driver a request is addressed to, and the band it arrives on,
+//! tell minors apart — never the minor value.
 //!
 //! ## Two things this module is careful about
 //!

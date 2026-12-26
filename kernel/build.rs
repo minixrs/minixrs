@@ -338,19 +338,20 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         //
         //     ds  <  tty  <  memory  <  mfs  <  vfs  <  pm
         //
-        // TTY and MEM before VFS/MFS (their clients), **MEM before MFS**
-        // (MFS's `bdev.ds` lookup), **MFS before VFS** (VFS's `fs.ds` lookup),
-        // and — since slice 5.9 made PM a client of VFS for `VFS_EXEC_STAGE` —
-        // **VFS before PM** (PM's `vfs.ds` lookup). Each of those three lookups
-        // has a `boot_endpoint` fallback and a distinguishable diag line, so a
-        // regression here turns CI red on the `bdev.ds ok` / `fs.ds ok` /
+        // TTY and MEM before VFS (their client: `mem.ds` is VFS's lookup; MFS
+        // has not looked `memory` up since pre-Phase-7 chunk 9 retired the
+        // ramdisk root), **MFS before VFS** (VFS's `fs.ds` lookup), and —
+        // since slice 5.9 made PM a client of VFS for `VFS_EXEC_STAGE` —
+        // **VFS before PM** (PM's `vfs.ds` lookup). Each of those lookups has
+        // a `boot_endpoint` fallback and a distinguishable diag line, so a
+        // regression here turns CI red on the `mem.ds ok` / `fs.ds ok` /
         // `vfs.ds ok` markers specifically rather than hanging.
         //
         // virtio-blk sits **after memory and before mfs**, and since slice 6.3
         // that is load-bearing: `vblk` publishes its name in `init_fresh` and
-        // MFS's root-device lookup must find it (`vblk < mfs`). Unlike the two
-        // links above, a miss here prints no FAIL line of its own — MFS takes
-        // `memory` — so it is the disk boot's marker set that catches it.
+        // MFS's root-device lookup must find it (`vblk < mfs`). This lookup
+        // has no fallback: a miss is `[diag mfs] bdev.root FAIL vblk=absent`,
+        // which every marker set forbids, and MFS mounts nothing.
         //
         // virtio-console sits **directly after virtio-blk**, and the one link
         // it adds to the chain is `vcon < vfs` (slice 6.6): `vcon` publishes
@@ -589,10 +590,6 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
         // note with it, or a regressed `crt1.c` brand block in a real C build,
         // is a *build* failure rather than a boot one.
         //
-        // (The gate is written out at each site rather than factored into a
-        // per-module helper on purpose: the `rootfs` blob below is NOT an ELF,
-        // and a helper that branded every module would panic on it.)
-        //
         // Note this is the *only* pack-time check the C programs get, and it is
         // not the gate for the copy that runs: slice 5.9 execs them out of the
         // filesystem, where the runtime `scan_brand` in `elf::load_into` is the
@@ -627,11 +624,11 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
     }
 
     // The root filesystem image (slice 5.7, decision D3): a MinixFS v3 image built
-    // here and packed as a non-ELF blob, which the kernel copies into RAM frames
-    // and maps into the `memory` driver's address space at boot.
-    //
-    // Deliberately a separate statement outside the server loop, and with **no**
-    // `scan_brand` gate: it is not an ELF and has no `.note.minixrs.ident`.
+    // here and written to a file, which `tools/mkimage` copies into the root
+    // partition of the boot disk. **It is not a boot-archive module**: it was one
+    // from slice 5.7 until pre-Phase-7 chunk 9, when the kernel copied it into RAM
+    // for the `memory` driver to serve, and that ramdisk root is retired. Every
+    // module in the archive is a branded ELF again.
     //
     // The C programs' bytes are reused rather than building them a second time:
     // the list handed over is the one just brand-checked and measured, so what
@@ -639,11 +636,6 @@ fn build_boot_image(out_dir: &std::path::Path, stubs: bool) {
     // copy, so this is the one that runs.
     let rootfs = build_rootfs(&programs);
     write_disk_image(out_dir, &rootfs);
-    modules.push((
-        -1,
-        "rootfs".to_string(), // com::ROOTFS_MODULE_NAME
-        rootfs,
-    ));
 
     let archive = pack_mxbi(&modules);
     let archive_path = out_dir.join("boot_image.mxbi");
@@ -660,9 +652,9 @@ const DISK_IMAGE_NAME: &str = "rootfs.img";
 /// hands it to `tools/mkimage` as `--root`, which copies it byte for byte into
 /// the root partition of the GPT boot disk.
 ///
-/// **The same bytes the archive packs**, from the same `build_rootfs` call, so
-/// the disk root and the ramdisk root cannot differ in content: the two boots'
-/// filesystem proofs compare one image through two drivers.
+/// This file is the image's only destination: nothing else packs or copies it
+/// (until pre-Phase-7 chunk 9 the boot archive carried the same bytes for a
+/// ramdisk root).
 ///
 /// It lands in the cargo profile directory — the one holding the kernel ELF the
 /// runner is handed as `$1` — so the runner finds it as `$(dirname "$1")/rootfs.img`

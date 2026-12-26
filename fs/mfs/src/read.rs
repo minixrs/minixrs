@@ -254,8 +254,11 @@ mod tests {
     #[test]
     fn the_indirect_span_covers_more_than_four_mebibytes() {
         // The justification for not implementing double-indirect, as arithmetic
-        // rather than prose: the largest addressable offset exceeds the 4 MiB VA
-        // window reserved for the ramdisk, so no image can outgrow it.
+        // rather than prose: the largest addressable offset exceeds 4 MiB, twice
+        // the 2 MiB root image (`rootfs::ROOTFS_IMAGE_BYTES`, which
+        // `tools/mkimage` requires exactly), so no file on it can outgrow the
+        // single-indirect reader. (4 MiB was the size of the VA window the
+        // retired ramdisk root was mapped in.)
         let addressable = (NR_DIRECT_ZONES + ptrs_per_block(BS)) as u64 * BS as u64;
         assert_eq!(addressable, 4_222_976);
         assert_eq!(addressable.max(4 * 1024 * 1024), addressable);

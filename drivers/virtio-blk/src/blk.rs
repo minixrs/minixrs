@@ -117,8 +117,7 @@ pub enum WritePlan {
     /// A whole block: copy the client's bytes into the bounce page, write it.
     Whole,
     /// Part of a block: read the block into the bounce page, copy the client's
-    /// bytes over its start, write it back — the rest of the block survives, as
-    /// it does on `drivers/memory`.
+    /// bytes over its start, write it back — the rest of the block survives.
     Partial,
 }
 
@@ -180,8 +179,9 @@ pub const fn write_reply(len: usize, flush: Option<Result<(), i32>>) -> i32 {
 
 /// Why a device is not a minix.rs root, in the order the checks run (spec P7):
 /// the disk's geometry, the read of its partition table, the table itself, the
-/// root partition's alignment, a read-only device, and then `drivers/memory`'s
-/// `selfcheck` refusals (spec B6) applied to the root partition — each of its two
+/// root partition's alignment, a read-only device, and then the image
+/// header's and tail label's refusals (spec B6; the checks the retired ramdisk
+/// driver made on its image) applied to the root partition — each of the two
 /// reads can also fail outright.
 ///
 /// The `Display` impl renders the whole boot-marker line, `root FAIL …`. It is the

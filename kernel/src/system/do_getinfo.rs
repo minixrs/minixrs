@@ -3,31 +3,28 @@
 //! `SYS_GETINFO` — kernel-state introspection.
 //!
 //! The request sub-type lives in the first 4 bytes of the message payload
-//! (mirrors MINIX 3 `mess_lsys_krn_sys_getinfo.request`). Six sub-types are
-//! implemented: `GET_WHOAMI` (Phase 2), `GET_RAMDISK` (slice 5.7),
-//! `GET_VIRTIO_MMIO` / `GET_DMA` (slice 6.2), `GET_FRAMEBUFFER` (slice 6.7),
-//! and `GET_SCANOUT` (slice 6.10). Every other
-//! sub-type returns `EINVAL` so a caller that sends an unsupported request gets a
-//! recognizable error rather than a silently-zeroed reply.
+//! (mirrors MINIX 3 `mess_lsys_krn_sys_getinfo.request`). Five sub-types are
+//! implemented: `GET_WHOAMI` (Phase 2), `GET_VIRTIO_MMIO` / `GET_DMA` (slice
+//! 6.2), `GET_FRAMEBUFFER` (slice 6.7), and `GET_SCANOUT` (slice 6.10). Every
+//! other sub-type returns `EINVAL` so a caller that sends an unsupported request
+//! gets a recognizable error rather than a silently-zeroed reply — the retired
+//! selector 64 included (`GET_RAMDISK`, slice 5.7 until pre-Phase-7 chunk 9).
 
 use minixrs_kernel_shared::callnr::{
-    GET_DMA, GET_FRAMEBUFFER, GET_RAMDISK, GET_SCANOUT, GET_VIRTIO_MMIO, GET_WHOAMI,
-    GETINFO_DMA_LEN_OFF, GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF, GETINFO_FB_BLUE_SHIFT_OFF,
-    GETINFO_FB_BPP_OFF, GETINFO_FB_GREEN_SHIFT_OFF, GETINFO_FB_HEIGHT_OFF, GETINFO_FB_PITCH_OFF,
+    GET_DMA, GET_FRAMEBUFFER, GET_SCANOUT, GET_VIRTIO_MMIO, GET_WHOAMI, GETINFO_DMA_LEN_OFF,
+    GETINFO_DMA_PA_OFF, GETINFO_DMA_VA_OFF, GETINFO_FB_BLUE_SHIFT_OFF, GETINFO_FB_BPP_OFF,
+    GETINFO_FB_GREEN_SHIFT_OFF, GETINFO_FB_HEIGHT_OFF, GETINFO_FB_PITCH_OFF,
     GETINFO_FB_RED_SHIFT_OFF, GETINFO_FB_SOURCE_OFF, GETINFO_FB_VA_OFF, GETINFO_FB_WIDTH_OFF,
-    GETINFO_RAMDISK_LEN_OFF, GETINFO_RAMDISK_VA_OFF, GETINFO_SCANOUT_BLUE_SHIFT_OFF,
-    GETINFO_SCANOUT_BPP_OFF, GETINFO_SCANOUT_GREEN_SHIFT_OFF, GETINFO_SCANOUT_HEIGHT_OFF,
-    GETINFO_SCANOUT_PA_OFF, GETINFO_SCANOUT_PITCH_OFF, GETINFO_SCANOUT_RED_SHIFT_OFF,
-    GETINFO_SCANOUT_WIDTH_OFF, GETINFO_VIRTIO_ACCESS_OFF, GETINFO_VIRTIO_INTID_OFF,
-    GETINFO_VIRTIO_SLOT_OFF, GETINFO_VIRTIO_VA_OFF, SYS_GETINFO_NAME_LEN,
+    GETINFO_SCANOUT_BLUE_SHIFT_OFF, GETINFO_SCANOUT_BPP_OFF, GETINFO_SCANOUT_GREEN_SHIFT_OFF,
+    GETINFO_SCANOUT_HEIGHT_OFF, GETINFO_SCANOUT_PA_OFF, GETINFO_SCANOUT_PITCH_OFF,
+    GETINFO_SCANOUT_RED_SHIFT_OFF, GETINFO_SCANOUT_WIDTH_OFF, GETINFO_VIRTIO_ACCESS_OFF,
+    GETINFO_VIRTIO_INTID_OFF, GETINFO_VIRTIO_SLOT_OFF, GETINFO_VIRTIO_VA_OFF, SYS_GETINFO_NAME_LEN,
 };
-use minixrs_kernel_shared::com::{MEM_PROC_NR, ROOTFS_MODULE_NAME, TTY_PROC_NR, VGPU_PROC_NR};
+use minixrs_kernel_shared::com::{TTY_PROC_NR, VGPU_PROC_NR};
 use minixrs_kernel_shared::error::{EINVAL, ENOENT, EPERM, OK};
 use minixrs_kernel_shared::framebuffer::{FB_BPP, FbSource};
 use minixrs_kernel_shared::message::Message;
-use minixrs_kernel_shared::uspace::{
-    DMA_RUN_BYTES, DMA_VA, FB_VA, RAMDISK_VA, VIRTIO_MMIO_PAGE_VA,
-};
+use minixrs_kernel_shared::uspace::{DMA_RUN_BYTES, DMA_VA, FB_VA, VIRTIO_MMIO_PAGE_VA};
 use minixrs_kernel_shared::virtio::{Access, virtio_driver_index};
 
 use crate::arch::aarch64::framebuffer;
@@ -50,11 +47,14 @@ pub(super) fn do_getinfo(caller: &mut Proc, caller_priv: &Priv, msg: &mut Messag
     );
     match request {
         GET_WHOAMI => fill_whoami(caller, caller_priv, msg),
-        GET_RAMDISK => fill_ramdisk(caller, msg),
         GET_VIRTIO_MMIO => fill_virtio_mmio(caller, msg),
         GET_DMA => fill_dma(caller, msg),
         GET_FRAMEBUFFER => fill_framebuffer(caller, msg),
         GET_SCANOUT => fill_scanout(caller, msg),
+        // Every other selector, the retired 64 among them: until pre-Phase-7
+        // chunk 9 it was `GET_RAMDISK`, answered to the `memory` driver alone,
+        // and `kernel-shared::callnr` keeps the number unused so that no later
+        // selector can be mistaken for it.
         _ => EINVAL,
     }
 }
@@ -72,42 +72,6 @@ fn fill_whoami(caller: &Proc, caller_priv: &Priv, msg: &mut Message) -> i32 {
     msg.payload[4..8].copy_from_slice(&(caller_priv.flags as i32).to_ne_bytes());
     msg.payload[8..12].copy_from_slice(&0_i32.to_ne_bytes());
     msg.payload[12..12 + PROC_NAME_LEN].copy_from_slice(&caller.name);
-    OK
-}
-
-/// `GET_RAMDISK` reply (slice 5.7) — where the boot ramdisk was mapped, and how
-/// long it is:
-///
-/// | offset  | type | meaning                     |
-/// |---------|------|-----------------------------|
-/// |   0..8  | u64  | `uspace::RAMDISK_VA`        |
-/// |   8..16 | u64  | image length in bytes       |
-///
-/// **Gated on the caller being the `memory` driver.** The ramdisk is pre-mapped
-/// into exactly one address space — `arch::aarch64::userland::load_boot_server`
-/// installs it under a `nr == MEM_PROC_NR` arm — so the VA is meaningless in any
-/// other, and handing it out would be handing out an address that faults. The two
-/// `MEM_PROC_NR` tests must agree: if the loader's arm and this gate ever named
-/// different procs, the outcome is either a driver whose every access is `EFAULT`
-/// (gate too narrow) or a driver aimed at an unmapped VA (gate too wide).
-///
-/// No new kernel state backs this. The VA is a constant and the length is the
-/// `rootfs` MXBI module's, read straight out of the archive — so there is nothing
-/// here that a `SYS_EXEC` or a reboot could leave stale. `ENOENT` when the module
-/// is absent, which cannot happen with a `kernel/build.rs` that packed it, but is
-/// the honest answer rather than a zero length the driver would have to
-/// special-case.
-fn fill_ramdisk(caller: &Proc, msg: &mut Message) -> i32 {
-    if caller.nr != MEM_PROC_NR {
-        return EPERM;
-    }
-    let Some(blob) = crate::boot_image::BootImage::get().module_by_name(ROOTFS_MODULE_NAME) else {
-        return ENOENT;
-    };
-    msg.payload[GETINFO_RAMDISK_VA_OFF..GETINFO_RAMDISK_VA_OFF + 8]
-        .copy_from_slice(&RAMDISK_VA.to_ne_bytes());
-    msg.payload[GETINFO_RAMDISK_LEN_OFF..GETINFO_RAMDISK_LEN_OFF + 8]
-        .copy_from_slice(&(blob.len() as u64).to_ne_bytes());
     OK
 }
 
@@ -198,10 +162,9 @@ fn fill_dma(caller: &Proc, msg: &mut Message) -> i32 {
 /// **Gated on the caller being the TTY driver.** The framebuffer is pre-mapped
 /// into exactly one address space — `arch::aarch64::userland::load_boot_server`
 /// installs it under its `nr == TTY_PROC_NR` arm — so the VA is meaningless in
-/// any other, hence `EPERM`. The two `TTY_PROC_NR` tests must agree, the rule
-/// [`fill_ramdisk`] states for `MEM_PROC_NR`: a gate naming another proc than
-/// the loader's arm either leaves TTY serial-only beside a mapped screen (too
-/// narrow) or aims a driver at an unmapped VA (too wide).
+/// any other, hence `EPERM`. The two `TTY_PROC_NR` tests must agree: a gate naming
+/// another proc than the loader's arm either leaves TTY serial-only beside a
+/// mapped screen (too narrow) or aims a driver at an unmapped VA (too wide).
 ///
 /// `ENOENT` when the kernel has no framebuffer — Limine reported none (or one
 /// `kernel-shared::framebuffer::validate` refused) and no GPU surface was

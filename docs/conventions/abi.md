@@ -266,30 +266,42 @@ relays grants on clients' behalf, see [kernel.md](./kernel.md).
 
 ## `uspace`: the address-only ABI
 
-`kernel-shared/src/uspace.rs` is an **address** ABI, not a message one — the device, ramdisk, DMA
-and framebuffer window bases and sizes, the virtio register page's VA, the framebuffer's VA, and the
-DMA cookie. It is deliberately **not** emitted in the generated C headers.
+`kernel-shared/src/uspace.rs` is an **address** ABI, not a message one — the device, DMA and
+framebuffer window bases and sizes (and, privately, the retired slot at 2 GiB that was the ramdisk
+window's: see [kernel.md](./kernel.md#the-retired-ramdisk-window-and-selector-64)), the virtio
+register page's VA, the framebuffer's VA, and the DMA cookie. It is deliberately **not** emitted in
+the generated C headers.
 
 (slice 5.3 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md); the framebuffer window is slice
 6.7's)
 
 ## `SYS_GETINFO` selectors held back from C
 
-`GET_WHOAMI` (12) describes any process and is emitted. The five driver-gated selectors —
-`GET_RAMDISK` (64, `memory` only), `GET_VIRTIO_MMIO` (65) and `GET_DMA` (66) (the five virtio driver
-slots), `GET_FRAMEBUFFER` (67, TTY only) and `GET_SCANOUT` (68, `vgpu` only, slice 6.10) — are
-**deliberately not emitted**: a selector a Rust driver alone can call would freeze its value under
-D8 for no reader, so renumbering stays free for as long as no C ever calls one. Each is named in a
-"deliberately not emitted" test in `tools/gen-c-headers/src/callnr_h.rs`, and their payload offsets
-(`GETINFO_*_OFF`) are named constants with layout asserts in `callnr.rs`. A new selector that C
-could call is a different matter: it is additive but must be emitted and tested.
+`GET_WHOAMI` (12) describes any process and is emitted. The four driver-gated selectors —
+`GET_VIRTIO_MMIO` (65) and `GET_DMA` (66) (the five virtio driver slots), `GET_FRAMEBUFFER` (67, TTY
+only) and `GET_SCANOUT` (68, `vgpu` only, slice 6.10) — are **deliberately not emitted**: a selector
+a Rust driver alone can call would freeze its value under D8 for no reader, so renumbering stays
+free for as long as no C ever calls one. Each is named in a "deliberately not emitted" test in
+`tools/gen-c-headers/src/callnr_h.rs`, and their payload offsets (`GETINFO_*_OFF`) are named
+constants with layout asserts in `callnr.rs`. A new selector that C could call is a different
+matter: it is additive but must be emitted and tested.
+
+**64 is retired, not free.** It was `GET_RAMDISK` (`memory` only) until pre-Phase-7 chunk 9 retired
+the ramdisk root — a deliberate, source-incompatible removal made in one repository because the name
+was never emitted (the generated headers were byte-identical before and after). `callnr.rs` keeps
+the number as a private constant asserted unequal to every live selector; the kernel answers it
+`EINVAL`. The same chunk removed `GETINFO_RAMDISK_VA_OFF` / `_LEN_OFF`, `BDEV_MINOR_RAMDISK`
+(`BDEV_MINOR_ROOT` is 0 in its own right), `uspace::RAMDISK_WINDOW_BASE` / `_SIZE` / `RAMDISK_VA`
+and `com::ROOTFS_MODULE_NAME`. `gen-c-headers`' `the_retired_ramdisk_names_never_reach_the_header`
+keeps them out of C.
 
 **Adding a driver-gated selector grows three tripwires, in the commit that adds it** — slice 6.7's
 `GET_FRAMEBUFFER` is the worked example, and a tripwire the adding branch does not grow reads as
 coverage without being any:
 
-- `callnr.rs`'s `const _` asserts — the selector is above 31 and unequal to each of the others — and
-  the ordered/disjoint/aligned asserts over its `GETINFO_*_OFF` constants;
+- `callnr.rs`'s `const _` asserts — the selector is above 31 and unequal to each of the others and
+  to `RETIRED_GETINFO_SELECTOR` — and the ordered/disjoint/aligned asserts over its `GETINFO_*_OFF`
+  constants;
 - `callnr.rs`'s `every_getinfo_selector_is_pairwise_distinct`, a table with one row per selector,
   swept pairwise (new in 6.7, so the next selector is one row rather than a set of `assert_ne!`s),
   beside a per-selector layout test that walks the reply field by field;

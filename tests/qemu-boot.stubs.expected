@@ -3,8 +3,9 @@
 # required set: no other expected file is applied with it. One substring per
 # line (not a regex).
 # Blank lines and '#' comments are ignored. tools/check-boot-log.sh stubs <log>
-# checks it, with tests/qemu-boot.forbidden (the COMMON forbidden file, whole)
-# and tests/qemu-boot.stubs.forbidden beside it.
+# checks it, with tests/qemu-boot.forbidden (the COMMON forbidden file, whole),
+# tests/qemu-boot.gpu.forbidden (the default machine's) and
+# tests/qemu-boot.stubs.forbidden beside it.
 #
 # WHY THERE IS A STUBS BOOT. Until pre-Phase-7 chunk 6 the four demo stubs A-D
 # ran in every boot, and tests/qemu-boot.expected required their lines of every

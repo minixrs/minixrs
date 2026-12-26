@@ -20,8 +20,8 @@
 //! boot-marker files carry `lba=71680` and `capacity=77824`.
 //!
 //! The disk is the same size with or without a root partition: the rootless
-//! image (the ramdisk boot's) leaves the root's range unused, so the driver's
-//! `capacity=` marker reads the same on both boots.
+//! image (the hand-run `MINIXRS_ROOT=rootless` boot's) leaves the root's range
+//! unused, so the driver's `capacity=` marker reads the same on both boots.
 
 use minixrs_kernel_shared::callnr::BDEV_BLOCK_SIZE;
 use minixrs_kernel_shared::rootfs::ROOTFS_IMAGE_BYTES;

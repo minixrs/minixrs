@@ -12,7 +12,8 @@
 //! ```
 //!
 //! Without `--root` the image has no root partition (and is the same size):
-//! that is the disk the ramdisk boot attaches.
+//! that is the disk the hand-run `MINIXRS_ROOT=rootless` boot attaches, on
+//! which `virtio-blk` finds no root and MFS mounts nothing.
 //!
 //! Argv parsing is hand-rolled because `deny.toml`'s allow-list keeps third-party
 //! crates out of this workspace. Everything with logic worth testing lives in the

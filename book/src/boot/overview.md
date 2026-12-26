@@ -82,16 +82,16 @@ as measured on QEMU 11.0.3. Only the **first** framebuffer Limine lists is looke
 
 **Since slice 6.10 the firmware's framebuffer is the exception, not the rule.** The runner's default
 display is a virtio GPU, which edk2 does not drive, so Limine reports no framebuffer at all; `ramfb`
-is attached only by a hand-run `MINIXRS_FB=ramfb` boot (see [The display](#the-display)). When the
-kernel accepted no firmware framebuffer — none was reported, or the one reported was refused — and
-its [virtio probe](#the-virtio-probe) assigned a GPU, it provides the screen itself: the **GPU
-surface**, 469 contiguous frames reserved like a DMA run, at one fixed mode, 800×600 with the
-channel shifts and pitch `ramfb` was measured at. It is recorded as the accepted framebuffer with
-its *source* set to GPU, so the same three steps act on it — except that it needs no carving (it was
-taken from the allocator, not hidden from it) and is mapped into TTY as normal memory rather than
-device memory, because it is RAM. The GPU driver is told its physical address and shows it; see
-[`virtio-gpu`](../drivers/overview.md#virtio-gpu). A firmware framebuffer, when there is one, still
-wins.
+is attached only by a `MINIXRS_FB=ramfb` boot, which CI runs as its third (see
+[The display](#the-display)). When the kernel accepted no firmware framebuffer — none was reported,
+or the one reported was refused — and its [virtio probe](#the-virtio-probe) assigned a GPU, it
+provides the screen itself: the **GPU surface**, 469 contiguous frames reserved like a DMA run, at
+one fixed mode, 800×600 with the channel shifts and pitch `ramfb` was measured at. It is recorded as
+the accepted framebuffer with its *source* set to GPU, so the same three steps act on it — except
+that it needs no carving (it was taken from the allocator, not hidden from it) and is mapped into
+TTY as normal memory rather than device memory, because it is RAM. The GPU driver is told its
+physical address and shows it; see [`virtio-gpu`](../drivers/overview.md#virtio-gpu). A firmware
+framebuffer, when there is one, still wins.
 
 ### What the kernel accepts
 
@@ -142,8 +142,9 @@ everything before it. `[fb] FAIL` is a framebuffer Limine reported and the kerne
 none` is no firmware framebuffer accepted and no GPU to provide one. With no screen of either kind
 nothing is mapped, `GET_FRAMEBUFFER` answers `ENOENT`, and TTY runs
 [serial-only](../drivers/overview.md#asking-for-it). The runner attaches a display to every boot, so
-both lines are forbidden markers. The marker files require `[fb] gpu …`, so a boot that came up on a
-firmware framebuffer instead fails them by its absence.
+both lines are forbidden markers. Each machine's marker pair then holds its own display:
+`tests/qemu-boot.gpu.expected` requires `[fb] gpu …`, and the `ramfb` pair requires `[fb] ok …
+usable=0` and forbids `[fb] gpu`, so a boot that came up on the wrong display fails its check.
 
 ### Why it comes before the allocator
 
@@ -189,17 +190,16 @@ target binary — the mechanism `init`'s exec of `battery` rides on, and the bat
 
 ### Boot modules
 
-The archive holds nineteen modules: eighteen ELFs (`kernel/build.rs`'s `servers` array) and one that
-is not a program at all, the `rootfs` filesystem image. Fifteen of the ELFs have non-negative proc
-numbers and are loaded into a process slot at boot; the other three — `battery` (the proof battery
-`init` starts), `worker` and `bigprog` (a fixture for the user VA map) — are tagged with the
-sentinel `EXEC_ONLY_PROC_NR = -1`, so the loader skips them — they have no boot slot and exist only
-to be resolved by name at `exec` time. `rootfs` carries `-1` too and is never loaded as a process:
-the kernel copies it into the ramdisk. The array's order is the order the boot log's `[as]` lines
-appear in, and it is load-bearing: `vm` first (it takes ASID 1), then DS so every later publish
-lands, then each server before its first client's lookup (`ds < tty < memory < vblk < mfs < vfs <
-pm`, `vcon < vfs`, since slice 6.8 `vinput < vfs`, and since slice 6.9 `ds < vnet`). `vblk` sits
-before `mfs` because MFS asks DS for it first when it
+The archive holds eighteen modules, every one a branded ELF (`kernel/build.rs`'s `servers` array).
+Fifteen have non-negative proc numbers and are loaded into a process slot at boot; the other three —
+`battery` (the proof battery `init` starts), `worker` and `bigprog` (a fixture for the user VA map)
+— are tagged with the sentinel `EXEC_ONLY_PROC_NR = -1`, so the loader skips them — they have no
+boot slot and exist only to be resolved by name at `exec` time. The root filesystem image is not in
+the archive: the build writes it to a file that goes into [the disk image](#the-disk-image). The
+array's order is the order the boot log's `[as]` lines appear in, and it is load-bearing: `vm` first
+(it takes ASID 1), then DS so every later publish lands, then each server before its first client's
+lookup (`ds < tty < memory < vblk < mfs < vfs < pm`, `vcon < vfs`, since slice 6.8 `vinput < vfs`,
+and since slice 6.9 `ds < vnet`). `vblk` sits before `mfs` because MFS asks DS for it when it
 [chooses its root device](../servers/overview.md#choosing-the-root-device), and a `vblk` that had
 not yet published would read as "no virtio-mmio disk attached". `vcon` sits directly after `vblk`;
 all its place has to satisfy is that it comes before `vfs`, which looks it up at start-up and, on a
@@ -243,7 +243,6 @@ lost.
 | `battery` |      −1 | no — exec-only target    |
 | `worker`  |      −1 | no — exec-only target    |
 | `bigprog` |      −1 | no — exec-only target    |
-| `rootfs`  |      −1 | no — not an ELF          |
 
 Proc number 8 (`PFS`) is reserved in `kernel-shared/src/com.rs` for a server that does not yet
 exist; since slice 6.9 it is the only boot slot without a module. A reserved slot is fully wired — a
@@ -282,7 +281,7 @@ a single virtio-blk device. The firmware reads the kernel from it, and minix.rs'
 the root partition from it. Nothing else on the machine holds a kernel, so a kernel banner in the
 log is itself the proof that edk2 and Limine read the image. The runner attaches four other devices,
 on every boot: a virtio console, which is [a second character device](#the-second-console) and has
-nothing to boot from, [a display](#the-display) — since slice 6.10 a virtio GPU —
+nothing to boot from, [a display](#the-display) — a virtio GPU, or the firmware's `ramfb` —
 [a keyboard](#the-keyboard), and [a network card](#the-network-card).
 
 ### The disk image
@@ -320,11 +319,10 @@ written — and a test pins the bytes to the text form.
 tool, FAT timestamps are zero and the volume serial is fixed, so the same inputs give the same bytes
 and two images can be compared across runs.
 
-The root partition's bytes are not produced by the tool. `kernel/build.rs` writes the MinixFS image
-it packs into the boot archive to `rootfs.img` beside the kernel ELF, and `mkimage` copies that file
-into the partition byte for byte — refusing one that is not exactly `ROOTFS_IMAGE_BYTES` long or
-does not begin with the image label. The disk's root and the ramdisk's are therefore one image by
-construction.
+The root partition's bytes are not produced by the tool. `kernel/build.rs` builds the MinixFS image
+and writes it to `rootfs.img` beside the kernel ELF, and `mkimage` copies that file into the
+partition byte for byte — refusing one that is not exactly `ROOTFS_IMAGE_BYTES` long or does not
+begin with the image label. The partition is the image's only home.
 
 #### The ESP
 
@@ -421,7 +419,7 @@ produced. The `hvc0` chardev and the two device lines after it are
 [the keyboard](#the-keyboard); the `-netdev`, `virtio-net-device` and `filter-dump` lines are
 [the network card](#the-network-card); `virtio-gpu-device`, the QMP socket and `-display none` are
 [the display](#the-display). There is no directory-as-FAT drive, and on this default command line
-the runner attaches no PCI device of its own (the `nodisk` backend below is the one case where it
+the runner attaches no PCI device of its own (the `nodisk` mode below is the one case where it
 does). The runner does not pass `-nodefaults`, so `-M virt` still creates its default devices — but
 no longer its default network card: QEMU adds a `virtio-net-pci` on an unrestricted slirp only when
 the command line names no network, and every boot before slice 6.9 carried one that nothing in
@@ -429,14 +427,15 @@ minix.rs saw. The `-netdev` above removes it.
 
 ### The second console
 
-Since slice 6.6 every boot — whatever its root backend, the reboot and the hand-run `nodisk` boot
-included — also carries a virtio console: a `virtio-serial-device` pinned to `virtio-mmio-bus.8`,
-transport slot 8, the first slot of the second register page, with a single `virtconsole` port.
-`virtconsole` rather than `virtserialport` because QEMU reserves port 0 for a console, and port 0 is
-the only port a driver that does not negotiate the multiport feature can see. The kernel's probe
-assigns it to the [`virtio-console` driver](../drivers/overview.md#virtio-console), which serves it
-as `/dev/hvc0`. Attaching it always means there is one machine shape, not two, and the reboot proves
-the same driver path as the boot before it.
+Since slice 6.6 every boot — either machine, the reboot and the hand-run `rootless` and `nodisk`
+boots included — also carries a virtio console: a `virtio-serial-device` pinned to
+`virtio-mmio-bus.8`, transport slot 8, the first slot of the second register page, with a single
+`virtconsole` port. `virtconsole` rather than `virtserialport` because QEMU reserves port 0 for a
+console, and port 0 is the only port a driver that does not negotiate the multiport feature can see.
+The kernel's probe assigns it to the
+[`virtio-console` driver](../drivers/overview.md#virtio-console), which serves it as `/dev/hvc0`.
+Attaching it always means there is one machine shape, not two, and the reboot proves the same driver
+path as the boot before it.
 
 Its host side is a `pipe` chardev over two FIFOs under `target/`:
 
@@ -461,14 +460,17 @@ looking, and why unread boots with no fed boot between them accumulate.
 
 ### The display
 
-Since slice 6.7 every boot also has a display, attached to **every** boot for the second console's
-reason — one machine shape, not two — so that CI and a boot somebody watches run the same code: a
-TTY with a screen. Since slice 6.10 it is one device of two, chosen by `MINIXRS_FB`:
+Since slice 6.7 every boot also has a display, so that CI and a boot somebody watches run the same
+code: a TTY with a screen. Since slice 6.10 it is one device of two, chosen by `MINIXRS_FB`, and the
+choice makes two machines:
 
-| `MINIXRS_FB`    | Device                                                                                |
-| --------------- | ------------------------------------------------------------------------------------- |
-| `gpu` (default) | `-device virtio-gpu-device,bus=virtio-mmio-bus.25,xres=800,yres=600`                  |
-| `ramfb`         | `-device ramfb` **instead** — a hand-run fallback with no marker files, like `nodisk` |
+| `MINIXRS_FB`    | Device                                                               | Checked as |
+| --------------- | -------------------------------------------------------------------- | ---------- |
+| `gpu` (default) | `-device virtio-gpu-device,bus=virtio-mmio-bus.25,xres=800,yres=600` | `gpu`      |
+| `ramfb`         | `-device ramfb` **instead**                                          | `ramfb`    |
+
+Each has a marker pair of its own under `tests/` and a CI boot (the `ramfb` machine's since
+pre-Phase-7 chunk 9); [the build chapter](../build.md#ci) has both.
 
 **The GPU** is pinned to transport slot 25, the second slot of the fourth register page, at physical
 address `0xa003200` — beside [the network card](#the-network-card), because the four pages that give
@@ -485,12 +487,13 @@ black.
 **`ramfb`** is the display slice 6.7 was built on: a plain framebuffer the firmware sets a mode on,
 Limine [reports to the kernel](#the-boot-framebuffer) and TTY draws the console on. It is not a
 virtio device and sits on no virtio-mmio bus. With it attached there is no GPU, so `vgpu` prints `no
-device` and the network card is alone in its page and mapped again. The two are never attached
-together: QMP's `screendump` with no device named dumps the *first* graphic console on the command
-line, and with the GPU ahead of `ramfb` the screen check dumped the placeholder. Any other value is
-refused (exit 64). There is no longer a runner option for a machine with no display at all — the
-kernel's `[fb] none` and a serial-only TTY — and a boot without one is run by hand, from the command
-line the runner prints.
+device`, the network card is alone in its page and mapped (`[devmap] vnet …`, no `access=devio`),
+and the kernel prints `[fb] ok … usable=0` for the firmware's framebuffer. The two are never
+attached together: QMP's `screendump` with no device named dumps the *first* graphic console on the
+command line, and with the GPU ahead of `ramfb` the screen check dumped the placeholder. Any other
+value is refused (exit 64). There is no longer a runner option for a machine with no display at all
+— the kernel's `[fb] none` and a serial-only TTY — and a boot without one is run by hand, from the
+command line the runner prints.
 
 Whether anything *shows* the display is separate, and is chosen by `MINIXRS_DISPLAY`:
 
@@ -532,9 +535,9 @@ Since slice 6.8 every boot also has a keyboard: one `virtio-keyboard-device` pin
 address `0xa002000`. It takes no option but its bus. The kernel's probe assigns it to the
 [`virtio-input` driver](../drivers/overview.md#virtio-input) (`vinput`, boot slot 13), which hands
 what is typed to TTY as key records; TTY turns them into bytes for `read(0)` and echoes them on the
-console. It is attached to **every** boot — disk, ramdisk, the reboot, the hand-run `nodisk` boot —
-for the reason the console and the display are: there is no keyboard-less machine to keep working,
-and CI runs the driver a boot somebody types at uses.
+console. It is attached to **every** boot — both machines, the reboot, the hand-run boots — for the
+reason the console and the display are: there is no keyboard-less machine to keep working, and CI
+runs the driver a boot somebody types at uses.
 
 Nothing has to type. A boot nobody sends a key to brings the device up and never hears from it. Keys
 reach the device from QEMU's own input layer, which has two ways in:
@@ -564,8 +567,9 @@ address `0xa003000`. The kernel's probe assigns it to the
 sends one ARP request at boot and reports slirp's reply. Since slice 6.10 the GPU is in the same
 page, so on the default machine the card's page is mapped to nobody and `vnet` reaches its registers
 through `SYS_DEVIO` (`[virtio] slot=24 … access=devio`). Like the console and the keyboard it is
-attached to **every** boot — disk, ramdisk, the reboot, the hand-run `nodisk` boot — so there is no
-NIC-less machine to keep working. Three arguments make it:
+attached to **every** boot — both machines, the reboot, the hand-run boots — so there is no NIC-less
+machine to keep working. On the `ramfb` machine it has its page to itself and is mapped. Three
+arguments make it:
 
 - **`-netdev user,…`** is slirp, QEMU's user-mode network. `restrict=on` keeps the guest off the
   host's network: slirp's own gateway answers and nothing else is reachable, so the boot stays
@@ -589,33 +593,35 @@ Debian's edk2, which CI uses, two IPv6 frames from the card's MAC come first —
 report and a neighbour solicitation, seconds before the request — and the capture holds four.
 Neither firmware attempts a network boot, and the checker passes both.
 
-### The root backend
+### The root device
 
-The root filesystem can come from either of two block drivers, and **what is on the attached disk
-selects it**. The environment variable `MINIXRS_ROOT` chooses what the runner builds and how it
-attaches it:
+One block driver can serve the root filesystem, `virtio-blk`, and **what is on the attached disk
+decides whether there is a root at all**. The environment variable `MINIXRS_ROOT` chooses what the
+runner builds and how it attaches it:
 
-| `MINIXRS_ROOT`   | What the runner attaches                                                | Where MFS mounts its root from                                |
-| ---------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `disk` (default) | `target/disk.img`: ESP + root partition, on virtio-mmio                 | `virtio-blk`, minor 0 — the root partition                    |
-| `ramdisk`        | `target/disk-rootless.img`: the same image, no root partition           | `memory`, after `virtio-blk` declined the disk — the fallback |
-| `nodisk`         | the rootless image as virtio-blk-**PCI**, which only the firmware reads | `memory`; `virtio-blk` has no device at all                   |
+| `MINIXRS_ROOT`   | What the runner attaches                                                | What MFS does                                             |
+| ---------------- | ----------------------------------------------------------------------- | --------------------------------------------------------- |
+| `disk` (default) | `target/disk.img`: ESP + root partition, on virtio-mmio                 | mounts through `virtio-blk`, minor 0 — the root partition |
+| `rootless`       | `target/disk-rootless.img`: the same image, no root partition           | `bdev.root FAIL vblk rc=-6`; mounts nothing               |
+| `nodisk`         | the rootless image as virtio-blk-**PCI**, which only the firmware reads | `bdev.root FAIL vblk=absent`; mounts nothing              |
 
-A machine with no disk has nothing to boot from, so the `ramdisk` boot still attaches one. The
-driver brings it up, finds no partition of the root type and prints `root FAIL no root partition`;
-MFS, having found `vblk` in DS, is answered `ENXIO`, prints `bdev.root vblk rc=-6 fallback=memory`
-and mounts the ramdisk (see
-[Choosing the root device](../servers/overview.md#choosing-the-root-device)). That is the boot CI
-runs as its second backend. `nodisk` is the only way to reach the state where the driver has no
-device — minix.rs has no PCI — and is run by hand: CI does not boot it and it has no marker pair.
-Any other value is an error.
+Every boot CI runs is a `disk` boot. The other two are run by hand: neither has a marker pair, and
+the log of either fails every check `tools/check-boot-log.sh` has, because `[diag mfs] bdev.root
+FAIL` is forbidden. A machine with no disk has nothing to boot from, so the `rootless` boot still
+attaches one. The driver brings it up, finds no partition of the root type and prints `root FAIL no
+root partition`; MFS, having found `vblk` in DS, is answered `ENXIO` and prints the refusal.
+`nodisk` is the only way to reach the state where the driver has no device — minix.rs has no PCI —
+so `vblk` prints `no device`, publishes nothing, and MFS's lookup misses. What the rest of such a
+boot prints is under [Choosing the root device](../servers/overview.md#choosing-the-root-device).
+Any other value is an error, and `ramdisk` is refused by name: until pre-Phase-7 chunk 9 it was what
+`rootless` is now, and that boot was healthy, because MFS then mounted a ramdisk root served by
+`memory`.
 
 The image is **rebuilt on every run**, by a `cargo run -q --release -p minixrs-mkimage` nested
 inside the `cargo run` that started the runner. The boot writes to its root and the driver flushes
 every write, so a reused image would make the second run a different test from the first. The two
-flavours go to different files, so a `ramdisk` boot does not destroy the image a `disk` boot left
-behind. The ramdisk is still built and mapped on a `disk` boot — the `rootfs` module is in the
-archive either way — it is simply not the device MFS selects.
+flavours go to different files, so a `rootless` or `nodisk` boot does not destroy the image a `disk`
+boot left behind — but every plain `disk` boot does, whichever machine it is of.
 
 Two further variables apply to a `disk` boot only (the other two values reject them):
 
@@ -624,15 +630,14 @@ Two further variables apply to a `disk` boot only (the other two values reject t
   come off its ESP, and the kernel ELF cargo just built is not used. A file with no ESP, such as the
   raw `rootfs.img`, gives no kernel at all, only the firmware's boot-failure output.
 - `MINIXRS_VBLK_DRIVE_OPTS=<opts>` appends options to the `-drive` argument, such as `readonly=on`,
-  which makes the driver print `root FAIL readonly` and MFS fall back.
+  which makes the driver print `root FAIL readonly` and leaves the boot with no root.
 
 ### Booting the same image twice
 
-A write to the disk root survives the machine, which the ramdisk could never show. The root image
-ships `/etc/boots` holding the digit `0`; the battery prints what it reads there as `minix.rs
-battery: persist gen=<n>` and stores the next digit
-([the persistence probe](../servers/overview.md#the-persistence-probe)). A fresh image prints
-`gen=0`. Booting the image a `disk` boot just wrote, with no rebuild, prints `gen=1`:
+A write to the disk root survives the machine. The root image ships `/etc/boots` holding the digit
+`0`; the battery prints what it reads there as `minix.rs battery: persist gen=<n>` and stores the
+next digit ([the persistence probe](../servers/overview.md#the-persistence-probe)). A fresh image
+prints `gen=0`. Booting the image a `disk` boot just wrote, with no rebuild, prints `gen=1`:
 
 ```sh
 timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release > disk.log 2>&1
@@ -642,13 +647,14 @@ tools/check-boot-log.sh reboot reboot.log
 ```
 
 The second command must run before anything rebuilds `target/disk.img`, which every plain `disk`
-boot does. Run it once per disk boot: every boot of the image stores the next digit, so a second
+boot does — a `MINIXRS_FB=ramfb` one included, which is why CI's reboot is its second boot and not
+its third. Run it once per disk boot: every boot of the image stores the next digit, so a second
 reboot of the same image prints `gen=2` and fails the reboot set by design; take a fresh disk boot
 first. The reboot is checked against its own marker pair and nothing else, because the battery's
-write probes were designed against a fresh image; it needs only the probe's line, so it is a short
-boot. What it shows is that writes **reach the device**. It shows nothing about the flush: QEMU
-serves a raw image through the host's page cache, so the first boot's writes are in the file whether
-or not the guest flushed them.
+write probes were designed against a fresh image; it needs only three early lines — the probe's and
+the two that say the root is the disk's — so it is a short boot. What it shows is that writes
+**reach the device**. It shows nothing about the flush: QEMU serves a raw image through the host's
+page cache, so the first boot's writes are in the file whether or not the guest flushed them.
 
 ### The firmware writes to the disk too
 

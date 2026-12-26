@@ -462,28 +462,36 @@ follows is the engine and the policy.
 - PL011 register offsets are duplicated between the kernel and `drivers/tty`, deliberately; that
   rule lives in [`servers-and-drivers.md`](./servers-and-drivers.md)
 
-## The ramdisk window
+## The retired ramdisk window and selector 64
 
-(slice 5.7, D3 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md))
+<a id="the-ramdisk-window"></a>
 
-- `uspace::RAMDISK_WINDOW_BASE = 0x8000_0000` (one L1 slot, 4 MiB, `RAMDISK_VA` = page 0) is placed
-  **above** the device window on purpose: `region::REGION_LIMIT` is the base of the *lowest*
-  kernel-owned window, so VM needs **no edit** when a window is added
-- `assert!(USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE <= RAMDISK_WINDOW_BASE)` is what keeps
-  that true. It also makes the ramdisk's separation from every *process* VA **transitive**, which is
-  why `userland.rs`'s VA-collision block needs no new entries — say so when adding a window, or
-  someone adds six redundant asserts
-- The pre-map is a `nr == MEM_PROC_NR` arm in `load_boot_server` beside TTY's, **not** in
-  `load_exec_image` (shared with `do_exec`)
-- **No TLB maintenance** (TTY's two reasons) and **no cache maintenance** — the kernel writes and
-  MEM reads the same PA through Normal-WB mappings, and it is data, so there is no icache concern
-- This is **not** the TTY device-page problem: RAM mapped non-device takes the ordinary `free_frame`
-  path in all five leaf sweeps
-- **Every step `.expect()`s.** A `let _ = map_page_in(..)` would turn a non-advancing loop into a
-  1-page ramdisk with 511 leaked frames instead of an `AlreadyMapped` panic
-- The selector **`GET_RAMDISK = 64`** returns `(va, len)` and is **gated on `caller.nr ==
-  MEM_PROC_NR` → `EPERM`** (the VA is meaningless in any other address space). It adds no kernel
-  call and no kernel statics — the VA is a const and the length is `module_by_name("rootfs")`'s
+(slice 5.7, D3 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md); retired in pre-Phase-7 chunk
+9 — see
+[the design](../superpowers/specs/2026-12-25-ramdisk-retirement-design.md#r3-the-abi-names-go-the-number-and-the-address-stay-retired))
+
+- **The L1 slot at `0x8000_0000` is retired, not free.** It held the ramdisk window: the kernel
+  copied the boot archive's root image into frames mapped there in `memory`. The mapping, its arm in
+  `load_boot_server` and `uspace::RAMDISK_*` are gone; `uspace.rs` keeps the slot as a private
+  `RETIRED_SLOT_BASE` / `_SIZE` with asserts that keep every live window out of it. **Do not place a
+  window there** — the windows above it must not move, and a binary built against the old map must
+  never find something else at that VA
+- **`SYS_GETINFO` selector 64 is retired, not free.** It was `GET_RAMDISK`. The kernel answers it
+  `EINVAL`, as any selector it does not know; `callnr.rs` keeps the number as a private
+  `RETIRED_GETINFO_SELECTOR` asserted unequal to every live selector, and it keeps its row in
+  `every_getinfo_selector_is_pairwise_distinct`. A new selector takes the next number above the
+  latest. **A kernel that answers 64 again fails no host test and no boot marker** (chunk 9's
+  mutation moved nothing: no process asks for it, and the kernel is never host-built). The asserts
+  hold the number against *reuse by a new selector* only; the arm's absence is held by review. A
+  start-up probe requiring `EINVAL` for 64 would close the gap and has not been written
+- **The device window stays the lowest kernel-owned window**: `region::REGION_LIMIT` derives from
+  its base, so VM needs **no edit** when a window is added above it. `uspace.rs` asserts the device
+  window's end against the retired slot and both live windows. That also makes every window's
+  separation from each *process* VA **transitive**, which is why `userland.rs`'s VA-collision block
+  needs no new entries — say so when adding a window, or someone adds six redundant asserts
+- **A kernel pre-map `.expect()`s every step.** A `let _ = map_page_in(..)` turns a non-advancing
+  loop into a one-page mapping with leaked frames instead of an `AlreadyMapped` panic. The rule was
+  the ramdisk arm's; the framebuffer and DMA arms carry it now
 
 ## Virtio devices and the DMA window
 
@@ -511,13 +519,13 @@ follows is the engine and the policy.
   exists and stays in `tests/qemu-boot.forbidden`, which catches a stale kernel. The kernel does
   **not** judge `Version`: the transport refuses a legacy device, so the refusal line can name the
   QEMU flag
-- **The arm in `load_boot_server`** (beside TTY's and the ramdisk's, with the same four answers —
-  not in `load_exec_image`, no TLB or cache maintenance, every step `.expect()`s) maps the register
-  page `Prot::DEVICE_RW` at `uspace::VIRTIO_MMIO_PAGE_VA` **for an MMIO assignment only**, maps the
-  DMA run `Prot::RW_DATA` at `DMA_VA`, and pushes the assignment's one INTID onto `Priv::irqs`:
-  **the allow-list is exactly one line long** (I4: it follows the device), and a driver with no
-  device has an empty list. It logs `[devmap] <name> va=… pa=… intid=…` for a mapped device and
-  `[dma] <name> va=… pages=… pa=…` for every assigned one
+- **The arm in `load_boot_server`** (beside TTY's, with the same four answers — not in
+  `load_exec_image`, no TLB or cache maintenance, every step `.expect()`s) maps the register page
+  `Prot::DEVICE_RW` at `uspace::VIRTIO_MMIO_PAGE_VA` **for an MMIO assignment only**, maps the DMA
+  run `Prot::RW_DATA` at `DMA_VA`, and pushes the assignment's one INTID onto `Priv::irqs`: **the
+  allow-list is exactly one line long** (I4: it follows the device), and a driver with no device has
+  an empty list. It logs `[devmap] <name> va=… pa=… intid=…` for a mapped device and `[dma] <name>
+  va=… pages=… pa=…` for every assigned one
 - **`SYS_DEVIO` (`KERNEL_CALL + 18`, slice 6.10) is the only way to a devio device's registers.**
   One register access per call, inside the caller's own slot; the rules are the pure, host-tested
   `kernel-shared::virtio::devio_check` — no `Access::Devio` assignment → **`EPERM`** (a mapped
@@ -543,14 +551,14 @@ follows is the engine and the policy.
   integrity, and the five driver rows hold every kernel call (every other `SRV_T` row holds every
   call but `SYS_DEVIO`). Do not cite the one-page mapping, the one-slot devio bound, the one-entry
   allow-list or the DMA window as a security boundary
-- **The DMA window is the third kernel-owned window**: `DMA_WINDOW_BASE = 0xC000_0000` (one L1 slot,
-  1 MiB), above the ramdisk window, so VM needs no edit; the same family of geometry asserts as the
-  ramdisk window plus `RAMDISK_WINDOW_BASE + RAMDISK_WINDOW_SIZE <= DMA_WINDOW_BASE`.
-  `mm::frame::reserve_contiguous(pages)` bumps one region's `next_free_pa` — never the free list,
-  never across a region — and zeroes the frames; contiguity is true by construction. The run is
-  `DMA_RUN_PAGES` (16) for every assigned driver, reserved in the probe step so H3's "before the
-  first `free_frame`" holds. The kernel stamps its first eight bytes with `pa ^ DMA_COOKIE`; the
-  driver checks and zeroes it
+- **The DMA window is a kernel-owned window in the L1 slot at 3 GiB**: `DMA_WINDOW_BASE =
+  0xC000_0000` (one L1 slot, 1 MiB), above the retired slot, so VM needs no edit; the same family of
+  geometry asserts as the device window plus `RETIRED_SLOT_BASE + RETIRED_SLOT_SIZE <=
+  DMA_WINDOW_BASE`. `mm::frame::reserve_contiguous(pages)` bumps one region's `next_free_pa` — never
+  the free list, never across a region — and zeroes the frames; contiguity is true by construction.
+  The run is `DMA_RUN_PAGES` (16) for every assigned driver, reserved in the probe step so H3's
+  "before the first `free_frame`" holds. The kernel stamps its first eight bytes with `pa ^
+  DMA_COOKIE`; the driver checks and zeroes it
 - **The run is never freed, and three guards make that true.** `teardown_addrspace` and
   `VMCTL_PT_UNMAP` free every non-device leaf, so a driver that exits, execs, or has a DMA page
   unmapped would hand a frame back while the device may still write to it. `do_exit` and `do_exec`
@@ -605,11 +613,12 @@ follows is the engine and the policy.
   running out panics with the existing message. The hole is `Framebuffer::range()` — the physical
   range rounded outward to whole pages — and the seed `assert!`s it non-empty and 4 KiB-aligned,
   because `subtract` treats a malformed hole as "remove nothing", which would silently leave the
-  screen's frames allocatable. **No boot runs the carve**: QEMU's memory map reports `ramfb`'s
-  framebuffer as its own kind, so `usable=0`; and since slice 6.10 no checked boot has a firmware
-  framebuffer at all (the default display is the GPU; `MINIXRS_FB=ramfb` is hand-run), so the carve
-  is not even reached by CI. The arithmetic is host-tested in `memrange`; the call is held by
-  reading
+  screen's frames allocatable. **No boot proves the carve**: QEMU's memory map reports `ramfb`'s
+  framebuffer as its own kind, so the call removes nothing and the line reads `usable=0`. The call
+  is *reached* by one CI boot — the `MINIXRS_FB=ramfb` one, since pre-Phase-7 chunk 9, whose marker
+  set requires `usable=0` (from slice 6.10 until then no checked boot had a firmware framebuffer at
+  all) — and a non-zero value there would be the first machine that puts the framebuffer inside
+  usable RAM. The arithmetic is host-tested in `memrange`; the call is held by reading
 - **The mapping class follows the source.** `load_boot_server`'s TTY arm maps `fb.pages` —
   `ceil(pitch * height / 4096)` — pages at `uspace::FB_VA`, with the same four answers as the other
   arms (not in `load_exec_image`, no TLB maintenance, no cache maintenance — the kernel never reads
@@ -627,24 +636,25 @@ follows is the engine and the policy.
     boot (6.10's mutation 8). Bounding stores to the screen is TTY's job either way
     ([`servers-and-drivers.md`](./servers-and-drivers.md#ttys-screen-a-library-half-and-stores-only)),
     and its aligned 32-bit volatile stores are correct on both
-- **It is the fourth kernel-owned window**: `FB_WINDOW_BASE = 0x1_0000_0000` (one L1 slot, 16 MiB),
-  above the DMA window, so `USER_REGION_LIMIT` does not move and VM needs no edit. Since there are
-  four, `uspace.rs` asserts **all six pairs** disjoint through `windows_disjoint` instead of each
-  window against its neighbour, and a host test sweeps the same table. A fifth window adds a row to
-  that test and its pairs to the `const _` block — a window placed *between* two others can satisfy
-  one neighbour's assert and still overlap the other
+- **It is the highest kernel-owned window**: `FB_WINDOW_BASE = 0x1_0000_0000` (one L1 slot, 16 MiB),
+  above the DMA window, so `USER_REGION_LIMIT` does not move and VM needs no edit. `uspace.rs`
+  asserts **all six pairs** of a four-row table disjoint through `windows_disjoint` — the three live
+  windows and the retired slot at 2 GiB, in the row the ramdisk window had — instead of each window
+  against its neighbour, and a host test sweeps the same table. A new window adds a row to that test
+  and its pairs to the `const _` block — a window placed *between* two others can satisfy one
+  neighbour's assert and still overlap the other
 - **`GET_FRAMEBUFFER = 67` is gated on `caller.nr == TTY_PROC_NR` → `EPERM`**, answers from the one
   record — so its `source` byte (offset 24, slice 6.10: 0 firmware, 1 GPU) is the record's — and
   answers `ENOENT` when there is no record — TTY's "serial-only", not an error. **The loader's arm
-  and this gate must name the same process**, the rule `GET_RAMDISK` states for `MEM_PROC_NR`: too
-  narrow and TTY is serial-only beside a mapped screen (`[diag tty] fb none rc=-1`, forbidden), too
-  wide and a process is told about a VA it does not have mapped. **One process probes the too-wide
-  direction, and only for the virtio slots**: since slice 6.9 `vnet` asks for 67 at start-up and
-  requires `EPERM` (`[diag vnet] getinfo.deny ok n=2`, which since slice 6.10 counts `GET_SCANOUT`
-  too), so a gate wide enough to admit slot 14 — every virtio driver, as 6.9's mutation 8 opened it
-  — prints `[diag vnet] getinfo.deny FAIL case=0 rc=0`; `vgpu`'s own battery asks for 67 as well.
-  TTY's own battery asks for the two virtio selectors only, so a gate opened to some other single
-  process still moves no marker. The reply's layout and why it is not in the C headers are in
+  and this gate must name the same process**: too narrow and TTY is serial-only beside a mapped
+  screen (`[diag tty] fb none rc=-1`, forbidden), too wide and a process is told about a VA it does
+  not have mapped. **One process probes the too-wide direction, and only for the virtio slots**:
+  since slice 6.9 `vnet` asks for 67 at start-up and requires `EPERM` (`[diag vnet] getinfo.deny ok
+  n=2`, which since slice 6.10 counts `GET_SCANOUT` too), so a gate wide enough to admit slot 14 —
+  every virtio driver, as 6.9's mutation 8 opened it — prints `[diag vnet] getinfo.deny FAIL case=0
+  rc=0`; `vgpu`'s own battery asks for 67 as well. TTY's own battery asks for the two virtio
+  selectors only, so a gate opened to some other single process still moves no marker. The reply's
+  layout and why it is not in the C headers are in
   [`abi.md`](./abi.md#sys_getinfo-selectors-held-back-from-c)
 - **`GET_SCANOUT = 68` (slice 6.10) is gated on `caller.nr == VGPU_PROC_NR` → `EPERM`** — it
   discloses a physical address — and answers `ENOENT` unless the record's source is the GPU. `vgpu`
@@ -804,7 +814,7 @@ pre-Phase-7 chunk 8 — see [the spec](../superpowers/specs/2026-12-23-processes
   predicates `kernel/src/` cannot test
 - **A leading `/` is `PM_EXEC`'s only discriminator** between a path and a module name (one field,
   because two can disagree; and it is already the FS band's rule). Module names and paths are
-  therefore disjoint namespaces, so nothing resolving a *path* can name the `rootfs` blob
+  therefore disjoint namespaces, so nothing resolving a *path* can name a boot-archive module
 - **The process is named for the path's basename, never the path** — that single choice is what
   leaves `EXEC_NAME_LEN` and `PROC_NAME_LEN` untouched, and it survived arguments: a caller's own
   `argv` travels in the argument block, never in the name field. With no block the basename is

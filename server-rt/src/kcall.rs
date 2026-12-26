@@ -36,7 +36,7 @@ use minixrs_kernel_shared::{Endpoint, Message};
 use crate::payload::{rd_i32, wr_i32, wr_u64};
 
 /// `SYS_GETINFO` — ask the kernel for the introspection record named by
-/// `request` (`GET_WHOAMI`, `GET_RAMDISK`, …).
+/// `request` (`GET_WHOAMI`, `GET_VIRTIO_MMIO`, …).
 ///
 /// The kernel replies **in place**: on `OK` the reply fields are in `m.payload`,
 /// laid out per the selector's documentation in `kernel-shared::callnr`. `m` is
@@ -44,8 +44,8 @@ use crate::payload::{rd_i32, wr_i32, wr_u64};
 /// stale field from a previous request reaching the kernel.
 ///
 /// Returns `OK`, or a negative errno — `EINVAL` for an unknown selector, `EPERM`
-/// for one the caller is not allowed to ask (`GET_RAMDISK` is gated on the
-/// `memory` driver; `GET_VIRTIO_MMIO` and `GET_DMA` are gated on the five virtio
+/// for one the caller is not allowed to ask (`GET_FRAMEBUFFER` is gated on the
+/// TTY driver; `GET_VIRTIO_MMIO` and `GET_DMA` are gated on the five virtio
 /// driver procs, and answer `ENOENT` to one the probe gave no device).
 pub fn sys_getinfo(request: i32, m: &mut Message) -> i32 {
     m.m_source = 0;

@@ -63,8 +63,7 @@ those four: signal handlers, pipes and `dup`, a working directory, and a termina
 **MFS** — the MINIX File System, MinixFS v3 on disk — is live: it serves lookup, read, write, create
 and truncate to VFS over the `FS_*` request band, and VFS stages executables through it for PM (see
 [Servers](servers/overview.md)). The root filesystem is a partition of the GPT disk the machine
-boots from, served by `virtio-blk`, with a ramdisk copy of the same image as the fallback (see
-[Boot](boot/overview.md)).
+boots from, served by `virtio-blk`; there is no second root (see [Boot](boot/overview.md)).
 
 Ahead, in Phase 7: the requests a shell and its commands need (`stat`, directory reads, `unlink`,
 `mkdir`, `rename`), a working directory, descriptors shared across `fork`, and pipes. **PFS** — the
@@ -86,16 +85,17 @@ kernel (interrupts, I/O) and to VFS (device protocols) over IPC.
 - **VirtIO transport** — MMIO on aarch64 (devices memory-mapped in the QEMU `virt` device tree), PCI
   on x86_64. Devices exchange data through **virtqueues**: a descriptor table plus an available ring
   (driver → device) and a used ring (device → driver).
-- The hardware-free `memory` driver already shipped in Phase 5 — the ramdisk in slice 5.7,
-  `/dev/null` and `/dev/zero` in slice 5.11 — so Phase 6's new driver processes are all VirtIO:
-  `virtio-blk`, `virtio-console`, `virtio-input` (the keyboard, landed in slice 6.8), `virtio-net`
-  (packet I/O only, landed in slice 6.9 — see [`virtio-net`](drivers/overview.md#virtio-net)) and
-  `virtio-gpu` (the display, landed in slice 6.10 — see
-  [`virtio-gpu`](drivers/overview.md#virtio-gpu)). The existing TTY driver also grew in Phase 6:
-  PL011 receive (landed in slice 6.5), a text console on the bootloader-provided framebuffer (landed
-  in slice 6.7 — see [The screen](drivers/overview.md#the-screen)) and, since slice 6.10, on the
-  GPU's surface instead, and a keymap and echo for the keyboard, whose key records it pulls from
-  `virtio-input` (landed in slice 6.8 — see [The keyboard](drivers/overview.md#the-keyboard)).
+- The hardware-free `memory` driver already shipped in Phase 5 — `/dev/null` and `/dev/zero`, in
+  slice 5.11; the ramdisk root it also served from slice 5.7 was retired before Phase 7 — so Phase
+  6's new driver processes are all VirtIO: `virtio-blk`, `virtio-console`, `virtio-input` (the
+  keyboard, landed in slice 6.8), `virtio-net` (packet I/O only, landed in slice 6.9 — see
+  [`virtio-net`](drivers/overview.md#virtio-net)) and `virtio-gpu` (the display, landed in slice
+  6.10 — see [`virtio-gpu`](drivers/overview.md#virtio-gpu)). The existing TTY driver also grew in
+  Phase 6: PL011 receive (landed in slice 6.5), a text console on the bootloader-provided
+  framebuffer (landed in slice 6.7 — see [The screen](drivers/overview.md#the-screen)) and, since
+  slice 6.10, on the GPU's surface instead, and a keymap and echo for the keyboard, whose key
+  records it pulls from `virtio-input` (landed in slice 6.8 — see
+  [The keyboard](drivers/overview.md#the-keyboard)).
 - The `driver-rt` crate already provides the interrupt-line helper, the VirtIO transport (a trait
   with the MMIO implementation; since slice 6.10 also a kernel-mediated one, over `SYS_DEVIO`, for a
   device that shares its register page) and the split virtqueue (slice 6.2), typed DMA handles

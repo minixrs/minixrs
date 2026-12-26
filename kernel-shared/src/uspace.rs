@@ -30,7 +30,7 @@
 //! | `0x3FFE_F000` | [the region ceiling](USER_REGION_LIMIT) — heap and mmap stop here |
 //! | `0x3FFF_0000` | [the initial stack](USER_STACK_BASE), 16 pages, growing down |
 //! | `0x4000_0000` | **the device window**, and [the stack's top](USER_STACK_TOP) |
-//! | `0x8000_0000` | [the ramdisk window](RAMDISK_WINDOW_BASE) (slice 5.7) |
+//! | `0x8000_0000` | **retired, unused** — the ramdisk window, slice 5.7 until pre-Phase-7 chunk 9 |
 //! | `0xC000_0000` | [the DMA window](DMA_WINDOW_BASE) (slice 6.2) |
 //! | `0x1_0000_0000` | [the framebuffer window](FB_WINDOW_BASE) (slice 6.7) |
 //!
@@ -44,29 +44,32 @@
 //! Phase 6's virtio-mmio drivers get further pages of the same window; the
 //! 16 MiB size is sized for that rather than for TTY's single page.
 //!
-//! ## The ramdisk window
+//! ## The retired slot at 2 GiB
 //!
-//! [`RAMDISK_WINDOW_BASE`] is the second kernel-owned window, and it is placed
-//! *above* the device window on purpose: [`USER_REGION_LIMIT`] is derived from
-//! the **lowest** kernel-owned window, so every window added above that
-//! low-water mark needs no VM edit at all. The
-//! `USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE <= RAMDISK_WINDOW_BASE`
-//! assert below is what keeps that ordering true, and it is what makes the
-//! ramdisk's separation from every *process* VA transitive through the device
-//! window's.
+//! The L1 slot at `0x8000_0000` held the second kernel-owned window, the
+//! *ramdisk window*: from slice 5.7 the kernel copied the boot archive's root
+//! image into fresh frames and mapped them there in the `memory` driver's
+//! address space. The ramdisk root was retired in pre-Phase-7 chunk 9, and with
+//! it the mapping and the three constants that named it (`RAMDISK_WINDOW_BASE`,
+//! `RAMDISK_WINDOW_SIZE`, `RAMDISK_VA`).
 //!
-//! Unlike the device window this one maps **ordinary RAM**, not MMIO: the kernel
-//! copies the boot archive's `rootfs` blob into freshly allocated frames and maps
-//! them `Prot::RW_DATA`. So none of the `prot.device` machinery is involved —
-//! these frames take the normal `free_frame` path in every leaf sweep. RW rather
-//! than RO so that slice 5.10a's write path was a body change in the driver
-//! rather than a re-mapping in the kernel — which is exactly how it landed.
+//! **The slot is retired, not freed.** Nothing is mapped there in any address
+//! space and no window may be placed there: the windows above it keep their
+//! addresses, and a binary built against the old map can never find something
+//! else at the VA it knew as the ramdisk's. A private constant keeps the slot,
+//! and the asserts below keep every live window out of it.
+//!
+//! What the slot's placement taught still holds for every window: each sits
+//! *above* the device window, because [`USER_REGION_LIMIT`] is derived from the
+//! **lowest** kernel-owned window, so a window added above that low-water mark
+//! needs no VM edit at all.
 //!
 //! ## The DMA window
 //!
-//! [`DMA_WINDOW_BASE`] is the third kernel-owned window: one L1 slot above the
-//! ramdisk window, so [`USER_REGION_LIMIT`] does not move. It maps ordinary RAM
-//! (`Prot::RW_DATA`), like the ramdisk window: at boot the kernel reserves one
+//! [`DMA_WINDOW_BASE`] is a kernel-owned window in the L1 slot at 3 GiB, above
+//! the device window (and the retired slot), so [`USER_REGION_LIMIT`] does not
+//! move. Unlike the device window it maps **ordinary RAM** (`Prot::RW_DATA`),
+//! not MMIO, so none of the `prot.device` machinery is involved: at boot the kernel reserves one
 //! physically contiguous run of [`DMA_RUN_PAGES`] frames per assigned virtio
 //! driver and maps it at [`DMA_VA`] in that driver's address space, so the VA a
 //! driver holds and the PA it hands the device name the same memory. The kernel
@@ -80,13 +83,13 @@
 //!
 //! ## The framebuffer window
 //!
-//! [`FB_WINDOW_BASE`] is the fourth kernel-owned window: one L1 slot above the
+//! [`FB_WINDOW_BASE`] is the highest kernel-owned window: one L1 slot above the
 //! DMA window, so [`USER_REGION_LIMIT`] does not move and VM needs no edit. When
 //! Limine reports a framebuffer the kernel accepts, the kernel maps its
 //! `ceil(pitch * height / 4096)` pages at [`FB_VA`] in the TTY driver's address
 //! space while building it, and TTY draws the console there.
 //!
-//! Like the device window and unlike the other two, this one is a **device**
+//! Like the device window and unlike the DMA window, this one is a **device**
 //! mapping (`Prot::DEVICE_RW`), always — whatever the memory map calls the
 //! range, the frames are the display's and never return to the frame allocator.
 //! A framebuffer that overlaps a usable memory-map entry is carved out of the
@@ -101,7 +104,7 @@
 //!
 //! These constants are deliberately **not** emitted into the generated C headers:
 //! no Phase 5 C touches them (musl's `write()` goes to VFS, not to a driver's
-//! MMIO window or ramdisk), and a header constant is an ABI promise that would be
+//! MMIO window), and a header constant is an ABI promise that would be
 //! awkward to retract once Phase 6 reshapes the windows.
 
 use crate::message::{USER_PAGE_SIZE, USER_VA_TOP};
@@ -123,28 +126,14 @@ pub const USER_DEVICE_WINDOW_SIZE: u64 = 0x0100_0000;
 /// initial user stack.
 pub const TTY_UART_VA: u64 = USER_DEVICE_WINDOW_BASE;
 
-/// Base of the user-space ramdisk window. One whole L1 slot at 2 GiB (slice 5.7).
-///
-/// Kernel-owned like the device window, and deliberately *above* it so
-/// [`USER_REGION_LIMIT`] — which is derived from the lowest kernel-owned window —
-/// does not move when a window is added.
-pub const RAMDISK_WINDOW_BASE: u64 = 0x8000_0000;
-
-/// Size of the ramdisk window: 4 MiB, i.e. 1024 pages.
-///
-/// Sized from the format rather than from today's image: seven direct zones plus
-/// one single-indirect block address `7 + 1024` zones at a 4 KiB block size,
-/// which is 4.03 MiB — so a window this size can hold any image MinixFS can
-/// address without a double-indirect reader (see `fs/mfs`'s `read` module).
-pub const RAMDISK_WINDOW_SIZE: u64 = 0x0040_0000;
-
-/// VA at which the kernel maps the boot ramdisk into the `memory` driver's
-/// address space (slice 5.7, decision D3). Page 0 of the window.
-///
-/// Installed once, at boot, by `arch::aarch64::userland::load_boot_server` — the
-/// `memory` driver is a boot server with no way to ask for it — and reported to
-/// that driver alone via `SYS_GETINFO(GET_RAMDISK)`.
-pub const RAMDISK_VA: u64 = RAMDISK_WINDOW_BASE;
+// The retired L1 slot at 2 GiB — see "The retired slot at 2 GiB" in the module
+// docs. Until pre-Phase-7 chunk 9 its first 4 MiB were the ramdisk window
+// (`RAMDISK_WINDOW_BASE = 0x8000_0000`, `RAMDISK_WINDOW_SIZE = 0x0040_0000`,
+// `RAMDISK_VA` its page 0). Private on purpose: nothing may name the slot to
+// map something there, and the whole slot is kept, not only the 4 MiB that
+// were used, so the L1 entry stays empty in every address space.
+const RETIRED_SLOT_BASE: u64 = 0x8000_0000;
+const RETIRED_SLOT_SIZE: u64 = L1_SLOT_SIZE;
 
 /// VA of the virtio-mmio register page in a virtio driver's address space: page 1
 /// of the device window (slice 6.2). The driver's register base is this plus the
@@ -270,20 +259,15 @@ const _: () = assert!(TTY_UART_VA >= USER_DEVICE_WINDOW_BASE);
 const _: () =
     assert!(TTY_UART_VA + USER_PAGE_SIZE <= USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE);
 
-// The ramdisk window's geometry, mirroring the device window's: one L1-slot
-// boundary, no larger than one slot, a whole number of pages, inside the user VA
-// range.
-const _: () = assert!(RAMDISK_WINDOW_BASE.is_multiple_of(L1_SLOT_SIZE));
-const _: () = assert!(RAMDISK_WINDOW_SIZE <= L1_SLOT_SIZE);
-const _: () = assert!(RAMDISK_WINDOW_SIZE > 0);
-const _: () = assert!(RAMDISK_WINDOW_SIZE.is_multiple_of(USER_PAGE_SIZE));
-const _: () = assert!(RAMDISK_WINDOW_BASE + RAMDISK_WINDOW_SIZE <= USER_VA_TOP);
+// The retired slot is exactly the L1 slot at 2 GiB, inside the user VA range.
+const _: () = assert!(RETIRED_SLOT_BASE == 2 * L1_SLOT_SIZE);
+const _: () = assert!(RETIRED_SLOT_BASE.is_multiple_of(L1_SLOT_SIZE));
+const _: () = assert!(RETIRED_SLOT_SIZE == L1_SLOT_SIZE);
+const _: () = assert!(RETIRED_SLOT_BASE + RETIRED_SLOT_SIZE <= USER_VA_TOP);
 
-const _: () = assert!(RAMDISK_VA.is_multiple_of(USER_PAGE_SIZE));
-const _: () = assert!(RAMDISK_VA >= RAMDISK_WINDOW_BASE);
-const _: () = assert!(RAMDISK_VA < RAMDISK_WINDOW_BASE + RAMDISK_WINDOW_SIZE);
-
-// The DMA window's geometry, mirroring the ramdisk window's.
+// The DMA window's geometry, mirroring the device window's: one L1-slot
+// boundary, no larger than one slot, a whole number of pages, inside the user
+// VA range.
 const _: () = assert!(DMA_WINDOW_BASE.is_multiple_of(L1_SLOT_SIZE));
 const _: () = assert!(DMA_WINDOW_SIZE <= L1_SLOT_SIZE);
 const _: () = assert!(DMA_WINDOW_SIZE > 0);
@@ -292,7 +276,7 @@ const _: () = assert!(DMA_WINDOW_BASE + DMA_WINDOW_SIZE <= USER_VA_TOP);
 const _: () = assert!(DMA_VA.is_multiple_of(USER_PAGE_SIZE));
 const _: () = assert!(DMA_VA >= DMA_WINDOW_BASE);
 const _: () = assert!(DMA_VA < DMA_WINDOW_BASE + DMA_WINDOW_SIZE);
-const _: () = assert!(RAMDISK_WINDOW_BASE + RAMDISK_WINDOW_SIZE <= DMA_WINDOW_BASE);
+const _: () = assert!(RETIRED_SLOT_BASE + RETIRED_SLOT_SIZE <= DMA_WINDOW_BASE);
 const _: () = assert!(DMA_RUN_PAGES * USER_PAGE_SIZE <= DMA_WINDOW_SIZE);
 const _: () = assert!(DMA_RUN_PAGES > 0);
 
@@ -312,15 +296,16 @@ const fn windows_disjoint(a_base: u64, a_size: u64, b_base: u64, b_size: u64) ->
     a_base + a_size <= b_base || b_base + b_size <= a_base
 }
 
-// The four kernel-owned windows, pairwise — all six pairs, not only each
-// window against its neighbour. The ascending chain above already implies
-// this; it is spelled out so that a fifth window placed *between* two others
-// cannot pass by satisfying one neighbour's assert.
+// The three kernel-owned windows and the retired slot, pairwise — all six
+// pairs, not only each against its neighbour. The ascending chain above already
+// implies this; it is spelled out so that a new window placed *between* two
+// others cannot pass by satisfying one neighbour's assert — and so that none can
+// be placed in the retired slot, which the three pairs naming it forbid.
 const _: () = assert!(windows_disjoint(
     USER_DEVICE_WINDOW_BASE,
     USER_DEVICE_WINDOW_SIZE,
-    RAMDISK_WINDOW_BASE,
-    RAMDISK_WINDOW_SIZE
+    RETIRED_SLOT_BASE,
+    RETIRED_SLOT_SIZE
 ));
 const _: () = assert!(windows_disjoint(
     USER_DEVICE_WINDOW_BASE,
@@ -335,14 +320,14 @@ const _: () = assert!(windows_disjoint(
     FB_WINDOW_SIZE
 ));
 const _: () = assert!(windows_disjoint(
-    RAMDISK_WINDOW_BASE,
-    RAMDISK_WINDOW_SIZE,
+    RETIRED_SLOT_BASE,
+    RETIRED_SLOT_SIZE,
     DMA_WINDOW_BASE,
     DMA_WINDOW_SIZE
 ));
 const _: () = assert!(windows_disjoint(
-    RAMDISK_WINDOW_BASE,
-    RAMDISK_WINDOW_SIZE,
+    RETIRED_SLOT_BASE,
+    RETIRED_SLOT_SIZE,
     FB_WINDOW_BASE,
     FB_WINDOW_SIZE
 ));
@@ -355,8 +340,9 @@ const _: () = assert!(windows_disjoint(
 
 // No window is below the device window, so `USER_REGION_LIMIT` — derived from
 // the device window's base alone — still bounds every process region beneath
-// all four, and adding the framebuffer window did not move it.
-const _: () = assert!(RAMDISK_WINDOW_BASE >= USER_DEVICE_WINDOW_BASE);
+// all of them, and neither adding the framebuffer window nor retiring the
+// ramdisk window moved it.
+const _: () = assert!(RETIRED_SLOT_BASE >= USER_DEVICE_WINDOW_BASE);
 const _: () = assert!(DMA_WINDOW_BASE >= USER_DEVICE_WINDOW_BASE);
 const _: () = assert!(FB_WINDOW_BASE >= USER_DEVICE_WINDOW_BASE);
 const _: () = assert!(USER_REGION_LIMIT == 0x3FFE_F000);
@@ -375,8 +361,12 @@ const _: () = assert!(
 // from `USER_DEVICE_WINDOW_BASE` and nothing else. Violate this and VM would
 // happily hand a client's heap or mmap an address the kernel has already
 // promised to a driver — with no compile error anywhere, because VM's cap would
-// still be internally consistent.
-const _: () = assert!(USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE <= RAMDISK_WINDOW_BASE);
+// still be internally consistent. (Until pre-Phase-7 chunk 9 this was one
+// assert, against the ramdisk window as the next one up; the retired slot
+// stands in its place and the two live windows are named as well.)
+const _: () = assert!(USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE <= RETIRED_SLOT_BASE);
+const _: () = assert!(USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE <= DMA_WINDOW_BASE);
+const _: () = assert!(USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE <= FB_WINDOW_BASE);
 
 // The stack's geometry. A whole number of pages, page-aligned at both ends, and
 // 16-byte-aligned at the top because that is where `SP_EL0` starts and AArch64
@@ -398,7 +388,7 @@ const _: () = assert!(USER_REGION_LIMIT < USER_STACK_BASE);
 // window. Flush against the device window is allowed (the ranges are half-open);
 // overlapping it is not.
 const _: () = assert!(USER_STACK_TOP <= USER_DEVICE_WINDOW_BASE);
-const _: () = assert!(USER_STACK_TOP <= RAMDISK_WINDOW_BASE);
+const _: () = assert!(USER_STACK_TOP <= RETIRED_SLOT_BASE);
 const _: () = assert!(USER_STACK_TOP <= DMA_WINDOW_BASE);
 const _: () = assert!(USER_STACK_TOP <= FB_WINDOW_BASE);
 
@@ -416,15 +406,16 @@ mod tests {
     }
 
     #[test]
-    fn the_dma_window_is_the_third_window() {
+    fn the_dma_window_is_one_l1_slot_at_three_gib() {
         assert_eq!(DMA_WINDOW_BASE, 0xC000_0000);
         assert_eq!(DMA_WINDOW_BASE, 3 * L1_SLOT_SIZE);
         assert_eq!(DMA_WINDOW_SIZE, 1024 * 1024);
         assert_eq!(DMA_VA, DMA_WINDOW_BASE);
         assert_eq!(DMA_RUN_PAGES * USER_PAGE_SIZE, 64 * 1024);
         assert_eq!(DMA_COOKIE, 0x444D_415F_6D78_7273);
-        let ramdisk_end = RAMDISK_WINDOW_BASE + RAMDISK_WINDOW_SIZE;
-        assert_eq!(ramdisk_end.min(DMA_WINDOW_BASE), ramdisk_end);
+        // It starts where the retired slot ends, so it is not inside it.
+        let retired_end = RETIRED_SLOT_BASE + RETIRED_SLOT_SIZE;
+        assert_eq!(retired_end.min(DMA_WINDOW_BASE), retired_end);
         assert_eq!(VIRTIO_MMIO_PAGE_VA, USER_DEVICE_WINDOW_BASE + 0x1000);
         // Every window lies at or above the lowest, so the region limit is unmoved.
         assert_eq!(
@@ -434,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn the_framebuffer_window_is_the_fourth_window() {
+    fn the_framebuffer_window_is_one_l1_slot_at_four_gib() {
         assert_eq!(FB_WINDOW_BASE, 0x1_0000_0000);
         assert_eq!(FB_WINDOW_BASE, 4 * L1_SLOT_SIZE);
         assert_eq!(FB_WINDOW_SIZE, 16 * 1024 * 1024);
@@ -451,13 +442,16 @@ mod tests {
     }
 
     #[test]
-    fn the_four_kernel_windows_are_pairwise_disjoint_below_the_va_top() {
-        // Every kernel-owned window, as a half-open `[base, end)`. A fifth window
-        // gets a row here and a set of `const _` asserts above; the pairwise
-        // sweep then covers it against all the others, not only its neighbour.
+    fn the_kernel_windows_and_the_retired_slot_are_pairwise_disjoint_below_the_va_top() {
+        // Every kernel-owned window, as a half-open `[base, end)`, and the
+        // retired slot at 2 GiB in the row the ramdisk window had (four rows
+        // before pre-Phase-7 chunk 9, four after): a window placed in the slot
+        // overlaps this row. A new window gets a row here and a set of `const _`
+        // asserts above; the pairwise sweep then covers it against all the
+        // others, not only its neighbour.
         let windows = [
             ("device", USER_DEVICE_WINDOW_BASE, USER_DEVICE_WINDOW_SIZE),
-            ("ramdisk", RAMDISK_WINDOW_BASE, RAMDISK_WINDOW_SIZE),
+            ("retired 2 GiB", RETIRED_SLOT_BASE, RETIRED_SLOT_SIZE),
             ("dma", DMA_WINDOW_BASE, DMA_WINDOW_SIZE),
             ("framebuffer", FB_WINDOW_BASE, FB_WINDOW_SIZE),
         ];
@@ -479,7 +473,8 @@ mod tests {
                 );
             }
         }
-        // Adding the fourth window moved nothing a process can see.
+        // Neither adding a window nor retiring one moved anything a process
+        // can see.
         assert_eq!(USER_REGION_LIMIT, 0x3FFE_F000);
         assert_eq!(USER_STACK_TOP, USER_DEVICE_WINDOW_BASE);
     }
@@ -493,21 +488,36 @@ mod tests {
     }
 
     #[test]
-    fn the_ramdisk_window_is_one_l1_slot_at_two_gib() {
-        assert_eq!(RAMDISK_WINDOW_BASE, 0x8000_0000);
-        assert_eq!(RAMDISK_WINDOW_BASE, 2 * L1_SLOT_SIZE);
-        assert_eq!(RAMDISK_WINDOW_SIZE, 4 * 1024 * 1024);
-        assert_eq!(RAMDISK_WINDOW_SIZE / USER_PAGE_SIZE, 1024);
-        assert_eq!(RAMDISK_VA, RAMDISK_WINDOW_BASE);
-        assert_eq!(RAMDISK_VA % USER_PAGE_SIZE, 0);
+    fn the_retired_slot_is_the_l1_slot_at_two_gib() {
+        // The slot the ramdisk window occupied until pre-Phase-7 chunk 9. Pinned
+        // by value: "retired" has to keep meaning *this* slot, or the asserts
+        // that keep windows out of it would guard another one.
+        assert_eq!(RETIRED_SLOT_BASE, 0x8000_0000);
+        assert_eq!(RETIRED_SLOT_BASE, 2 * L1_SLOT_SIZE);
+        assert_eq!(RETIRED_SLOT_SIZE, L1_SLOT_SIZE);
 
-        let end = RAMDISK_WINDOW_BASE + RAMDISK_WINDOW_SIZE;
-        assert_eq!(end, 0x8040_0000);
-        assert_eq!(
-            end.min(USER_VA_TOP),
-            end,
-            "the window runs past USER_VA_TOP"
-        );
+        let end = RETIRED_SLOT_BASE + RETIRED_SLOT_SIZE;
+        assert_eq!(end, 0xC000_0000);
+        assert_eq!(end.min(USER_VA_TOP), end, "the slot runs past USER_VA_TOP");
+        // It covers every address the old window had: `[0x8000_0000,
+        // 0x8040_0000)`, `RAMDISK_VA` being its first page.
+        let old_window_end = 0x8040_0000_u64;
+        assert_eq!(old_window_end.min(end), old_window_end);
+
+        // No live window's base or last byte is inside it.
+        for (name, base, size) in [
+            ("device", USER_DEVICE_WINDOW_BASE, USER_DEVICE_WINDOW_SIZE),
+            ("dma", DMA_WINDOW_BASE, DMA_WINDOW_SIZE),
+            ("framebuffer", FB_WINDOW_BASE, FB_WINDOW_SIZE),
+        ] {
+            let last = base + size - 1;
+            for va in [base, last] {
+                assert!(
+                    !(RETIRED_SLOT_BASE..end).contains(&va),
+                    "the {name} window reaches into the retired slot"
+                );
+            }
+        }
     }
 
     #[test]
@@ -518,17 +528,28 @@ mod tests {
         // be placed above the previous one's end, or VM's cap would stop covering
         // it. (`min` rather than `<`: an all-constant `assert!` trips clippy's
         // `assertions_on_constants`.)
-        let device_end = USER_DEVICE_WINDOW_BASE + USER_DEVICE_WINDOW_SIZE;
-        assert_eq!(
-            device_end.min(RAMDISK_WINDOW_BASE),
-            device_end,
-            "the ramdisk window overlaps the device window"
-        );
-        assert_eq!(
-            USER_DEVICE_WINDOW_BASE.min(RAMDISK_WINDOW_BASE),
-            USER_DEVICE_WINDOW_BASE,
-            "the device window must stay the lowest kernel-owned window"
-        );
+        //
+        // The chain, lowest first: the device window, the retired slot at 2 GiB
+        // (the ramdisk window's until pre-Phase-7 chunk 9), the DMA window, the
+        // framebuffer window. Each starts at or after the previous one's end.
+        let chain = [
+            ("device", USER_DEVICE_WINDOW_BASE, USER_DEVICE_WINDOW_SIZE),
+            ("retired 2 GiB", RETIRED_SLOT_BASE, RETIRED_SLOT_SIZE),
+            ("dma", DMA_WINDOW_BASE, DMA_WINDOW_SIZE),
+            ("framebuffer", FB_WINDOW_BASE, FB_WINDOW_SIZE),
+        ];
+        for pair in chain.windows(2) {
+            let (lo, lo_base, lo_size) = pair[0];
+            let (hi, hi_base, _) = pair[1];
+            assert!(
+                lo_base + lo_size <= hi_base,
+                "the {hi} window overlaps the {lo} window"
+            );
+            assert!(
+                USER_DEVICE_WINDOW_BASE <= hi_base,
+                "the device window must stay the lowest kernel-owned window"
+            );
+        }
     }
 
     #[test]
@@ -582,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_clears_both_kernel_windows() {
+    fn the_stack_clears_every_kernel_window() {
         // The stack is a *process* VA, so it must stay wholly below every
         // kernel-owned window. (`min` rather than `<`: an all-constant
         // `assert!` trips clippy's `assertions_on_constants`.)
@@ -591,11 +612,13 @@ mod tests {
             USER_STACK_TOP,
             "the stack runs into the device window"
         );
-        assert_eq!(
-            USER_STACK_TOP.min(RAMDISK_WINDOW_BASE),
-            USER_STACK_TOP,
-            "the stack runs into the ramdisk window"
-        );
+        for (name, base) in [
+            ("retired 2 GiB slot", RETIRED_SLOT_BASE),
+            ("DMA window", DMA_WINDOW_BASE),
+            ("framebuffer window", FB_WINDOW_BASE),
+        ] {
+            assert!(USER_STACK_TOP <= base, "the stack runs into the {name}");
+        }
     }
 
     #[test]

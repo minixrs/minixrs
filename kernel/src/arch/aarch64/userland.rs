@@ -42,7 +42,7 @@ use minixrs_kernel_shared::com::{
     STUB_D_PROC_NR, SYSTEM, VM_PROC_NR, boot_endpoint,
 };
 
-use minixrs_kernel_shared::com::{MEM_PROC_NR, ROOTFS_MODULE_NAME, TTY_PROC_NR, VGPU_PROC_NR};
+use minixrs_kernel_shared::com::{TTY_PROC_NR, VGPU_PROC_NR};
 use minixrs_kernel_shared::framebuffer::FbSource;
 // Gated to match its only users: the stub-VA collision asserts below. Every
 // other declared VA is a stub VA too, so with `boot-stubs` off there is nothing
@@ -50,8 +50,8 @@ use minixrs_kernel_shared::framebuffer::FbSource;
 #[cfg(feature = "boot-stubs")]
 use minixrs_kernel_shared::uspace::USER_REGION_LIMIT;
 use minixrs_kernel_shared::uspace::{
-    DMA_RUN_PAGES, DMA_VA, FB_VA, FB_WINDOW_SIZE, RAMDISK_VA, RAMDISK_WINDOW_SIZE, TTY_UART_VA,
-    USER_STACK_BASE, USER_STACK_BYTES, USER_STACK_TOP, VIRTIO_MMIO_PAGE_VA,
+    DMA_RUN_PAGES, DMA_VA, FB_VA, FB_WINDOW_SIZE, TTY_UART_VA, USER_STACK_BASE, USER_STACK_BYTES,
+    USER_STACK_TOP, VIRTIO_MMIO_PAGE_VA,
 };
 
 use minixrs_kernel_shared::error::{EFAULT, ENOEXEC, ENOMEM};
@@ -758,9 +758,10 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
         // same proc: the reply's VA means something only in the address space
         // mapped here.
         //
-        // Every step `.expect()`s, for the ramdisk arm's reason: a non-advancing
-        // loop must panic on `AlreadyMapped` here, not hand TTY one page of
-        // screen.
+        // Every step `.expect()`s: a `let _ = map_page_in(..)` would let a
+        // non-advancing loop map one page and carry on, where `.expect()` makes
+        // its second iteration panic on `AlreadyMapped` — here, not after TTY
+        // was handed one page of screen.
         if let Some(crate::arch::aarch64::framebuffer::Accepted { fb, source }) =
             crate::arch::aarch64::framebuffer::accepted()
         {
@@ -794,96 +795,29 @@ unsafe fn load_boot_server(nr: ProcNr, elf: &[u8]) {
         }
     }
 
-    // The `memory` driver gets the boot ramdisk mapped into its address space, in
-    // the same spirit as TTY's UART page above and answering the same four
-    // questions:
-    //
-    // **Why here and not in `load_exec_image`?** That helper is shared with
-    // `system::do_exec`, so putting it there would hand a copy of the root
-    // filesystem to every binary any process ever exec'd — and, symmetrically,
-    // would make a driver that exec'd *lose* its ramdisk.
-    //
-    // **Why no TLB maintenance?** TTY's two reasons, unchanged: this address space
-    // was built moments ago and has never been installed in TTBR0 (a recycled ASID
-    // is clean — `teardown_addrspace` flushes before `free_asid`), and
-    // `mmu::switch_ttbr0_with_asid` issues `isb; tlbi aside1; dsb ish; isb` on the
-    // driver's first schedule.
-    //
-    // **Why no cache maintenance?** The kernel writes these bytes through the HHDM
-    // alias and the driver reads them through its own mapping; both are Normal-WB,
-    // so they are coherent by the architecture's own rules (this is the ordinary
-    // aliasing every `load_exec_image` segment copy already relies on). And it is
-    // *data*, never fetched as instructions, so none of `elf.rs`'s icache concern
-    // applies.
-    //
-    // **Why this is not the TTY device-page problem.** These frames are ordinary
-    // RAM mapped `Prot::RW_DATA`, so `prot.device` is false and they take the
-    // normal `free_frame` path in all five leaf sweeps. No carve-out is involved
-    // and none should be added.
-    //
-    // Everything here `.expect()`s. That is deliberate and load-bearing: a
-    // `let _ = map_page_in(..)` would turn a non-advancing loop into a one-page
-    // ramdisk with 511 leaked frames and a filesystem that reads as 511 copies of
-    // block 0, whereas `.expect()` makes the second iteration panic on
-    // `AlreadyMapped`. Likewise `alloc_frame()` must panic rather than skip a page:
-    // this runs before `sched::run`, and a half-copied ramdisk is a corrupt
-    // filesystem the driver would then serve for the whole boot.
-    if nr == MEM_PROC_NR {
-        let blob = crate::boot_image::BootImage::get()
-            .module_by_name(ROOTFS_MODULE_NAME)
-            .expect("the rootfs blob is packed into the MXBI archive by kernel/build.rs");
-        assert!(!blob.is_empty(), "rootfs blob is empty");
-        assert!(
-            blob.len().is_multiple_of(PAGE_SIZE),
-            "rootfs blob is not a whole number of pages"
-        );
-        assert!(
-            blob.len() as u64 <= RAMDISK_WINDOW_SIZE,
-            "rootfs blob does not fit the ramdisk VA window"
-        );
-
-        let pages = blob.len() / PAGE_SIZE;
-        for page in 0..pages {
-            let frame = alloc_frame().expect("ramdisk frame alloc failed");
-            // SAFETY: the frame was just allocated, so it is exclusively ours and
-            // not yet mapped into any address space; `phys_to_hhdm` gives the
-            // kernel's linear alias of it, valid for `PAGE_SIZE` bytes.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    blob.as_ptr().add(page * PAGE_SIZE),
-                    crate::mm::phys_to_hhdm(frame.addr()),
-                    PAGE_SIZE,
-                );
-            }
-            map_page_in(
-                img.ttbr0_pa,
-                RAMDISK_VA + (page * PAGE_SIZE) as u64,
-                frame.addr(),
-                Prot::RW_DATA,
-            )
-            .expect("ramdisk page map");
-        }
-
-        // SAFETY: single-threaded boot; console write only.
-        let _ = writeln!(
-            Pl011::new(),
-            "[ramdisk] mem va={:#x} len={} pages={}",
-            RAMDISK_VA,
-            blob.len(),
-            pages,
-        );
-    }
-
     // A boot driver the virtio probe assigned a device gets that device's register
-    // page, its interrupt line and its DMA run (slice 6.2, spec T5-T7). The TTY and
-    // ramdisk arms above answer the four standing questions -- why not in
-    // `load_exec_image`, why no TLB maintenance, why no cache maintenance, why the
-    // RAM frames are not the device-page problem. The first three apply unchanged
-    // here. The fourth applies to the mapping invariant (the run is RAM, so
-    // `map_page_in`'s assert passes) but NOT to the run's lifetime: taking the
-    // normal `free_frame` path is exactly the hazard, see the DEBT paragraph below.
-    // Every step `.expect()`s for the ramdisk arm's reason: a half-built mapping
-    // must panic before `sched::run`, not become a driver that faults later.
+    // page, its interrupt line and its DMA run (slice 6.2, spec T5-T7). Four
+    // standing questions, answered here for the DMA run (the TTY arm above answers
+    // the first two for a device page):
+    //
+    // - **Why not in `load_exec_image`?** It is shared with `system::do_exec`, so
+    //   every exec'd binary would inherit the mapping and a driver that exec'd
+    //   would lose it.
+    // - **Why no TLB maintenance?** TTY's two reasons: the address space was built
+    //   moments ago and never installed in TTBR0, and `switch_ttbr0_with_asid`
+    //   flushes the ASID on the driver's first schedule.
+    // - **Why no cache maintenance?** The kernel writes the run (zeroing, the
+    //   cookie) through the HHDM alias and the driver reads it through its own
+    //   mapping; both are Normal-WB, so they are coherent by the architecture's
+    //   rules, and it is data, never fetched as instructions.
+    // - **Are RAM frames the device-page problem?** Not for the mapping invariant:
+    //   the run is RAM mapped `Prot::RW_DATA`, so `map_page_in`'s assert passes
+    //   and `prot.device` is false. But that means the run takes the normal
+    //   `free_frame` path in the leaf sweeps, which for *this* RAM is exactly the
+    //   hazard — see the DEBT paragraph below.
+    //
+    // Every step `.expect()`s: a half-built mapping must panic before
+    // `sched::run`, not become a driver that faults later.
     //
     // The register page is `Prot::DEVICE_RW` at `VIRTIO_MMIO_PAGE_VA` (the driver
     // adds `in_page_off`, reported by `GET_VIRTIO_MMIO`) -- for an `Access::Mmio`

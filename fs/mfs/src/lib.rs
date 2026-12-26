@@ -39,8 +39,9 @@
 //!   * [`walk`] — path traversal and read policy: which block to fetch next, how
 //!     much of it to move, and every bound that stops a corrupt image spinning
 //!     the server forever.
-//!   * [`root`] — which block driver the root is mounted from: the disk when it
-//!     carries a root, the ramdisk otherwise (slice 6.3).
+//!   * [`root`] — whether there is a block driver to mount the root from: the
+//!     disk when it carries a root, and otherwise a refusal (slice 6.3; one
+//!     driver since pre-Phase-7 chunk 9).
 //!   * [`minor`] — the verdict of the `bdev.minor` boot probe: whether block 0
 //!     of the whole-disk minor is the start of a GPT disk (slice 6.4).
 //!

@@ -92,7 +92,8 @@ const _: () = assert!(MMAP_BASE < REGION_LIMIT);
 const _: () = assert!(HEAP_BASE < REGION_LIMIT);
 
 // The ceiling must clear the stack and its guard page. This is the assert that
-// replaces the old `REGION_LIMIT <= RAMDISK_WINDOW_BASE`: the windows are no
+// replaces the old bound against the next kernel window up (the ramdisk
+// window's base, a constant retired in pre-Phase-7 chunk 9): the windows are no
 // longer what bounds a region, the stack is.
 const _: () = assert!(REGION_LIMIT < USER_STACK_BASE);
 

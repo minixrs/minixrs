@@ -1,0 +1,26 @@
+# tests/qemu-boot.gpu.forbidden -- substrings forbidden IN ADDITION to
+# tests/qemu-boot.forbidden on the DEFAULT machine, the one whose display is
+# the virtio GPU (MINIXRS_FB=gpu). One literal substring per line; blank lines
+# and '#' comments are ignored. tools/check-boot-log.sh applies it to a `gpu`
+# boot and to the `stubs` boot, which is of the same machine and read both
+# lines in the common file until they moved here (pre-Phase-7 chunk 9, spec
+# R8).
+#
+# Both lines are HEALTHY on the other machine, MINIXRS_FB=ramfb, whose own
+# expected file requires them: that is the whole reason they are here and not
+# in the common file. tests/qemu-boot.gpu.expected says how the two machines
+# differ.
+
+# Slice 6.10 (G2, G4): vnet shares its register page with the GPU and is
+# devio, so the kernel maps it nothing. A `[devmap] vnet` line on this machine
+# is a probe that mapped a shared page -- two drivers' registers in one
+# driver's address space. (On the ramfb machine the card has the page to
+# itself and the line is required, whole.)
+[devmap] vnet
+
+# The probe must hand slot 25 to vgpu. `no device` is the driver hearing
+# ENOENT from GET_VIRTIO_MMIO: the kernel assigned it no GPU although
+# tools/qemu-run.sh attached one. (It is what a MINIXRS_FB=ramfb boot prints,
+# by design, and what that machine's expected file requires.) vgpu's other
+# failure lines are forbidden on every boot, in the common file.
+[diag vgpu] no device

@@ -47,6 +47,7 @@ dumper=$!
 MINIXRS_SDK=/nonexistent timeout 60 cargo run -p minixrs-kernel --target aarch64-unknown-none --release \
   < <(tools/feed-console.sh disk.log) > disk.log 2>&1
 wait "$dumper"
+tools/check-boot-log.sh gpu disk.log
 
 # A boot with the demo stubs A-D: --features boot-stubs turns them on (they are
 # off by default). Build first -- the feature rebuilds the kernel and PM. The
@@ -63,15 +64,16 @@ tools/check-boot-log.sh stubs stubs.log
 configuration and the freshly built kernel, plus the root filesystem partition — and boots QEMU with
 that image as its only drive (see [Boot](boot/overview.md#disk-image-and-qemu) for the image layout
 and the exact QEMU command). The firmware loads the kernel from the disk and MFS mounts its root
-from the same disk through `virtio-blk`. `MINIXRS_ROOT=ramdisk` in the environment builds the image
-without the root partition instead, so `virtio-blk` declines it and MFS falls back to the ramdisk;
-`MINIXRS_ROOT=nodisk` puts the disk where only the firmware can see it (see
-[The root backend](boot/overview.md#the-root-backend)). The image is rebuilt on every run; to boot
-one again as it was left — the persistence proof — see
+from the same disk through `virtio-blk`, the one driver that can serve it. `MINIXRS_ROOT=rootless`
+in the environment builds the image without the root partition instead, so `virtio-blk` declines it
+and MFS mounts nothing; `MINIXRS_ROOT=nodisk` puts the disk where only the firmware can see it, with
+the same end. Both are for running by hand (see
+[The root device](boot/overview.md#the-root-device)). The image is rebuilt on every run; to boot one
+again as it was left — the persistence proof — see
 [Booting the same image twice](boot/overview.md#booting-the-same-image-twice). Every boot also has a
-display that nothing shows unless asked — since slice 6.10 a virtio GPU, or `ramfb` with
-`MINIXRS_FB=ramfb` — and a keyboard; `MINIXRS_DISPLAY=window` opens a window that shows the one and
-types at the other (see [The screen](#the-screen)). Early serial output looks like:
+display that nothing shows unless asked — a virtio GPU, or `ramfb` with `MINIXRS_FB=ramfb`, which is
+the other machine CI boots — and a keyboard; `MINIXRS_DISPLAY=window` opens a window that shows the
+one and types at the other (see [The screen](#the-screen)). Early serial output looks like:
 
 ```text
 minix.rs booting on aarch64
@@ -123,11 +125,11 @@ The kernel's `build.rs` does two build-time jobs:
   crate), checks each ELF carries the minixrs identity note, packs them into the MXBI archive
   (`pack_mxbi`), and emits `BOOT_IMAGE_PATH` for the kernel to `include_bytes!`. There is no
   separate `mkbootimage` tool. See [Boot](boot/overview.md) for the archive format and module set.
-  The root filesystem image it packs as the `rootfs` module is also written, byte for byte, to
-  `rootfs.img` in the cargo profile directory that holds the kernel ELF — outside `OUT_DIR`, which
-  is unusual for a build script, because that is the one place the runner can find it from the
-  kernel path it is handed. The runner passes it to `tools/mkimage` as the root partition's contents
-  (see [The disk image](boot/overview.md#the-disk-image)).
+  The root filesystem image is not packed: the script builds it and writes it to `rootfs.img` in the
+  cargo profile directory that holds the kernel ELF — outside `OUT_DIR`, which is unusual for a
+  build script, because that is the one place the runner can find it from the kernel path it is
+  handed. The runner passes it to `tools/mkimage` as the root partition's contents (see
+  [The disk image](boot/overview.md#the-disk-image)).
 
 ### Boot stubs (`boot-stubs` feature)
 
@@ -280,7 +282,7 @@ waits on `coverage`:
 | `geiger`        | advisory  | `unsafe` surface report (per package, kernel filtered out)                                                                                                                                                              |
 | `miri`          | advisory  | UB check on the host-testable crates                                                                                                                                                                                    |
 | `boot-scope`    | —         | classifies the change with `tools/boot-relevant.sh`; `qemu-smoke` skips the boots when it says docs-only                                                                                                                |
-| `qemu-smoke`    | yes       | boots the kernel four times — disk, a reboot of that image, the rootless-disk fallback, the demo stubs — greps the serial logs, types, checks the screen and the network captures                                       |
+| `qemu-smoke`    | yes       | boots the kernel four times — the default machine, a reboot of that image, the `ramfb` machine, the demo stubs — greps the serial logs, types, checks the screen and the network captures                               |
 | `coverage`      | yes       | `cargo-llvm-cov` → `lcov.info` (kernel excluded)                                                                                                                                                                        |
 | `sonar`         | —         | feeds LCOV to SonarQube Cloud                                                                                                                                                                                           |
 
@@ -290,38 +292,43 @@ files and run one nested build per entry of `kernel/build.rs`'s `servers` array 
 So **`clippy-kernel` is the only CI job that compiles kernel code** (a local `cargo clippy
 --workspace` does lint it) — which is why it blocks and runs on a native `ubuntu-24.04-arm` runner.
 It passes no `--all-targets`: the kernel is `no_std`/`no_main`, so there is no test harness to
-build. `qemu-smoke` (also `ubuntu-24.04-arm`) boots four times: `MINIXRS_ROOT=disk` for 180 s, then
-a 90 s reboot of the image that boot wrote (`MINIXRS_VBLK_IMAGE=target/disk.img`), then
-`MINIXRS_ROOT=ramdisk` for 180 s, and last a 90 s disk boot of a kernel built with `--features
-boot-stubs`. The two full boots are [fed their console input](#feeding-the-console) and
-[typed at](#typing-and-the-typed-look); the reboot and the stubs boot are neither. It requires exit
-status 124 of all four — the `timeout(1)` status a healthy, never-exiting kernel must produce. It
-then runs `tools/check-boot-log.sh <disk|reboot|ramdisk|stubs> <log>` on each log. The two full
-boots are checked against the common marker files `tests/qemu-boot.expected` / `.forbidden` plus
-their backend's own pair (`tests/qemu-boot.disk.*` or `tests/qemu-boot.ramdisk.*`); the reboot is
-checked against `tests/qemu-boot.reboot.*` alone; the stubs boot against
-`tests/qemu-boot.stubs.expected`, with `tests/qemu-boot.stubs.forbidden` and the common forbidden
-file. `tools/diff-backends.sh` then requires the filesystem's own output to be the same on both full
-boots. (Until pre-Phase-7 chunk 6 there were three boots and each full one was given 1200 s: the
-demo stubs ran in every boot and the proofs' fork rotation never ended, so a boot took minutes to
-reach its last marker and never came to rest.) Since slice 6.7 each full boot is also
-[screen-checked](#the-screen-check), and since slice 6.8 typed at by the same script:
-`tools/screendump.sh` runs beside it, and the job fails like a missing marker unless the script
-exits 0 **and** its output holds both verdicts — a `typed=yes` on an `ok` or `early` line and an `ok
-… scrolled=yes`, which one line normally carries. The two are looked for as text as well as through
-the exit status, so that a script which somehow exited 0 without having typed cannot pass. The dumps
-it took (`fb-disk.ppm` and `fb-ramdisk.ppm`, and the typed look's copies `fb-disk.typed.ppm` and
-`fb-ramdisk.typed.ppm`) and its output are uploaded with the four logs. Since slice 6.9 every boot
-also leaves a capture of what crossed [the network card](boot/overview.md#the-network-card) — each
-boot names its own, `net-disk.pcap`, `net-reboot.pcap`, `net-ramdisk.pcap` and `net-stubs.pcap`,
-because the runner deletes an earlier capture at the same path — and a step after the backend
-comparison runs `tools/check-netdump.py` on the two full boots'. It fails the job unless each holds
-the driver's boot frame, byte for byte, and slirp's reply after it; the four captures are uploaded
-with the logs. The checker's `--self-test` runs in `fmt`, beside the link checker's. There is no
-separate `cargo test` job: the host tests run inside `coverage`. Keep the expectations timing-robust
-(first occurrences, never counts), because CI's runner and a local machine run the boot at different
-speeds. `Cargo.lock` is committed so `audit` / `deny` are reproducible, and third-party actions are
-pinned to commit SHAs.
+build. `qemu-smoke` (also `ubuntu-24.04-arm`) boots four times, each with its root on the disk: the
+default machine for 180 s, then a 90 s reboot of the image that boot wrote
+(`MINIXRS_VBLK_IMAGE=target/disk.img`), then the firmware-framebuffer machine (`MINIXRS_FB=ramfb`)
+for 180 s on a fresh image, and last a 90 s boot of a kernel built with `--features boot-stubs`. The
+order is load-bearing: the third boot rebuilds `target/disk.img`, so the reboot has to come before
+it. The two full boots — the first and the third — are
+[fed their console input](#feeding-the-console) and [typed at](#typing-and-the-typed-look); the
+reboot and the stubs boot are neither. It requires exit status 124 of all four — the `timeout(1)`
+status a healthy, never-exiting kernel must produce. It then runs `tools/check-boot-log.sh
+<gpu|reboot|ramfb|stubs> <log>` on each log, in that order. The two full boots are checked against
+the common marker files `tests/qemu-boot.expected` / `.forbidden` plus their machine's own pair
+(`tests/qemu-boot.gpu.*` or `tests/qemu-boot.ramfb.*`); the reboot is checked against
+`tests/qemu-boot.reboot.*` alone; the stubs boot against `tests/qemu-boot.stubs.expected`, with
+`tests/qemu-boot.stubs.forbidden`, the common forbidden file and the default machine's. (The first
+boot's files keep the name `disk` — `qemu-disk.log`, `fb-disk.*`, `net-disk.pcap` — though its check
+is `gpu`. Until pre-Phase-7 chunk 9 the third boot was of a disk with no root partition, on which
+MFS mounted a ramdisk; that root is retired and no CI boot is without a disk root. Until pre-Phase-7
+chunk 6 there were three boots and each full one was given 1200 s: the demo stubs ran in every boot
+and the proofs' fork rotation never ended, so a boot took minutes to reach its last marker and never
+came to rest.) Since slice 6.7 each full boot is also [screen-checked](#the-screen-check), and since
+slice 6.8 typed at by the same script: `tools/screendump.sh` runs beside it, and the job fails like
+a missing marker unless the script exits 0 **and** its output holds both verdicts — a `typed=yes` on
+an `ok` or `early` line and an `ok … scrolled=yes`, which one line normally carries. The two are
+looked for as text as well as through the exit status, so that a script which somehow exited 0
+without having typed cannot pass. The dumps it took (`fb-disk.ppm` and `fb-ramfb.ppm`, and the typed
+look's copies `fb-disk.typed.ppm` and `fb-ramfb.typed.ppm`) and its output are uploaded with the
+four logs. Since slice 6.9 every boot also leaves a capture of what crossed
+[the network card](boot/overview.md#the-network-card) — each boot names its own, `net-disk.pcap`,
+`net-reboot.pcap`, `net-ramfb.pcap` and `net-stubs.pcap`, because the runner deletes an earlier
+capture at the same path — and a step after the log check runs `tools/check-netdump.py` on the two
+full boots', one taken through `SYS_DEVIO` and one through a mapped page. It fails the job unless
+each holds the driver's boot frame, byte for byte, and slirp's reply after it; the four captures are
+uploaded with the logs. The checker's `--self-test` runs in `fmt`, beside the link checker's. There
+is no separate `cargo test` job: the host tests run inside `coverage`. Keep the expectations
+timing-robust (first occurrences, never counts), because CI's runner and a local machine run the
+boot at different speeds. `Cargo.lock` is committed so `audit` / `deny` are reproducible, and
+third-party actions are pinned to commit SHAs.
 
 ## Generated C headers
 
@@ -380,24 +387,21 @@ some sharp edges worth knowing:
   its downstream head-carved `[ksys …]` traces (`SYS_FORK` / `SYS_EXIT` are head-carved), or add a
   temporary `[DBG]` trace in `ipc::do_ipc` keyed on the caller's proc number — and remove it before
   committing.
-- **The acceptance harness.** `tools/check-boot-log.sh <disk|ramdisk> <log>` greps a captured log
+- **The acceptance harness.** `tools/check-boot-log.sh <gpu|ramfb> <log>` greps a captured log
   against `tests/qemu-boot.expected` and `tests/qemu-boot.forbidden`, which hold for every full
-  boot, and against the named backend's own `tests/qemu-boot.<backend>.expected` / `.forbidden` —
-  the same check the `qemu-smoke` CI job runs on each of its two full boots. The backend is the
-  `MINIXRS_ROOT` the boot ran with (`disk` when unset) and the argument is required: the common
-  files alone cannot tell a disk boot that silently fell back to the ramdisk from a healthy one. A
-  third value, `reboot`, checks the second boot of a used disk image against
-  `tests/qemu-boot.reboot.*` and nothing else, and a fourth, `stubs`, checks the short boot of a
-  `--features boot-stubs` kernel against `tests/qemu-boot.stubs.expected` — the lines only the demo
-  stubs cause — with that pair's forbidden file and the common one. There are ten marker files in
-  all, five pairs. (A `MINIXRS_ROOT=nodisk` boot has no pair of its own.) Given one full-boot log of
-  each backend, `tools/diff-backends.sh <disk-log> <ramdisk-log>` checks that nothing else differs:
-  it takes each log's `[diag vfs]` lines and `[diag mfs]` lines as two separate streams, keeps the
-  first occurrence of each line, and fails unless the VFS streams are identical and the MFS streams
-  differ only in three places — the `bdev.ds ok name=` line that names the driver, the one
-  `bdev.root vblk rc=-6 fallback=memory` line the ramdisk boot may carry, and the verdict of the
-  `bdev.minor` probe (`ok minor=1 mbr=1` on the disk, `absent minor=1 rc=-6` on the ramdisk). Update
-  the marker files in the same change when trace formats or the boot roster shift.
+  boot, and against the named machine's own `tests/qemu-boot.<machine>.expected` / `.forbidden` —
+  the same check the `qemu-smoke` CI job runs on each of its two full boots. The machine is the
+  `MINIXRS_FB` the boot ran with (`gpu` when unset) and the argument is required: the two pairs each
+  require what the other forbids, so a boot that lost its `MINIXRS_FB` on the way to QEMU fails
+  instead of passing as the other machine. A third value, `reboot`, checks the second boot of a used
+  disk image against `tests/qemu-boot.reboot.*` and nothing else, and a fourth, `stubs`, checks the
+  short boot of a `--features boot-stubs` kernel against `tests/qemu-boot.stubs.expected` — the
+  lines only the demo stubs cause — with that pair's forbidden file, the common one and the `gpu`
+  one. There are ten marker files in all, five pairs. The names `disk` and `ramdisk`, which the
+  checker took until pre-Phase-7 chunk 9, are refused with a message each. No pair describes a boot
+  without a disk root: a `MINIXRS_ROOT=rootless` or `nodisk` log fails every kind, on `[diag mfs]
+  bdev.root FAIL` among much else. Update the marker files in the same change when trace formats or
+  the boot roster shift.
 - **Feeding and typing.** Some required lines of a full boot depend on the host — on
   [the feeder](#feeding-the-console) for console input and on
   [the typing script](#typing-and-the-typed-look) for the keyboard's — and their absence is a
@@ -481,8 +485,9 @@ polls in a row, because the log path is usually one an earlier boot wrote and th
 script an instant before truncating it.
 
 - If a line it waits for never appears the script gives up `FEED_CONSOLE_CEILING` seconds after it
-  started (1800 by default), whichever stage it is in. CI sets it a little over its boots' timeout.
-  It also gives up as soon as QEMU closes `target/hvc0.out`, since nothing more can arrive.
+  started (1800 by default), whichever stage it is in. CI sets it to 280, above its full boots' 180
+  s timeout. It also gives up as soon as QEMU closes `target/hvc0.out`, since nothing more can
+  arrive.
 - `MINIXRS_HVC0=<base>` moves the FIFO pair for the runner and the script alike.
 - Closing QEMU's stdin is harmless — QEMU carries on at EOF — so the script does not linger once it
   has written.
@@ -499,7 +504,7 @@ script an instant before truncating it.
 
 ## The screen
 
-Every boot has a display — since slice 6.10 a virtio GPU, which shows the surface TTY
+Every boot has a display — by default a virtio GPU, which shows the surface TTY
 [draws the console on](drivers/overview.md#the-screen) — and by default nothing shows it. To watch a
 boot, ask for a window:
 
@@ -517,11 +522,10 @@ to the console; the kernel's trace lines and the servers' `[diag]` lines are on 
 alone. Until the GPU driver's first scanout the window shows QEMU's own placeholder, "display output
 is not active".
 
-`MINIXRS_FB=ramfb` swaps the GPU for slice 6.7's `ramfb`, the firmware-set framebuffer, for a boot
-run by hand; nothing checks it, and its log fails the marker files, which require the GPU's lines.
-It is the way to see TTY on a firmware framebuffer, as `MINIXRS_ROOT=nodisk` is the way to see the
-ramdisk without a disk. The runner has no display-less mode: a boot with no display at all is run by
-hand from the command line the runner prints.
+`MINIXRS_FB=ramfb` swaps the GPU for slice 6.7's `ramfb`, the firmware-set framebuffer. That is the
+second machine: CI boots it, fed, typed and screen-checked like the default one, and its log is
+checked as `ramfb` (it fails `gpu`, which requires the GPU's lines). The runner has no display-less
+mode: a boot with no display at all is run by hand from the command line the runner prints.
 
 Since slice 6.8 the window can be typed into. The machine's only keyboard is
 [a virtio keyboard](boot/overview.md#the-keyboard), so keys pressed in the window reach the

@@ -10,7 +10,7 @@
 # A tool, not a gate: nothing in CI runs it. Its output is what to ADD BY HAND
 # to tests/qemu-boot*.forbidden -- which file is a reading, not a derivation
 # (spec M2): a family goes in the common file unless a healthy boot of one
-# backend prints it.
+# machine prints it (tests/qemu-boot.<gpu|ramfb>.forbidden).
 #
 # WHAT IT READS. Every `*.rs`, `*.c` and `*.h` file under `servers/*`,
 # `drivers/*`, `fs/*`, `userland/*` and `kernel/src` that holds the bytes
@@ -99,11 +99,12 @@
 # tests/qemu-boot*.forbidden file (blank and `#` lines skipped, as
 # check-boot-log.sh skips them) is a substring of it: that marker fires on
 # every line the variant can produce. Note this reads ALL the forbidden files,
-# so `[diag vblk] root FAIL` counts as covered by the disk file alone; --all
-# names the files. A variant no marker is a substring of, but which a marker
-# CONTINUES (the marker starts with the variant's tail and goes on:
-# `[diag x] y FAIL bad` against the variant `[diag x] y FAIL`), is only
-# partially covered -- its other spellings are not forbidden.
+# so a family forbidden on one machine only counts as covered by that
+# machine's file alone; --all names the files. A variant no marker is a
+# substring of, but which a marker CONTINUES (the marker starts with the
+# variant's tail and goes on: `[diag x] y FAIL bad` against the variant
+# `[diag x] y FAIL`), is only partially covered -- its other spellings are not
+# forbidden.
 #
 # OUTPUT (stdout), default:
 #
@@ -961,7 +962,7 @@ kbd FAIL
 [kern] FAIL
 fx init: whole FAIL
 EOF
-    printf 'fx cprog: mmap FAIL\nfx cprog: errno FAIL\n' >"$fix/tests/qemu-boot.disk.forbidden"
+    printf 'fx cprog: mmap FAIL\nfx cprog: errno FAIL\n' >"$fix/tests/qemu-boot.gpu.forbidden"
 
     want="$(
         printf '%s\t%s\n' \
@@ -1000,8 +1001,8 @@ EOF
             'covered:qemu-boot.forbidden' 'drivers/rtlib/src/lib.rs:2' '[diag vd] lib FAIL step=' \
             'ignored' 'servers/alpha/src/main.rs:15' 'KBD_FAIL' \
             'covered:qemu-boot.forbidden' 'userland/init/src/main.rs:15' 'fx init: kbd FAIL' \
-            'covered:qemu-boot.disk.forbidden' 'userland/cprog/cprog.c:19' 'fx cprog: mmap FAIL' \
-            'covered:qemu-boot.disk.forbidden' 'userland/cprog/cprog.c:22' 'fx cprog: errno FAIL n=' \
+            'covered:qemu-boot.gpu.forbidden' 'userland/cprog/cprog.c:19' 'fx cprog: mmap FAIL' \
+            'covered:qemu-boot.gpu.forbidden' 'userland/cprog/cprog.c:22' 'fx cprog: errno FAIL n=' \
             'partial:[diag alpha] three FAIL bad (qemu-boot.forbidden)' 'servers/alpha/src/main.rs:12' '[diag alpha] three FAIL' \
             'uncovered' 'servers/alpha/src/main.rs:9' '[diag alpha] two FAIL setup'
     )"

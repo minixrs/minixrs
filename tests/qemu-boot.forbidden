@@ -1,10 +1,13 @@
 # tests/qemu-boot.forbidden -- substrings that must NOT appear in a healthy
 # boot log. One literal substring per line; blank lines and '#' comments are
-# ignored. This is the COMMON set, forbidden on every full boot; each root
-# backend adds its own pair beside it
-# (tests/qemu-boot.{disk,ramdisk}.{expected,forbidden}). Since pre-Phase-7
+# ignored. This is the COMMON set, forbidden on every full boot; each machine
+# adds its own pair beside it
+# (tests/qemu-boot.{gpu,ramfb}.{expected,forbidden}, since pre-Phase-7 chunk
+# 9, which also folded the disk root's own forbidden file into this one --
+# the block that begins `[diag mfs] bdev.root FAIL`). Since pre-Phase-7
 # chunk 6 it is also applied to the short boot with the demo stubs on
-# (tools/check-boot-log.sh stubs, beside tests/qemu-boot.stubs.forbidden): no
+# (tools/check-boot-log.sh stubs, beside tests/qemu-boot.stubs.forbidden and,
+# that boot being of the default machine, tests/qemu-boot.gpu.forbidden): no
 # panic and no `FAIL` line is legitimate under the stubs either. It is NOT
 # applied to the reboot (tests/qemu-boot.reboot.forbidden says why).
 #
@@ -186,35 +189,69 @@ hvc0 FAIL
 # selector (GET_VIRTIO_MMIO, GET_DMA) that did not answer EPERM.
 [virtio] refuse
 [diag tty] getinfo.deny FAIL
-# Slice 6.10 (G2, G4): vnet shares its page with the GPU and is devio, so the
-# kernel maps it nothing. A `[devmap] vnet` line is a probe that mapped a
-# shared page. And a SYS_DEVIO the kernel refused, from any driver on
+# Slice 6.10 (G2, G4): a SYS_DEVIO the kernel refused, from any driver on
 # driver-rt's DevioTransport: `devio FAIL op=<read|write> width=<w> off=<o>
 # rc=<rc>`, printed once per driver -- the transport only asks for accesses
 # devio_check admits, so this is a defect, not a device state. Unprefixed, so
-# every driver is covered.
-[devmap] vnet
+# every driver is covered. (`[devmap] vnet`, a probe that mapped vnet's shared
+# page, stood beside it until pre-Phase-7 chunk 9: it is forbidden on the
+# default machine only, in tests/qemu-boot.gpu.forbidden, because the
+# MINIXRS_FB=ramfb machine's card has its page to itself and requires the
+# line.)
 devio FAIL
 
 # virtio-blk's bring-up failed at the named step (slice 6.2, spec T12), or the
 # device misbehaved while serving (`step=io`, slice 6.3: a queue fault, a failed
-# re-arm; the driver answers EIO from then on). `[diag vblk] no device` is not
-# forbidden HERE: both checked boots forbid it in their own files (each attaches
-# the boot disk as a virtio-mmio device), but it is the healthy line of the
-# hand-run MINIXRS_ROOT=nodisk boot, which this common set must still pass.
-# `[diag vblk] root FAIL` is not here either: the ramdisk boot requires one
-# spelling of it and the disk boot forbids them all.
+# re-arm; the driver answers EIO from then on).
 [diag vblk] virtio FAIL
 # Slice 6.3: vblk had a device and could not publish itself to DS, so MFS cannot
-# find it and the disk boot falls back (tests/qemu-boot.disk.forbidden catches
-# that too; this names the cause).
+# find it and mounts nothing (`[diag mfs] bdev.root FAIL vblk=absent`, below,
+# catches that too; this names the cause).
 [diag vblk] ds FAIL
+
+# The root did not come from the disk. This block was
+# tests/qemu-boot.disk.forbidden (five lines then) until pre-Phase-7 chunk 9
+# folded that file in here: every checked full boot has its root on the disk
+# now, on either machine, so what was forbidden of a disk boot is forbidden of
+# every boot -- the stubs boot, which reads this file, included. (They could
+# not be common before: the checked ramdisk boot REQUIRED three of them, in
+# one spelling each, and its own file forbade the disk boot's lines in turn.
+# That boot and its pair are gone.) The four that remain are what the two
+# hand-run boots without a root print -- MINIXRS_ROOT=nodisk for `no device`
+# and `vblk=absent`, MINIXRS_ROOT=rootless for `root FAIL no root partition`
+# and `vblk rc=-6` -- and such a boot's log fails this file by design. Neither
+# is a healthy boot any more: nothing is mounted on it.
+#
+# There is no root (pre-Phase-7 chunk 9, spec R4). MFS mounts through `vblk`
+# or not at all, and says which refusal it met on this one line: `vblk=absent`
+# -- DS has no `vblk`, the driver was given no device -- or `vblk rc=<n>` --
+# the driver answered MFS's zero-length probe read with something other than 0
+# (rc=-6, ENXIO: a disk with no root partition). MFS then mounts nothing --
+# FS_READSUPER answers EIO on every retry, any other request ENODEV -- so
+# `[diag mfs] mount FAIL` and the rest of this file's MFS
+# and VFS lines follow it. Until that chunk these two states were a healthy
+# fallback to a ramdisk root, spelt `bdev.ds ok name=memory` and `bdev.root
+# vblk rc=<n> fallback=memory`; no code prints either any more, so neither is
+# listed.
+[diag mfs] bdev.root FAIL
+# The driver was given no device although one is attached.
+[diag vblk] no device
+# The driver declined the disk as a root: an unreadable or damaged GPT, no
+# partition (or two) of the root type, a misaligned or read-only one, or a
+# partition that does not carry the image this build made.
+[diag vblk] root FAIL
+# Slice 6.4: `vblk` serves a root and therefore a whole-disk minor. `absent` --
+# ENXIO for minor 1 -- means the driver's minor table lost its second slot
+# while the root still mounted.
+[diag mfs] bdev.minor absent
+
 # Slice 6.4: the flush (spec P8). `flush FAIL status=<s>`: the device completed
 # a VIRTIO_BLK_T_FLUSH with a non-zero status, and the write it followed was
 # answered EIO. `flush off`: the device did not accept VIRTIO_BLK_F_FLUSH, so
 # writes would be served unflushed -- printed at bring-up, root or no root. QEMU
-# offers the bit on every drive this repo attaches (the per-backend files pin
-# the accepted word), so on any boot with a device this means the negotiation
+# offers the bit on every drive this repo attaches (the expected file pins
+# the accepted word, in `[diag vblk] virtio ok features=`), so on any boot
+# with a device this means the negotiation
 # lost it; a boot without a device (nodisk) prints neither.
 [diag vblk] flush FAIL
 [diag vblk] flush off
@@ -267,17 +304,18 @@ vcon.ds FAIL
 # a process died before VFS sent. VFS sends before its DS lookups to stay ahead
 # of that (slice 6.6).
 [diag vfs] grant.test FAIL
-# Slice 6.7: the framebuffer console. Every checked boot has a screen -- since
-# slice 6.10 the virtio GPU tools/qemu-run.sh attaches by default -- so a boot
-# without one is a failure, whichever side says so.
+# Slice 6.7: the framebuffer console. Every checked boot has a screen -- the
+# virtio GPU tools/qemu-run.sh attaches by default since slice 6.10, or the
+# firmware's `ramfb` under MINIXRS_FB=ramfb -- so a boot without one is a
+# failure, whichever side says so.
 #
 # The kernel's two: `[fb] none` -- neither a firmware framebuffer nor a GPU
 # surface (Limine reported none and no GPU was assigned) -- and `[fb] FAIL
 # <condition>` -- Limine reported a framebuffer the kernel will not map, naming
 # the first condition that failed (with a GPU assigned the kernel then falls
-# back to the GPU surface and prints `[fb] gpu` too; no checked boot has a
-# firmware framebuffer at all). After `[fb] none`, GET_FRAMEBUFFER answers
-# ENOENT and nothing is mapped.
+# back to the GPU surface and prints `[fb] gpu` too; the one machine with a
+# firmware framebuffer, MINIXRS_FB=ramfb, has no GPU). After `[fb] none`,
+# GET_FRAMEBUFFER answers ENOENT and nothing is mapped.
 #
 # TTY's two: `fb none rc=<rc>` -- the kernel gave it no framebuffer (rc=-2,
 # ENOENT, follows either kernel line above; rc=-1, EPERM, is the kernel's
@@ -370,11 +408,14 @@ kbd FAIL
 # Nothing is ever re-sent, so `tx ok` is then missing too.
 [diag vnet] tx FAIL
 
-# Slice 6.10: virtio-gpu. The probe must hand slot 25 to vgpu (`no device` is
-# the driver hearing ENOENT from GET_VIRTIO_MMIO -- what a MINIXRS_FB=ramfb
-# boot prints, by design), and `skip=no-module for=vgpu` is a kernel packed
-# without the ELF. `no surface rc=<rc>`: GET_SCANOUT refused -- the kernel
-# allocated no GPU surface, so a firmware framebuffer won. `surface FAIL
+# Slice 6.10: virtio-gpu. `skip=no-module for=vgpu` is a kernel packed
+# without the ELF. (`[diag vgpu] no device` -- the driver hearing ENOENT from
+# GET_VIRTIO_MMIO -- is what a MINIXRS_FB=ramfb boot prints, by design, so
+# since pre-Phase-7 chunk 9 it is forbidden on the default machine only, in
+# tests/qemu-boot.gpu.forbidden, and required by
+# tests/qemu-boot.ramfb.expected.) `no surface rc=<rc>`: GET_SCANOUT refused
+# -- the kernel allocated no GPU surface, so a firmware framebuffer won.
+# `surface FAIL
 # why=<reason>` is a surface vgpu cannot scan out as B8G8R8X8 (the kernel's
 # fixed mode and the driver disagree). `virtio FAIL step=<step>`: a transport
 # step of bring-up failed (adopt's own lines among them). `FAIL <step>
@@ -383,7 +424,6 @@ kbd FAIL
 # (`FAIL io …`) the device broke the ring contract while serving. `deny FAIL
 # case=<i> rc=<rc>`: the G10 battery heard the wrong answer. vgpu does not
 # publish to DS (slice 6.10), so it has no `ds FAIL` line.
-[diag vgpu] no device
 [diag vgpu] no surface
 [diag vgpu] surface FAIL
 [diag vgpu] virtio FAIL
@@ -407,20 +447,18 @@ skip=no-module for=vgpu
 #
 # Every line carries its speaker's full prefix: a bare `mount FAIL` would also
 # match `[diag vfs] fs.mount FAIL`, and a bare `grant.test FAIL` is how PM's
-# line went unforbidden beside VFS's. None is legitimate on either backend: the
-# ramdisk (no-root fallback) boot's designed failures are `[diag vblk] root
-# FAIL no root partition` and MFS's `bdev.root vblk rc=-6 fallback=memory`,
-# which is not a `FAIL` line.
+# line went unforbidden beside VFS's. None is legitimate on any boot, checked
+# or hand-run: a boot whose disk has no root partition fails by design on
+# `[diag vblk] root FAIL no root partition` and on MFS's `bdev.root FAIL vblk
+# rc=-6` (both forbidden above, with the disk root's lines) -- and then on
+# MFS's lines below too, since pre-Phase-7 chunk 9: with nothing to fall back
+# to, a boot with no root fails its mount and every device probe after it.
 #
-# memory (drivers/memory): GET_RAMDISK refused, bad geometry, or the ramdisk's
-# head/tail label or block count failed its self-check. `memory` checks its
-# ramdisk on both backends.
-[diag memory] ramdisk FAIL
-# MFS (fs/mfs): the DS lookup of `memory` on the path that did not select vblk
-# (`bdev.ds FAIL rc=… fallback=…`), the mount (`mount FAIL grant rc=` / a bad
-# superblock), the /etc/motd and /etc/pattern self-checks, the device's last
-# block, and the ten-probe block-device denial battery.
-[diag mfs] bdev.ds FAIL
+# MFS (fs/mfs): the mount (`mount FAIL grant rc=` / a bad superblock / no
+# device), the /etc/motd and /etc/pattern self-checks, the device's last
+# block, and the nine-probe block-device denial battery. (`bdev.ds FAIL` stood
+# here until pre-Phase-7 chunk 9: it was the DS lookup of `memory`, which MFS
+# no longer makes.)
 [diag mfs] mount FAIL
 [diag mfs] fs.selfcheck FAIL
 [diag mfs] fs.indirect FAIL

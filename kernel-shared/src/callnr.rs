@@ -330,7 +330,10 @@ const _: () = assert!(NR_SYS_CALLS.is_multiple_of(32));
 //
 // `0..=31` is reserved for selectors that mirror a MINIX 3 one, so a future
 // import can keep MINIX's number. minix.rs-specific selectors start at 32;
-// [`GET_RAMDISK`] is the first, at 64, and [`GET_SCANOUT`] the latest, at 68.
+// the live ones are [`GET_VIRTIO_MMIO`], the first, at 65, to [`GET_SCANOUT`],
+// the latest, at 68. **64 is retired, not free**: it was `GET_RAMDISK` (slice
+// 5.7 until pre-Phase-7 chunk 9) and `RETIRED_GETINFO_SELECTOR` below keeps it
+// from being handed out again.
 // ---------------------------------------------------------------------------
 
 /// `SYS_GETINFO` request: return the caller's endpoint, priv flags, init
@@ -344,38 +347,25 @@ pub const GET_WHOAMI: i32 = 12;
 /// than 16 bytes per slot.
 pub const SYS_GETINFO_NAME_LEN: usize = 16;
 
-/// `SYS_GETINFO` request: report where the kernel mapped the boot ramdisk into
-/// the caller's address space, and how long it is (slice 5.7).
-///
-/// Reply payload: the VA in [`GETINFO_RAMDISK_VA_OFF`]`..+8` (u64) and the byte
-/// length in [`GETINFO_RAMDISK_LEN_OFF`]`..+8` (u64), with `m_type == OK`.
-///
-/// **Gated on the caller being the `memory` driver** (`MEM_PROC_NR`); anyone
-/// else gets `EPERM`. The ramdisk is pre-mapped into exactly one address space,
-/// so the VA is meaningless — and actively misleading — anywhere else. There is
-/// no new kernel call and no new kernel state behind this: the VA is a constant
-/// (`uspace::RAMDISK_VA`) and the length is the `rootfs` MXBI module's.
-///
-/// minix.rs-specific, hence 64 rather than a number in the MINIX-mirrored
-/// `0..=31` block.
-pub const GET_RAMDISK: i32 = 64;
+// The `SYS_GETINFO` selector that was `GET_RAMDISK`: "where did the kernel map
+// the boot ramdisk into the `memory` driver, and how long is it" (slice 5.7).
+// The ramdisk root was retired in pre-Phase-7 chunk 9 and the name, its two
+// reply offsets and the kernel's arm went with it; the kernel answers 64 as it
+// answers any selector it does not know, `EINVAL`.
+//
+// **Retired, not freed.** The number was never emitted into a C header, but a
+// binary built against an older `kernel-shared` may still send it, and a new
+// selector at 64 would answer that binary with a reply of another shape where
+// it expects a VA and a length. So the number stays here, private — nothing can
+// name it — and every live selector is asserted different from it below. A new
+// `GET_*` selector takes the next number above the latest and adds its line to
+// that block.
+const RETIRED_GETINFO_SELECTOR: i32 = 64;
 
-/// Offset of the ramdisk VA in a [`GET_RAMDISK`] reply payload (u64).
-pub const GETINFO_RAMDISK_VA_OFF: usize = 0;
-/// Offset of the ramdisk byte length in a [`GET_RAMDISK`] reply payload (u64).
-pub const GETINFO_RAMDISK_LEN_OFF: usize = 8;
-
-// minix.rs-specific selectors live clear of the `0..=31` block reserved for
-// MINIX 3-mirrored numbers.
-const _: () = assert!(GET_RAMDISK > 31);
-const _: () = assert!(GET_RAMDISK != GET_WHOAMI);
-
-// Both reply fields are u64 and must be 8-aligned within the message, whose
-// payload starts at byte 8.
-const _: () = assert!(GETINFO_RAMDISK_VA_OFF + 8 <= GETINFO_RAMDISK_LEN_OFF);
-const _: () = assert!(GETINFO_RAMDISK_LEN_OFF + 8 <= 96);
-const _: () = assert!((8 + GETINFO_RAMDISK_VA_OFF).is_multiple_of(8));
-const _: () = assert!((8 + GETINFO_RAMDISK_LEN_OFF).is_multiple_of(8));
+// minix.rs-specific, so clear of the `0..=31` block reserved for MINIX
+// 3-mirrored numbers — which is why no mirrored import can land on it either.
+const _: () = assert!(RETIRED_GETINFO_SELECTOR > 31);
+const _: () = assert!(GET_WHOAMI != RETIRED_GETINFO_SELECTOR);
 
 /// `SYS_GETINFO` request: report the caller's virtio-mmio register page (slice
 /// 6.2). Reply payload: register base VA (u64) at [`GETINFO_VIRTIO_VA_OFF`],
@@ -385,8 +375,8 @@ const _: () = assert!((8 + GETINFO_RAMDISK_LEN_OFF).is_multiple_of(8));
 /// 1 = devio — with `m_type == OK`. For devio nothing is mapped and the VA is 0.
 ///
 /// Gated on the caller being one of the five virtio driver proc numbers (else
-/// `EPERM`); a driver with no assigned device gets `ENOENT`. Like
-/// [`GET_RAMDISK`] it is deliberately not emitted into the C headers.
+/// `EPERM`); a driver with no assigned device gets `ENOENT`. Driver-gated, so
+/// deliberately not emitted into the C headers.
 pub const GET_VIRTIO_MMIO: i32 = 65;
 /// Offset of the register base VA in a [`GET_VIRTIO_MMIO`] reply (u64).
 pub const GETINFO_VIRTIO_VA_OFF: usize = 0;
@@ -435,7 +425,7 @@ pub const GETINFO_DMA_LEN_OFF: usize = 16;
 ///
 /// **Gated on the caller being the TTY driver** (`TTY_PROC_NR`); anyone else
 /// gets `EPERM`. The framebuffer is pre-mapped into exactly one address space,
-/// so — as with [`GET_RAMDISK`] — the VA means nothing anywhere else, and the
+/// so the VA means nothing anywhere else, and the
 /// loader's arm and this gate must name the same process. `ENOENT` when the
 /// kernel accepted no framebuffer, which is how TTY learns it is serial-only.
 ///
@@ -511,20 +501,20 @@ pub const GETINFO_SCANOUT_BPP_OFF: usize = 23;
 const _: () = assert!(GET_VIRTIO_MMIO > 31);
 const _: () = assert!(GET_DMA > 31);
 const _: () = assert!(GET_FRAMEBUFFER > 31);
-const _: () = assert!(GET_VIRTIO_MMIO != GET_RAMDISK);
+const _: () = assert!(GET_VIRTIO_MMIO != RETIRED_GETINFO_SELECTOR);
 const _: () = assert!(GET_DMA != GET_VIRTIO_MMIO);
-const _: () = assert!(GET_DMA != GET_RAMDISK);
+const _: () = assert!(GET_DMA != RETIRED_GETINFO_SELECTOR);
 const _: () = assert!(GET_VIRTIO_MMIO != GET_WHOAMI);
 const _: () = assert!(GET_DMA != GET_WHOAMI);
 const _: () = assert!(GET_FRAMEBUFFER != GET_DMA);
 const _: () = assert!(GET_FRAMEBUFFER != GET_VIRTIO_MMIO);
-const _: () = assert!(GET_FRAMEBUFFER != GET_RAMDISK);
+const _: () = assert!(GET_FRAMEBUFFER != RETIRED_GETINFO_SELECTOR);
 const _: () = assert!(GET_FRAMEBUFFER != GET_WHOAMI);
 const _: () = assert!(GET_SCANOUT > 31);
 const _: () = assert!(GET_SCANOUT != GET_FRAMEBUFFER);
 const _: () = assert!(GET_SCANOUT != GET_DMA);
 const _: () = assert!(GET_SCANOUT != GET_VIRTIO_MMIO);
-const _: () = assert!(GET_SCANOUT != GET_RAMDISK);
+const _: () = assert!(GET_SCANOUT != RETIRED_GETINFO_SELECTOR);
 const _: () = assert!(GET_SCANOUT != GET_WHOAMI);
 
 // `GET_VIRTIO_MMIO`: u64 then three u32, ordered, disjoint, naturally aligned
@@ -805,10 +795,9 @@ pub const PM_WAIT_WCONTINUED: i32 = 8;
 /// file in the root filesystem, and anything else names a boot-image module. One
 /// field rather than a path plus a form flag, because two fields can disagree —
 /// and it is already the FS band's rule, where `walk::parse_path` answers
-/// `EINVAL` to a relative path since minix.rs has no working directory. It also
-/// settles the warning on `com::ROOTFS_MODULE_NAME`: module names and paths are
-/// disjoint namespaces, so nothing that resolves a *path* can ever name the
-/// `rootfs` blob.
+/// `EINVAL` to a relative path since minix.rs has no working directory. Module
+/// names and paths are disjoint namespaces, so nothing that resolves a *path*
+/// can ever name a boot-image module.
 ///
 /// For a path, PM asks VFS to stage the file ([`VFS_EXEC_STAGE`]) and then hands
 /// the kernel the resulting grant; for a module name it forwards the name as it
@@ -1546,7 +1535,9 @@ const _: () = assert!(FS_PATH_MAX > 0);
 
 // ---------------------------------------------------------------------------
 // BDEV (block device) request numbers — `m_type` values for messages addressed
-// to a block-device driver, the `memory` ramdisk being the first (slice 5.7).
+// to a block-device driver. The band dates from slice 5.7, whose `memory`
+// ramdisk was its first driver (retired in pre-Phase-7 chunk 9); `virtio-blk`
+// is the driver now.
 //
 // Like the PM/VFS/FS/CDEV/VM/DS/SEF/SCHED ranges these are *server IPC
 // requests*, not kernel calls. `0xA00` keeps the bands in numeric order between
@@ -1605,7 +1596,7 @@ pub const BDEV_READ: i32 = BDEV_RQ_BASE;
 /// `SAFECOPY_FROM`.
 ///
 /// A driver may of course still answer `EROFS` — a read-only medium is a real
-/// thing — but the `memory` ramdisk no longer does, and no client may assume it.
+/// thing — but no driver here does, and no client may assume it.
 pub const BDEV_WRITE: i32 = BDEV_RQ_BASE + 1;
 
 /// Number of block-device requests defined so far. Locks a driver's dispatch
@@ -1626,7 +1617,7 @@ pub const BDEV_BLOCK_OFF: usize = 16;
 
 /// Block size of every minix.rs block device, and MinixFS v3's. Equal to
 /// `USER_PAGE_SIZE` so a driver can serve a block straight out of one mapped
-/// frame, which is what makes the ramdisk's copy loop a page loop.
+/// frame (`virtio-blk`'s bounce page is one).
 pub const BDEV_BLOCK_SIZE: usize = 4096;
 
 /// Largest byte count a block driver moves in one request. Equal to
@@ -1634,22 +1625,23 @@ pub const BDEV_BLOCK_SIZE: usize = 4096;
 /// (see [`BDEV_READ`]), *not* clamped the way [`CDEV_MAX_IO`] is.
 pub const BDEV_MAX_IO: usize = BDEV_BLOCK_SIZE;
 
-/// The ramdisk minor: the `memory` driver's boot-image-backed root filesystem.
-/// Any other minor is `ENXIO`.
-pub const BDEV_MINOR_RAMDISK: i32 = 0;
-
 /// The root minor: on *every* block driver, minor 0 is "the root filesystem this
-/// driver serves" (phase decision H6). An alias of [`BDEV_MINOR_RAMDISK`] with
-/// the same value — additive, no existing value moves — so a client names the
-/// root device the same way whichever driver backs it.
-pub const BDEV_MINOR_ROOT: i32 = BDEV_MINOR_RAMDISK;
+/// driver serves" (phase decision H6), so a client names the root device the
+/// same way whichever driver backs it. On `virtio-blk` it is the GPT partition
+/// of the minix.rs root type.
+///
+/// The value is 0 and has been since slice 5.7, when the name for it was
+/// `BDEV_MINOR_RAMDISK` (the `memory` driver's only minor) and this constant
+/// was an alias of that one. The ramdisk root and its name were retired in
+/// pre-Phase-7 chunk 9; the value did not move.
+pub const BDEV_MINOR_ROOT: i32 = 0;
 
 /// The whole-disk minor: on a driver whose device carries a partition table,
 /// minor 1 is the entire device, block 0 being its first 4096 bytes (slice 6.4,
 /// spec P6). Partition *n* (counted from 1) follows at minor `1 + n`. A driver
-/// with no such device — `memory` — answers `ENXIO`, as it does for every minor
-/// but [`BDEV_MINOR_RAMDISK`]. Additive: no existing value moves. Not emitted
-/// into the C headers, like the two minors above — no C names a block minor.
+/// with no minor for a number answers `ENXIO`. Additive: no existing value
+/// moves. Not emitted into the C headers, like the minor above — no C names a
+/// block minor.
 pub const BDEV_MINOR_WHOLE_DISK: i32 = 1;
 
 /// The minor **no** block driver serves: what a probe names when it needs a
@@ -1683,8 +1675,8 @@ const _: () = assert!(BDEV_BLOCK_OFF + 8 <= 96);
 // at byte 8.
 const _: () = assert!((8 + BDEV_BLOCK_OFF).is_multiple_of(8));
 
-// One block is one page: the ramdisk driver serves a block by safecopying out of a
-// single mapped frame, and MFS's block size is const-asserted equal to this.
+// One block is one page: a driver serves a block by safecopying out of a single
+// mapped frame, and MFS's block size is const-asserted equal to this.
 const _: () = assert!(BDEV_BLOCK_SIZE == crate::message::USER_PAGE_SIZE as usize);
 // A full-size transfer must round-trip through the i32 reply `m_type`, or the
 // count would land in the negative, errno-shaped band and read as a failure.
@@ -1797,12 +1789,12 @@ pub const CDEV_OFFSET_OFF: usize = 16;
 /// The console minor: TTY's UART, and TTY's only minor — any other is `ENXIO`
 /// there.
 ///
-/// **Minors are a per-driver namespace.** This is TTY's 0; the memory driver's
-/// ramdisk is `BDEV_MINOR_RAMDISK` 0; [`CDEV_MINOR_NULL`] and [`CDEV_MINOR_ZERO`]
-/// are CDEV minors *of the memory driver*. The request band, never the minor
-/// value, is what tells the ramdisk and the character minors apart on that
-/// driver — so nothing asserts `CDEV_MINOR_*` against `BDEV_MINOR_*`, and a
-/// numeric collision would be fine.
+/// **Minors are a per-driver namespace.** This is TTY's 0; a block driver's
+/// root is [`BDEV_MINOR_ROOT`] 0; [`CDEV_MINOR_NULL`] and [`CDEV_MINOR_ZERO`]
+/// are CDEV minors *of the memory driver*. The driver addressed and the request
+/// band, never the minor value, tell minors apart — so nothing asserts
+/// `CDEV_MINOR_*` against `BDEV_MINOR_*`, and a numeric collision would be
+/// fine.
 pub const CDEV_MINOR_CONSOLE: i32 = 0;
 
 /// `/dev/null`, served by the memory driver (slice 5.11). MINIX 3's `NULL_DEV`
@@ -2235,43 +2227,40 @@ mod tests {
     }
 
     #[test]
-    fn getinfo_selectors_are_distinct() {
-        // The two selectors share one kernel call, so a collision would route
-        // `GET_RAMDISK` into `fill_whoami` and hand the caller a name where it
-        // expected a VA. `GET_RAMDISK` also stays clear of the `0..=31` block
-        // reserved for selectors that mirror a MINIX 3 number.
-        assert_ne!(GET_WHOAMI, GET_RAMDISK);
-        assert_eq!(GET_RAMDISK, 64);
-        // Phrased as a diagnosis, not a claim: this message prints only when the
-        // assert *fails*, which happens exactly when `GET_RAMDISK < 32`. Writing
-        // it as "GET_RAMDISK is inside 0..=31" is true at failure time but reads
-        // like the property being asserted, which is the opposite.
-        assert_eq!(
-            GET_RAMDISK.min(32),
-            32,
-            "GET_RAMDISK must stay clear of the 0..=31 MINIX-mirrored block"
-        );
+    fn the_retired_getinfo_selector_stays_64_and_stays_unused() {
+        // 64 was `GET_RAMDISK` until pre-Phase-7 chunk 9. The number is pinned
+        // so that "retired" keeps meaning 64 — move this constant and every
+        // `!= RETIRED_GETINFO_SELECTOR` guard would be guarding another number
+        // while a new selector took the old one.
+        assert_eq!(RETIRED_GETINFO_SELECTOR, 64);
+        // Clear of the `0..=31` block reserved for selectors that mirror a
+        // MINIX 3 number, so no import lands on it; `GET_WHOAMI` is inside it.
+        assert_eq!(RETIRED_GETINFO_SELECTOR.min(32), 32);
         assert_eq!(GET_WHOAMI.min(31), GET_WHOAMI);
-
-        // The reply's two u64 fields are ordered, disjoint, in the payload, and
-        // 8-aligned within the message (whose payload starts at byte 8).
-        assert_eq!(GETINFO_RAMDISK_VA_OFF, 0);
-        assert_eq!(GETINFO_RAMDISK_VA_OFF + 8, GETINFO_RAMDISK_LEN_OFF);
-        // `min` rather than `<=`: an all-constant `assert!` trips clippy's
-        // `assertions_on_constants`.
-        let end = GETINFO_RAMDISK_LEN_OFF + 8;
-        assert_eq!(end.min(96), end);
-        assert_eq!((8 + GETINFO_RAMDISK_VA_OFF) % 8, 0);
-        assert_eq!((8 + GETINFO_RAMDISK_LEN_OFF) % 8, 0);
+        assert_ne!(GET_WHOAMI, RETIRED_GETINFO_SELECTOR);
+        // No live selector is the retired one. A collision would answer a
+        // binary built against the old ABI with another reply's shape where it
+        // expects a VA and a length.
+        for (name, nr) in [
+            ("GET_WHOAMI", GET_WHOAMI),
+            ("GET_VIRTIO_MMIO", GET_VIRTIO_MMIO),
+            ("GET_DMA", GET_DMA),
+            ("GET_FRAMEBUFFER", GET_FRAMEBUFFER),
+            ("GET_SCANOUT", GET_SCANOUT),
+        ] {
+            assert_ne!(nr, RETIRED_GETINFO_SELECTOR, "{name} reuses the retired 64");
+        }
+        // The live minix.rs-specific selectors start directly above it.
+        assert_eq!(GET_VIRTIO_MMIO, RETIRED_GETINFO_SELECTOR + 1);
     }
 
     #[test]
     fn virtio_getinfo_selectors_are_distinct_and_laid_out() {
         assert_eq!(GET_VIRTIO_MMIO, 65);
         assert_eq!(GET_DMA, 66);
-        assert_ne!(GET_VIRTIO_MMIO, GET_RAMDISK);
+        assert_ne!(GET_VIRTIO_MMIO, RETIRED_GETINFO_SELECTOR);
         assert_ne!(GET_DMA, GET_VIRTIO_MMIO);
-        assert_ne!(GET_DMA, GET_RAMDISK);
+        assert_ne!(GET_DMA, RETIRED_GETINFO_SELECTOR);
         assert_ne!(GET_VIRTIO_MMIO, GET_WHOAMI);
         assert_ne!(GET_DMA, GET_WHOAMI);
         assert_eq!(GET_VIRTIO_MMIO.min(32), 32);
@@ -2306,12 +2295,15 @@ mod tests {
 
     #[test]
     fn every_getinfo_selector_is_pairwise_distinct() {
-        // All six share one kernel call and one `match`, so any collision
+        // All five share one kernel call and one `match`, so any collision
         // routes one driver's question into another's answer. Swept pairwise so
         // the next selector is one row here rather than `n` new `assert_ne!`s.
+        // The retired 64 (`GET_RAMDISK` until pre-Phase-7 chunk 9) keeps its
+        // row: the table had six rows with it live and has six with it retired,
+        // so a new selector cannot take the number without failing here.
         let selectors = [
             ("GET_WHOAMI", GET_WHOAMI),
-            ("GET_RAMDISK", GET_RAMDISK),
+            ("the retired 64", RETIRED_GETINFO_SELECTOR),
             ("GET_VIRTIO_MMIO", GET_VIRTIO_MMIO),
             ("GET_DMA", GET_DMA),
             ("GET_FRAMEBUFFER", GET_FRAMEBUFFER),
@@ -2331,7 +2323,7 @@ mod tests {
         assert_eq!(GET_FRAMEBUFFER, 67);
         assert_ne!(GET_FRAMEBUFFER, GET_DMA);
         assert_ne!(GET_FRAMEBUFFER, GET_VIRTIO_MMIO);
-        assert_ne!(GET_FRAMEBUFFER, GET_RAMDISK);
+        assert_ne!(GET_FRAMEBUFFER, RETIRED_GETINFO_SELECTOR);
         assert_ne!(GET_FRAMEBUFFER, GET_WHOAMI);
         assert_eq!(GET_FRAMEBUFFER.min(32), 32);
 
@@ -2374,7 +2366,7 @@ mod tests {
         assert_ne!(GET_SCANOUT, GET_FRAMEBUFFER);
         assert_ne!(GET_SCANOUT, GET_DMA);
         assert_ne!(GET_SCANOUT, GET_VIRTIO_MMIO);
-        assert_ne!(GET_SCANOUT, GET_RAMDISK);
+        assert_ne!(GET_SCANOUT, RETIRED_GETINFO_SELECTOR);
         assert_ne!(GET_SCANOUT, GET_WHOAMI);
         assert_eq!(GET_SCANOUT.min(32), 32);
 
@@ -3598,7 +3590,7 @@ mod tests {
 
     #[test]
     fn bdev_block_size_is_one_page_and_is_the_whole_transfer_unit() {
-        // One block is one page: the ramdisk serves a block out of a single
+        // One block is one page: a driver serves a block out of a single
         // mapped frame. `BDEV_MAX_IO == BDEV_BLOCK_SIZE` is what makes an
         // over-long request a *malformed* request (EINVAL) rather than a short
         // read — there is nothing between a block and a clamp to report.
@@ -3607,10 +3599,9 @@ mod tests {
         assert_eq!(BDEV_MAX_IO, BDEV_BLOCK_SIZE);
         // The reply `m_type` carries the byte count as an i32.
         assert_eq!(i32::try_from(BDEV_MAX_IO), Ok(4096));
-        assert_eq!(BDEV_MINOR_RAMDISK, 0);
-        // H6: the root alias is the same minor, not a second one.
+        // H6: the root is minor 0 on every block driver — the value the
+        // retired `BDEV_MINOR_RAMDISK` had, which this was once an alias of.
         assert_eq!(BDEV_MINOR_ROOT, 0);
-        assert_eq!(BDEV_MINOR_ROOT, BDEV_MINOR_RAMDISK);
         // Slice 6.4: the whole disk is the minor right after the root, and is
         // not the root.
         assert_eq!(BDEV_MINOR_WHOLE_DISK, 1);
@@ -3684,7 +3675,7 @@ mod tests {
         // MINIX 3's `NULL_DEV` / `ZERO_DEV` values from `include/minix/dmap.h`
         // (slice 5.11, Z3). Minors are a per-driver namespace, so only the
         // memory driver's own pair has to be distinct — nothing here compares
-        // them with `BDEV_MINOR_RAMDISK`, and a collision there would be fine.
+        // them with a `BDEV_MINOR_*`, and a collision there would be fine.
         assert_eq!(CDEV_MINOR_CONSOLE, 0);
         assert_eq!(CDEV_MINOR_NULL, 3);
         assert_eq!(CDEV_MINOR_ZERO, 5);

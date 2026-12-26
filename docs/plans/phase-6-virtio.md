@@ -239,6 +239,11 @@ setup path for a transport no current device needs.
 
 ### H5. The root backend is chosen by what is attached
 
+*Superseded by
+[pre-Phase-7 chunk 9](./phase-7-prep.md#chunk-9-the-ramdisk-ruling-h7-and-the-firmware-framebuffer-boot):
+the ramdisk root is retired, MFS mounts through `vblk` or not at all, and the boot named below is
+`MINIXRS_ROOT=rootless`, hand-run. The text is kept as Phase 6 decided it.*
+
 virtio-blk publishes itself to DS **whenever H2 found it a device**, in `init_fresh` and before
 anything that can block; whether the device carries a minix.rs root is decided afterwards. A driver
 with a device but no root answers `ENXIO` to every BDEV request, on every minor. MFS asks DS for the
@@ -2546,8 +2551,15 @@ branch; the tracker records no reading of any of them, so they are listed as sti
   children run in the boot that idles. The line proves the idle path, not that the boot comes to
   rest
   ([the chunk's record](phase-7-prep.md#chunk-6-the-proof-battery-out-of-init-the-default-boot-idles)).
-- **6.4 debt 2** — the no-device state has no standing boot. Owner: Phase 7, with H7's ramdisk
-  question.
+- ~~**6.4 debt 2** — the no-device state has no standing boot. Owner: Phase 7, with H7's ramdisk
+  question.~~ **Closed by ruling in pre-Phase-7 chunk 9** (the user's, 2026-12-25), not paid: the
+  ramdisk root is retired, the no-device state is now a failure MFS names (`bdev.root FAIL
+  vblk=absent`) and it gets **no standing boot**. It is held by `root::select`'s host tests and by
+  one hand-run `MINIXRS_ROOT=nodisk` boot, quoted in
+  [the chunk's record](phase-7-prep.md#chunk-9-the-ramdisk-ruling-h7-and-the-firmware-framebuffer-boot).
+  The same chunk left `vblk`'s refusal of a disk with no root partition without a standing boot too
+  (it was CI's third boot until then); that is recorded there as a loss, hand-run under
+  `MINIXRS_ROOT=rootless`.
 - **6.5 debt 5** — no line discipline (canonical mode). Owner: Phase 7. (The echo half was paid by
   6.8; serial echo is in 6.8 debt 1.)
 - **6.8 debt 2** — nothing reads the console after the proof; echo stops at 256 unread bytes. Owner:
@@ -2688,15 +2700,26 @@ step and its `qemu-smoke` (run 50653810681) passed without it.
   6.8's on 2026-11-29 and 6.10's own on 2026-12-07 (the plan's Task 7, recorded in the slice above).
   No standing boot repeats either.
 
-**The firmware framebuffer path, now hand-run only.**
+**The firmware framebuffer path.**
 
-- **6.10: no CI boot covers the firmware framebuffer path.** Since `ramfb` is attached only by
+- ~~**6.10: no CI boot covers the firmware framebuffer path.** Since `ramfb` is attached only by
   `MINIXRS_FB=ramfb`, 6.7's device mapping, `[fb] ok`, F5's carve call and TTY drawing with no
   notify are reached by no checked boot (the spec's G12 row). Owner: a fourth CI boot, or whoever
-  next touches that path. With it **6.7 debt 2** (the carve never executed by any boot), **6.7 debt
-  13** (the `MAX_REGIONS` message when the carve splits a region) and **6.7 debt 5** (the 0x400
-  bytes past a firmware framebuffer). The refused-firmware-framebuffer-beside-a-GPU path (`[fb]
-  FAIL` then `[fb] gpu`, the spec's §7) is reached by no boot either.
+  next touches that path.~~ **Paid by pre-Phase-7 chunk 9** (2026-12-25): CI's third boot is
+  `MINIXRS_FB=ramfb`, fed, typed, screen-checked and capture-checked, against a marker pair of its
+  own (`tests/qemu-boot.ramfb.*`). The device mapping, `[fb] ok … usable=0`, the call to the carve
+  and TTY drawing with no GPU to notify run on every PR. The three debts this item was listed "with"
+  are **not** paid by that boot and follow as their own lines.
+- **6.7 debt 2** — the carve has never *removed* a page in any boot. QEMU reports the framebuffer as
+  a memory-map kind of its own, so the `ramfb` boot calls the carve and prints `usable=0`. Owner, as
+  written: whoever first boots on a machine whose memory map reports the framebuffer as usable RAM.
+- **6.7 debt 13** — the `MAX_REGIONS` panic message is wrong when the carve caused the split.
+  Unreachable while the carve removes nothing. Owner: with 6.7 debt 2.
+- **6.7 debt 5** — the last mapped page of a firmware framebuffer holds 0x400 bytes that are not the
+  framebuffer's. Unchanged by the `ramfb` boot, which maps that page on every PR. Owner: none unless
+  the slack is ever found to matter.
+- **The refused-firmware-framebuffer-beside-a-GPU path** (`[fb] FAIL` then `[fb] gpu`, 6.10's spec
+  §7) is reached by no boot. Owner: none named.
 - **6.7 debt 6** — a fault in a framebuffer store is silent and stalls the boot. Owner: whoever
   gives VM or RS a way to report a boot driver's death.
 
@@ -2729,7 +2752,12 @@ step and its `qemu-smoke` (run 50653810681) passed without it.
 - **6.4 debt 9 / 6.8 debt 15** — the read-only gate and `vinput`'s kind check are held by hand-run
   boots. Owner: a slice that gives CI a boot with device or drive options, or `find_root` a seam.
 - **6.4 debt 10** — what is left of 6.3 debt 7 (a root check accepting a bad label; MFS's revoke).
-  Owner: a slice that builds a third image kind, or the next edit of MFS's `root_device`.
+  Owner: a slice that builds a third image kind, or the next edit of MFS's `root_device`. **Not paid
+  by pre-Phase-7 chunk 9, and wider since it** (2026-12-25): that chunk was the next edit of
+  `root_device`. It kept the revoke and ran no mutation against it, and with the rootless boot out
+  of CI the revoke, the driver's no-root `ENXIO` gate (`part::locate`, host-tested) and `root FAIL
+  no root partition` are run by no checked boot at all — the part of 6.3 debt 7 that 6.4 had paid.
+  Owner: a slice that gives CI a boot with a refusing disk, or `root_device` a host-testable seam.
 - **6.5 debt 10** — the kernel's notification-is-never-a-reply rule is proved only by a probe in
   TTY's loop. **6.5 debt 17** — that probe depends on TTY and VFS sharing a priority band.
 - **6.5 debt 11 / 6.6 debt 4** — TTY's consume-after-copy order is unproved. Owner: the slice that

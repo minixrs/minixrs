@@ -22,11 +22,12 @@ minix.rs battery: persist gen=0
 # write did not (an empty file), or the file holds something that is not one
 # decimal digit.
 minix.rs battery: persist FAIL
-# The root did not come from the disk. `bdev.root vblk ... fallback=memory`:
-# MFS found `vblk` and the driver served no root, so the counter above was read
-# from the ramdisk (and would have been 0). `root FAIL <why>`: the driver
+# There is no root. `bdev.root FAIL vblk rc=<n>` / `vblk=absent`: MFS found a
+# `vblk` that served no root, or none, and mounted nothing (so no counter was
+# read at all; until pre-Phase-7 chunk 9 it was read from a ramdisk root, and
+# was 0). `root FAIL <why>`: the driver
 # declined the used image -- on a reboot the spellings that matter are `label`
 # and `tail label`, a first boot that wrote outside the filesystem, and
 # `gpt ...`, one that wrote outside the partition.
-[diag mfs] bdev.root vblk
+[diag mfs] bdev.root FAIL
 [diag vblk] root FAIL
