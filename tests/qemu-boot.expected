@@ -2185,6 +2185,106 @@ minix.rs spawn: denials ok n=5
 minix.rs battery: spawn ok
 
 # ---------------------------------------------------------------------------
+# Slice 7.1: the descriptor model -- a descriptor is a reference to an open
+# file that VFS shares between the processes holding it.
+# ---------------------------------------------------------------------------
+#
+# Five lines from the battery, by raw IPC (`fd_proofs` in
+# userland/battery/src/main.rs), printed ONCE, after the rotation's last round
+# has been reaped and straight after `spawn ok` -- beside `spawn` and for its
+# reason (spec X11): the first of them forks, and there the fork takes a slot
+# no line above names, far past FORK_TRACE_HEAD, EXEC_TRACE_HEAD and
+# EXIT_TRACE_HEAD. No fork-slot line and no trace-head constant moved for
+# them. Each probe closes every descriptor it took, pass or fail, so the
+# battery still exits holding nothing and `[diag vfs] pm-exit freed=1` stays
+# fileio's line to earn.
+#
+# All five hold on both machines and need no host help: an unfed boot prints
+# them, and so does a reboot left to run. They do not depend on the C library
+# either, so the sysroot-absent fallback and an SDK whose libc predates the
+# slice print them too.
+#
+# A failed probe prints `minix.rs battery: <probe> FAIL <step> ...` (forbidden;
+# the steps are listed there) and the battery carries on to the next one.
+
+# THE SLICE'S PROOF (the phase file's, J1). The battery opened /etc/scratch
+# and forked; the child opened nothing -- it wrote 5 bytes through the
+# descriptor NUMBER it was born with, which is in its row only because PM told
+# VFS of the fork (VFS_PM_FORK) and VFS copied the parent's row -- and exited;
+# the battery reaped it by pid and asked lseek(fd, 0, SEEK_CUR) of its own
+# descriptor, untouched since the open. off=5 is that answer, formatted, and
+# it was compared with the length of the text the child wrote
+# (FD_INHERIT_TEXT; a const assertion pins the 5 here to it). So parent and
+# child hold ONE open file with one offset, not two that happen to name the
+# same inode: a child with an open file of its own leaves the parent at 0
+# (`fd.inherit FAIL lseek got=0`). The battery then reads the 5 bytes back
+# through the same descriptor, so the offset is of a file that holds them,
+# and leaves /etc/scratch empty again.
+#
+# It also holds the reference COUNT of the fork copy: the child's exit drops
+# its reference and the parent's descriptor must still be open.
+minix.rs battery: fd.inherit ok off=5
+
+# dup, dup2 and F_DUPFD each make another reference to the SAME open file.
+# On /etc/motd, read-only: VFS_DUP to the lowest free descriptor answered the
+# next number up; 4 bytes read through the copy were the file's first four
+# and lseek on the ORIGINAL then said 4; the original was closed and the copy
+# read the next four; a second open of the file (offset 0, checked) was the
+# target of a VFS_DUP ONTO AN OPEN DESCRIPTOR, which answered the target, and
+# lseek there then said 8 -- the descriptor was replaced; and F_DUPFD with a
+# floor of 6 landed on 6, with descriptors free below it, at offset 8 too.
+#
+# What it does not prove: that the open file the dup2 target had held was
+# CLOSED rather than leaked. Nothing a process can ask shows a filp nobody
+# references.
+minix.rs battery: fd.dup ok
+
+# The access mode is kept and enforced (spec X3). On /etc/scratch: through an
+# O_WRONLY descriptor a read is EBADF -- a ZERO-LENGTH read too, the mode
+# being judged before the length -- and a one-byte write succeeds (the
+# control: the descriptor is not simply dead); through an O_RDONLY one a
+# write is EBADF, zero-length too, and a read returns that one byte and then
+# end of file, so the refused write wrote nothing; and F_GETFL reports
+# O_WRONLY, O_RDONLY and O_RDWR for the three opens. The file is left empty.
+minix.rs battery: fd.mode ok
+
+# The refusals of VFS_DUP (spec X5) and VFS_FCNTL (X6), counted. n=19 is the
+# length of the battery's two probe tables, formatted -- three refusals asked
+# for with the descriptor row FULL and sixteen with one hole in it -- and a
+# const assertion pins this 19 to them.
+#
+# The row's edge is found, not known: NR_FDS is VFS's own constant and the
+# battery does not import it. It dups a descriptor to the lowest free number
+# until VFS answers EMFILE, each answer having to be the next number up, so
+# the first number it was refused is the row's size. That is the EMFILE probe
+# (`dup-full`, and F_DUPFD's and F_DUPFD_CLOEXEC's beside it), and it gives
+# the two probes that sit exactly on the edge: a dup target, and an F_DUPFD
+# floor, of the row's size. The other out-of-range probes aim at i32::MAX,
+# -2 and i32::MIN, out of range for any row.
+#
+# With one hole (the top descriptor closed -- the "closed descriptor", and
+# where a wrongly accepted request would land): a dup flag other than
+# O_CLOEXEC is EINVAL, and still EINVAL from the closed descriptor (flags are
+# judged first); the closed descriptor as a source is EBADF; a target at the
+# edge, at i32::MAX, -2 or i32::MIN is EBADF; a target equal to the source is
+# EINVAL; an F_DUPFD floor at the edge, at i32::MAX, of 1 << 32 (the argument
+# is 64 bits wide; narrowed it would be floor 0) or of -1 is EINVAL; F_SETFD
+# with a bit beside FD_CLOEXEC is EINVAL; an unknown command is EINVAL and so
+# is F_SETFL; and the unknown command on the CLOSED descriptor is EBADF, the
+# descriptor being judged before the command.
+#
+# Every one is also a host test in servers/vfs (`fd.rs`); this line is what
+# says the dispatch arms reach those helpers.
+minix.rs battery: fd.deny ok n=19
+
+# VFS_PM_FORK and VFS_PM_EXEC are PM's alone: sent by the battery, each is
+# EPERM, from VFS's check of the kernel-stamped sender. Both name NONE, an
+# endpoint with no descriptor row, so a VFS without the check answers EINVAL
+# and touches nothing. `pm-exit-gate` in `vfs.deny ok n=5` is the same probe
+# for VFS_PM_EXIT.
+minix.rs battery: vfs.pm ok
+
+# ---------------------------------------------------------------------------
 # Pre-Phase-7 chunk 6: the proof battery out of init -- a rotation that ends,
 # a battery that exits, and a PID 1 that reaps it.
 # ---------------------------------------------------------------------------

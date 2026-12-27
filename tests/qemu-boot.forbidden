@@ -639,3 +639,38 @@ minix.rs battery: spawn FAIL
 # frozen, and so does everything waiting for it -- on a boot, the battery and
 # every line after its exec.)
 [diag pm] exec.release FAIL
+
+# The battery's descriptor probes (slice 7.1; tests/qemu-boot.expected has
+# their `ok` lines and what each proves). Each prints one line: its `ok`, or
+# `<probe> FAIL <step>` and what the step got -- ` rc=<n>` (what the request
+# answered, signed: a descriptor or a count where an errno was due, or the
+# wrong errno), ` status=0x<hex>` (what a child was reaped with) or ` got=<n>`
+# (an offset, a pid or a count that should have been another). A failed probe
+# does not stop the battery. Re-derived with tools/derive-fail-markers.sh.
+#   fd.inherit FAIL  open | fork | wait | child status= | lseek | rewind |
+#                    read | close | restore | restore-close; and `write rc=`,
+#                    printed by the CHILD when its write through the inherited
+#                    descriptor failed (the parent then prints `child
+#                    status=0x4a00`). `lseek got=0` is a child that did not
+#                    share its parent's open file; `lseek rc=-9` a parent
+#                    whose descriptor did not survive the child's exit.
+#   fd.dup FAIL      open | dup | read-copy | shared-offset | close-original |
+#                    read-after-close | open-target | target-offset | dup2 |
+#                    dup2-offset | dupfd | dupfd-offset | close
+#   fd.mode FAIL     open-, getfl-, read-, read0-, write-, close-wronly;
+#                    open-, getfl-, write-, write0-, read-, eof-, close-rdonly;
+#                    open-, getfl-, close-rdwr; restore | restore-close.
+#                    `read-wronly rc=0` is a read let through a write-only
+#                    descriptor.
+#   fd.deny FAIL     the name of the first probe that was not refused as
+#                    expected, with what it answered (the names are in
+#                    `fd_deny_probe`'s doc comment), or a step of the
+#                    arrangement: open | fill | fill-limit | hole | close.
+#   vfs.pm FAIL      fork | exec -- VFS answered a user process's VFS_PM_FORK
+#                    or VFS_PM_EXEC with something other than EPERM (`rc=-22`
+#                    is a VFS that has lost the check).
+minix.rs battery: fd.inherit FAIL
+minix.rs battery: fd.dup FAIL
+minix.rs battery: fd.mode FAIL
+minix.rs battery: fd.deny FAIL
+minix.rs battery: vfs.pm FAIL

@@ -40,13 +40,17 @@
 //!    exec'd once and waited for by pid — the C program that forks, `execve`s
 //!    with arguments, waits and kills through musl. After the rotation and
 //!    not in it, so the rotation's fork slots are where they were.
-//! 6. **The end** ([`finish`]): wait for the two proof children, then exit
+//! 6. **The descriptor model** (slice 7.1, [`fd_proofs`]): a forked child
+//!    writing through a descriptor it inherited, `dup` and `fcntl`, the access
+//!    mode, their refusals, and the two requests only PM may send VFS. After
+//!    the rotation too, and for the same reason: one of them forks.
+//! 7. **The end** ([`finish`]): wait for the two proof children, then exit
 //!    with [`BATTERY_PASS`], which `init` reports as `battery ok`.
 //!
 //! **The battery ends only on a boot that is fed and typed at.** The proof
 //! children exit when their consoles have been fed and the keyboard typed at;
 //! on any other boot at least one stays parked for good, the battery stays
-//! blocked in step 6's `wait()`, and nothing is runnable — which is a boot at
+//! blocked in step 7's `wait()`, and nothing is runnable — which is a boot at
 //! rest all the same.
 //!
 //! Built as a freestanding aarch64 ELF (`userland/battery/user.ld`) and packed
@@ -68,17 +72,24 @@ use minixrs_kernel_shared::callnr::{
     NR_PM_MSGS, NR_VFS_MSGS, PM_EXEC, PM_EXEC_ARGC_OFF, PM_EXEC_ARGS_ADDR_OFF,
     PM_EXEC_ARGS_LEN_OFF, PM_EXEC_ARGS_MAX, PM_EXEC_ENVC_OFF, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF,
     PM_FORK, PM_RQ_BASE, PM_WAIT, PM_WAIT_PID_OFF, PM_WAIT_STATUS_OFF, VFS_BUF_OFF, VFS_CLOSE,
-    VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_OPEN,
-    VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_READ, VFS_RQ_BASE,
-    VFS_WRITE, VM_EXEC, VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
+    VFS_DUP, VFS_DUP_FLAGS_OFF, VFS_DUP_NEWFD_OFF, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_FCNTL,
+    VFS_FCNTL_ARG_OFF, VFS_FCNTL_CMD_OFF, VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_LSEEK,
+    VFS_OFFSET_OFF, VFS_OPEN, VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXEC, VFS_PM_EXEC_PROC_OFF,
+    VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_PM_FORK, VFS_PM_FORK_CHILD_OFF, VFS_PM_FORK_PARENT_OFF,
+    VFS_POS_OFF, VFS_READ, VFS_RQ_BASE, VFS_WHENCE_OFF, VFS_WRITE, VM_EXEC, VM_EXEC_IMAGE_END_OFF,
+    VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
 };
 use minixrs_kernel_shared::com::{PM_PROC_NR, VFS_PROC_NR, VM_PROC_NR, boot_endpoint};
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE};
 use minixrs_kernel_shared::error::{
-    E2BIG, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOEXEC, ENOSPC, ENOSYS, EPERM, OK,
+    E2BIG, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENAMETOOLONG, ENOENT, ENOEXEC, ENOSPC, ENOSYS,
+    EPERM, OK,
 };
 use minixrs_kernel_shared::execstack::{BATTERY_PASS, EXEC_STACK_PROBE_PASS, INITIAL_STACK_MAX};
-use minixrs_kernel_shared::fcntl::{O_CREAT, O_RDWR, O_TRUNC, O_UNKNOWN_BIT};
+use minixrs_kernel_shared::fcntl::{
+    F_DUPFD, F_DUPFD_CLOEXEC, F_GETFL, F_SETFD, FD_CLOEXEC, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC,
+    O_UNKNOWN_BIT, O_WRONLY, SEEK_CUR, SEEK_SET,
+};
 use minixrs_kernel_shared::message::USER_VA_TOP;
 use minixrs_kernel_shared::rootfs::{
     ROOTFS_ARGS_PATH, ROOTFS_BOOTS_INITIAL, ROOTFS_BOOTS_PATH, ROOTFS_CREATE_PATH,
@@ -404,7 +415,13 @@ fn main() -> ! {
     // widest point. Here the rotation's children are gone, so the slots it
     // and its one child take are ones nothing names. See [`spawn_proof`].
     let unreaped = spawn_proof(pm, vfs);
-    finish(pm, vfs, &mut proofs, abandoned || unreaped)
+    // Slice 7.1: the descriptor proofs, **after the rotation and beside
+    // `spawn`** for `spawn`'s reason (spec X11): one of them forks, and here
+    // that fork takes a slot no marker names. After `spawn`, the standing
+    // rule: they are the newest, so a hang in one costs its own line and
+    // what follows it, and none of the proofs above. See [`fd_proofs`].
+    let fd_unreaped = fd_proofs(pm, vfs);
+    finish(pm, vfs, &mut proofs, abandoned || unreaped || fd_unreaped)
 }
 
 /// The pids of the two proof children that are still alive, 0 for one that
@@ -760,6 +777,888 @@ fn spawn_wrong_pid_line(line: &mut [u8], got: i32) -> usize {
     let mut n = append(line, 0, b"minix.rs battery: spawn FAIL wait pid=");
     n = append_dec(line, n, u64::from(got.unsigned_abs()));
     append(line, n, b"\n")
+}
+
+// ----- Slice 7.1: the descriptor model ---------------------------------------
+
+/// What [`fd_inherit_probe`]'s child writes through the descriptor it
+/// inherited. Its length is the offset the parent then reads back, and the
+/// `off=` of the marker: the same constant on both sides of the fork.
+const FD_INHERIT_TEXT: &[u8] = b"child";
+
+// `fd.inherit ok off=5` is asserted whole by `tests/qemu-boot.expected`; the
+// digit in the line is formatted from what `lseek` answered, which is compared
+// with this length, and this is what says the marker file's `5` is that length.
+const _: () = assert!(FD_INHERIT_TEXT.len() == 5);
+
+/// The exit code of [`fd_inherit_probe`]'s child when its write moved every
+/// byte. Positive and unlike every other status here, so a child that exits
+/// without having written cannot read as a pass.
+const FD_CHILD_PASS: i32 = 0x49;
+
+/// The exit code of that child when its write did not.
+const FD_CHILD_FAIL: i32 = 0x4a;
+
+const _: () = assert!(FD_CHILD_PASS > 0 && FD_CHILD_PASS <= 0xff);
+const _: () = assert!(FD_CHILD_FAIL > 0 && FD_CHILD_FAIL <= 0xff);
+const _: () = assert!(FD_CHILD_PASS != FD_CHILD_FAIL);
+const _: () = assert!(FD_CHILD_PASS != EXEC_REFUSED && FD_CHILD_FAIL != EXEC_REFUSED);
+
+/// `VFS_DUP`'s "no target" — the lowest free descriptor, which is `dup`.
+/// `servers/vfs/src/fd.rs` calls it `DUP_LOWEST`; the wire value is spec X5's.
+const DUP_LOWEST: i32 = -1;
+
+/// The floor [`fd_dup_probe`] hands `F_DUPFD`.
+///
+/// Above everything the probe holds (the battery's 0, 1 and 2, and two or
+/// three descriptors from 3 up), so there are free descriptors **below** it
+/// and landing on it shows the floor was honoured rather than lowest-free
+/// from 0; and small, so it is inside any descriptor row VFS could plausibly
+/// keep (`NR_FDS` is VFS's own and is 16; it was 8 before slice 7.1).
+const FD_DUP_FLOOR: i32 = 6;
+
+// The probe reads eight bytes of `/etc/motd` in two halves and compares them.
+const FD_DUP_HALF: usize = 4;
+const _: () = assert!(ROOTFS_MOTD.len() >= 2 * FD_DUP_HALF);
+
+/// The one byte [`fd_mode_probe`] writes through its write-only descriptor
+/// and reads back through its read-only one. Not [`SAMPLE`]'s first byte: the
+/// refused write through the read-only descriptor carries `SAMPLE`, so a
+/// write that was wrongly let through shows in the read-back.
+const FD_MODE_BYTE: u8 = b'W';
+
+const _: () = assert!(SAMPLE[0] != FD_MODE_BYTE);
+
+/// `fcntl`'s `F_SETFL`, musl's value. **Not in `kernel_shared::fcntl`**,
+/// because VFS serves no such command (spec X6: there is no status flag it
+/// could change), which is the refusal [`fd_deny_probe`] asserts. The day VFS
+/// honours it the probe fails loudly, and this constant moves there.
+const F_SETFL: i32 = 4;
+
+/// An `fcntl` command VFS does not know and never will: the commands are
+/// small numbers (and Linux's extensions start at 1024), so the top of `i32`
+/// stays nobody's. The `F_*` values are not a contiguous band, so there is no
+/// "one past the last" to spell this against.
+const FCNTL_UNKNOWN_CMD: i32 = i32::MAX;
+
+/// The most descriptors [`fd_deny_probe`] will take while filling its row
+/// before it gives up on ever seeing `EMFILE`. Far past any row VFS could
+/// keep; the loop it bounds must not be able to run for ever.
+const FD_FILL_LIMIT: usize = 4096;
+
+/// A target descriptor, and an `F_DUPFD` floor, **outside any descriptor row
+/// VFS could plausibly keep**. `NR_FDS` is VFS-local and deliberately not
+/// imported — a user process has no business knowing it — so the fixed
+/// out-of-range probes aim here, at the top of `i32`, and the row's real edge
+/// is the one [`fd_deny_probe`] finds by filling the row.
+const FD_FAR: i32 = i32::MAX;
+
+/// Refusals [`fd_deny_probe`] asks for while its row is full, and after it
+/// has made one hole in it. The `n=` of `fd.deny ok` is their sum — formatted
+/// from the two tables' lengths, which these type — and
+/// `tests/qemu-boot.expected` asserts the line whole, so adding a probe
+/// without moving the marker makes the marker vanish.
+const FD_DENY_FULL_PROBES: usize = 3;
+const FD_DENY_HOLE_PROBES: usize = 16;
+
+// The `n=19` of the marker file's line.
+const _: () = assert!(FD_DENY_FULL_PROBES + FD_DENY_HOLE_PROBES == 19);
+
+// `vfs.pm` puts its endpoints where [`desc_request`] puts its first two
+// fields.
+const _: () = assert!(VFS_PM_FORK_PARENT_OFF == VFS_FD_OFF);
+const _: () = assert!(VFS_PM_FORK_CHILD_OFF == VFS_FCNTL_CMD_OFF);
+const _: () = assert!(VFS_PM_EXEC_PROC_OFF == VFS_FD_OFF);
+
+/// What a failed step of a descriptor probe has to say for itself, after the
+/// step's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FdWhy {
+    /// Nothing: the step's name is the whole story.
+    Bare,
+    /// What the request answered — a descriptor or a count where an errno
+    /// was due, or the wrong errno. Printed signed.
+    Rc(i32),
+    /// The status a child was reaped with, printed whole in hex.
+    Status(i32),
+    /// A number that should have been another: an offset, a pid.
+    Got(u64),
+}
+
+/// A failed step: its name and its detail.
+type FdFail = (&'static [u8], FdWhy);
+
+/// Room for the longest line the descriptor probes write: 18 bytes of
+/// prefix, a marker of at most 10, ` FAIL `, a step name of at most 20, and
+/// ` status=0x` with eight digits or ` got=` with twenty.
+const FD_LINE_LEN: usize = 96;
+
+/// Write `minix.rs battery: <marker> FAIL <step>` and its detail — ` rc=<n>`
+/// (signed), ` status=0x<hex>` or ` got=<n>` — with a newline, to the front of
+/// `line`, and return the length.
+fn fd_fail_line(line: &mut [u8], marker: &[u8], fail: FdFail) -> usize {
+    let (step, why) = fail;
+    let mut n = append(line, 0, b"minix.rs battery: ");
+    n = append(line, n, marker);
+    n = append(line, n, b" FAIL ");
+    n = append(line, n, step);
+    match why {
+        FdWhy::Bare => {}
+        FdWhy::Rc(rc) => {
+            n = append(line, n, b" rc=");
+            if rc < 0 {
+                n = append(line, n, b"-");
+            }
+            n = append_dec(line, n, u64::from(rc.unsigned_abs()));
+        }
+        FdWhy::Status(status) => {
+            n = append(line, n, b" status=0x");
+            n = append_hex(line, n, status as u32);
+        }
+        FdWhy::Got(got) => {
+            n = append(line, n, b" got=");
+            n = append_dec(line, n, got);
+        }
+    }
+    append(line, n, b"\n")
+}
+
+/// Print a descriptor probe's `FAIL` line on fd 2.
+#[cfg_attr(test, allow(dead_code))]
+fn report_fd_fail(vfs: Endpoint, marker: &[u8], fail: FdFail) {
+    let mut line = [0u8; FD_LINE_LEN];
+    let n = fd_fail_line(&mut line, marker, fail);
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
+}
+
+/// Write `minix.rs battery: <marker> ok`, then ` <key>=<value>` when there is
+/// one, and a newline, to the front of `line`, and return the length.
+fn fd_ok_line(line: &mut [u8], marker: &[u8], count: Option<(&[u8], u64)>) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: ");
+    n = append(line, n, marker);
+    n = append(line, n, b" ok");
+    if let Some((key, value)) = count {
+        n = append(line, n, b" ");
+        n = append(line, n, key);
+        n = append(line, n, b"=");
+        n = append_dec(line, n, value);
+    }
+    append(line, n, b"\n")
+}
+
+/// Print a descriptor probe's pass line on fd 1.
+#[cfg_attr(test, allow(dead_code))]
+fn report_fd_ok(vfs: Endpoint, marker: &[u8], count: Option<(&[u8], u64)>) {
+    let mut line = [0u8; FD_LINE_LEN];
+    let n = fd_ok_line(&mut line, marker, count);
+    let _ = vfs_write(vfs, STDOUT, &line[..n]);
+}
+
+/// The descriptors a descriptor probe has open, so that it closes every one
+/// of them **on every path** — the rule every proof here follows, and the
+/// reason is VFS's `pm-exit freed=` line: a descriptor the battery left open
+/// would be a file its last holder never closed.
+struct Held {
+    /// The descriptors, `-1` for an empty place.
+    fds: [i32; Held::MAX],
+}
+
+impl Held {
+    /// More than any one probe holds at a time.
+    const MAX: usize = 4;
+
+    const fn new() -> Self {
+        Self {
+            fds: [-1; Held::MAX],
+        }
+    }
+
+    /// Record `fd` if it is a descriptor (an errno is not), and hand it back.
+    fn keep(&mut self, fd: i32) -> i32 {
+        if fd >= 0
+            && !self.fds.contains(&fd)
+            && let Some(place) = self.fds.iter_mut().find(|place| **place < 0)
+        {
+            *place = fd;
+        }
+        fd
+    }
+
+    /// Forget `fd`: it has been closed, or replaced by a `dup` onto it and
+    /// recorded again.
+    fn forget(&mut self, fd: i32) {
+        for place in self.fds.iter_mut().filter(|place| **place == fd) {
+            *place = -1;
+        }
+    }
+
+    /// Close `fd` and forget it; returns what VFS answered.
+    #[cfg_attr(test, allow(dead_code))]
+    fn close(&mut self, vfs: Endpoint, fd: i32) -> i32 {
+        self.forget(fd);
+        vfs_close(vfs, fd)
+    }
+
+    /// Close whatever is still held — the failure paths' cleanup; the answers
+    /// are not looked at, the probe having failed already.
+    #[cfg_attr(test, allow(dead_code))]
+    fn close_all(&mut self, vfs: Endpoint) {
+        for fd in self.fds {
+            if fd >= 0 {
+                let _ = vfs_close(vfs, fd);
+            }
+        }
+        self.fds = [-1; Held::MAX];
+    }
+}
+
+/// The descriptor proofs (slice 7.1, spec X11), **once, after the rotation
+/// and beside [`spawn_proof`]** — so the one fork among them takes a slot no
+/// marker names, long past every trace head. Raw IPC, like everything here;
+/// `/bin/fds` is the same proof through the C library.
+///
+/// Five probes, in this order, one line each: `fd.inherit`, `fd.dup`,
+/// `fd.mode`, `fd.deny`, `vfs.pm`. The refusals come after the proofs they
+/// could take down — the standing rule — and a failed probe is reported and
+/// stepped over.
+///
+/// Returns whether a child was forked and **not reaped** — [`fd_inherit_probe`]'s
+/// wait failed — which [`finish`] treats as it treats an abandoned round.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_proofs(pm: Endpoint, vfs: Endpoint) -> bool {
+    let unreaped = fd_inherit_probe(pm, vfs);
+    fd_dup_probe(vfs);
+    fd_mode_probe(vfs);
+    fd_deny_probe(vfs);
+    vfs_pm_probe(vfs);
+    unreaped
+}
+
+/// Leave `/etc/scratch` as the image ships it and as [`trunc_demo`] left it:
+/// empty. `fd.inherit` and `fd.mode` both write to it — it is the one file
+/// here that is the battery's to scribble on — and nothing later may find
+/// their bytes: an `O_TRUNC` open and a close.
+#[cfg_attr(test, allow(dead_code))]
+fn scratch_restore(vfs: Endpoint) -> Result<(), FdFail> {
+    let fd = vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR | O_TRUNC);
+    if fd < 0 {
+        return Err((b"restore", FdWhy::Rc(fd)));
+    }
+    match vfs_close(vfs, fd) {
+        OK => Ok(()),
+        rc => Err((b"restore-close", FdWhy::Rc(rc))),
+    }
+}
+
+/// `fd.inherit` — **the slice's proof** (spec X11, step 1): a forked child
+/// has its parent's descriptors, and the two share one open file, offset and
+/// all.
+///
+/// The battery opens `/etc/scratch` (truncating it) and forks. The child
+/// opens nothing: it writes [`FD_INHERIT_TEXT`] through the descriptor number
+/// it was born with and exits. The battery reaps it **by pid** — for
+/// [`spawn_proof`]'s reason, a proof child may exit meanwhile — and asks
+/// `lseek(fd, 0, SEEK_CUR)` of its own descriptor, which it has not touched
+/// since the open: the answer is the child's write, or the descriptor is not
+/// shared. Then it reads the bytes back through that descriptor, so the offset
+/// is the offset of a file that holds them.
+///
+/// - `minix.rs battery: fd.inherit ok off=5` (fd 1) — the number is what
+///   `lseek` answered, which was compared with the text's length;
+/// - `minix.rs battery: fd.inherit FAIL <step> …` (fd 2) — `open`, `fork`,
+///   `wait` (`rc=`, or `got=` another child's pid), `child status=0x<hex>`
+///   (the child's write failed, which it has also said itself: `fd.inherit
+///   FAIL write rc=`; or a signal ended it), `lseek` (`rc=`, or `got=` the
+///   wrong offset — `got=0` is a child that wrote through an open file of its
+///   own), `rewind`, `read`, `close`, `restore`.
+///
+/// The child does not close the descriptor: its exit drops its reference, and
+/// the battery's own keeps the file open — which is the count VFS has to keep
+/// right. (Remove the count from the fork copy and the child's exit frees the
+/// parent's open file: spec §3's first mutation.)
+///
+/// Returns whether the child was forked and not reaped.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_inherit_probe(pm: Endpoint, vfs: Endpoint) -> bool {
+    let mut held = Held::new();
+    let mut unreaped = false;
+    let verdict = fd_inherit_steps(pm, vfs, &mut held, &mut unreaped);
+    held.close_all(vfs);
+    match verdict.and_then(|off| scratch_restore(vfs).map(|()| off)) {
+        Ok(off) => report_fd_ok(vfs, b"fd.inherit", Some((b"off", off))),
+        Err(fail) => report_fd_fail(vfs, b"fd.inherit", fail),
+    }
+    unreaped
+}
+
+/// [`fd_inherit_probe`]'s steps; `Ok` with the offset `lseek` answered.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_inherit_steps(
+    pm: Endpoint,
+    vfs: Endpoint,
+    held: &mut Held,
+    unreaped: &mut bool,
+) -> Result<u64, FdFail> {
+    let fd = held.keep(vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR | O_TRUNC));
+    if fd < 0 {
+        return Err((b"open", FdWhy::Rc(fd)));
+    }
+    let pid = match fork(pm) {
+        0 => {
+            // The child. `fd` is a number it never opened: it is in its row
+            // because VFS copied the battery's.
+            let n = vfs_write(vfs, fd, FD_INHERIT_TEXT);
+            if n == FD_INHERIT_TEXT.len() as i32 {
+                exit_request(pm, FD_CHILD_PASS)
+            }
+            report_fd_fail(vfs, b"fd.inherit", (b"write", FdWhy::Rc(n)));
+            exit_request(pm, FD_CHILD_FAIL)
+        }
+        pid if pid > 0 => pid,
+        rc => return Err((b"fork", FdWhy::Rc(rc))),
+    };
+    match wait_pid(pm, pid) {
+        Ok((got, status)) if got == pid => {
+            if status != wexit(FD_CHILD_PASS) {
+                return Err((b"child", FdWhy::Status(status)));
+            }
+        }
+        Ok((got, _)) => {
+            *unreaped = true;
+            return Err((b"wait", FdWhy::Got(u64::from(got.unsigned_abs()))));
+        }
+        Err(rc) => {
+            *unreaped = true;
+            return Err((b"wait", FdWhy::Rc(rc)));
+        }
+    }
+    let want = FD_INHERIT_TEXT.len() as u64;
+    let off = match vfs_lseek(vfs, fd, SEEK_CUR, 0) {
+        Ok(off) if off == want => off,
+        Ok(off) => return Err((b"lseek", FdWhy::Got(off))),
+        Err(rc) => return Err((b"lseek", FdWhy::Rc(rc))),
+    };
+    match vfs_lseek(vfs, fd, SEEK_SET, 0) {
+        Ok(0) => {}
+        Ok(pos) => return Err((b"rewind", FdWhy::Got(pos))),
+        Err(rc) => return Err((b"rewind", FdWhy::Rc(rc))),
+    }
+    let mut buf = [0u8; FD_INHERIT_TEXT.len()];
+    let n = vfs_read(vfs, fd, &mut buf);
+    if n != FD_INHERIT_TEXT.len() as i32 || buf != FD_INHERIT_TEXT {
+        return Err((b"read", FdWhy::Rc(n)));
+    }
+    match held.close(vfs, fd) {
+        OK => Ok(off),
+        rc => Err((b"close", FdWhy::Rc(rc))),
+    }
+}
+
+/// `fd.dup` (spec X11, step 2): `dup`, `dup2` and `F_DUPFD` each make another
+/// reference to **the same open file**.
+///
+/// On `/etc/motd`, read-only, in this order:
+///
+/// 1. `VFS_DUP` to the lowest free descriptor (`dup`) answers the next one up;
+///    four bytes read through the copy are the file's first four, and `lseek`
+///    on the **original** then says 4 — one offset, two descriptors.
+/// 2. The original is closed and the copy still reads, the next four bytes:
+///    a close drops one reference, not the file.
+/// 3. A second open of the file — its own open file, at offset 0, which is
+///    checked — is the target of a `VFS_DUP` **onto an open descriptor**
+///    (`dup2`): the answer is the target, and `lseek` there now says 8. The
+///    descriptor was replaced, and the open file it had held was closed
+///    silently in the same request.
+/// 4. `F_DUPFD` with [`FD_DUP_FLOOR`] lands on the floor — at or above it,
+///    and the lowest such — and shares the offset too.
+///
+/// - `minix.rs battery: fd.dup ok` (fd 1);
+/// - `minix.rs battery: fd.dup FAIL <step> …` (fd 2), the step being `open`,
+///   `dup`, `read-copy`, `shared-offset`, `close-original`,
+///   `read-after-close`, `open-target`, `target-offset`, `dup2`,
+///   `dup2-offset`, `dupfd`, `dupfd-offset` or `close`.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_dup_probe(vfs: Endpoint) {
+    let mut held = Held::new();
+    let verdict = fd_dup_steps(vfs, &mut held);
+    held.close_all(vfs);
+    match verdict {
+        Ok(()) => report_fd_ok(vfs, b"fd.dup", None),
+        Err(fail) => report_fd_fail(vfs, b"fd.dup", fail),
+    }
+}
+
+/// Require `lseek(fd, 0, SEEK_CUR)` to answer `want`, or fail `step`.
+#[cfg_attr(test, allow(dead_code))]
+fn expect_offset(vfs: Endpoint, fd: i32, want: u64, step: &'static [u8]) -> Result<(), FdFail> {
+    match vfs_lseek(vfs, fd, SEEK_CUR, 0) {
+        Ok(off) if off == want => Ok(()),
+        Ok(off) => Err((step, FdWhy::Got(off))),
+        Err(rc) => Err((step, FdWhy::Rc(rc))),
+    }
+}
+
+/// [`fd_dup_probe`]'s steps.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_dup_steps(vfs: Endpoint, held: &mut Held) -> Result<(), FdFail> {
+    let (first, rest) = ROOTFS_MOTD.split_at(FD_DUP_HALF);
+    let second = &rest[..FD_DUP_HALF];
+    let mut buf = [0u8; FD_DUP_HALF];
+
+    let orig = held.keep(vfs_open_flags(vfs, ROOTFS_MOTD_PATH, O_RDONLY));
+    if orig < 0 {
+        return Err((b"open", FdWhy::Rc(orig)));
+    }
+    // `orig` was the lowest free descriptor a moment ago and the battery holds
+    // nothing above it, so the lowest free one now is the next.
+    let copy = held.keep(vfs_dup(vfs, orig, DUP_LOWEST, 0));
+    if copy != orig + 1 {
+        return Err((b"dup", FdWhy::Rc(copy)));
+    }
+    let n = vfs_read(vfs, copy, &mut buf);
+    if n != FD_DUP_HALF as i32 || buf != first {
+        return Err((b"read-copy", FdWhy::Rc(n)));
+    }
+    expect_offset(vfs, orig, FD_DUP_HALF as u64, b"shared-offset")?;
+
+    let rc = held.close(vfs, orig);
+    if rc != OK {
+        return Err((b"close-original", FdWhy::Rc(rc)));
+    }
+    let n = vfs_read(vfs, copy, &mut buf);
+    if n != FD_DUP_HALF as i32 || buf != second {
+        return Err((b"read-after-close", FdWhy::Rc(n)));
+    }
+
+    // An open descriptor for `dup2` to land on. It takes the number the
+    // original just gave up, and it is a different open file: offset 0.
+    let target = held.keep(vfs_open_flags(vfs, ROOTFS_MOTD_PATH, O_RDONLY));
+    if target < 0 {
+        return Err((b"open-target", FdWhy::Rc(target)));
+    }
+    expect_offset(vfs, target, 0, b"target-offset")?;
+    let rc = vfs_dup(vfs, copy, target, 0);
+    if rc != target {
+        held.keep(rc);
+        return Err((b"dup2", FdWhy::Rc(rc)));
+    }
+    expect_offset(vfs, target, 2 * FD_DUP_HALF as u64, b"dup2-offset")?;
+
+    let floored = held.keep(vfs_fcntl(vfs, copy, F_DUPFD, FD_DUP_FLOOR as u64));
+    if floored != FD_DUP_FLOOR {
+        return Err((b"dupfd", FdWhy::Rc(floored)));
+    }
+    expect_offset(vfs, floored, 2 * FD_DUP_HALF as u64, b"dupfd-offset")?;
+
+    for fd in [copy, target, floored] {
+        let rc = held.close(vfs, fd);
+        if rc != OK {
+            return Err((b"close", FdWhy::Rc(rc)));
+        }
+    }
+    Ok(())
+}
+
+/// `fd.mode` (spec X3 and X11, step 3): a descriptor honours the access mode
+/// it was opened with, and `F_GETFL` reports it.
+///
+/// On `/etc/scratch`, which is empty when this starts and when it ends
+/// ([`scratch_restore`]) — the file the refused write is aimed at has to be
+/// one whose accidental write destroys nothing:
+///
+/// 1. Opened `O_WRONLY`: `F_GETFL` says so; a read is `EBADF`, and so is a
+///    **zero-length** read — the mode is judged before the length (plan
+///    ruling 7); a one-byte write succeeds, which is the control: the
+///    descriptor is not simply dead.
+/// 2. Opened `O_RDONLY`: `F_GETFL` says so; a write is `EBADF`, a zero-length
+///    one too; a read returns the one byte step 1 wrote and the next is end
+///    of file — so the refused write wrote nothing.
+/// 3. Opened `O_RDWR`: `F_GETFL` says so.
+///
+/// - `minix.rs battery: fd.mode ok` (fd 1);
+/// - `minix.rs battery: fd.mode FAIL <step> rc=<n>` (fd 2), the step naming
+///   the mode and the call: `open-wronly`, `getfl-wronly`, `read-wronly`,
+///   `read0-wronly`, `write-wronly`, `close-wronly`, and so on for `rdonly`
+///   and `rdwr`, then `restore`.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_mode_probe(vfs: Endpoint) {
+    let mut held = Held::new();
+    let verdict = fd_mode_steps(vfs, &mut held);
+    held.close_all(vfs);
+    match verdict.and(scratch_restore(vfs)) {
+        Ok(()) => report_fd_ok(vfs, b"fd.mode", None),
+        Err(fail) => report_fd_fail(vfs, b"fd.mode", fail),
+    }
+}
+
+/// Require `rc == want`, or fail `step` with what came back.
+fn expect_rc(rc: i32, want: i32, step: &'static [u8]) -> Result<(), FdFail> {
+    if rc == want {
+        Ok(())
+    } else {
+        Err((step, FdWhy::Rc(rc)))
+    }
+}
+
+/// [`fd_mode_probe`]'s steps.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_mode_steps(vfs: Endpoint, held: &mut Held) -> Result<(), FdFail> {
+    let mut one = [0u8; 1];
+    let addr = one.as_mut_ptr() as usize as u64;
+
+    let w = held.keep(vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_WRONLY));
+    if w < 0 {
+        return Err((b"open-wronly", FdWhy::Rc(w)));
+    }
+    expect_rc(vfs_fcntl(vfs, w, F_GETFL, 0), O_WRONLY, b"getfl-wronly")?;
+    expect_rc(vfs_read(vfs, w, &mut one), EBADF, b"read-wronly")?;
+    expect_rc(
+        vfs_request(vfs, VFS_READ, w, addr, 0),
+        EBADF,
+        b"read0-wronly",
+    )?;
+    expect_rc(vfs_write(vfs, w, &[FD_MODE_BYTE]), 1, b"write-wronly")?;
+    expect_rc(held.close(vfs, w), OK, b"close-wronly")?;
+
+    let r = held.keep(vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDONLY));
+    if r < 0 {
+        return Err((b"open-rdonly", FdWhy::Rc(r)));
+    }
+    expect_rc(vfs_fcntl(vfs, r, F_GETFL, 0), O_RDONLY, b"getfl-rdonly")?;
+    expect_rc(vfs_write(vfs, r, SAMPLE), EBADF, b"write-rdonly")?;
+    expect_rc(
+        vfs_request(vfs, VFS_WRITE, r, SAMPLE.as_ptr() as usize as u64, 0),
+        EBADF,
+        b"write0-rdonly",
+    )?;
+    let n = vfs_read(vfs, r, &mut one);
+    if n != 1 || one[0] != FD_MODE_BYTE {
+        return Err((b"read-rdonly", FdWhy::Rc(n)));
+    }
+    expect_rc(vfs_read(vfs, r, &mut one), 0, b"eof-rdonly")?;
+    expect_rc(held.close(vfs, r), OK, b"close-rdonly")?;
+
+    let rw = held.keep(vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR));
+    if rw < 0 {
+        return Err((b"open-rdwr", FdWhy::Rc(rw)));
+    }
+    expect_rc(vfs_fcntl(vfs, rw, F_GETFL, 0), O_RDWR, b"getfl-rdwr")?;
+    expect_rc(held.close(vfs, rw), OK, b"close-rdwr")
+}
+
+/// One descriptor request a probe table sends.
+#[derive(Clone, Copy)]
+enum DescRequest {
+    /// `VFS_DUP`: the source, the target, the flags.
+    Dup { fd: i32, newfd: i32, flags: i32 },
+    /// `VFS_FCNTL`: the descriptor, the command, the argument.
+    Fcntl { fd: i32, cmd: i32, arg: u64 },
+}
+
+/// One row of [`fd_deny_probe`]'s tables: a name for the `FAIL` line, the
+/// request, and the errno it must answer.
+type DenyProbe = (&'static str, DescRequest, i32);
+
+/// Send every request of `probes` and return the first that did not answer
+/// its errno, with what it answered instead.
+#[cfg_attr(test, allow(dead_code))]
+fn first_not_refused(vfs: Endpoint, probes: &[DenyProbe]) -> Result<(), FdFail> {
+    for &(name, request, want) in probes {
+        let rc = match request {
+            DescRequest::Dup { fd, newfd, flags } => vfs_dup(vfs, fd, newfd, flags),
+            DescRequest::Fcntl { fd, cmd, arg } => vfs_fcntl(vfs, fd, cmd, arg),
+        };
+        if rc != want {
+            return Err((name.as_bytes(), FdWhy::Rc(rc)));
+        }
+    }
+    Ok(())
+}
+
+/// `fd.deny` (spec X11, step 4): the refusals of `VFS_DUP` (X5) and
+/// `VFS_FCNTL` (X6), as two probe tables, counted.
+///
+/// **The row's edge is found, not imported.** The probe opens `/etc/motd` and
+/// `dup`s it to the lowest free descriptor until VFS answers `EMFILE` — each
+/// answer has to be the next number up — so the first number it could not
+/// have is the size of the row, `NR_FDS`, which VFS keeps to itself. That is
+/// the only way to ask for the two refusals that sit exactly on the edge, and
+/// it makes the row full, which three probes need. The fixed out-of-range
+/// probes do not lean on it: they aim at [`FD_FAR`].
+///
+/// With the row full ([`FD_DENY_FULL_PROBES`]):
+///
+///   - `dup-full` — `dup`. `EMFILE`.
+///   - `dupfd-full`, `dupfd-cloexec-full` — `F_DUPFD` and `F_DUPFD_CLOEXEC`
+///     from floor 0. `EMFILE`.
+///
+/// Then the top descriptor is closed — the row has **one hole**, which is the
+/// "closed descriptor" below, and which is what a wrongly accepted request
+/// would land in ([`FD_DENY_HOLE_PROBES`]):
+///
+///   - `dup-flags` — a flag bit other than `O_CLOEXEC` (`O_CREAT`, which
+///     `open` knows and `dup` must not). `EINVAL`.
+///   - `dup-flags-first` — the same, from the closed descriptor: `EINVAL`
+///     still, the flags being judged before the source (X5's precedence).
+///   - `dup-closed` — the closed descriptor as the source. `EBADF`.
+///   - `dup-target-edge`, `dup-target-far` — a target of exactly the row's
+///     size, and [`FD_FAR`]. `EBADF`.
+///   - `dup-target-neg`, `dup-target-min` — `-2` and `i32::MIN`: negative,
+///     and not the `-1` that means "lowest free". `EBADF`.
+///   - `dup-self` — the target is the source. `EINVAL`, `dup3`'s rule.
+///   - `dupfd-floor-edge`, `dupfd-floor-far` — a floor of exactly the row's
+///     size, and [`FD_FAR`]. `EINVAL`.
+///   - `dupfd-floor-wide` — a floor of `1 << 32`: the argument is 64 bits
+///     wide, and one narrowed to 32 would be floor 0 and land in the hole.
+///     `EINVAL`.
+///   - `dupfd-floor-neg` — a floor of -1, as `fcntl`'s `unsigned long`
+///     carries it. `EINVAL`.
+///   - `setfd-bits` — `F_SETFD` with `FD_CLOEXEC` and one bit more. `EINVAL`.
+///   - `fcntl-unknown` — [`FCNTL_UNKNOWN_CMD`]. `EINVAL`, not `ENOSYS`: VFS
+///     knows the request and declines the command.
+///   - `fcntl-setfl` — [`F_SETFL`]. `EINVAL`.
+///   - `fcntl-closed` — the unknown command on the closed descriptor.
+///     **`EBADF`**: the descriptor is judged before the command (X6's
+///     precedence).
+///
+/// - `minix.rs battery: fd.deny ok n=19` (fd 1) — the number formatted from
+///   the two tables' lengths;
+/// - `minix.rs battery: fd.deny FAIL <probe> rc=<n>` (fd 2) — the first probe
+///   that answered something else, or a step of the arrangement: `open`,
+///   `fill` (a `dup` that answered neither the next descriptor nor `EMFILE`),
+///   `fill-limit`, `hole`, `close got=<n>` (how many closes succeeded).
+///
+/// Every descriptor taken is closed again whichever way it ends.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_deny_probe(vfs: Endpoint) {
+    let base = vfs_open_flags(vfs, ROOTFS_MOTD_PATH, O_RDONLY);
+    if base < 0 {
+        return report_fd_fail(vfs, b"fd.deny", (b"open", FdWhy::Rc(base)));
+    }
+    // One past the highest descriptor that may be open: where the cleanup
+    // stops, moved up by the fill as it goes.
+    let mut top = base + 1;
+    let verdict = fd_deny_steps(vfs, base, &mut top);
+    let mut closed = 0usize;
+    for fd in base..top {
+        if vfs_close(vfs, fd) == OK {
+            closed += 1;
+        }
+    }
+    // On the way out of a pass the row was full but for the one hole.
+    let held = (top - base) as usize - 1;
+    match verdict {
+        Ok(n) if closed == held => report_fd_ok(vfs, b"fd.deny", Some((b"n", n as u64))),
+        Ok(_) => report_fd_fail(vfs, b"fd.deny", (b"close", FdWhy::Got(closed as u64))),
+        Err(fail) => report_fd_fail(vfs, b"fd.deny", fail),
+    }
+}
+
+/// [`fd_deny_probe`]'s steps; `Ok` with the number of refusals seen. `top` is
+/// left one past the highest descriptor taken.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_deny_steps(vfs: Endpoint, base: i32, top: &mut i32) -> Result<usize, FdFail> {
+    // Fill the row. Every answer but the last is the next descriptor up.
+    let mut full = false;
+    for _ in 0..FD_FILL_LIMIT {
+        let rc = vfs_dup(vfs, base, DUP_LOWEST, 0);
+        if rc == EMFILE {
+            full = true;
+            break;
+        }
+        if rc != *top {
+            if rc >= *top {
+                *top = rc.saturating_add(1);
+            }
+            return Err((b"fill", FdWhy::Rc(rc)));
+        }
+        *top += 1;
+    }
+    if !full {
+        return Err((b"fill-limit", FdWhy::Bare));
+    }
+    // The battery holds 0, 1 and 2 and everything from `base` up, so the row
+    // is as long as the first number it was refused.
+    let edge = *top;
+
+    let when_full: [DenyProbe; FD_DENY_FULL_PROBES] = [
+        (
+            "dup-full",
+            DescRequest::Dup {
+                fd: base,
+                newfd: DUP_LOWEST,
+                flags: 0,
+            },
+            EMFILE,
+        ),
+        (
+            "dupfd-full",
+            DescRequest::Fcntl {
+                fd: base,
+                cmd: F_DUPFD,
+                arg: 0,
+            },
+            EMFILE,
+        ),
+        (
+            "dupfd-cloexec-full",
+            DescRequest::Fcntl {
+                fd: base,
+                cmd: F_DUPFD_CLOEXEC,
+                arg: 0,
+            },
+            EMFILE,
+        ),
+    ];
+    first_not_refused(vfs, &when_full)?;
+
+    // One hole, at the top: the closed descriptor, in range and not open.
+    let hole = edge - 1;
+    if hole <= base {
+        return Err((b"hole", FdWhy::Rc(hole)));
+    }
+    expect_rc(vfs_close(vfs, hole), OK, b"hole")?;
+
+    let dup = |fd, newfd, flags| DescRequest::Dup { fd, newfd, flags };
+    let fcntl = |fd, cmd, arg| DescRequest::Fcntl { fd, cmd, arg };
+    let with_a_hole: [DenyProbe; FD_DENY_HOLE_PROBES] = [
+        ("dup-flags", dup(base, DUP_LOWEST, O_CREAT), EINVAL),
+        ("dup-flags-first", dup(hole, DUP_LOWEST, O_CREAT), EINVAL),
+        ("dup-closed", dup(hole, DUP_LOWEST, 0), EBADF),
+        ("dup-target-edge", dup(base, edge, 0), EBADF),
+        ("dup-target-far", dup(base, FD_FAR, 0), EBADF),
+        ("dup-target-neg", dup(base, -2, 0), EBADF),
+        ("dup-target-min", dup(base, i32::MIN, 0), EBADF),
+        ("dup-self", dup(base, base, 0), EINVAL),
+        (
+            "dupfd-floor-edge",
+            fcntl(base, F_DUPFD, edge as u64),
+            EINVAL,
+        ),
+        (
+            "dupfd-floor-far",
+            fcntl(base, F_DUPFD, FD_FAR as u64),
+            EINVAL,
+        ),
+        ("dupfd-floor-wide", fcntl(base, F_DUPFD, 1 << 32), EINVAL),
+        ("dupfd-floor-neg", fcntl(base, F_DUPFD, u64::MAX), EINVAL),
+        (
+            "setfd-bits",
+            fcntl(
+                base,
+                F_SETFD,
+                (FD_CLOEXEC as u64) | (FD_CLOEXEC as u64) << 1,
+            ),
+            EINVAL,
+        ),
+        ("fcntl-unknown", fcntl(base, FCNTL_UNKNOWN_CMD, 0), EINVAL),
+        ("fcntl-setfl", fcntl(base, F_SETFL, 0), EINVAL),
+        ("fcntl-closed", fcntl(hole, FCNTL_UNKNOWN_CMD, 0), EBADF),
+    ];
+    first_not_refused(vfs, &with_a_hole)?;
+
+    Ok(when_full.len() + with_a_hole.len())
+}
+
+/// `vfs.pm` (spec X7, X8 and X11, step 6): `VFS_PM_FORK` and `VFS_PM_EXEC`
+/// are PM's alone, and the battery sending either is `EPERM`.
+///
+/// [`deny_probes`]' `pm-exit-gate`, for the two requests slice 7.1 added: each
+/// rewrites another process's descriptor row from endpoints in its payload,
+/// and the check of the kernel-stamped sender is all that keeps a user
+/// process from copying a stranger's open files into a row, or closing them.
+///
+/// **The endpoints are deliberately nobody's** ([`NONE`], whose proc number
+/// lies past VFS's rows): with a gate missing VFS answers `EINVAL` — which is
+/// not `EPERM` — and touches no row.
+///
+/// - `minix.rs battery: vfs.pm ok` (fd 1);
+/// - `minix.rs battery: vfs.pm FAIL fork rc=<n>` or `… exec rc=<n>` (fd 2).
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_pm_probe(vfs: Endpoint) {
+    // `desc_request` puts its second argument where `VFS_PM_FORK` keeps the
+    // child (asserted above); `VFS_PM_EXEC` has the one field.
+    let verdict = expect_rc(
+        desc_request(vfs, VFS_PM_FORK, NONE, NONE, 0),
+        EPERM,
+        b"fork",
+    )
+    .and_then(|()| expect_rc(desc_request(vfs, VFS_PM_EXEC, NONE, 0, 0), EPERM, b"exec"));
+    match verdict {
+        Ok(()) => report_fd_ok(vfs, b"vfs.pm", None),
+        Err(fail) => report_fd_fail(vfs, b"vfs.pm", fail),
+    }
+}
+
+/// `lseek(fd, offset, whence)` through VFS: the new offset, or the errno.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_lseek(vfs: Endpoint, fd: i32, whence: i32, offset: i64) -> Result<u64, i32> {
+    let mut m = Message {
+        m_source: 0,
+        m_type: VFS_LSEEK,
+        payload: [0u8; 96],
+    };
+    m.payload[VFS_FD_OFF..VFS_FD_OFF + 4].copy_from_slice(&fd.to_ne_bytes());
+    m.payload[VFS_WHENCE_OFF..VFS_WHENCE_OFF + 4].copy_from_slice(&whence.to_ne_bytes());
+    m.payload[VFS_OFFSET_OFF..VFS_OFFSET_OFF + 8].copy_from_slice(&offset.to_ne_bytes());
+    let trap_rc = ipc_sendrec(vfs, &mut m);
+    if trap_rc != OK {
+        return Err(trap_rc);
+    }
+    if m.m_type != OK {
+        return Err(m.m_type);
+    }
+    let mut pos = [0u8; 8];
+    pos.copy_from_slice(&m.payload[VFS_POS_OFF..VFS_POS_OFF + 8]);
+    Ok(u64::from_ne_bytes(pos))
+}
+
+/// `VFS_DUP` — `dup` (`newfd` [`DUP_LOWEST`]), `dup2` and `dup3`: the new
+/// descriptor, or a negative errno.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_dup(vfs: Endpoint, fd: i32, newfd: i32, flags: i32) -> i32 {
+    let mut m = Message {
+        m_source: 0,
+        m_type: VFS_DUP,
+        payload: [0u8; 96],
+    };
+    m.payload[VFS_FD_OFF..VFS_FD_OFF + 4].copy_from_slice(&fd.to_ne_bytes());
+    m.payload[VFS_DUP_NEWFD_OFF..VFS_DUP_NEWFD_OFF + 4].copy_from_slice(&newfd.to_ne_bytes());
+    m.payload[VFS_DUP_FLAGS_OFF..VFS_DUP_FLAGS_OFF + 4].copy_from_slice(&flags.to_ne_bytes());
+    let trap_rc = ipc_sendrec(vfs, &mut m);
+    if trap_rc != OK {
+        return trap_rc;
+    }
+    m.m_type
+}
+
+/// `VFS_FCNTL` — `fcntl(fd, cmd, arg)`: the command's result, or a negative
+/// errno.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_fcntl(vfs: Endpoint, fd: i32, cmd: i32, arg: u64) -> i32 {
+    desc_request(vfs, VFS_FCNTL, fd, cmd, arg)
+}
+
+/// Send one request shaped like `VFS_FCNTL`'s — an `i32`, an `i32` and a
+/// `u64` — and return the reply `m_type`. `VFS_PM_FORK`'s two endpoints and
+/// `VFS_PM_EXEC`'s one sit in the first two fields (asserted above), which is
+/// how [`vfs_pm_probe`] sends them. Verbatim, like [`vfs_request`]: the
+/// refusals are VFS's to make.
+#[cfg_attr(test, allow(dead_code))]
+fn desc_request(vfs: Endpoint, m_type: i32, first: i32, second: i32, third: u64) -> i32 {
+    let mut m = Message {
+        m_source: 0,
+        m_type,
+        payload: [0u8; 96],
+    };
+    m.payload[VFS_FD_OFF..VFS_FD_OFF + 4].copy_from_slice(&first.to_ne_bytes());
+    m.payload[VFS_FCNTL_CMD_OFF..VFS_FCNTL_CMD_OFF + 4].copy_from_slice(&second.to_ne_bytes());
+    m.payload[VFS_FCNTL_ARG_OFF..VFS_FCNTL_ARG_OFF + 8].copy_from_slice(&third.to_ne_bytes());
+    let trap_rc = ipc_sendrec(vfs, &mut m);
+    if trap_rc != OK {
+        return trap_rc;
+    }
+    m.m_type
 }
 
 /// The fork rotation (chunk 6, spec B7): [`ROTATION_ROUNDS`] rounds of
@@ -4187,6 +5086,125 @@ mod tests {
                 .lines()
                 .any(|l| l == "minix.rs battery: spawn FAIL")
         );
+    }
+
+    /// The common expected markers, for the lines whose numbers are formatted
+    /// here and asserted whole there.
+    const EXPECTED: &str = include_str!("../../../tests/qemu-boot.expected");
+
+    /// The descriptor probes' lines (slice 7.1): each pass line is the marker
+    /// file's, character for character, with its number formatted from the
+    /// constant it counts; each `FAIL` spelling is covered by a forbidden
+    /// family; and the longest line fits.
+    #[test]
+    fn the_descriptor_probes_lines_are_the_marker_files() {
+        let mut line = [0u8; FD_LINE_LEN];
+        let expected = |text: &[u8]| {
+            let text = core::str::from_utf8(text).unwrap();
+            let text = text.strip_suffix('\n').expect("a line ends in a newline");
+            EXPECTED.lines().any(|l| l == text)
+        };
+
+        let off = FD_INHERIT_TEXT.len() as u64;
+        let n = fd_ok_line(&mut line, b"fd.inherit", Some((b"off", off)));
+        assert_eq!(&line[..n], b"minix.rs battery: fd.inherit ok off=5\n");
+        assert!(expected(&line[..n]));
+
+        let probes = (FD_DENY_FULL_PROBES + FD_DENY_HOLE_PROBES) as u64;
+        let n = fd_ok_line(&mut line, b"fd.deny", Some((b"n", probes)));
+        assert_eq!(&line[..n], b"minix.rs battery: fd.deny ok n=19\n");
+        assert!(expected(&line[..n]));
+
+        for marker in [&b"fd.dup"[..], b"fd.mode", b"vfs.pm"] {
+            let n = fd_ok_line(&mut line, marker, None);
+            assert!(expected(&line[..n]), "{:?}", core::str::from_utf8(marker));
+        }
+
+        let n = fd_fail_line(&mut line, b"fd.inherit", (b"lseek", FdWhy::Got(0)));
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: fd.inherit FAIL lseek got=0\n"
+        );
+        let n = fd_fail_line(&mut line, b"fd.inherit", (b"lseek", FdWhy::Rc(EBADF)));
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: fd.inherit FAIL lseek rc=-9\n"
+        );
+        let n = fd_fail_line(
+            &mut line,
+            b"fd.inherit",
+            (b"child", FdWhy::Status(wexit(FD_CHILD_FAIL))),
+        );
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: fd.inherit FAIL child status=0x4a00\n"
+        );
+        let n = fd_fail_line(&mut line, b"fd.dup", (b"dup", FdWhy::Rc(7)));
+        assert_eq!(&line[..n], b"minix.rs battery: fd.dup FAIL dup rc=7\n");
+        let n = fd_fail_line(&mut line, b"fd.deny", (b"fill-limit", FdWhy::Bare));
+        assert_eq!(&line[..n], b"minix.rs battery: fd.deny FAIL fill-limit\n");
+        // The longest: the longest marker and step name, and twenty digits.
+        let n = fd_fail_line(
+            &mut line,
+            b"fd.inherit",
+            (b"dupfd-cloexec-full", FdWhy::Got(u64::MAX)),
+        );
+        assert!(n < FD_LINE_LEN);
+        assert_eq!(line[n - 1], b'\n');
+
+        for family in [
+            "minix.rs battery: fd.inherit FAIL",
+            "minix.rs battery: fd.dup FAIL",
+            "minix.rs battery: fd.mode FAIL",
+            "minix.rs battery: fd.deny FAIL",
+            "minix.rs battery: vfs.pm FAIL",
+        ] {
+            assert!(FORBIDDEN.lines().any(|l| l == family), "{family}");
+        }
+    }
+
+    /// [`Held`]: an errno is not a descriptor, a descriptor is recorded once,
+    /// and forgetting one frees its place.
+    #[test]
+    fn held_records_descriptors_and_not_errnos() {
+        let mut held = Held::new();
+        assert_eq!(held.keep(EBADF), EBADF);
+        assert_eq!(held.fds, [-1; Held::MAX]);
+        assert_eq!(held.keep(3), 3);
+        assert_eq!(held.keep(3), 3);
+        assert_eq!(held.keep(4), 4);
+        assert_eq!(held.fds.iter().filter(|&&fd| fd >= 0).count(), 2);
+        held.forget(3);
+        assert_eq!(held.fds.iter().filter(|&&fd| fd == 3).count(), 0);
+        assert_eq!(held.keep(0), 0, "descriptor 0 is a descriptor");
+        assert!(held.fds.contains(&0) && held.fds.contains(&4));
+        // More than it has room for: the extra one is handed back all the same.
+        for fd in 10..10 + Held::MAX as i32 {
+            assert_eq!(held.keep(fd), fd);
+        }
+        assert_eq!(held.fds.iter().filter(|&&fd| fd >= 0).count(), Held::MAX);
+    }
+
+    /// The exit codes of `fd.inherit`'s child are unlike every status the
+    /// battery otherwise reads, and the probes' fixed numbers are what their
+    /// comments say.
+    #[test]
+    fn the_descriptor_probes_constants_hold() {
+        for other in [0, EXEC_REFUSED, EXEC_STACK_PROBE_PASS, BATTERY_PASS] {
+            assert_ne!(FD_CHILD_PASS, other);
+            assert_ne!(FD_CHILD_FAIL, other);
+        }
+        assert_ne!(PROOF_CHILD_PASS, FD_CHILD_PASS);
+        assert_eq!(DUP_LOWEST, -1);
+        // Above the standard three and the probe's own, below the old row's 8.
+        assert!((5..8).contains(&FD_DUP_FLOOR));
+        // Not a command VFS serves.
+        for cmd in [F_DUPFD, F_DUPFD_CLOEXEC, F_GETFL, F_SETFD] {
+            assert_ne!(F_SETFL, cmd);
+            assert_ne!(FCNTL_UNKNOWN_CMD, cmd);
+        }
+        assert_eq!(expect_rc(EBADF, EBADF, b"x"), Ok(()));
+        assert_eq!(expect_rc(0, EBADF, b"x"), Err((&b"x"[..], FdWhy::Rc(0))));
     }
 
     /// [`proof_reap`] and the line a killed proof child gets.
