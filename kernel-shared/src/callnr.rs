@@ -1076,6 +1076,10 @@ pub const VFS_WRITE: i32 = VFS_RQ_BASE;
 /// [`crate::fcntl::O_KNOWN`]'s doc comment. The lowest free descriptor is
 /// returned, which is POSIX's rule and what makes the `fs.fd` boot probe (open,
 /// open, close both, re-open) mean anything.
+///
+/// **[`crate::fcntl::O_CLOEXEC`]** (slice 7.1) sets the new descriptor's
+/// close-on-exec flag, on a device node as on a file: [`VFS_PM_EXEC`] closes
+/// the descriptor when its process takes a new image.
 pub const VFS_OPEN: i32 = VFS_RQ_BASE + 1;
 
 /// User → VFS: `read(fd, buf, len)`.
@@ -1163,9 +1167,119 @@ pub const VFS_LSEEK: i32 = VFS_RQ_BASE + 5;
 /// exists because the band's member-count test requires one.
 pub const VFS_PM_EXIT: i32 = VFS_RQ_BASE + 6;
 
+/// User → VFS: `dup`, `dup2` and `dup3`, one request for all three (slice 7.1).
+///
+/// | request offset | type | constant | meaning |
+/// |---|---|---|---|
+/// | `0..4` | i32 | [`VFS_FD_OFF`] | the descriptor to duplicate |
+/// | `4..8` | i32 | [`VFS_DUP_NEWFD_OFF`] | the target; `-1` = the lowest free (`dup`) |
+/// | `8..12` | i32 | [`VFS_DUP_FLAGS_OFF`] | `0` or [`crate::fcntl::O_CLOEXEC`] |
+///
+/// Reply `m_type`: the **new descriptor** (`>= 0`), or a negative errno.
+///
+/// The new descriptor references **the same open file** as the old one — one
+/// offset and one access mode, shared — and its close-on-exec flag is the
+/// request's, never the old descriptor's.
+///
+/// **With a target** (`dup2`, `dup3`): `EBADF` for a target outside the
+/// descriptor row; **`EINVAL` when the target equals the source**, which is
+/// `dup3`'s rule — `dup2(fd, fd)` never reaches VFS, because the C library
+/// answers it itself after an `F_GETFD`; a target that is open is closed first,
+/// silently, in the same request.
+///
+/// **With `-1`** (`dup`): the lowest free descriptor, counted from 0, and
+/// `EMFILE` when the row is full.
+///
+/// **Errno precedence**, first fault wins: `EINVAL` (a flag bit other than
+/// `O_CLOEXEC`), `EBADF` (the source is not open), `EBADF` (the target is out
+/// of range), `EINVAL` (the target is the source), `EMFILE`.
+pub const VFS_DUP: i32 = VFS_RQ_BASE + 7;
+
+/// User → VFS: `fcntl(fd, cmd, arg)` (slice 7.1).
+///
+/// | request offset | type | constant | meaning |
+/// |---|---|---|---|
+/// | `0..4` | i32 | [`VFS_FD_OFF`] | the descriptor |
+/// | `4..8` | i32 | [`VFS_FCNTL_CMD_OFF`] | the command |
+/// | `8..16` | u64 | [`VFS_FCNTL_ARG_OFF`] | its argument |
+///
+/// Reply `m_type`: the command's result (`>= 0`), or a negative errno.
+///
+/// The commands are [`crate::fcntl`]'s, with musl's values:
+///
+/// * [`F_DUPFD`](crate::fcntl::F_DUPFD) and
+///   [`F_DUPFD_CLOEXEC`](crate::fcntl::F_DUPFD_CLOEXEC) — a new reference to the
+///   same open file at the lowest free descriptor **at or above** the argument;
+///   the second sets the new descriptor's close-on-exec flag, the first leaves
+///   it clear. The result is the new descriptor. `EINVAL` for an argument
+///   outside the descriptor row, `EMFILE` when none at or above it is free.
+/// * [`F_GETFD`](crate::fcntl::F_GETFD) — the result is the descriptor's flags:
+///   [`FD_CLOEXEC`](crate::fcntl::FD_CLOEXEC) or 0.
+/// * [`F_SETFD`](crate::fcntl::F_SETFD) — sets them from the argument; any bit
+///   but `FD_CLOEXEC` is `EINVAL`. The result is `OK`.
+/// * [`F_GETFL`](crate::fcntl::F_GETFL) — the result is the open file's access
+///   mode (`O_RDONLY` / `O_WRONLY` / `O_RDWR`).
+///
+/// Every other command is `EINVAL`, **`F_SETFL` included**: there is no status
+/// flag yet that it could change.
+///
+/// **Errno precedence:** `EBADF` for a descriptor that is not open comes before
+/// the command is judged, so an unknown command on a closed descriptor is
+/// `EBADF`.
+pub const VFS_FCNTL: i32 = VFS_RQ_BASE + 8;
+
+/// PM → VFS: a process has forked; give the child its parent's descriptors
+/// (slice 7.1).
+///
+/// | request offset | type | constant | meaning |
+/// |---|---|---|---|
+/// | `0..4` | i32 | [`VFS_PM_FORK_PARENT_OFF`] | the parent's endpoint |
+/// | `4..8` | i32 | [`VFS_PM_FORK_CHILD_OFF`] | the child's endpoint |
+///
+/// Reply `m_type`: `OK` or a negative errno.
+///
+/// **PM-only**: VFS checks the kernel-stamped `m_source`, as it does for
+/// [`VFS_PM_EXIT`], and answers `EPERM` to anyone else.
+///
+/// VFS closes whatever the child's row holds — the boot default, or a previous
+/// occupant's leftovers if an exit never arrived — then copies the parent's
+/// row into it, descriptor for descriptor with each one's close-on-exec flag,
+/// and counts one more reference on every open file copied. Parent and child
+/// then **share** each open file, offset included. A read the child's slot had
+/// parked is dropped with the old row.
+///
+/// `EINVAL` if either endpoint names a process VFS keeps no row for, or if the
+/// two are the same process; **nothing changes on a refusal**.
+///
+/// PM sends it while the child is still frozen, so the child cannot issue a
+/// request against a row not yet filled, and treats a refusal as a failed
+/// fork. Not used by C; its header row exists because the band's member-count
+/// test requires one.
+pub const VFS_PM_FORK: i32 = VFS_RQ_BASE + 9;
+
+/// PM → VFS: a process has a new image; close its close-on-exec descriptors
+/// (slice 7.1).
+///
+/// Payload: the endpoint in [`VFS_PM_EXEC_PROC_OFF`]`..+4` (i32). Reply
+/// `m_type`: `OK` or a negative errno.
+///
+/// **PM-only**: VFS checks the kernel-stamped `m_source`, as it does for
+/// [`VFS_PM_EXIT`], and answers `EPERM` to anyone else.
+///
+/// VFS closes every descriptor in that process's row whose close-on-exec flag
+/// is set — by [`crate::fcntl::O_CLOEXEC`] at open, by [`VFS_DUP`]'s flags or by
+/// `F_SETFD` — and leaves the rest as they were. `EINVAL` for an endpoint that
+/// names a process VFS keeps no row for.
+///
+/// PM sends it **after the exec can no longer fail and before the new image
+/// runs**: a successful `SYS_EXEC` leaves the process frozen until PM releases
+/// it, and this request goes in between. Not used by C; its header row exists
+/// because the band's member-count test requires one.
+pub const VFS_PM_EXEC: i32 = VFS_RQ_BASE + 10;
+
 /// Number of VFS server requests defined so far. Locks VFS's dispatch coverage
-/// the way `NR_DS_REQUESTS` locks the DS server.
-pub const NR_VFS_MSGS: usize = 7;
+/// the way `NR_DS_REQUESTS` locks the DS server. (7 → 11 in slice 7.1.)
+pub const NR_VFS_MSGS: usize = 11;
 
 /// Offset of the file descriptor in a `VFS_WRITE` / `VFS_READ` / `VFS_CLOSE`
 /// payload (i32).
@@ -1249,6 +1363,27 @@ pub const VFS_POS_OFF: usize = 0;
 /// Offset of the exiting endpoint in a [`VFS_PM_EXIT`] request (i32).
 pub const VFS_PM_EXIT_PROC_OFF: usize = 0;
 
+/// Offset of the target descriptor in a [`VFS_DUP`] request (i32): the
+/// descriptor the copy must land on, or `-1` for the lowest free one.
+pub const VFS_DUP_NEWFD_OFF: usize = 4;
+/// Offset of the flags in a [`VFS_DUP`] request (i32): `0` or
+/// [`crate::fcntl::O_CLOEXEC`].
+pub const VFS_DUP_FLAGS_OFF: usize = 8;
+/// Offset of the command in a [`VFS_FCNTL`] request (i32, [`crate::fcntl`]'s
+/// `F_*` values).
+pub const VFS_FCNTL_CMD_OFF: usize = 4;
+/// Offset of the argument in a [`VFS_FCNTL`] request (u64, and 8-aligned within
+/// the message for the reason [`VFS_BUF_OFF`] gives). Eight bytes wide because
+/// C's `fcntl` passes an `unsigned long`; the commands defined so far read an
+/// integer out of it.
+pub const VFS_FCNTL_ARG_OFF: usize = 8;
+/// Offset of the parent's endpoint in a [`VFS_PM_FORK`] request (i32).
+pub const VFS_PM_FORK_PARENT_OFF: usize = 0;
+/// Offset of the child's endpoint in a [`VFS_PM_FORK`] request (i32).
+pub const VFS_PM_FORK_CHILD_OFF: usize = 4;
+/// Offset of the exec'd process's endpoint in a [`VFS_PM_EXEC`] request (i32).
+pub const VFS_PM_EXEC_PROC_OFF: usize = 0;
+
 // The VFS range sits strictly above the PM range and strictly below FS's (and
 // therefore every other server request range) and the NOTIFY marker.
 const _: () = assert!(VFS_RQ_BASE > PM_RQ_BASE + (NR_PM_MSGS as i32 - 1));
@@ -1279,6 +1414,32 @@ const _: () = assert!((8 + VFS_OFFSET_OFF).is_multiple_of(8));
 const _: () = assert!(VFS_POS_OFF + 8 <= 96);
 const _: () = assert!((8 + VFS_POS_OFF).is_multiple_of(8));
 const _: () = assert!(VFS_PM_EXIT_PROC_OFF + 4 <= 96);
+
+// The `VFS_DUP` request (slice 7.1): fd (shared `VFS_FD_OFF`), target, flags —
+// three i32s, ordered, disjoint, inside the payload and 4-aligned within the
+// message (payload at byte 8).
+const _: () = assert!(VFS_FD_OFF + 4 <= VFS_DUP_NEWFD_OFF);
+const _: () = assert!(VFS_DUP_NEWFD_OFF + 4 <= VFS_DUP_FLAGS_OFF);
+const _: () = assert!(VFS_DUP_FLAGS_OFF + 4 <= 96);
+const _: () = assert!((8 + VFS_DUP_NEWFD_OFF).is_multiple_of(4));
+const _: () = assert!((8 + VFS_DUP_FLAGS_OFF).is_multiple_of(4));
+
+// The `VFS_FCNTL` request: fd (shared `VFS_FD_OFF`), command, then an 8-wide
+// argument, 8-aligned within the message.
+const _: () = assert!(VFS_FD_OFF + 4 <= VFS_FCNTL_CMD_OFF);
+const _: () = assert!(VFS_FCNTL_CMD_OFF + 4 <= VFS_FCNTL_ARG_OFF);
+const _: () = assert!(VFS_FCNTL_ARG_OFF + 8 <= 96);
+const _: () = assert!((8 + VFS_FCNTL_CMD_OFF).is_multiple_of(4));
+const _: () = assert!((8 + VFS_FCNTL_ARG_OFF).is_multiple_of(8));
+
+// PM's two notifications: `VFS_PM_FORK`'s two endpoints do not overlap, and
+// `VFS_PM_EXEC`'s one is a separate message, so it may reuse byte 0.
+const _: () = assert!(VFS_PM_FORK_PARENT_OFF + 4 <= VFS_PM_FORK_CHILD_OFF);
+const _: () = assert!(VFS_PM_FORK_CHILD_OFF + 4 <= 96);
+const _: () = assert!((8 + VFS_PM_FORK_PARENT_OFF).is_multiple_of(4));
+const _: () = assert!((8 + VFS_PM_FORK_CHILD_OFF).is_multiple_of(4));
+const _: () = assert!(VFS_PM_EXEC_PROC_OFF + 4 <= 96);
+const _: () = assert!((8 + VFS_PM_EXEC_PROC_OFF).is_multiple_of(4));
 
 // The `VFS_EXEC_STAGE` request's inline path and its reply's grant id each fill
 // their own message, so both may start at byte 0.
@@ -2573,10 +2734,21 @@ mod tests {
             for vm in [VM_PAGEFAULT, VM_BRK, VM_MMAP, VM_MUNMAP, VM_FORK] {
                 assert_ne!(r, vm);
             }
-            assert_ne!(r, VFS_WRITE);
-            assert_ne!(r, VFS_OPEN);
-            assert_ne!(r, VFS_READ);
-            assert_ne!(r, VFS_CLOSE);
+            for vfs in [
+                VFS_WRITE,
+                VFS_OPEN,
+                VFS_READ,
+                VFS_CLOSE,
+                VFS_EXEC_STAGE,
+                VFS_LSEEK,
+                VFS_PM_EXIT,
+                VFS_DUP,
+                VFS_FCNTL,
+                VFS_PM_FORK,
+                VFS_PM_EXEC,
+            ] {
+                assert_ne!(r, vfs);
+            }
             assert_ne!(r, FS_READSUPER);
             assert_ne!(r, FS_LOOKUP);
             assert_ne!(r, FS_READ);
@@ -2642,6 +2814,10 @@ mod tests {
                 VFS_EXEC_STAGE,
                 VFS_LSEEK,
                 VFS_PM_EXIT,
+                VFS_DUP,
+                VFS_FCNTL,
+                VFS_PM_FORK,
+                VFS_PM_EXEC,
                 FS_READSUPER,
                 FS_LOOKUP,
                 FS_READ,
@@ -2780,6 +2956,10 @@ mod tests {
                 VFS_EXEC_STAGE,
                 VFS_LSEEK,
                 VFS_PM_EXIT,
+                VFS_DUP,
+                VFS_FCNTL,
+                VFS_PM_FORK,
+                VFS_PM_EXEC,
                 FS_READSUPER,
                 FS_LOOKUP,
                 FS_READ,
@@ -2826,6 +3006,10 @@ mod tests {
             VFS_EXEC_STAGE,
             VFS_LSEEK,
             VFS_PM_EXIT,
+            VFS_DUP,
+            VFS_FCNTL,
+            VFS_PM_FORK,
+            VFS_PM_EXEC,
         ];
         for (i, m) in msgs.iter().enumerate() {
             assert_eq!(*m, VFS_RQ_BASE + i as i32);
@@ -2836,14 +3020,122 @@ mod tests {
 
     #[test]
     fn vfs_lseek_and_pm_exit_are_the_two_new_requests() {
+        // Pre-Phase-6 chunk 5's two, which took the band from 5 to 7. The count
+        // has moved on since and is pinned by the test below.
         assert_eq!(VFS_LSEEK, 0x805);
         assert_eq!(VFS_PM_EXIT, 0x806);
-        assert_eq!(NR_VFS_MSGS, 7);
         // lseek: request fd/whence/offset, reply position at byte 0.
         assert_eq!(VFS_WHENCE_OFF, 4);
         assert_eq!(VFS_OFFSET_OFF, 8);
         assert_eq!(VFS_POS_OFF, 0);
         assert_eq!(VFS_PM_EXIT_PROC_OFF, 0);
+    }
+
+    #[test]
+    fn vfs_dup_fcntl_pm_fork_and_pm_exec_are_the_four_new_requests() {
+        // Slice 7.1, the deliberate additive ABI change: four numbers in the
+        // next free slots, and nothing that existed moved.
+        assert_eq!(VFS_DUP, 0x807);
+        assert_eq!(VFS_FCNTL, 0x808);
+        assert_eq!(VFS_PM_FORK, 0x809);
+        assert_eq!(VFS_PM_EXEC, 0x80A);
+        assert_eq!(NR_VFS_MSGS, 11);
+        for (name, got, want) in [
+            ("VFS_WRITE", VFS_WRITE, 0x800),
+            ("VFS_OPEN", VFS_OPEN, 0x801),
+            ("VFS_READ", VFS_READ, 0x802),
+            ("VFS_CLOSE", VFS_CLOSE, 0x803),
+            ("VFS_EXEC_STAGE", VFS_EXEC_STAGE, 0x804),
+            ("VFS_LSEEK", VFS_LSEEK, 0x805),
+            ("VFS_PM_EXIT", VFS_PM_EXIT, 0x806),
+        ] {
+            assert_eq!(got, want, "{name} moved");
+        }
+        // Nor did any offset that existed: the new requests reuse `VFS_FD_OFF`
+        // for their descriptor and add fields beside it.
+        for (name, got, want) in [
+            ("VFS_FD_OFF", VFS_FD_OFF, 0),
+            ("VFS_LEN_OFF", VFS_LEN_OFF, 4),
+            ("VFS_BUF_OFF", VFS_BUF_OFF, 8),
+            ("VFS_PATH_OFF", VFS_PATH_OFF, 0),
+            ("VFS_PATH_LEN_OFF", VFS_PATH_LEN_OFF, 8),
+            ("VFS_FLAGS_OFF", VFS_FLAGS_OFF, 12),
+            ("VFS_WHENCE_OFF", VFS_WHENCE_OFF, 4),
+            ("VFS_OFFSET_OFF", VFS_OFFSET_OFF, 8),
+            ("VFS_POS_OFF", VFS_POS_OFF, 0),
+            ("VFS_PM_EXIT_PROC_OFF", VFS_PM_EXIT_PROC_OFF, 0),
+            ("VFS_EXEC_PATH_OFF", VFS_EXEC_PATH_OFF, 0),
+            ("VFS_EXEC_GRANT_OFF", VFS_EXEC_GRANT_OFF, 0),
+        ] {
+            assert_eq!(got, want, "{name} moved");
+        }
+    }
+
+    #[test]
+    fn vfs_dup_payload_offsets_are_ordered_and_disjoint() {
+        // One request for `dup`, `dup2` and `dup3`: the descriptor, the target
+        // (`-1` for the lowest free) and the flags. C in the musl fork builds
+        // it by hand, so the length assertion makes a fourth field a visible
+        // edit.
+        let fields = [
+            ("fd", VFS_FD_OFF, 4usize),
+            ("newfd", VFS_DUP_NEWFD_OFF, 4),
+            ("flags", VFS_DUP_FLAGS_OFF, 4),
+        ];
+        assert_eq!(fields.len(), 3, "a VFS_DUP payload field was added");
+        assert_eq!(VFS_FD_OFF, 0, "the first field must start the payload");
+        assert_ordered_and_disjoint(&fields);
+        // The literals, so a moved field fails here by name.
+        assert_eq!(VFS_DUP_NEWFD_OFF, 4);
+        assert_eq!(VFS_DUP_FLAGS_OFF, 8);
+        for (_, off, _) in fields {
+            assert_eq!((8 + off) % 4, 0, "offset {off} is not i32-aligned");
+        }
+    }
+
+    #[test]
+    fn vfs_fcntl_payload_offsets_are_ordered_and_disjoint() {
+        let fields = [
+            ("fd", VFS_FD_OFF, 4usize),
+            ("cmd", VFS_FCNTL_CMD_OFF, 4),
+            ("arg", VFS_FCNTL_ARG_OFF, 8),
+        ];
+        assert_eq!(fields.len(), 3, "a VFS_FCNTL payload field was added");
+        assert_eq!(VFS_FD_OFF, 0, "the first field must start the payload");
+        assert_ordered_and_disjoint(&fields);
+        assert_eq!(VFS_FCNTL_CMD_OFF, 4);
+        assert_eq!(VFS_FCNTL_ARG_OFF, 8);
+        assert_eq!((8 + VFS_FCNTL_CMD_OFF) % 4, 0);
+        // The u64 argument must be 8-aligned *within the message*, whose
+        // payload starts at byte 8.
+        assert_eq!((8 + VFS_FCNTL_ARG_OFF) % 8, 0);
+    }
+
+    #[test]
+    fn vfs_pm_fork_and_pm_exec_payload_offsets_are_ordered_and_disjoint() {
+        // PM's two notifications. Endpoints, as `VFS_PM_EXIT` carries one, and
+        // no C builds either: PM is Rust.
+        let fork = [
+            ("parent", VFS_PM_FORK_PARENT_OFF, 4usize),
+            ("child", VFS_PM_FORK_CHILD_OFF, 4),
+        ];
+        let exec = [("proc", VFS_PM_EXEC_PROC_OFF, 4usize)];
+        assert_eq!(fork.len(), 2, "a VFS_PM_FORK payload field was added");
+        assert_eq!(exec.len(), 1, "a VFS_PM_EXEC payload field was added");
+        assert_ordered_and_disjoint(&fork);
+        assert_ordered_and_disjoint(&exec);
+        assert_eq!(VFS_PM_FORK_PARENT_OFF, 0);
+        assert_eq!(VFS_PM_FORK_CHILD_OFF, 4);
+        assert_eq!(VFS_PM_EXEC_PROC_OFF, 0);
+        // The exec notification names its process where the exit one does.
+        assert_eq!(VFS_PM_EXEC_PROC_OFF, VFS_PM_EXIT_PROC_OFF);
+        for off in [
+            VFS_PM_FORK_PARENT_OFF,
+            VFS_PM_FORK_CHILD_OFF,
+            VFS_PM_EXEC_PROC_OFF,
+        ] {
+            assert_eq!((8 + off) % 4, 0, "offset {off} is not i32-aligned");
+        }
     }
 
     #[test]
@@ -2860,6 +3152,10 @@ mod tests {
             VFS_EXEC_STAGE,
             VFS_LSEEK,
             VFS_PM_EXIT,
+            VFS_DUP,
+            VFS_FCNTL,
+            VFS_PM_FORK,
+            VFS_PM_EXEC,
         ] {
             for other in [
                 PM_GETPID,
@@ -3195,6 +3491,10 @@ mod tests {
                 VFS_EXEC_STAGE,
                 VFS_LSEEK,
                 VFS_PM_EXIT,
+                VFS_DUP,
+                VFS_FCNTL,
+                VFS_PM_FORK,
+                VFS_PM_EXEC,
                 FS_READSUPER,
                 FS_LOOKUP,
                 FS_READ,
@@ -3313,6 +3613,10 @@ mod tests {
                 VFS_EXEC_STAGE,
                 VFS_LSEEK,
                 VFS_PM_EXIT,
+                VFS_DUP,
+                VFS_FCNTL,
+                VFS_PM_FORK,
+                VFS_PM_EXEC,
                 BDEV_READ,
                 BDEV_WRITE,
                 CDEV_WRITE,
@@ -3512,6 +3816,10 @@ mod tests {
                 VFS_EXEC_STAGE,
                 VFS_LSEEK,
                 VFS_PM_EXIT,
+                VFS_DUP,
+                VFS_FCNTL,
+                VFS_PM_FORK,
+                VFS_PM_EXEC,
                 FS_READSUPER,
                 FS_LOOKUP,
                 FS_READ,
@@ -3717,10 +4025,21 @@ mod tests {
         // classifier can never collide. (The base-vs-VM-range ordering is
         // additionally locked by a module-level const-assert.)
         for m in [SEF_INIT, SEF_SIGNAL] {
-            assert_ne!(m, VFS_WRITE);
-            assert_ne!(m, VFS_OPEN);
-            assert_ne!(m, VFS_READ);
-            assert_ne!(m, VFS_CLOSE);
+            for vfs in [
+                VFS_WRITE,
+                VFS_OPEN,
+                VFS_READ,
+                VFS_CLOSE,
+                VFS_EXEC_STAGE,
+                VFS_LSEEK,
+                VFS_PM_EXIT,
+                VFS_DUP,
+                VFS_FCNTL,
+                VFS_PM_FORK,
+                VFS_PM_EXEC,
+            ] {
+                assert_ne!(m, vfs);
+            }
             assert_ne!(m, FS_READSUPER);
             assert_ne!(m, FS_LOOKUP);
             assert_ne!(m, FS_READ);

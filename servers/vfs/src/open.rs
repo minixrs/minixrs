@@ -27,7 +27,7 @@
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{FS_PATH_MAX, VFS_FLAGS_OFF, VFS_PATH_LEN_OFF, VFS_PATH_OFF};
 use minixrs_kernel_shared::error::{EFAULT, EINVAL, EISDIR, ENAMETOOLONG};
-use minixrs_kernel_shared::fcntl::{O_ACCMODE, O_CREAT, O_KNOWN, O_RDWR, O_TRUNC};
+use minixrs_kernel_shared::fcntl::{O_ACCMODE, O_CLOEXEC, O_CREAT, O_KNOWN, O_RDWR, O_TRUNC};
 use minixrs_kernel_shared::message::user_range_ok;
 use minixrs_server_rt::{rd_i32, rd_u64};
 
@@ -115,8 +115,19 @@ pub struct OpenFlags {
 /// The reserved access-mode value `3` needs its own check, because it is *inside*
 /// [`O_ACCMODE`] and therefore inside [`O_KNOWN`]: the mask cannot catch it, and
 /// without this it would read as `O_RDONLY` with a stray bit.
+///
+/// **`O_CLOEXEC` is refused too, for now.** Slice 7.1's first commit names it
+/// and adds it to [`O_KNOWN`], but a descriptor cannot carry a close-on-exec
+/// flag until the filp table lands, and accepting a flag that nothing records
+/// is the `O_APPEND` mistake above.
 pub fn validate_flags(flags: i32) -> Result<OpenFlags, i32> {
     if flags & !O_KNOWN != 0 {
+        return Err(EINVAL);
+    }
+    // Task 3 of `docs/superpowers/plans/2026-12-26-descriptor-model.md` removes
+    // this refusal, in the commit that gives a descriptor somewhere to keep the
+    // flag.
+    if flags & O_CLOEXEC != 0 {
         return Err(EINVAL);
     }
     if flags & O_ACCMODE > O_RDWR {
@@ -160,7 +171,7 @@ pub fn classify(mode: i32) -> Result<Fd, i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minixrs_kernel_shared::fcntl::{O_RDONLY, O_UNKNOWN_BIT, O_WRONLY};
+    use minixrs_kernel_shared::fcntl::{O_CLOEXEC, O_RDONLY, O_UNKNOWN_BIT, O_WRONLY};
     use minixrs_kernel_shared::message::USER_VA_TOP;
     use minixrs_server_rt::{wr_i32, wr_u64};
 
@@ -245,6 +256,25 @@ mod tests {
         for flag in [O_UNKNOWN_BIT, 0o2000, 0o4000, i32::MIN] {
             assert_eq!(validate_flags(flag), Err(EINVAL), "flag {flag:o}");
             assert_eq!(validate_flags(O_RDWR | flag), Err(EINVAL), "flag {flag:o}");
+        }
+    }
+
+    #[test]
+    fn o_cloexec_is_refused_until_descriptors_can_carry_it() {
+        // Slice 7.1's first commit names `O_CLOEXEC` and puts it in `O_KNOWN`,
+        // so the mask no longer catches it — and nothing behind `open` can
+        // record a close-on-exec flag yet. Accepting it here would be the
+        // `O_APPEND` mistake: a flag honoured in name only. Task 3 of
+        // `docs/superpowers/plans/2026-12-26-descriptor-model.md` removes the
+        // refusal and turns this test round.
+        assert_eq!(O_CLOEXEC & !O_KNOWN, 0, "the mask alone would accept it");
+        for flags in [
+            O_CLOEXEC,
+            O_RDONLY | O_CLOEXEC,
+            O_RDWR | O_CLOEXEC,
+            O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+        ] {
+            assert_eq!(validate_flags(flags), Err(EINVAL), "flags {flags:o}");
         }
     }
 

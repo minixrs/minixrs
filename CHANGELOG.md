@@ -9,9 +9,21 @@ for the ABI.
 
 ## Unreleased
 
-Two deliberate ABI changes so far — one additive, one a removal — which make the next release at
+Three deliberate ABI changes so far — two additive, one a removal — which make the next release at
 least a minor one, a source-level change to `execstack` that travels with the first, and two
 additive names off the frozen surface:
+
+- **`minixrs-kernel-shared`: the descriptor calls (slice 7.1), additive.** Four new VFS requests
+  (`NR_VFS_MSGS` 7 → 11): `VFS_DUP` (`0x807`), one request for `dup`, `dup2` and `dup3`, with
+  `VFS_DUP_NEWFD_OFF` and `VFS_DUP_FLAGS_OFF`; `VFS_FCNTL` (`0x808`), with `VFS_FCNTL_CMD_OFF` and
+  `VFS_FCNTL_ARG_OFF`; and two that only PM may send, `VFS_PM_FORK` (`0x809`) and `VFS_PM_EXEC`
+  (`0x80A`), with `VFS_PM_FORK_PARENT_OFF`, `VFS_PM_FORK_CHILD_OFF` and `VFS_PM_EXEC_PROC_OFF`.
+  `fcntl` gains `O_CLOEXEC`, which joins `O_KNOWN` as a flag bit `VFS_OPEN` accepts, the commands
+  `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_DUPFD_CLOEXEC`, and `FD_CLOEXEC` — musl's
+  aarch64 values. Emitted into `callnr.h`: the four numbers and the `VFS_DUP` and `VFS_FCNTL`
+  offsets. Not emitted: the PM-only offsets, and every `fcntl` value, which musl's `<fcntl.h>` owns.
+  No existing value moved. Design:
+  [the spec](docs/superpowers/specs/2026-12-26-descriptor-model-design.md).
 
 - **`minixrs-kernel-shared`: the ramdisk root's names are removed (pre-Phase-7 chunk 9), not
   source-compatible.** The ramdisk root is retired — the root filesystem is the disk's — and every
