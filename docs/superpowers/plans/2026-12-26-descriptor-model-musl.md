@@ -10,8 +10,9 @@ minixrs half).\
 [`../specs/2026-12-26-descriptor-model-design.md`](../specs/2026-12-26-descriptor-model-design.md) —
 X4, X5, X6 and X10 are the ones this plan implements the C side of.\
 **Where:** the fork's checkout, `~/src/minixrs-forks/musl-minixrs`, on a new branch
-`feature/7.1-descriptors` off `minixrs` at the commit minixrs pins (`85289675`; fetch first — the
-local `minixrs` branch may be behind it). **Not** `external/musl` inside the minixrs tree.
+`feature/7.1-descriptors` off **`85289675`** — the commit minixrs pins, which is the head of
+`feature/chunk8-processes`; the fork's `minixrs` branch (`ff8769aa`, read 2026-12-26) has not merged
+it, so do not branch from `minixrs`. **Not** `external/musl` inside the minixrs tree.
 
 ## Ordering
 
