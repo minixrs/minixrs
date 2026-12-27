@@ -784,7 +784,7 @@ fn build_rootfs(programs: &[BuiltC]) -> Vec<u8> {
     // SDK; `fileio` ~153 KB with in-tree musl, stdio and mallocng linked in,
     // and ~38 KB with the SDK; `args` ~132 KB and ~38 KB; `spawn` ~136 KB
     // with in-tree musl, not yet measured with the SDK; `fds` ~30 KB with
-    // in-tree musl -- it links no stdio -- and not yet measured with the SDK;
+    // in-tree musl -- it links no stdio -- and ~29 KB with the SDK;
     // all five ~15 KB in the sysroot-absent fallback), so
     // a unit test over a fixture manifest would be measuring something that is
     // not this image.
