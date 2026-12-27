@@ -1,6 +1,6 @@
 # Slice 7.1 — the descriptor model
 
-**Status:** draft, awaiting approval. **Phase file:**
+**Status:** approved 2026-12-26 in chat. **Phase file:**
 [`phase-7-userland.md`](../../plans/phase-7-userland.md#j1-descriptors-are-references-to-a-shared-open-file-table-in-vfs)
 (J1, J13). **Branch:** `feature/phase-7-1-descriptor-model`.
 

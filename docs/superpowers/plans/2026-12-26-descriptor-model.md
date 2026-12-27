@@ -1,0 +1,102 @@
+# Slice 7.1: the descriptor model — plan
+
+**Spec:**
+[`../specs/2026-12-26-descriptor-model-design.md`](../specs/2026-12-26-descriptor-model-design.md)
+(approved 2026-12-26).\
+**Hand-offs:** [the musl fork](./2026-12-26-descriptor-model-musl.md),
+[tooling](./2026-12-26-descriptor-model-tooling.md).\
+**Branch:** `feature/phase-7-1-descriptor-model`.
+
+## Global constraints
+
+- Every commit signed and `--signoff`ed, with an explicit pathspec; nothing is pushed without
+  approval.
+- **The fork and the tooling repo are not edited from this session.** Task 8 is a hold on the fork
+  session's commit.
+- D8: no existing value moves. New names only; the fork bump and the OS change land in one PR.
+- Every existing marker in the ten files under `tests/` passes unchanged until task 6 adds new ones;
+  the one deliberate exception is `pm-exit reset closed=` → `pm-exit freed=` (spec X2).
+- The kernel has no host tests; VFS logic lives in `filp.rs` / `fd.rs`'s pure `*_in` helpers,
+  host-tested, with the IPC in `main.rs`.
+- One QEMU at a time; nobody edits a `.rs` file during a boot; sweeps exclude `target/` and
+  `external/`.
+- Never run a `userland/` C program on the host, and never print the shell environment.
+- The spec wins over this plan; a contradiction is corrected here and recorded in the ledger.
+
+## Review focus
+
+| Attack                                                                                     | Pinned by                                                    |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| A reference count off by one in fork copy, `dup`, `dup2`-over-open, close, exit, exec      | `filp.rs` / `fd.rs` host tests asserting the count each time |
+| A filp freed while a row still names it (then reused: one process reads another's file)    | host test: every row reference resolves after each operation |
+| `dup2` onto the source; a target of `-1`, `NR_FDS`, `i32::MIN`; a floor outside the row    | host tests, one per refusal; `fd.deny`                       |
+| The errno precedences of X5 and X6                                                         | host tests with two faults at once                           |
+| The fork copy into a row that is not empty (boot default, a stale occupant)                | host test; the old references are dropped, counted           |
+| `VFS_PM_FORK` with parent == child, or an endpoint outside the table                       | host test; nothing changes on a refusal                      |
+| The exec sweep closing a non-cloexec descriptor, or missing one set by `F_SETFD`           | host tests; `fd.cloexec`                                     |
+| A position written back to a filp index that was freed and reallocated during the transfer | reading: the caller is blocked and VFS is one thread         |
+| A parked console read whose descriptor was inherited, then the child exits                 | host test on `do_pm_exit`'s order; the existing park probes  |
+| The exec'd process left frozen: a failed `VFS_PM_EXEC` / `VM_EXEC` must still release      | reading; the release-removed mutation shows what a miss does |
+| `SET_USER` on a process that is not frozen, or not USER-privileged                         | `do_privctl`'s own gate, unchanged; reading of who can exec  |
+| The stubs boot: stubs exit while VFS is in its prologue (6.6 debt 13's window)             | `check-boot-log.sh stubs`; no `vfs.exit FAIL`                |
+| A count-the-fields tripwire in `callnr.rs` or `callnr_h.rs` not grown                      | task 1                                                       |
+| "fork does not duplicate", "nothing ever closes 0/1/2", "`NR_FDS` is 8", still in prose    | task 9's sweep                                               |
+
+## Tasks
+
+Each ends in its own commit and is reviewed against the spec before the next starts.
+
+1. **The ABI names.** `kernel-shared/src/callnr.rs`: `VFS_DUP`, `VFS_FCNTL`, `VFS_PM_FORK`,
+   `VFS_PM_EXEC` (`VFS_RQ_BASE + 7..10`), `NR_VFS_MSGS` 11, the offsets of spec X5–X8 with
+   ordered/disjoint/aligned const-asserts, doc comments carrying each contract. `fcntl.rs`:
+   `O_CLOEXEC` into `O_KNOWN`, `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_DUPFD_CLOEXEC`,
+   `FD_CLOEXEC`, each pinned by literal. `tools/gen-c-headers`: four band rows; `VFS_DUP_*` and
+   `VFS_FCNTL_*` offsets emitted; the PM-only offsets not emitted, as `VFS_PM_EXIT_PROC_OFF` is not
+   (read 2026-12-26: `callnr_h.rs` does not name it), held by a "not emitted" test. `CHANGELOG.md`
+   Unreleased. VFS answers the four `ENOSYS` until tasks 3–4, and `O_CLOEXEC` must stay refused
+   until task 3: `open::validate_flags` masks it out of what it accepts in this commit. *Proof:*
+   `cargo test -p minixrs-kernel-shared -p minixrs-gen-c-headers`; `cargo gen-c-headers` output
+   read. **Unblocks the fork hand-off.**
+2. **The hand-off plans.** The two files named above, on chunk 8's model. *Proof:* dprint, links.
+3. **Filps and rows.** `servers/vfs/src/filp.rs` (new) and `fd.rs` rewritten over it: allocation
+   from 0, `NR_FDS` 16, `NR_FILPS` 128, the access mode, close-on-exec per descriptor, and the pure
+   helpers every later task calls — `dup_in`, `dup_from_in` (`F_DUPFD`), `set/get_cloexec_in`,
+   `fork_in`, `exec_in`, `exit_in`. `main.rs` rewired for the seven existing requests: `open`
+   (flags, `ENFILE`), `read`/`write` (mode check, position through the filp), `close`, `lseek`,
+   `VFS_PM_EXIT` (empties; `pm-exit freed=`). *Proof:* host tests written first; a default boot with
+   every existing marker.
+4. **The four requests.** `do_dup`, `do_fcntl`, `do_pm_fork`, `do_pm_exec` in `main.rs` and their
+   dispatch arms; payload parsing beside `rw.rs`. *Proof:* host tests for the parsers; a default
+   boot, existing markers (nothing sends them yet).
+5. **PM and the kernel's hold — one commit**, since either half alone hangs or races. `do_exec.rs`:
+   a successful exec sets `RTS_NO_PRIV` and leaves the target off the run queue. `servers/pm`:
+   `handle_fork` sends `VFS_PM_FORK` between `SCHEDULING_START` and the release; after a successful
+   `SYS_EXEC`, `VFS_PM_EXEC`, `VM_EXEC`, then `PRIVCTL_SET_USER`, a refused release ending in
+   `terminate`; `terminate` reads `VFS_PM_EXIT`'s answer. The three `FAIL` lines into the forbidden
+   files. *Proof:* default boot, stubs boot and the stubs-on full boot with existing markers; the
+   release-removed mutation observed to hang the first exec, then reverted.
+6. **The battery's probes.** `fd.inherit`, `fd.dup`, `fd.mode`, `fd.deny`, `vfs.pm`, after the
+   rotation beside `spawn`; their lines into the marker files with commentary. `fd.cloexec` waits
+   for task 7's program. *Proof:* the new markers on a default boot; spec §3's VFS mutations.
+7. **`/bin/fds`.** `userland/fds/fds.c`, the `C_PROGRAMS` row, a `rootfs` path constant; the battery
+   runs it once and execs its `check` mode for `fd.cloexec`. Against the unbumped fork it fails at
+   its first `dup`, as a line and a status. *Proof:* that failure observed; `fd.cloexec ok` (raw IPC
+   opens, C only checks `F_GETFD` — which is `ENOSYS` until task 8, so this too is observed failing
+   first).
+8. **Hold: the fork commit.** Fetch the fork session's SHA into `external/musl`, bump,
+   `tools/build-musl.sh --force`. *Proof:* a default boot with `fds ok` and `fd.cloexec ok`.
+9. **Documentation, trackers, the sweep, the definition of done.** Spec §4's list; the stale-claim
+   sweep and the `book/` read; the four boots, both screen checks, the flavour matrix with row 1
+   recorded red; the remaining mutations; boxes checked in `plan.md` and the phase file.
+
+## Ledger
+
+| Task | Commit | Notes |
+| ---- | ------ | ----- |
+
+## Rulings
+
+Decisions made during the build, each with its cost if wrong. The spec's own are in its §5.
+
+| # | Ruling | If wrong |
+| - | ------ | -------- |
