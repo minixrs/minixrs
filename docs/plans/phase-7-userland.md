@@ -368,9 +368,10 @@ file links to them as they land and does not restate them.
 
 What each slice owes beyond its row:
 
-- **7.1** — `VFS_PM_FORK` and `VFS_PM_EXEC`-shaped notifications; `fcntl` (`F_DUPFD`, `F_GETFD`,
-  `F_SETFD`, `F_GETFL`); the battery's children stop relying on a default row. PM's discarded
-  `VFS_PM_EXIT` result (6.6 debt 13) is read here.
+- **7.1** — ([design](../superpowers/specs/2026-12-26-descriptor-model-design.md)) `VFS_PM_FORK` and
+  `VFS_PM_EXEC`-shaped notifications; `fcntl` (`F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`); the
+  battery's children stop relying on a default row. PM's discarded `VFS_PM_EXIT` result (6.6
+  debt 13) is read here.
 - **7.2** — every table sized by `NR_SERVED_PROCS` and every marker that counts one; VM's `set_brk`
   refuses a break that would cross a live `mmap` region (the cheap fix chunk 5 of the last prep left
   owed, taken here because the slice is in VM already); `init` reaps whatever it is handed, not only
