@@ -162,11 +162,10 @@ are actually carried out.
    against the spec, verifies arithmetic by hand, and re-reads every touched `book/` chapter end to
    end. Fix rounds follow, each owing the grep-the-phrase sweep. The user then reviews the diff in
    Hunk (below). Nothing is pushed until both reviews are clean.
-6. **Triage the trail after the push.** Opening the PR creates an Entire trail, and each push to a
-   PR that is ready for review starts the project's three review agents on it. Read their findings
-   with `entire trail finding` and settle every one — fixed, or dismissed with a reason — before the
-   merge; [Review tooling: Entire trails](#review-tooling-entire-trails) has the loop. A fix made
-   for a finding is a review-fix round like any other and owes the same sweeps.
+6. **Triage the trail after the push.** The push starts the project's review agents on the PR's
+   Entire trail, and a fix made for one of their findings is a review-fix round like any other,
+   owing the same sweeps. [Review tooling: Entire trails](#review-tooling-entire-trails) is the
+   rule.
 7. **Report the rulings.** The final summary lists every decision made on the user's behalf — from
    the spec's table and from the ledger — with what each costs if it was wrong. A ruling the user
    never hears about is one they cannot undo.
@@ -198,9 +197,9 @@ at `hunk skill path hunk-review` has the full CLI). Two standing rules:
 
 ## Review tooling: Entire trails
 
-Entire opens a **trail** for every pull request (trail 4 appeared three seconds after PR #94), and
-the trail is where the service-side review lands. Three of Entire's preset agents review this
-repository, added to the `gh/minixrs` project on 2026-12-26:
+Entire opens a **trail** for every pull request, and the trail is where the service-side review
+lands. Three of Entire's preset agents review this repository, added to the `gh/minixrs` project on
+2026-12-26:
 
 | Agent             | Harness | Reports                                                                |
 | ----------------- | ------- | ---------------------------------------------------------------------- |
