@@ -65,17 +65,34 @@ const STDERR: i32 = 2;
 /// under. The kernel copies the `SYS_EXEC` name field into the frame, so this
 /// checks the exact bytes it wrote, which is the point of the probe.
 ///
-/// Five entries, not one, and the others are not hypothetical. Since slice 5.6
+/// Six entries, not one, and the others are not hypothetical. Since slice 5.6
 /// the exec target is named by the caller (the battery's `ROTATION`), and when
 /// the musl sysroot is absent `kernel/build.rs` packs **this** ELF under the
 /// names of the C programs — `hello`, `fileio` (since pre-Phase-6 chunk 5),
-/// `args` (since pre-Phase-7 chunk 7) and `spawn` (since pre-Phase-7 chunk 8,
-/// exec'd by the battery once, after its rotation) — as its fallback, so the
-/// same binary really does run under any of the five.
+/// `args` (since pre-Phase-7 chunk 7), `spawn` (since pre-Phase-7 chunk 8,
+/// exec'd by the battery once, after its rotation) and `fds` (since slice 7.1,
+/// exec'd twice after the rotation; see [`ARGV_NAME`]) — as its fallback, so
+/// the same binary really does run under any of the six.
 /// Hardcoding `worker` made that fallback print `stack FAIL`, which is on the
 /// forbidden list: a missing sysroot would have looked like a broken exec ABI.
 /// Every row of `kernel/build.rs`'s `C_PROGRAMS` needs its name here.
-const ARGV0_NAMES: [&[u8]; 5] = [b"worker", b"hello", b"fileio", b"args", b"spawn"];
+const ARGV0_NAMES: [&[u8]; 6] = [b"worker", b"hello", b"fileio", b"args", b"spawn", ARGV_NAME];
+
+/// The one name this image is exec'd under **with an argument block**: the
+/// battery's `fd.cloexec` probe (slice 7.1) execs `/bin/fds` as `fds check
+/// +<kept> -<gone> -<gone>`, and in the sysroot-absent fallback `/bin/fds` is this
+/// ELF. Under this name, and no other, [`validate`] accepts an `argc` above 1
+/// and walks the vectors by it; without that the fallback boot would print
+/// `stack FAIL` and `fd.cloexec FAIL`, both forbidden, for a frame that is
+/// exactly what the caller asked for. Every other name keeps the strict check:
+/// nothing execs them with arguments, so an `argc` that is not 1 there is a
+/// kernel that built the wrong frame.
+const ARGV_NAME: &[u8] = b"fds";
+
+/// The most arguments [`validate`] will walk under [`ARGV_NAME`]. Above what
+/// the one caller sends (5) and small enough that the vectors stay inside the
+/// frame's one page.
+const ARGV_MAX: u64 = 16;
 
 /// Link base of this image (`user.ld`). `AT_PHDR` must point into the first
 /// `PT_LOAD`, whose `p_vaddr` is exactly this.
@@ -183,10 +200,11 @@ extern "C" fn main(sp: u64) -> ! {
 ///
 /// 1. `sp` is 16-byte aligned (AAPCS64 at entry; `SCTLR_EL1.SA0` would otherwise
 ///    make the first stack access an alignment abort).
-/// 2. `argc == 1`.
+/// 2. `argc == 1` — or, under [`ARGV_NAME`] alone, anything from 1 to
+///    [`ARGV_MAX`], since that name is exec'd with arguments.
 /// 3. `argv[0]` is the NUL-terminated exec name — the pointer *and* the bytes,
 ///    so an off-by-one on the string's VA is caught.
-/// 4. `argv` is NULL-terminated.
+/// 4. `argv` is NULL-terminated: the word after its `argc` pointers is 0.
 /// 5. `envp` is empty (its NULL sits immediately after `argv`'s).
 /// 6. `AT_PAGESZ` is the page size — musl copies this into `libc.page_size`.
 /// 7. `AT_PHENT`/`AT_PHNUM` are sane and `AT_PHDR` really points at this image's
@@ -204,10 +222,16 @@ fn validate(sp: u64) -> i32 {
     // 8-aligned, which is what each `u64` read here needs. The frame is at most
     // a few hundred bytes and every offset read below lies within it, so all of
     // these are reads of mapped, readable memory.
-    if unsafe { rd_u64(sp) } != 1 {
+    let argc = unsafe { rd_u64(sp) };
+    if argc == 0 || argc > ARGV_MAX {
         return 2;
     }
     let argv0 = unsafe { rd_u64(sp + 8) };
+    // SAFETY: as for the name check below, which this one precedes only so
+    // that a frame with arguments is refused as check 2, not as check 4.
+    if argc != 1 && !unsafe { str_eq(argv0, ARGV_NAME) } {
+        return 2;
+    }
     // SAFETY: `argv0` is the frame's argv[0] pointer, which the kernel aimed at
     // the NUL-terminated name it wrote above the vectors; `str_eq` bounds its
     // own walk. Matching any legal name still proves the exact bytes.
@@ -217,14 +241,17 @@ fn validate(sp: u64) -> i32 {
     {
         return 3;
     }
-    if unsafe { rd_u64(sp + 16) } != 0 {
+    // `argc` is 1 for every name but one, and then these are the offsets they
+    // always were: 16, 24 and 32.
+    let argv_end = sp + 8 + argc * 8;
+    if unsafe { rd_u64(argv_end) } != 0 {
         return 4;
     }
-    if unsafe { rd_u64(sp + 24) } != 0 {
+    if unsafe { rd_u64(argv_end + 8) } != 0 {
         return 5;
     }
 
-    let auxv = sp + 32;
+    let auxv = argv_end + 16;
     if unsafe { auxv_get(auxv, AT_PAGESZ) } != Some(USER_PAGE_SIZE) {
         return 6;
     }
@@ -343,5 +370,132 @@ fn vfs_write(vfs: Endpoint, fd: i32, buf: &[u8]) {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {
         core::hint::spin_loop()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame as `SYS_EXEC` lays it out, in host memory: `argc`, the `argv`
+    /// pointers and their NULL, `envp`'s NULL, an auxiliary vector, a program
+    /// header for `AT_PHDR` to point at, and the strings. `u64` words, so the
+    /// base is 8-aligned; the frame starts at whichever of the first two
+    /// words is 16-aligned.
+    struct Frame {
+        words: [u64; 48],
+        strings: [u8; 64],
+        at: usize,
+    }
+
+    impl Frame {
+        /// Build the frame for `args` (the first is `argv[0]`), with `envc`
+        /// environment pointers ahead of `envp`'s NULL.
+        fn new(args: &[&[u8]], envc: usize) -> Box<Self> {
+            let mut f = Box::new(Frame {
+                words: [0; 48],
+                strings: [0; 64],
+                at: 0,
+            });
+            let base = f.words.as_ptr() as u64;
+            f.at = if base.is_multiple_of(16) { 0 } else { 1 };
+            let strings = f.strings.as_ptr() as u64;
+            // The program header lives at the top of the word array.
+            let phdr_at = 40;
+            f.words[phdr_at] = u64::from(PT_LOAD);
+            f.words[phdr_at + 2] = LOAD_BASE;
+            let phdr = base + (phdr_at as u64) * 8;
+
+            let mut w = f.at;
+            f.words[w] = args.len() as u64;
+            w += 1;
+            let mut s = 0;
+            for arg in args {
+                f.strings[s..s + arg.len()].copy_from_slice(arg);
+                f.words[w] = strings + s as u64;
+                s += arg.len() + 1;
+                w += 1;
+            }
+            w += 1; // argv's NULL
+            for _ in 0..envc {
+                f.words[w] = strings; // any string will do
+                w += 1;
+            }
+            w += 1; // envp's NULL
+            for (a_type, a_val) in [
+                (AT_PAGESZ, USER_PAGE_SIZE),
+                (AT_PHDR, phdr),
+                (AT_PHENT, PHENT),
+                (AT_PHNUM, 1),
+                (AT_NULL, 0),
+            ] {
+                f.words[w] = a_type;
+                f.words[w + 1] = a_val;
+                w += 2;
+            }
+            assert!(w <= phdr_at);
+            f
+        }
+
+        fn sp(&self) -> u64 {
+            self.words.as_ptr() as u64 + (self.at as u64) * 8
+        }
+    }
+
+    #[test]
+    fn every_name_passes_with_one_argument() {
+        for name in ARGV0_NAMES {
+            assert_eq!(validate(Frame::new(&[name], 0).sp()), 0);
+        }
+    }
+
+    #[test]
+    fn a_name_this_image_is_never_given_is_check_3() {
+        assert_eq!(validate(Frame::new(&[b"sh"], 0).sp()), 3);
+        // A prefix and an extension of a real name are not the name.
+        assert_eq!(validate(Frame::new(&[b"fd"], 0).sp()), 3);
+        assert_eq!(validate(Frame::new(&[b"fdsx"], 0).sp()), 3);
+    }
+
+    #[test]
+    fn arguments_are_accepted_under_fds_and_under_nothing_else() {
+        let block: [&[u8]; 5] = [b"fds", b"check", b"+3", b"-4", b"-5"];
+        assert_eq!(validate(Frame::new(&block, 0).sp()), 0);
+        for name in ARGV0_NAMES {
+            if name == ARGV_NAME {
+                continue;
+            }
+            assert_eq!(validate(Frame::new(&[name, b"check"], 0).sp()), 2);
+        }
+    }
+
+    #[test]
+    fn an_argc_of_zero_or_past_the_walk_is_check_2() {
+        let f = Frame::new(&[b"fds"], 0);
+        let sp = f.sp();
+        // SAFETY: `sp` addresses the first word of the frame `f` owns.
+        unsafe { core::ptr::write_volatile(sp as *mut u64, 0) };
+        assert_eq!(validate(sp), 2);
+        unsafe { core::ptr::write_volatile(sp as *mut u64, ARGV_MAX + 1) };
+        assert_eq!(validate(sp), 2);
+    }
+
+    #[test]
+    fn the_vectors_are_walked_by_argc() {
+        // An `argc` one short of the pointers present: the word where argv's
+        // NULL should be is a pointer.
+        let f = Frame::new(&[b"fds", b"check", b"+3"], 0);
+        let sp = f.sp();
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(sp as *mut u64, 2) };
+        assert_eq!(validate(sp), 4);
+        // An environment is check 5, with arguments and without.
+        assert_eq!(validate(Frame::new(&[b"fds", b"check"], 1).sp()), 5);
+        assert_eq!(validate(Frame::new(&[b"worker"], 1).sp()), 5);
+    }
+
+    #[test]
+    fn a_misaligned_stack_pointer_is_check_1() {
+        assert_eq!(validate(Frame::new(&[b"worker"], 0).sp() + 8), 1);
     }
 }

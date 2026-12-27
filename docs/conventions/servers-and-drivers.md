@@ -267,34 +267,78 @@ PM owns the whole tree, in this order and no other:
 2. `SYS_FORK(parent_e, child_nr)`;
 3. `VM_FORK(parent_e, child_e)`;
 4. `SCHEDULING_START`;
-5. `SYS_PRIVCTL(PRIVCTL_SET_USER)` release;
-6. reply to **both** halves of the shared SENDREC — child `m_type = 0`, parent `m_type = child_pid`
+5. `VFS_PM_FORK(parent_e, child_e)` (slice 7.1) — VFS makes the child's descriptor row a copy of the
+   parent's ([The fd table](#the-fd-table));
+6. `SYS_PRIVCTL(PRIVCTL_SET_USER)` release;
+7. reply to **both** halves of the shared SENDREC — child `m_type = 0`, parent `m_type = child_pid`
    (MINIX fork-returns-twice).
 
 **Why the order is safe:** the kernel's frozen-child rule — `do_fork`'s freeze plus
 `sched::rts_unset`'s enqueue-on-last-bit invariant, both in [kernel.md](./kernel.md) — means steps 4
-and 5 cannot make the child runnable, so **only step 6, PM's reply, can**. The child therefore
-cannot run before its identity, memory and scheduling are built.
+to 6 cannot make the child runnable, so **only step 7, PM's reply, can**. The child therefore cannot
+run before its identity, memory, scheduling and descriptors are built. **A step that gives a forked
+child something it must have before its first instruction goes ahead of the release**, as step 5
+did: a child that could send VFS a request against a row not yet filled is the defect the order
+exists to exclude.
 
-**PM rolls back at every step.** `SYS_FORK`, `VM_FORK`, `SCHEDULING_START` and `SYS_PRIVCTL` each
-check their result and, on error, `SYS_EXIT` the child plus `mproc::cleanup` the slot before
-returning the errno to the parent. The post-`SCHEDULING_START` rollback does `SCHEDULING_STOP`
-**first**, while the endpoint is still valid — mirroring `terminate`. The last two steps are
-boot-server-backed and cannot fail with correct wiring, so their guards are defence in depth against
-ever recording an unrunnable child, which would hang the parent's `wait()` forever.
+**PM rolls back at every step.** `SYS_FORK`, `VM_FORK`, `SCHEDULING_START`, `VFS_PM_FORK` and
+`SYS_PRIVCTL` each check their result and, on error, `SYS_EXIT` the child plus `mproc::cleanup` the
+slot before returning the errno to the parent. Every rollback after `SCHEDULING_START` does
+`SCHEDULING_STOP` **first**, while the endpoint is still valid — mirroring `terminate`. **A rollback
+undoes every server's half, so it grows with the order**: a refused release (step 6) comes after VFS
+has filled the child's row, so that rollback also sends `VFS_PM_EXIT` for the child, after the
+`SYS_EXIT`, and traces a refusal as `[diag pm] vfs.exit FAIL e=… rc=…` — without it the dead child's
+row would hold references to the parent's open files until the slot's next fork overwrote them
+(found in review; ruling 18 of
+[7.1's plan](../superpowers/plans/2026-12-26-descriptor-model.md#rulings) — "ruling N" in this
+file's 7.1 passages is a row of that table). A refused `VFS_PM_FORK` needs none: VFS changes nothing
+when it refuses. The last three steps are boot-server-backed and cannot fail with correct wiring, so
+their guards are defence in depth against ever recording an unrunnable child, which would hang the
+parent's `wait()` forever.
 
-Fork needs **no new priv wiring**: PM↔VM and PM↔SCHED are boot-server `[0, n_active)` edges, and
-child↔PM is the `USER_PRIV_ID` edge.
+Fork needs **no new priv wiring**: PM↔VM, PM↔SCHED and PM↔VFS are boot-server `[0, n_active)` edges,
+and child↔PM is the `USER_PRIV_ID` edge.
 
 VM's half is `region::fork(parent_nr, child_nr)`, which copies the **whole `ClientRegions`** as a
 `Copy` snapshot (slice 4.6b — see [phase-4-servers.md](../plans/phase-4-servers.md)).
+
+### `handle_exec`: nothing is told before `SYS_EXEC`, and nothing runs before the release
+
+(slice 7.1 — see [the design](../superpowers/specs/2026-12-26-descriptor-model-design.md))
+
+Both source forms — a module name, and a path VFS staged — end in `finish_exec` once `SYS_EXEC` has
+succeeded. The kernel has left the process **frozen**
+([`kernel.md`](./kernel.md#exec--the-kernel-call)), and PM owes it three things, in this order:
+
+1. `VFS_PM_EXEC(target_e)` — VFS closes the close-on-exec descriptors. A refusal is `[diag pm]
+   vfs.exec FAIL e=… rc=…`.
+2. `VM_EXEC(target_e, image_end)` — VM drops the old image's regions. A refusal is `[diag pm]
+   exec.vm FAIL e=… rc=…`.
+3. `SYS_PRIVCTL(PRIVCTL_SET_USER)` — the release. Only now does the new image run.
+
+- **Neither notification goes before `SYS_EXEC`.** Every refusal that leaves the caller on its old
+  image is made inside that call, so a server told earlier would have to be told to take it back on
+  every failed exec — and the battery's `exec.deny` sends PM hundreds of those a boot.
+- **Neither refusal stops the release, and neither is relayed.** There is no caller left to relay
+  to, and the release is the one step that cannot be skipped: a process never released never runs
+  and keeps its slot. All three lines are forbidden markers.
+- **A refused release ends the process**: `[diag pm] exec.release FAIL e=… rc=…`, then `terminate(…,
+  status_signaled(SIGKILL))`, so the parent's `wait` returns instead of hanging on a process that
+  has a new image and can never run it. (The name is `exec.release`, not `exec.privctl`: it says
+  what failed for the process, and it does not collide with fork's use of the same kernel call.)
+- **PM does not check who sends `PM_EXEC`** (ruling 17). The release writes the shared user
+  privilege over whatever the target had, so the hold relies on every caller already being on it —
+  true of `init` and everything forked from it, and no server, driver or stub sends the request.
+  Whoever first lets a server or a driver exec through PM owns that question
+  ([`kernel.md`](./kernel.md#exec--the-kernel-call)).
 
 ### One termination path: `terminate`
 
 A process ends in one of three ways — it calls `exit` (`handle_exit`), another process signals it
 (`handle_kill`), or the kernel does (`drain_ksigs`) — and **all three end in `terminate(slot,
 endpoint, status)`** (pre-Phase-7 chunk 8; until then the kill path was a second, shorter road that
-recorded no signal, told SCHED nothing and woke nobody). In order:
+recorded no signal, told SCHED nothing and woke nobody). Slice 7.1 added a fourth caller that no
+healthy boot reaches: `finish_exec`, for a process whose release was refused. In order:
 
 1. **`SCHEDULING_STOP` before `SYS_EXIT`, always** — once `SYS_EXIT` bumps the endpoint generation,
    `okendpt` rejects the endpoint and the stop can no longer be issued. The answer is not looked at.
@@ -303,6 +347,14 @@ recorded no signal, told SCHED nothing and woke nobody). In order:
 3. **Only if that succeeded:** `VFS_PM_EXIT`, `mproc::set_zombie` with the status, and
    `mproc::wake_parent` — a parent blocked in a `wait` this child satisfies is sent the pid and the
    status and the zombie is reaped on the spot.
+
+**`VFS_PM_EXIT`'s answer is read** (slice 7.1; it was discarded until then — 6.6's debt 13).
+Anything but `OK`, a failed trap included, is `[diag pm] vfs.exit FAIL e=… rc=…`, forbidden. The
+zombie and the wake follow all the same: the process is dead whatever VFS said, and withholding them
+would hang its parent. The one known cause is `ELOCKED` — a process that dies while VFS is itself
+blocked sending to PM in its prologue ([Prologue ordering](#prologue-ordering)) — and its cost is a
+row that is not emptied until the slot's next fork overwrites it. **Never discard the answer to a
+notification whose loss leaves another server holding state for a dead process.**
 
 **A refused `SYS_EXIT` changes nothing in `mproc`**: the slot stays live beside the live kernel
 proc, `terminate` prints `[diag pm] exit FAIL e=… rc=…` (forbidden) and returns the kernel's errno,
@@ -471,9 +523,9 @@ first *forked* process that itself forks, waits and exits, which is the profile 
 `main`; do not reorder it): the console write proofs; the two proof children; the read path, the
 device nodes, the persistence probe, then the write battery and the probes after it, with the leak
 probe last among the filesystem probes; the exec denials; the `pm.enosys` probe; the rotation;
-`spawn`; the end. The standing rule is the one under [Prologue ordering](#prologue-ordering): a hang
-must localize to the newest probe, and a battery of malformed requests goes after the proofs it
-could take down.
+`spawn`; the descriptor proofs; the end. The standing rule is the one under
+[Prologue ordering](#prologue-ordering): a hang must localize to the newest probe, and a battery of
+malformed requests goes after the proofs it could take down.
 
 **The exec denials are nineteen probes, and eleven of them are the kernel's** (`exec_denials`, one
 line: `minix.rs battery: exec.deny ok n=19`, or a forbidden `exec.deny FAIL <probe>`). Every one is
@@ -507,15 +559,16 @@ itself took it, for `PM_KILL`), and two const-asserts fail the build the day the
 stops being free. It forks nothing.
 
 **`spawn` runs once, after the rotation and not in it** (chunk 8, `spawn_proof`). The battery forks,
-the child execs `/bin/spawn` with no argument block, and the battery waits for it **by pid** — its
-one wait that is not for any child, so a proof child exiting meanwhile stays a zombie for the end to
-reap. `spawn` (`userland/spawn/spawn.c`) is the C program that proves processes from C: it forks a
-child that checks `getppid()` and `execve`s `/bin/args` with three arguments and one environment
-string, waits for it by pid and requires exit status 4 (`args` exits with its `argc` when given
-arguments); forks a child that spins, polls it once with `WNOHANG` (0), kills it with `SIGTERM` and
-requires a status naming signal 15; then checks five refusals. Its lines are its own (`minix.rs
-spawn: …`); the battery adds **`minix.rs battery: spawn ok`** for exit 0, or a forbidden `spawn FAIL
-status=0x<hex>` / `killed sig=<n>` / `fork rc=-N` / `wait …`. Three rules it depends on:
+the child execs `/bin/spawn` with no argument block, and the battery waits for it **by pid** — not
+for any child, so a proof child exiting meanwhile stays a zombie for the end to reap (the descriptor
+proofs' waits, below, are by pid for the same reason). `spawn` (`userland/spawn/spawn.c`) is the C
+program that proves processes from C: it forks a child that checks `getppid()` and `execve`s
+`/bin/args` with three arguments and one environment string, waits for it by pid and requires exit
+status 4 (`args` exits with its `argc` when given arguments); forks a child that spins, polls it
+once with `WNOHANG` (0), kills it with `SIGTERM` and requires a status naming signal 15; then checks
+five refusals. Its lines are its own (`minix.rs spawn: …`); the battery adds **`minix.rs battery:
+spawn ok`** for exit 0, or a forbidden `spawn FAIL status=0x<hex>` / `killed sig=<n>` / `fork rc=-N`
+/ `wait …`. Three rules it depends on:
 
 - **Not a rotation entry**: it forks, and a forking child inside a round would move the fork slots
   the markers name and spend the pool's headroom at its widest point. After the rotation `spawn` and
@@ -525,6 +578,46 @@ status=0x<hex>` / `killed sig=<n>` / `fork rc=-N` / `wait …`. Three rules it d
   may be alive, which the end treats as an abandoned round.
 - **In the worker-fallback flavour the stand-in's exit code is accepted**, so that boot prints
   `battery: spawn ok` without `spawn` having run; `spawn`'s own lines are what say the real one did.
+
+**The descriptor proofs run once, after `spawn`** (slice 7.1, `fd_proofs`): six probes by raw IPC,
+one line each, a failed one reported and stepped over, then `/bin/fds`. What each proves is in
+[the book](../../book/src/servers/overview.md#the-descriptor-proofs) and the lines are under
+[Markers](./testing-and-markers.md#markers); the rules they were written to are these.
+
+- **After the rotation, for `spawn`'s reason**: `fd.inherit`, `fd.cloexec` and `fds` fork, and each
+  child takes a slot no marker names. Each is reaped **by pid**, and a failed wait is treated as an
+  abandoned round.
+- **`fd.inherit` is the slice's proof**: the child writes through a descriptor it never opened and
+  the parent's `lseek(fd, 0, SEEK_CUR)` says 5. The offset is asked of the *parent's* descriptor,
+  untouched since the open — `got=0` is a child that wrote through an open file of its own.
+- **A size VFS keeps to itself is found, not imported.** `fd.deny` fills its row by `dup` —
+  `F_DUPFD` with argument 0 — until `EMFILE`, each answer having to be the next number up, and takes
+  the first number it could not have as the row's size. The battery does not name `NR_FDS`, which is
+  not ABI.
+- **A refusal is probed with one hole in the row.** Three of `fd.deny`'s twenty need the row full;
+  the other seventeen are sent with exactly one free descriptor — the "closed descriptor" several of
+  them name, and the place a wrongly accepted request would land, so that it is accepted visibly
+  instead of being refused for want of room.
+- **An exact answer where the request names one.** `fd.dup` requires the copy to be exactly the next
+  descriptor and `F_DUPFD` to land exactly on its floor, not merely "at or above" (ruling 20): a
+  looser check passes a VFS that allocates from the wrong end.
+- **Only the new image can judge close-on-exec.** `fd.cloexec`'s child opens three descriptors,
+  marks two (one by `O_CLOEXEC`, one by `F_SETFD`) and execs `/bin/fds` as `fds check +<kept>
+  -<gone> -<gone>`; the verdict is the judge's exit status. The judge asks with a zero-length
+  `write`, so a descriptor meant to survive must be open for writing — VFS judges the access mode
+  before the length ([Open flags and dispatch](#open-flags-and-dispatch)).
+- **`vfs.pm` names nobody.** Its `VFS_PM_FORK` and `VFS_PM_EXEC` carry `NONE` as every endpoint, so
+  a VFS whose `EPERM` gate is missing answers `EINVAL` and touches no row: the probe fails without
+  damaging the process that sent it.
+- **`fds` is a row of `C_PROGRAMS` and a name in `worker`'s `ARGV0_NAMES`**, and the one name
+  `worker` accepts an argument block under. In the worker-fallback flavour `fd.cloexec ok` and `fds
+  ok` print and say only that the exec and the wait worked (ruling 21) — observed on that flavour's
+  boot of 2026-12-27, where `fds`'s own eight lines are missing ([`ci.md`](./ci.md)).
+- **`fds ok` and `fds`'s last seven lines need the musl fork's `dup`/`dup3`/`fcntl` commit**, which
+  `external/musl` pins since the slice's bump — the hand-off rule,
+  [`abi.md`](./abi.md#the-forks-half-is-a-hand-off-not-an-edit). Against a library without it the
+  run is `fds: dup FAIL dup rc=-1 errno=38` and `battery: fds FAIL exit status=0x200`, a line and a
+  status; against the SDK's older one, `fds: inherit FAIL fork rc=-1 errno=38` and `status=0x100`.
 
 **The proof children are forked in a fixed order, hold a fork slot each, and are reaped by pid.**
 The `read(0)` child is the battery's first fork and the `/dev/hvc0` child its second, both through
@@ -584,18 +677,18 @@ the round still ends (chunk 8; the same words — `killed sig=<n>` — follow `e
 FAIL` and `hvc0 FAIL` for those children). What the status check cannot see is a program that exits
 0 having done nothing: for the four that exit 0, their console lines are what prove they ran.
 
-**The end is a line and an exit.** After `spawn` the battery waits for its proof children. When the
-`/dev/hvc0` child has been reaped and the `read(0)` child is the only child left, it prints
-**`minix.rs battery: kbd wait`** once and waits again; when that child is reaped it exits with
-`BATTERY_PASS`. The line is the typed look's gate: what it promises, when it is withheld and why the
-dumper needs `stdin ok` beside it are under
+**The end is a line and an exit.** After the descriptor proofs the battery waits for its proof
+children. When the `/dev/hvc0` child has been reaped and the `read(0)` child is the only child left,
+it prints **`minix.rs battery: kbd wait`** once and waits again; when that child is reaped it exits
+with `BATTERY_PASS`. The line is the typed look's gate: what it promises, when it is withheld and
+why the dumper needs `stdin ok` beside it are under
 [The typed look](./testing-and-markers.md#the-typed-look). **After an abandoned round — or a failed
-wait for `spawn` — the battery never exits with `BATTERY_PASS`**: that status says every child the
-battery forked was reaped, and a round whose `wait` failed left children that may still be alive.
-`kbd wait` is withheld then, so while the `read(0)` child is alive the battery stays blocked behind
-it; and when no proof child is left to wait for it exits with `ENDED_EARLY` (1), which init reports
-as `battery FAIL status=0x100`. A failed `wait` here prints `end FAIL wait rc=-N` (forbidden) and
-exits the same way.
+wait for `spawn` or for a child of the descriptor proofs — the battery never exits with
+`BATTERY_PASS`**: that status says every child the battery forked was reaped, and a round whose
+`wait` failed left children that may still be alive. `kbd wait` is withheld then, so while the
+`read(0)` child is alive the battery stays blocked behind it; and when no proof child is left to
+wait for it exits with `ENDED_EARLY` (1), which init reports as `battery FAIL status=0x100`. A
+failed `wait` here prints `end FAIL wait rc=-N` (forbidden) and exits the same way.
 
 **Without a feeder and a dumper the battery never exits.** Unfed, both proof children stay parked
 and the battery stays in `wait()` behind them, holding three fork slots — its own and theirs — for
@@ -1541,7 +1634,8 @@ waited on:
 - **No grant is held while a read is parked.** The entry is the raw request; each attempt issues a
   fresh magic grant and revokes it before the attempt ends, so a reader nobody types for costs no
   slot of `GRANT_SLOTS`.
-- **`rw::validate` still runs first**, so a malformed read is refused and never parked.
+- **`rw::admit` still runs first** — the access mode, then `rw::validate`'s length and buffer checks
+  — so a read that is malformed, or through a write-only descriptor, is refused and never parked.
 - **Retry on the driver's notification, oldest first, and only that driver's readers** (per driver
   since slice 6.6, C10). A `NOTIFY_MESSAGE` whose kernel-stamped `m_source` is a driver that can say
   `EAGAIN` runs `retry_parked` on that driver's behalf. The entries are taken in sequence order and
@@ -1590,13 +1684,19 @@ waited on:
 - **One entry per proc slot, so the table cannot fill.** A process blocked in `SENDREC` has one
   request outstanding; the table is sized from `NR_SERVED_PROCS` and there is no "too many readers"
   errno. Re-parking replaces the slot's entry and goes to the back of the order.
-- **Two things free an entry besides an answer.** `VFS_PM_EXIT` frees the exiting process's entry
-  *before* its descriptor row is reset, so VFS never replies to a dead endpoint (`ParkTable::free`
-  is host-tested; the call in `do_pm_exit` is not, and no boot kills a parked reader). And
-  `evict_stale(m_source)` runs on every ordinary request: VFS keeps no process table, so a request
-  from a slot is its only evidence of who holds it, and an entry stored there under a different
-  endpoint is a previous occupant's whose exit never arrived. The entry stores the whole endpoint,
-  generation included, and the late reply and the retry's grant are addressed to *it*.
+- **Three things free an entry besides an answer.** `VFS_PM_EXIT` frees the exiting process's entry
+  *before* its descriptor row is emptied, so VFS never replies to a dead endpoint (`ParkTable::free`
+  is host-tested; the call in `do_pm_exit` is not, and no boot kills a parked reader). `VFS_PM_FORK`
+  (slice 7.1) drops whatever is parked in the child's slot — a previous occupant's, if its exit
+  never arrived — and does it **after the request has been judged**, inside `fd::pm_fork_in`, so a
+  refused fork changes neither the rows nor the park table. That is why `fd.rs` knows `ParkTable`:
+  the order "judge, then free" is one pure function's, host-tested, rather than the order of two
+  statements in a handler. `VFS_PM_EXEC` leaves a parked entry alone — a process that execs got
+  there from its `PM_EXEC`, not from a `read` it is blocked in. And `evict_stale(m_source)` runs on
+  every ordinary request: VFS keeps no process table, so a request from a slot is its only evidence
+  of who holds it, and an entry stored there under a different endpoint is a previous occupant's
+  whose exit never arrived. The entry stores the whole endpoint, generation included, and the late
+  reply and the retry's grant are addressed to *it*.
 - **The table is a `main`-frame value handed down by `&mut`**, the `GrantPool` arrangement, not an
   `UnsafeCell` static like `fd.rs` — which is what keeps `park.rs` free of `unsafe` and its host
   tests single-owner.
@@ -1632,28 +1732,77 @@ because the kernel's page-table walk answers `EFAULT` regardless (slice 5.4 — 
 
 ### The fd table
 
-`servers/vfs/src/fd.rs`:
+`servers/vfs/src/fd.rs` and `servers/vfs/src/filp.rs` (two layers since slice 7.1 — see
+[the design](../superpowers/specs/2026-12-26-descriptor-model-design.md); how it works is in
+[the book](../../book/src/servers/overview.md#the-descriptor-table)):
 
-- `NR_FDS` is **VFS-local, not ABI**. Both of its sizings were chosen to keep a failure mode
-  distinguishable: at `4`, the 4th slot made "past the end" and "not open" distinct; raised 4 → 8,
-  it makes "lowest free" and "table full" distinct tests. Rows are sized from `com::NR_SERVED_PROCS`
-  with the usual `const _` guard, and fds 0/1/2 are pre-opened to `CDEV_MINOR_CONSOLE` in every row.
-- `Fd::File { ino, pos }` carries **no cached size** — EOF is `n == 0`, one source of truth, and a
-  cached size is exactly what a write path would invalidate.
-- `Fd::CharDev { dev: CharDriver, minor }` names its driver with an **enum, not an `Endpoint`**,
-  because `DEFAULT_ROW` is a `const`. `CharDriver` has three variants — `Tty`, `Memory`, `Vcon` —
-  and `CharDriver::ALL` lists them once each; iterate that instead of naming drivers in a table or a
-  test. Its tripwire is a `match` with no wildcard, so a new variant does not compile until it is
-  given a place and the test fails until `ALL` has grown.
-- Storage is an interior-mutable `UnsafeCell<[FdRow; N]>` newtype (the `vm/region.rs` shape),
-  **whose rule is never hold a table borrow across a SENDREC**. `Fd` is `Copy`, so the borrow dies
-  at the destructuring `let`.
-- **`resolve_in` takes the rows as a borrowed slice, and that is design-for-change, not style.** The
-  table was an immutable `static` while nothing mutated it (which is how VFS kept zero `unsafe`);
-  taking a borrowed slice is precisely what let it survive the switch to the `UnsafeCell<[FdRow;
-  N]>` newtype untouched. Write a pure table helper that way from the start.
-- **`alloc_in` scans upwards** from fd 3. A `.rposition()` returns 7 and passes every "did I get a
-  descriptor" check (slices 5.4 and 5.8 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
+- **A descriptor is a reference, not an open file.** A row is `[Option<Desc>; NR_FDS]` and a `Desc`
+  is a filp index and a close-on-exec flag; the object, the offset and the access mode are in the
+  `Filp`, with a count of the descriptors that name it. **Anything two descriptors must share goes
+  in the filp; anything they may differ in goes in the `Desc`** — close-on-exec is the only such
+  thing today.
+- **`count == 0` is a free filp, and the only thing that says so.** Every path that adds a
+  descriptor holds a reference and every path that removes one releases it; `fd.rs`'s tests check
+  the whole table after each scenario (every count equals the number of descriptors naming that
+  filp). A new operation on rows gets the same check.
+- **Take the new reference before dropping the old one.** `dup_in` onto an open target holds the
+  source's filp first and closes the target second, so a target that was the last *other* reference
+  to the same filp cannot free it in between. Removing that close moves no boot marker — four host
+  tests are what hold it (7.1's mutation record, plan task 6).
+- **`NR_FDS` (16) and `NR_FILPS` (128) are VFS-local, not ABI.** No client imports either; the
+  battery finds the row's size by filling it ([The battery](#the-battery)). `NR_FDS` was 4, then 8,
+  each sizing chosen to keep two failure modes distinguishable; at 16 it is sized for a shell. Rows
+  are sized from `com::NR_SERVED_PROCS` with the usual `const _` guard.
+- **Every row starts with descriptors 0, 1 and 2 on one console filp** (`CONSOLE_FILP`, read-write,
+  its count three per row), built by `Table::new`, a `const fn`. That default serves only a process
+  the kernel loaded at boot: a forked process's row is filled by `VFS_PM_FORK` and by nothing else,
+  and `VFS_PM_EXIT` leaves a row **empty**, not reset. There is no `DEFAULT_ROW` to put back.
+- **A filp carries no cached size** — EOF is `n == 0`, one source of truth, and a cached size is
+  exactly what a write path would invalidate.
+- `Object::CharDev { dev: CharDriver, minor }` names its driver with an **enum, not an `Endpoint`**,
+  because the table is built in a `const fn`. `CharDriver` (in `filp.rs` now) has three variants —
+  `Tty`, `Memory`, `Vcon` — and `CharDriver::ALL` lists them once each; iterate that instead of
+  naming drivers in a table or a test. Its tripwire is a `match` with no wildcard, so a new variant
+  does not compile until it is given a place and the test fails until `ALL` has grown.
+- **One static, in `fd.rs`**: the filps and the rows are one `Table` in one `UnsafeCell` newtype
+  (the `vm/region.rs` shape), because every operation that changes a row changes a count and two
+  statics would be two borrows to keep from overlapping. `filp.rs` has no static and no `unsafe`.
+  **The rule is never hold a table borrow across a SENDREC.** `resolve` returns an `Open` — filp
+  index, object, offset and mode, `Copy` — so the borrow dies inside the call, and the handler
+  writes the new offset back **by filp index** (`advance`) after the round trip.
+- **Every helper takes the table as a borrow (`*_in(&Table, …)` / `&mut Table`), and that is
+  design-for-change, not style.** The table was an immutable `static` while nothing mutated it
+  (which is how VFS kept zero `unsafe`); the borrowed-slice helpers are what let it survive the
+  switch to an `UnsafeCell` newtype, and then to two layers, with the tests untouched in shape.
+  Write a pure table helper that way from the start. Exactly one test names the live static.
+- **Allocation is lowest-free from 0, scanning upwards** — not from 3: `close(1); open(…)` has to
+  land on 1, which is how a shell redirects. A `.rposition()` returns the top of the row and passes
+  every "did I get a descriptor" check.
+- **`EMFILE` before `ENFILE`.** A full row is the caller's own limit and is reported first when the
+  open-file table is full too (`vacancy_in`; ruling 6).
+- **`VFS_DUP` always names its target; plain `dup` is `F_DUPFD` with argument 0.** No value of
+  `VFS_DUP_NEWFD_OFF` is special: a target outside the row is `EBADF`, `-1` included, and the
+  request never answers `EMFILE`. The first build read `-1` as "the lowest free descriptor", which
+  made C's `dup2(fd, -1)` — `SYS_dup3(fd, -1, 0)` from musl — succeed as a `dup`; review caught it
+  before the C library was written. **Do not put a sentinel in a field that carries a caller's own
+  argument.** `fd.deny` holds it at boot with a target of `-1` twice, in a full row (where the wrong
+  reading says `EMFILE`) and with a hole (where it succeeds).
+- **A request's refusals and their order live in one pure function** — `dup_in` is `VFS_DUP` whole,
+  `fcntl_in` is `VFS_FCNTL` whole — so the handler in `main.rs` is a parse (`desc.rs`), one call and
+  a reply, and the precedence is host-tested with two faults at once. The orders themselves are in
+  the requests' doc comments in `callnr.rs`. The endpoints in the PM-only requests are used for
+  their proc number alone, generation ignored, as `VFS_PM_EXIT`'s always was (ruling 12): VFS keeps
+  no process table to check one against.
+- **The three PM-only requests check `m_source` before they read the payload** (`VFS_PM_EXIT`,
+  `VFS_PM_FORK`, `VFS_PM_EXEC`; `EPERM`). They are the only descriptor requests that name a process
+  in the payload, and the check is what makes that safe. No host test holds the two new gates — the
+  battery's `vfs.pm` probe does.
+- **`[diag vfs] pm-exit freed=N` counts open files freed, not descriptors closed**, and is printed
+  only for N > 0. Until 7.1 it was `pm-exit reset closed=N`. A fork into a row that still held
+  something, and an exec's sweep, print nothing.
+
+(slices 5.4, 5.8 and 7.1 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md) and
+[phase-7-userland.md](../plans/phase-7-userland.md))
 
 ### The device-node table
 
@@ -1677,9 +1826,27 @@ and VFS cannot drift (slice 5.11 — see [phase-5-musl-fs.md](../plans/phase-5-m
 - `O_CREAT | O_TRUNC` on a miss takes the create arm and **stops**, because a fresh file is already
   empty.
 
-So the truncate, when it runs at all, runs **before the descriptor is installed**, and a failure
-never leaves a descriptor onto a half-truncated file (slice 5.10b — see
-[phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
+**The descriptor is allocated before `FS_TRUNC` is sent, and handed back if the truncate fails**
+(slice 5.10b — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)): a caller whose `open` failed
+for want of a descriptor must not find its file emptied, and a failed truncate must not leave a
+descriptor onto a half-truncated file. (This paragraph said the truncate ran *before* the descriptor
+was installed until slice 7.1's documentation pass; `do_open` has always been the other way round.)
+
+Slice 7.1 added three things to `open`:
+
+- **The access mode is recorded and enforced.** `open::validate_flags` returns `OpenFlags { mode,
+  create, truncate, cloexec }`; the mode goes into the filp, for a device node as for a file, and
+  `rw::admit` answers `EBADF` to a `read` through a write-only descriptor or a `write` through a
+  read-only one. **The mode is judged before the length and the buffer**, so a zero-length transfer
+  the wrong way is `EBADF` too (ruling 7) — which is what lets a zero-length `write` serve as "is
+  this descriptor open for writing" (`fds check`). An access mode of 3 is `EINVAL`. There is still
+  no permission check behind any of it.
+- **`O_CLOEXEC` is in `O_KNOWN`** and sets the new descriptor's flag.
+- **A create asks for room first.** `fd::room` is called before `FS_CREATE`, so an `open(O_CREAT)`
+  that is going to fail with `EMFILE` or `ENFILE` leaves no new empty file behind — and it answers
+  ahead of whatever `FS_CREATE` would have said (ruling 15). It is a **check, not a reservation**
+  (ruling 11): nothing can take the entry between the check and `fd::open`, because VFS serves one
+  request at a time and the round trip to MFS in between serves none.
 
 ### Exec staging
 
@@ -1722,12 +1889,13 @@ blocking call on a fifth peer, named by boot endpoint, which is the `vinput < vf
 5.7 and 5.11 — see [phase-5-musl-fs.md](../plans/phase-5-musl-fs.md)).
 
 **`grant_test` comes first — before every blocking call in the prologue, the DS lookups included**
-(slice 6.6). It is VFS's one `ipc_send` to PM, and PM `SENDREC`s VFS (`VFS_PM_EXIT`) as soon as a
-user process dies. If PM is already blocked there when VFS sends, the kernel's cycle check refuses
-the send rather than deadlock, and PM's four grant lines — `grant.test ok`, `copy ok`, `magic ok`,
-`grant.deny ok` — never print. Every blocking call ahead of the send is a window in which a process
-can run and die, and the boot stubs supply one that does: stub D faults by design. Slice 6.6 added a
-fourth DS lookup ahead of `grant_test` and lost the race on 3 stubs-on boots of 3. So:
+(slice 6.6). It is VFS's one `ipc_send` to PM, and PM `SENDREC`s VFS as soon as a user process dies
+(`VFS_PM_EXIT`) — and, since slice 7.1, forks or execs (`VFS_PM_FORK`, `VFS_PM_EXEC`). If PM is
+already blocked there when VFS sends, the kernel's cycle check refuses the send rather than
+deadlock, and PM's four grant lines — `grant.test ok`, `copy ok`, `magic ok`, `grant.deny ok` —
+never print. Every blocking call ahead of the send is a window in which a process can run and die,
+and the boot stubs supply one that does: stub D faults by design. Slice 6.6 added a fourth DS lookup
+ahead of `grant_test` and lost the race on 3 stubs-on boots of 3. So:
 
 - `grant_test` stays the first thing `main` does after building its grant pool; a new lookup, probe
   or peer goes **after** it.

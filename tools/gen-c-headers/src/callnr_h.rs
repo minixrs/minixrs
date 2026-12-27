@@ -103,6 +103,10 @@ fn bands() -> [Band; 9] {
                 ("VFS_EXEC_STAGE", callnr::VFS_EXEC_STAGE),
                 ("VFS_LSEEK", callnr::VFS_LSEEK),
                 ("VFS_PM_EXIT", callnr::VFS_PM_EXIT),
+                ("VFS_DUP", callnr::VFS_DUP),
+                ("VFS_FCNTL", callnr::VFS_FCNTL),
+                ("VFS_PM_FORK", callnr::VFS_PM_FORK),
+                ("VFS_PM_EXEC", callnr::VFS_PM_EXEC),
             ],
         },
         // Base + members + count only, like BDEV and CDEV below: no payload
@@ -380,6 +384,13 @@ pub fn render() -> String {
         "by RAW ADDRESS in the caller, as VFS_OPEN names its path; a zero length at",
         "PM_EXEC_ARGS_LEN_OFF is the request as it was before the block existed.",
         "The PM_WAIT_W* bits equal musl's WNOHANG / WUNTRACED / WCONTINUED.",
+        "",
+        "The VFS_DUP and VFS_FCNTL offsets (slice 7.1) are for the fork's dup, dup3",
+        "and fcntl; both requests carry their descriptor at VFS_FD_OFF. The flag at",
+        "VFS_DUP_FLAGS_OFF and the command at VFS_FCNTL_CMD_OFF are musl's own",
+        "O_CLOEXEC and F_* values, passed through untranslated and defined by its",
+        "<fcntl.h>, not here. VFS_PM_FORK, VFS_PM_EXEC and VFS_PM_EXIT are PM's",
+        "alone, so their payload offsets are not emitted.",
     ]);
     f.define_dec("VFS_FD_OFF", callnr::VFS_FD_OFF as i64);
     f.define_dec("VFS_LEN_OFF", callnr::VFS_LEN_OFF as i64);
@@ -390,6 +401,10 @@ pub fn render() -> String {
     f.define_dec("VFS_WHENCE_OFF", callnr::VFS_WHENCE_OFF as i64);
     f.define_dec("VFS_OFFSET_OFF", callnr::VFS_OFFSET_OFF as i64);
     f.define_dec("VFS_POS_OFF", callnr::VFS_POS_OFF as i64);
+    f.define_dec("VFS_DUP_NEWFD_OFF", callnr::VFS_DUP_NEWFD_OFF as i64);
+    f.define_dec("VFS_DUP_FLAGS_OFF", callnr::VFS_DUP_FLAGS_OFF as i64);
+    f.define_dec("VFS_FCNTL_CMD_OFF", callnr::VFS_FCNTL_CMD_OFF as i64);
+    f.define_dec("VFS_FCNTL_ARG_OFF", callnr::VFS_FCNTL_ARG_OFF as i64);
     f.blank();
     f.define_dec("PM_GETPID_PPID_OFF", callnr::PM_GETPID_PPID_OFF as i64);
     f.define_dec("PM_EXIT_STATUS_OFF", callnr::PM_EXIT_STATUS_OFF as i64);
@@ -598,7 +613,7 @@ mod tests {
                 "{request} itself must be emitted"
             );
         }
-        let offsets: [(&str, i64); 34] = [
+        let offsets: [(&str, i64); 38] = [
             ("VFS_FD_OFF", callnr::VFS_FD_OFF as i64),
             ("VFS_LEN_OFF", callnr::VFS_LEN_OFF as i64),
             ("VFS_BUF_OFF", callnr::VFS_BUF_OFF as i64),
@@ -608,6 +623,10 @@ mod tests {
             ("VFS_WHENCE_OFF", callnr::VFS_WHENCE_OFF as i64),
             ("VFS_OFFSET_OFF", callnr::VFS_OFFSET_OFF as i64),
             ("VFS_POS_OFF", callnr::VFS_POS_OFF as i64),
+            ("VFS_DUP_NEWFD_OFF", callnr::VFS_DUP_NEWFD_OFF as i64),
+            ("VFS_DUP_FLAGS_OFF", callnr::VFS_DUP_FLAGS_OFF as i64),
+            ("VFS_FCNTL_CMD_OFF", callnr::VFS_FCNTL_CMD_OFF as i64),
+            ("VFS_FCNTL_ARG_OFF", callnr::VFS_FCNTL_ARG_OFF as i64),
             ("PM_GETPID_PPID_OFF", callnr::PM_GETPID_PPID_OFF as i64),
             ("PM_EXIT_STATUS_OFF", callnr::PM_EXIT_STATUS_OFF as i64),
             ("PM_WAIT_PID_OFF", callnr::PM_WAIT_PID_OFF as i64),
@@ -887,6 +906,60 @@ mod tests {
                 builder::define_value(&text, name),
                 None,
                 "{name} is a PM-to-kernel payload offset and must not be frozen into the C ABI"
+            );
+        }
+    }
+
+    /// Slice 7.1 emitted the offsets C fills in by hand for `VFS_DUP` and
+    /// `VFS_FCNTL`. The payload offsets of the three requests only PM may send
+    /// are held back — `VFS_PM_EXIT_PROC_OFF` never was emitted, and
+    /// `VFS_PM_FORK`'s and `VFS_PM_EXEC`'s follow it: PM is Rust, VFS answers
+    /// anyone else `EPERM`, and a constant no C reads is better absent than
+    /// frozen under D8. Their request *numbers* are emitted, because the band's
+    /// member-count test demands a row each.
+    ///
+    /// Nor are the values that travel in the emitted fields: `O_CLOEXEC`, the
+    /// `F_*` commands and `FD_CLOEXEC` are musl's `<fcntl.h>`'s, like every
+    /// other open flag, and a second definition here would be a redefinition.
+    #[test]
+    fn the_pm_only_vfs_payload_offsets_are_not_emitted() {
+        let text = render();
+        for name in ["VFS_PM_EXIT", "VFS_PM_FORK", "VFS_PM_EXEC"] {
+            assert!(
+                builder::define_value(&text, name).is_some(),
+                "{name}'s number is emitted; only its payload offset is held back"
+            );
+        }
+        assert!(
+            builder::define_value(&text, "VFS_DUP_NEWFD_OFF").is_some(),
+            "the offsets C fills in are emitted; only PM's are held back"
+        );
+        for name in [
+            "VFS_PM_EXIT_PROC_OFF",
+            "VFS_PM_FORK_PARENT_OFF",
+            "VFS_PM_FORK_CHILD_OFF",
+            "VFS_PM_EXEC_PROC_OFF",
+        ] {
+            assert_eq!(
+                builder::define_value(&text, name),
+                None,
+                "{name} is a PM-to-VFS payload offset and must not be frozen into the C ABI"
+            );
+        }
+        for name in [
+            "O_CLOEXEC",
+            "O_KNOWN",
+            "F_DUPFD",
+            "F_GETFD",
+            "F_SETFD",
+            "F_GETFL",
+            "F_DUPFD_CLOEXEC",
+            "FD_CLOEXEC",
+        ] {
+            assert_eq!(
+                builder::define_value(&text, name),
+                None,
+                "{name} is musl's <fcntl.h>'s to define, not a generated header's"
             );
         }
     }

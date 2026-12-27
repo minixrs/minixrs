@@ -110,7 +110,7 @@ minix.rs fileio: fresh-buf FAIL
 minix.rs fileio: seek-hole FAIL
 # ...and the memory-and-stdio section's checks, in the same form. `exit-reset
 # FAIL` is the leak's own precondition failing: the descriptor fileio leaves
-# open for VFS's exit reset was not 3, so an earlier check leaked one (or the
+# open for VFS to find at its exit was not 3, so an earlier check leaked one (or the
 # open itself failed), and VFS's count would be judging that leak too.
 minix.rs fileio: brk FAIL
 minix.rs fileio: stdio FAIL
@@ -605,3 +605,138 @@ minix.rs spawn: denials FAIL
 # another child -- after which the battery exits with a status init reports
 # as `battery FAIL status=0x100`, the child being unreaped.
 minix.rs battery: spawn FAIL
+
+# Slice 7.1: the descriptor model. PM tells VFS when a process forks, when it
+# has a new image and when it is gone, and reads each answer. Re-derived with
+# tools/derive-fail-markers.sh, as above. None of the three has an `ok` twin,
+# and no healthy boot prints one.
+#
+# `vfs.exit FAIL e=<endpoint> rc=<rc>`: VFS did not take the VFS_PM_EXIT for a
+# process PM had already torn down (`terminate`, after a successful SYS_EXIT),
+# so that process's descriptor row was not emptied; the zombie and the wake of
+# a waiting parent follow all the same. `rc` is VFS's errno or the kernel's
+# for a SENDREC it would not carry -- and the one known cause is the second: a
+# process that dies while VFS, still in its prologue, is blocked sending to PM
+# is answered by the kernel's cycle check instead of deadlocking the two.
+# That is the window 6.6's debt 13 describes, and the demo stubs are what can
+# hit it (stub D faults by design), so this is the line the stubs boots are
+# read for. PM discarded the answer until this slice.
+[diag pm] vfs.exit FAIL
+# `vfs.exec FAIL e=<endpoint> rc=<rc>`: VFS refused the VFS_PM_EXEC for a
+# process whose SYS_EXEC had already succeeded, so its close-on-exec
+# descriptors are still open in the new image. PM releases the process all the
+# same -- it is past the point of no return -- exactly as for `exec.vm FAIL`
+# above, which is VM's refusal at the same point.
+[diag pm] vfs.exec FAIL
+# `exec.release FAIL e=<endpoint> rc=<rc>`: the kernel refused the
+# SYS_PRIVCTL(PRIVCTL_SET_USER) that releases a process a successful SYS_EXEC
+# left frozen. It can never run, so PM ends it through `terminate` with the
+# status of a death by SIGKILL -- its parent then prints its own `killed
+# sig=9` line -- rather than leave it holding a slot and its descriptors. A
+# PM/kernel disagreement about a process the kernel froze one call earlier; no
+# way to provoke one was found, so this line has never been seen. (A PM that
+# never SENDS the release prints nothing at all: the exec'd process stays
+# frozen, and so does everything waiting for it -- on a boot, the battery and
+# every line after its exec.)
+[diag pm] exec.release FAIL
+
+# The battery's descriptor probes (slice 7.1; tests/qemu-boot.expected has
+# their `ok` lines and what each proves). Each prints one line: its `ok`, or
+# `<probe> FAIL <step>` and what the step got -- ` rc=<n>` (what the request
+# answered, signed: a descriptor or a count where an errno was due, or the
+# wrong errno), ` status=0x<hex>` (what a child was reaped with) or ` got=<n>`
+# (an offset, a pid or a count that should have been another). A failed probe
+# does not stop the battery. Re-derived with tools/derive-fail-markers.sh.
+#   fd.inherit FAIL  open | fork | wait | child status= | lseek | rewind |
+#                    read | close | restore | restore-close; and `write rc=`,
+#                    printed by the CHILD when its write through the inherited
+#                    descriptor failed (the parent then prints `child
+#                    status=0x4a00`). `lseek got=0` is a child that did not
+#                    share its parent's open file; `lseek rc=-9` a parent
+#                    whose descriptor did not survive the child's exit.
+#   fd.dup FAIL      open | dup | read-copy | shared-offset | close-original |
+#                    read-after-close | open-target | target-offset | dup2 |
+#                    dup2-offset | dupfd | dupfd-offset | close
+#   fd.mode FAIL     open-, getfl-, read-, read0-, write-, close-wronly;
+#                    open-, getfl-, write-, write0-, read-, eof-, close-rdonly;
+#                    open-, getfl-, close-rdwr; restore | restore-close.
+#                    `read-wronly rc=0` is a read let through a write-only
+#                    descriptor.
+#   fd.deny FAIL     the name of the first probe that was not refused as
+#                    expected, with what it answered (the names are in
+#                    `fd_deny_probe`'s doc comment), or a step of the
+#                    arrangement: open | fill | fill-limit | hole | close.
+#   vfs.pm FAIL      fork | exec -- VFS answered a user process's VFS_PM_FORK
+#                    or VFS_PM_EXEC with something other than EPERM (`rc=-22`
+#                    is a VFS that has lost the check).
+#   fd.cloexec FAIL  from the forked child, before its exec: open |
+#                    open-cloexec | open-third | getfd-plain | getfd-cloexec |
+#                    setfd | getfd-set | exec, each with rc=; from the
+#                    battery: fork | wait | judge status=0x<hex>, the status
+#                    `fds check` was reaped with. 0x6600 is its argument 2,
+#                    the descriptor that should have SURVIVED the exec and
+#                    was closed; 0x6700 and 0x6800 its arguments 3 and 4, the
+#                    descriptor opened O_CLOEXEC and the one marked by F_SETFD,
+#                    still open; 0x4a00 a child that never reached its exec.
+#   fds FAIL         fork | exec (from the child) | wait | exit status=0x<hex>,
+#                    the status /bin/fds was reaped with: the number of its
+#                    first failed step in bits 8..16.
+#                    ***** `fds FAIL exit status=0x200` IS PRINTED BY EVERY
+#                    BOOT UNTIL THE musl FORK IS BUMPED ***** -- step 2, the
+#                    first dup(), which the pinned fork answers ENOSYS. Red by
+#                    design; tests/qemu-boot.expected's `/bin/fds` block has
+#                    the whole of it. Do not remove the line to make a boot
+#                    pass.
+minix.rs battery: fd.inherit FAIL
+minix.rs battery: fd.dup FAIL
+minix.rs battery: fd.mode FAIL
+minix.rs battery: fd.deny FAIL
+minix.rs battery: vfs.pm FAIL
+minix.rs battery: fd.cloexec FAIL
+minix.rs battery: fds FAIL
+
+# /bin/fds's own lines (userland/fds/fds.c, slice 7.1), one family per step
+# and one for its `check` mode. Each is `minix.rs fds: <step> FAIL <what>
+# rc=<n> errno=<n>`: `what` names the call inside the step that answered
+# wrong, `rc` what it returned (for `wait`, the status word), `errno` what it
+# left. The steps print on fd 1, with their `ok` lines; `check` prints on
+# fd 2. The program stops at its first failed step, so a boot prints at most
+# one of the first eight -- and `check FAIL` beside `cloexec FAIL wait` or the
+# battery's `fd.cloexec FAIL judge`, whichever exec'd it.
+#
+# `minix.rs fds: dup FAIL dup rc=-1 errno=38`, with the battery's `fds FAIL
+# exit status=0x200` above, is what a C library with no dup gives: every boot
+# printed the pair until external/musl was bumped to the fork's dup, dup3 and
+# fcntl (2fb2a93a), and none has since (2026-12-27). An SDK-flavour boot still
+# prints `inherit FAIL fork rc=-1 errno=38` and `status=0x100` until tooling
+# rebuilds the SDK's sysroot.
+#   inherit FAIL  open | fork | child-write (from the child) | waitpid | wait |
+#                 lseek | restore
+#   dup FAIL      open-reference | read-reference | open | dup | read-copy |
+#                 shared-offset | close-original | read-after-close
+#   dup2 FAIL     open-reference | read-reference | open | read | open-target |
+#                 target-offset | dup2 | dup2-offset | dup2-self | self-offset |
+#                 dup2-minus1 (dup2(fd, -1) was not -1/EBADF)
+#   dup3 FAIL     open | open-target | dup3 | getfd-copy | getfd-source |
+#                 dup3-self
+#   dupfd FAIL    open-reference | read-reference | open | dupfd | getfd |
+#                 read | shared-offset
+#   setfd FAIL    open | getfd-fresh | setfd | getfd-set | setfd-clear |
+#                 getfd-cleared
+#   getfl FAIL    open | rdonly | wronly | rdwr
+#   cloexec FAIL  open | open-cloexec | fork | exec (from the child) |
+#                 waitpid | wait
+#   check FAIL    usage (rc= the argc, or the index of the argument it could
+#                 not read) | arg<i> -- argv[i] named a descriptor that was
+#                 not as its sign says, rc= and errno= being what a write of
+#                 no bytes through it answered: `+N` wants 0, `-N` wants -1
+#                 and errno 9.
+minix.rs fds: inherit FAIL
+minix.rs fds: dup FAIL
+minix.rs fds: dup2 FAIL
+minix.rs fds: dup3 FAIL
+minix.rs fds: dupfd FAIL
+minix.rs fds: setfd FAIL
+minix.rs fds: getfl FAIL
+minix.rs fds: cloexec FAIL
+minix.rs fds: check FAIL

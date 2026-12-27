@@ -27,11 +27,11 @@
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{FS_PATH_MAX, VFS_FLAGS_OFF, VFS_PATH_LEN_OFF, VFS_PATH_OFF};
 use minixrs_kernel_shared::error::{EFAULT, EINVAL, EISDIR, ENAMETOOLONG};
-use minixrs_kernel_shared::fcntl::{O_ACCMODE, O_CREAT, O_KNOWN, O_RDWR, O_TRUNC};
+use minixrs_kernel_shared::fcntl::{O_ACCMODE, O_CLOEXEC, O_CREAT, O_KNOWN, O_RDWR, O_TRUNC};
 use minixrs_kernel_shared::message::user_range_ok;
 use minixrs_server_rt::{rd_i32, rd_u64};
 
-use crate::fd::Fd;
+use crate::filp::Object;
 
 /// A parsed `VFS_OPEN` request. Field-for-field the payload, with no
 /// interpretation applied.
@@ -93,19 +93,28 @@ pub fn validate(len: i32, path: u64) -> Result<usize, i32> {
 /// What the honoured open flags amount to.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct OpenFlags {
+    /// The access mode — `O_RDONLY`, `O_WRONLY` or `O_RDWR` — which the open
+    /// file keeps and `read` / `write` enforce.
+    pub mode: i32,
     /// Create the file if the lookup says it is not there.
     pub create: bool,
     /// Discard the contents of a file that is there.
     pub truncate: bool,
+    /// Mark the new descriptor close-on-exec.
+    pub cloexec: bool,
 }
 
 /// Check `flags` and reduce them to what this build acts on.
 ///
-/// The **access mode is accepted and ignored**. There is no uid, no gid and no
-/// permission check anywhere in the tree, so honouring it would be a check with
-/// nothing behind it: `open(path, O_RDONLY)` followed by a successful `write` is
-/// what this build does, and refusing the write would be inventing an
-/// authorization model in the one place it could be seen.
+/// The **access mode is kept** (slice 7.1, decision X3): it goes into the open
+/// file, a `read` through a write-only descriptor and a `write` through a
+/// read-only one are `EBADF`, and `F_GETFL` reports it. That is the descriptor
+/// honouring what its opener asked for and nothing more — there is still no
+/// uid, no gid and no permission check at `open`, so any process may open any
+/// file in any mode.
+///
+/// **`O_CLOEXEC` is kept too**, as the new descriptor's close-on-exec flag, on
+/// a device node as on a file.
 ///
 /// **Every other bit is `EINVAL`.** `O_APPEND` is the case that makes this the
 /// right default: silently ignoring it would have a client's appends overwrite
@@ -114,26 +123,31 @@ pub struct OpenFlags {
 ///
 /// The reserved access-mode value `3` needs its own check, because it is *inside*
 /// [`O_ACCMODE`] and therefore inside [`O_KNOWN`]: the mask cannot catch it, and
-/// without this it would read as `O_RDONLY` with a stray bit.
+/// without this it would be recorded as a mode that is neither readable nor
+/// writable.
 pub fn validate_flags(flags: i32) -> Result<OpenFlags, i32> {
     if flags & !O_KNOWN != 0 {
         return Err(EINVAL);
     }
-    if flags & O_ACCMODE > O_RDWR {
+    let mode = flags & O_ACCMODE;
+    if mode > O_RDWR {
         return Err(EINVAL);
     }
     Ok(OpenFlags {
+        mode,
         create: flags & O_CREAT != 0,
         truncate: flags & O_TRUNC != 0,
+        cloexec: flags & O_CLOEXEC != 0,
     })
 }
 
-/// Turn an `FS_LOOKUP` reply's mode into the descriptor entry to install, or the
+/// Turn an `FS_LOOKUP` reply's mode into the kind of object to open, or the
 /// errno to reply.
 ///
 /// Two answers, and the second is the one worth having:
 ///
-/// * A **regular file** becomes an [`Fd::File`] at position 0.
+/// * A **regular file** becomes an [`Object::File`], with the inode left for the
+///   caller to fill in.
 /// * A **directory** is `EISDIR`. Not `EINVAL`, and not silently opened: there is
 ///   no `O_DIRECTORY` and nothing that could read one (no `GETDENTS`), so a
 ///   descriptor onto a directory would be a descriptor every subsequent `read`
@@ -145,13 +159,13 @@ pub fn validate_flags(flags: i32) -> Result<OpenFlags, i32> {
 ///
 /// The mode arrives as an i32 widened from MinixFS's `u16`, so it is masked back
 /// down before the type bits are read.
-pub fn classify(mode: i32) -> Result<Fd, i32> {
+pub fn classify(mode: i32) -> Result<Object, i32> {
     const I_TYPE: u16 = 0o170000;
     const I_REGULAR: u16 = 0o100000;
     const I_DIRECTORY: u16 = 0o040000;
 
     match (mode as u16) & I_TYPE {
-        I_REGULAR => Ok(Fd::File { ino: 0, pos: 0 }),
+        I_REGULAR => Ok(Object::File { ino: 0 }),
         I_DIRECTORY => Err(EISDIR),
         _ => Err(EINVAL),
     }
@@ -160,7 +174,7 @@ pub fn classify(mode: i32) -> Result<Fd, i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minixrs_kernel_shared::fcntl::{O_RDONLY, O_UNKNOWN_BIT, O_WRONLY};
+    use minixrs_kernel_shared::fcntl::{O_CLOEXEC, O_RDONLY, O_UNKNOWN_BIT, O_WRONLY};
     use minixrs_kernel_shared::message::USER_VA_TOP;
     use minixrs_server_rt::{wr_i32, wr_u64};
 
@@ -194,17 +208,18 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_access_mode_honours_nothing_and_is_accepted() {
-        // Accepted and ignored: there is no permission check anywhere in the
-        // tree, so honouring the access mode would be a check with nothing
-        // behind it -- `open(path, O_RDONLY)` then `write` is what this build
-        // does, and pretending otherwise would be theatre.
+    fn a_bare_access_mode_is_accepted_and_reported() {
+        // Kept, not ignored (slice 7.1, X3): the mode comes back out so that
+        // `do_open` can record it in the open file. A `validate_flags` that
+        // dropped it would make every descriptor `O_RDONLY`.
         for mode in [O_RDONLY, O_WRONLY, O_RDWR] {
             assert_eq!(
                 validate_flags(mode),
                 Ok(OpenFlags {
+                    mode,
                     create: false,
-                    truncate: false
+                    truncate: false,
+                    cloexec: false,
                 }),
                 "mode {mode}"
             );
@@ -216,22 +231,39 @@ mod tests {
         assert_eq!(
             validate_flags(O_RDWR | O_CREAT),
             Ok(OpenFlags {
+                mode: O_RDWR,
                 create: true,
-                truncate: false
+                truncate: false,
+                cloexec: false,
             })
         );
         assert_eq!(
-            validate_flags(O_RDWR | O_TRUNC),
+            validate_flags(O_WRONLY | O_TRUNC),
             Ok(OpenFlags {
+                mode: O_WRONLY,
                 create: false,
-                truncate: true
+                truncate: true,
+                cloexec: false,
             })
         );
         assert_eq!(
             validate_flags(O_RDWR | O_CREAT | O_TRUNC),
             Ok(OpenFlags {
+                mode: O_RDWR,
                 create: true,
-                truncate: true
+                truncate: true,
+                cloexec: false,
+            })
+        );
+        // The mode is read out of the word whatever rides beside it: with
+        // every honoured bit set it is still the mode that was asked for.
+        assert_eq!(
+            validate_flags(O_RDONLY | O_CREAT | O_TRUNC | O_CLOEXEC),
+            Ok(OpenFlags {
+                mode: O_RDONLY,
+                create: true,
+                truncate: true,
+                cloexec: true,
             })
         );
     }
@@ -246,6 +278,33 @@ mod tests {
             assert_eq!(validate_flags(flag), Err(EINVAL), "flag {flag:o}");
             assert_eq!(validate_flags(O_RDWR | flag), Err(EINVAL), "flag {flag:o}");
         }
+    }
+
+    #[test]
+    fn o_cloexec_is_accepted_and_reported_beside_every_mode() {
+        // Slice 7.1 (X4): `O_CLOEXEC` is reported — not merely tolerated — and
+        // it changes nothing else in the answer.
+        for mode in [O_RDONLY, O_WRONLY, O_RDWR] {
+            assert_eq!(
+                validate_flags(mode | O_CLOEXEC),
+                Ok(OpenFlags {
+                    mode,
+                    create: false,
+                    truncate: false,
+                    cloexec: true,
+                }),
+                "mode {mode}"
+            );
+            assert_eq!(
+                validate_flags(mode).map(|f| f.cloexec),
+                Ok(false),
+                "mode {mode}"
+            );
+        }
+        // Not an escape from the other refusals: an unknown bit and the
+        // reserved mode are still `EINVAL` with it set.
+        assert_eq!(validate_flags(O_CLOEXEC | O_UNKNOWN_BIT), Err(EINVAL));
+        assert_eq!(validate_flags(O_CLOEXEC | O_ACCMODE), Err(EINVAL));
     }
 
     #[test]
@@ -331,11 +390,12 @@ mod tests {
     }
 
     #[test]
-    fn a_regular_file_becomes_a_descriptor_at_position_zero() {
+    fn a_regular_file_becomes_a_file_object() {
         // The inode is filled in by the caller, which is the one that knows it;
-        // what this decides is the *kind* of descriptor and where it starts.
-        assert_eq!(classify(0o100644), Ok(Fd::File { ino: 0, pos: 0 }));
-        assert_eq!(classify(0o100755), Ok(Fd::File { ino: 0, pos: 0 }));
+        // what this decides is the *kind* of object. Where it starts — offset 0
+        // — is the filp table's business now.
+        assert_eq!(classify(0o100644), Ok(Object::File { ino: 0 }));
+        assert_eq!(classify(0o100755), Ok(Object::File { ino: 0 }));
     }
 
     #[test]
@@ -370,7 +430,7 @@ mod tests {
         for perm in [0, 0o444, 0o777] {
             assert_eq!(
                 classify(0o100000 | perm),
-                Ok(Fd::File { ino: 0, pos: 0 }),
+                Ok(Object::File { ino: 0 }),
                 "perm {perm:o}"
             );
             assert_eq!(classify(0o040000 | perm), Err(EISDIR), "perm {perm:o}");
@@ -379,7 +439,7 @@ mod tests {
         // because the reply field is a widened u16 and nothing above it is ours.
         assert_eq!(
             classify(0x7fff_0000u32 as i32 | 0o100644),
-            Ok(Fd::File { ino: 0, pos: 0 })
+            Ok(Object::File { ino: 0 })
         );
     }
 }

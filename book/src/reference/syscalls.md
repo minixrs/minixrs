@@ -37,27 +37,27 @@ Kernel-call numbers are contiguous from `KERNEL_CALL = 0x600` (`kernel-shared/sr
 still a placeholder stub; slice 6.10 added the nineteenth, `SYS_DEVIO` (`NR_KERN_CALLS` = 19). The
 dispatch table is `kernel/src/system/mod.rs`.
 
-|  Number | Call           | Status | Purpose                                                                 |
-| ------: | -------------- | ------ | ----------------------------------------------------------------------- |
-| `0x600` | `SYS_GETINFO`  | live   | Kernel introspection (see selectors below).                             |
-| `0x601` | `SYS_PRIVCTL`  | live   | Set up a target's privilege slot (`PRIVCTL_SET_USER`).                  |
-| `0x602` | `SYS_FORK`     | live   | Clone a process slot as a frozen child.                                 |
-| `0x603` | `SYS_EXEC`     | live   | Replace a target's image, from the boot archive or a grant (see below). |
-| `0x604` | `SYS_EXIT`     | live   | Full process teardown (address space, endpoint, slot).                  |
-| `0x605` | `SYS_COPY`     | live   | Inter-space copy between two named address spaces.                      |
-| `0x606` | `SYS_SAFECOPY` | live   | Grant-validated copy to or from another process's granted memory.       |
-| `0x607` | `SYS_IRQCTL`   | live   | Claim/release/mask/unmask a driver's interrupt line (see subcodes).     |
-| `0x608` | `SYS_VMCTL`    | live   | VM's paging-mechanism call (see subcalls below).                        |
-| `0x609` | `SYS_SCHEDULE` | live   | Set a process's priority and quantum.                                   |
-| `0x60A` | `SYS_SETALARM` | live   | Arm/cancel a per-process one-shot alarm.                                |
-| `0x60B` | `SYS_TIMES`    | stub   | Process accounting times — placeholder.                                 |
-| `0x60C` | `SYS_DIAGCTL`  | live   | Print inline text to the console (see subcodes below).                  |
-| `0x60D` | `SYS_SETGRANT` | live   | Register the caller's grant table.                                      |
-| `0x60E` | `SYS_SCHEDCTL` | live   | Claim/release a process for a user-space scheduler.                     |
-| `0x60F` | `SYS_KILL`     | live   | Raise a signal on a target (queues toward PM).                          |
-| `0x610` | `SYS_GETKSIG`  | live   | PM: fetch the next process with pending signals.                        |
-| `0x611` | `SYS_ENDKSIG`  | live   | PM: acknowledge signal processing for a target.                         |
-| `0x612` | `SYS_DEVIO`    | live   | A virtio driver's register access inside its own slot (see below).      |
+|  Number | Call           | Status | Purpose                                                                                                                                  |
+| ------: | -------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x600` | `SYS_GETINFO`  | live   | Kernel introspection (see selectors below).                                                                                              |
+| `0x601` | `SYS_PRIVCTL`  | live   | Give a frozen target the user privilege and release it (`PRIVCTL_SET_USER`): a forked child, or a process `SYS_EXEC` has just left held. |
+| `0x602` | `SYS_FORK`     | live   | Clone a process slot as a frozen child.                                                                                                  |
+| `0x603` | `SYS_EXEC`     | live   | Replace a target's image, from the boot archive or a grant, and leave it held (see below).                                               |
+| `0x604` | `SYS_EXIT`     | live   | Full process teardown (address space, endpoint, slot).                                                                                   |
+| `0x605` | `SYS_COPY`     | live   | Inter-space copy between two named address spaces.                                                                                       |
+| `0x606` | `SYS_SAFECOPY` | live   | Grant-validated copy to or from another process's granted memory.                                                                        |
+| `0x607` | `SYS_IRQCTL`   | live   | Claim/release/mask/unmask a driver's interrupt line (see subcodes).                                                                      |
+| `0x608` | `SYS_VMCTL`    | live   | VM's paging-mechanism call (see subcalls below).                                                                                         |
+| `0x609` | `SYS_SCHEDULE` | live   | Set a process's priority and quantum.                                                                                                    |
+| `0x60A` | `SYS_SETALARM` | live   | Arm/cancel a per-process one-shot alarm.                                                                                                 |
+| `0x60B` | `SYS_TIMES`    | stub   | Process accounting times — placeholder.                                                                                                  |
+| `0x60C` | `SYS_DIAGCTL`  | live   | Print inline text to the console (see subcodes below).                                                                                   |
+| `0x60D` | `SYS_SETGRANT` | live   | Register the caller's grant table.                                                                                                       |
+| `0x60E` | `SYS_SCHEDCTL` | live   | Claim/release a process for a user-space scheduler.                                                                                      |
+| `0x60F` | `SYS_KILL`     | live   | Raise a signal on a target (queues toward PM).                                                                                           |
+| `0x610` | `SYS_GETKSIG`  | live   | PM: fetch the next process with pending signals.                                                                                         |
+| `0x611` | `SYS_ENDKSIG`  | live   | PM: acknowledge signal processing for a target.                                                                                          |
+| `0x612` | `SYS_DEVIO`    | live   | A virtio driver's register access inside its own slot (see below).                                                                       |
 
 ### `SYS_GETINFO` selectors
 
@@ -327,22 +327,50 @@ framing. No extra privilege gate is needed: `Priv::k_call_mask` already limits k
 server-grade privileges, and the shared USER privilege has an empty mask, so ordinary user processes
 cannot reach this call.
 
+### The hold after `SYS_EXEC`
+
+A successful `SYS_EXEC` does **not** make its target runnable (slice 7.1). The handler sets
+`RTS_NO_PRIV` on the target — the bit `SYS_FORK` creates a child under — and only then clears the
+`RTS_RECEIVING` it was blocked on while it waited for an answer to its `PM_EXEC`. The order is the
+whole mechanism: the scheduler enqueues a process when its *last* block bit clears, and with the
+freeze already on, clearing the other leaves one. The target is off the run queue with a new image,
+a fresh frame and no reply coming.
+
+The caller releases it with the call it already uses for a forked child,
+`SYS_PRIVCTL(PRIVCTL_SET_USER)`, and that is the only thing that can. For an exec'd process
+`RTS_NO_PRIV` is the one block bit left, so the release is what starts the new image at its entry; a
+forked child is still blocked receiving, and waits for PM's reply as well. `PRIVCTL_SET_USER`
+accepts only a target that is frozen this way — a running process answers `EPERM` — and it writes
+the shared user privilege over whatever the target had. Every process that execs through PM is
+`init` or a descendant of it, all on that privilege already, so the write changes nothing and the
+release is the whole effect.
+
+The hold exists for what PM has to do between "the exec can no longer fail" and "the new image
+runs": tell VFS, which closes the descriptors marked close-on-exec, and tell VM, which drops the old
+image's regions ([`PM_EXEC`](../servers/overview.md#pm-the-process-manager)). Every refusal that
+leaves the target on its old image is made inside `SYS_EXEC`, so PM cannot tell either server before
+the call without having to take it back on every failed exec; and until 7.1 the same call also made
+the target runnable. Forked processes run in the servers' own priority band, so a PM that was
+preempted between `SYS_EXEC` returning and its next send let the new image run first — holding
+descriptors it was never meant to have. A target that is never released stays frozen and keeps its
+slot, which is why PM ends a process whose release the kernel refuses rather than leave it.
+
 ## Server request ranges — live today
 
 Server requests are ordinary IPC `m_type` values, not kernel calls. Each server occupies a distinct
 band below `NOTIFY_MESSAGE` (`0x1000`), const-asserted disjoint in `kernel-shared/src/callnr.rs`:
 
-| Base            | Value   | Server / requests                                                             |
-| --------------- | ------- | ----------------------------------------------------------------------------- |
-| `PM_RQ_BASE`    | `0x700` | PM: `GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC` / `KILL`                     |
-| `VFS_RQ_BASE`   | `0x800` | VFS: `WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE` / `LSEEK` / `PM_EXIT` |
-| `FS_RQ_BASE`    | `0x900` | MFS: `READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC`           |
-| `BDEV_RQ_BASE`  | `0xA00` | block drivers: `READ` / `WRITE` (slice 5.7)                                   |
-| `CDEV_RQ_BASE`  | `0xB00` | character drivers: `WRITE` (slice 5.3) / `READ` (5.11)                        |
-| `VM_RQ_BASE`    | `0xC00` | VM: `PAGEFAULT` / `BRK` / `MMAP` / `MUNMAP` / `FORK`                          |
-| `SEF_RQ_BASE`   | `0xD00` | SEF control: `INIT` / `SIGNAL`                                                |
-| `DS_RQ_BASE`    | `0xE00` | DS: `PUBLISH` / `RETRIEVE` / `CHECK`                                          |
-| `SCHED_RQ_BASE` | `0xF00` | SCHED: `NO_QUANTUM` / `START` / `STOP` / `SET_NICE`                           |
+| Base            | Value   | Server / requests                                                                                                       |
+| --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `PM_RQ_BASE`    | `0x700` | PM: `GETPID` / `FORK` / `EXIT` / `WAIT` / `EXEC` / `KILL`                                                               |
+| `VFS_RQ_BASE`   | `0x800` | VFS: `WRITE` / `OPEN` / `READ` / `CLOSE` / `EXEC_STAGE` / `LSEEK` / `PM_EXIT` / `DUP` / `FCNTL` / `PM_FORK` / `PM_EXEC` |
+| `FS_RQ_BASE`    | `0x900` | MFS: `READSUPER` / `LOOKUP` / `READ` / `WRITE` / `CREATE` / `TRUNC`                                                     |
+| `BDEV_RQ_BASE`  | `0xA00` | block drivers: `READ` / `WRITE` (slice 5.7)                                                                             |
+| `CDEV_RQ_BASE`  | `0xB00` | character drivers: `WRITE` (slice 5.3) / `READ` (5.11)                                                                  |
+| `VM_RQ_BASE`    | `0xC00` | VM: `PAGEFAULT` / `BRK` / `MMAP` / `MUNMAP` / `FORK` / `EXEC`                                                           |
+| `SEF_RQ_BASE`   | `0xD00` | SEF control: `INIT` / `SIGNAL`                                                                                          |
+| `DS_RQ_BASE`    | `0xE00` | DS: `PUBLISH` / `RETRIEVE` / `CHECK`                                                                                    |
+| `SCHED_RQ_BASE` | `0xF00` | SCHED: `NO_QUANTUM` / `START` / `STOP` / `SET_NICE`                                                                     |
 
 The [Servers](../servers/overview.md) chapter documents each request. These minix.rs-specific
 numbers are what actually travels on the wire today — distinct from the MINIX 3 POSIX ABI numbers
@@ -354,15 +382,15 @@ The requests a user process sends PM, with their payloads (offsets within `Messa
 reply's verdict is `m_type`, negative for an errno). The offsets have names in `callnr.rs` and in
 the generated `minixrs/callnr.h`.
 
-| Number  | Request         | Request payload                                                  | Reply                                                          |
-| ------- | --------------- | ---------------------------------------------------------------- | -------------------------------------------------------------- |
-| `0x700` | `PM_GETPID`     | none                                                             | `m_type` = pid; `0..4` the parent's pid                        |
-| `0x701` | `PM_FORK`       | none                                                             | `m_type` = the child's pid in the parent, 0 in the child       |
-| `0x702` | `PM_EXIT`       | `0..4` exit code                                                 | none — the caller is gone                                      |
-| `0x703` | `PM_WAIT`       | `0..4` pid (`-1` or `0`: any child); `4..8` option bits          | `m_type` = the reaped pid, or 0 (`WNOHANG`); `0..4` the status |
-| `0x704` | `PM_EXEC`       | `0..64` path or module name; `64..88` the argument block (below) | none on success — the caller restarts in the new image         |
-| `0x705` | `PM_GRANT_TEST` | VFS's start-up grant demo; `EPERM` to anyone else                | none to VFS                                                    |
-| `0x706` | `PM_KILL`       | `0..4` pid; `4..8` signal (0 probes)                             | `m_type` = 0; none if the caller killed itself                 |
+| Number  | Request         | Request payload                                                  | Reply                                                                          |
+| ------- | --------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `0x700` | `PM_GETPID`     | none                                                             | `m_type` = pid; `0..4` the parent's pid                                        |
+| `0x701` | `PM_FORK`       | none                                                             | `m_type` = the child's pid in the parent, 0 in the child                       |
+| `0x702` | `PM_EXIT`       | `0..4` exit code                                                 | none — the caller is gone                                                      |
+| `0x703` | `PM_WAIT`       | `0..4` pid (`-1` or `0`: any child); `4..8` option bits          | `m_type` = the reaped pid, or 0 (`WNOHANG`); `0..4` the status                 |
+| `0x704` | `PM_EXEC`       | `0..64` path or module name; `64..88` the argument block (below) | none on success — the caller restarts in the new image once PM has released it |
+| `0x705` | `PM_GRANT_TEST` | VFS's start-up grant demo; `EPERM` to anyone else                | none to VFS                                                                    |
+| `0x706` | `PM_KILL`       | `0..4` pid; `4..8` signal (0 probes)                             | `m_type` = 0; none if the caller killed itself                                 |
 
 `PM_EXEC`'s argument block is four fields after the path: `64..72` the block's address in the caller
 (`u64`), `72..80` its length in bytes (`u64`, at most `PM_EXEC_ARGS_MAX` = 4096; 0 means no block),

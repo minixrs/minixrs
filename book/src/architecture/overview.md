@@ -39,7 +39,7 @@ Everything else runs as an ordinary user-space process that communicates only th
 | exec   | read   | fault  | tor    | endpt  | delegation          |
 | exit   | write  | brk    |        | regis- |                     |
 | wait   | lseek  | mmap   |        | try    |                     |
-| signal |        |        |        |        |                     |
+| signal | dup    |        |        |        |                     |
 +--------+--------+--------+--------+--------+---------------------+
 |  Drivers (TTY, memory, VirtIO) and MFS — live; PFS — planned     |
 +------------------------------------------------------------------+
@@ -172,7 +172,7 @@ servers/         pm, vfs, vm, rs, ds, sched
 drivers/         tty, memory, virtio-blk, virtio-console, virtio-input, virtio-net, virtio-gpu,
                  driver-rt (real)
 fs/              mfs (real); pfs (stub — planned)
-userland/        init, battery, worker, bigprog (real); hello, fileio, args, spawn (C programs); sh, coreutils (stubs — planned)
+userland/        init, battery, worker, bigprog (real); hello, fileio, args, spawn, fds (C programs); sh, coreutils (stubs — planned)
 ```
 
 `kernel-shared` is the glue: it defines the `Message` struct, endpoint encoding, call numbers, and

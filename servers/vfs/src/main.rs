@@ -14,6 +14,13 @@
 //! [`do_write`]. Slice 5.8 gives it something to read — a real filesystem behind
 //! [`do_open`] / [`do_read`] / [`do_close`], served by MFS.
 //!
+//! Slice 7.1 makes a descriptor a **reference** to an open file that its
+//! holders share (`fd.rs`, `filp.rs`), and adds the four requests that hand
+//! references out and take them back: [`do_dup`] and [`do_fcntl`] for a
+//! process's own row, [`do_pm_fork`] and [`do_pm_exec`] for PM alone. All four
+//! are bookkeeping in VFS's own tables — none sends anything to MFS or to a
+//! driver.
+//!
 //! ## The write path, and its one copy
 //!
 //! ```text
@@ -155,15 +162,18 @@
 //! per-process AddrSpace at boot by `arch::aarch64::userland::load_boot_server`.
 
 // Freestanding for the real (bare-metal) build, but a normal host binary under
-// `cargo test` (no host tests yet — the SEF/IPC glue is QEMU-verified). The
+// `cargo test`: the pure modules (`fd`, `filp`, `desc`, `open`, `rw`, …) carry
+// the host tests, and the SEF/IPC glue in this file is QEMU-verified. The
 // `_start` shim and panic handler are gated to `not(test)`.
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
 minixrs_abi_note::brand!();
 
+mod desc;
 mod dev;
 mod fd;
+mod filp;
 mod open;
 mod park;
 mod retry;
@@ -180,9 +190,10 @@ use minixrs_kernel_shared::callnr::{
     FS_GRANT_OFF, FS_INO_OFF, FS_LEN_OFF, FS_LOOKUP, FS_MAX_IO, FS_MODE_OFF, FS_PATH_MAX,
     FS_PATH_OFF, FS_POS_OFF, FS_READ, FS_READSUPER, FS_RQ_BASE, FS_SIZE_OFF,
     FS_SUPER_BLOCK_SIZE_OFF, FS_SUPER_BLOCKS_OFF, FS_SUPER_MINOR_OFF, FS_SUPER_ROOT_OFF, FS_TRUNC,
-    FS_WRITE, NR_FS_MSGS, PM_GRANT_TEST, SYS_GETINFO_NAME_LEN, VFS_CLOSE, VFS_EXEC_GRANT_OFF,
-    VFS_EXEC_MAX, VFS_EXEC_STAGE, VFS_FD_OFF, VFS_LSEEK, VFS_OFFSET_OFF, VFS_OPEN, VFS_PM_EXIT,
-    VFS_PM_EXIT_PROC_OFF, VFS_POS_OFF, VFS_READ, VFS_WHENCE_OFF, VFS_WRITE,
+    FS_WRITE, NR_FS_MSGS, PM_GRANT_TEST, SYS_GETINFO_NAME_LEN, VFS_CLOSE, VFS_DUP,
+    VFS_EXEC_GRANT_OFF, VFS_EXEC_MAX, VFS_EXEC_STAGE, VFS_FCNTL, VFS_FD_OFF, VFS_LSEEK,
+    VFS_OFFSET_OFF, VFS_OPEN, VFS_PM_EXEC, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_PM_FORK,
+    VFS_POS_OFF, VFS_READ, VFS_WHENCE_OFF, VFS_WRITE,
 };
 use minixrs_kernel_shared::com::{
     MEM_PROC_NR, MFS_PROC_NR, PM_PROC_NR, TTY_PROC_NR, VCON_PROC_NR, VINPUT_PROC_NR, boot_endpoint,
@@ -203,7 +214,7 @@ use minixrs_server_rt::{
     sef_retrieve_from_ds, sef_startup, sys_copy, wr_i32, wr_u64,
 };
 
-use fd::{CharDriver, Fd};
+use filp::{CharDriver, Object};
 use park::ParkTable;
 use retry::CharPeers;
 
@@ -571,6 +582,12 @@ fn main() -> ! {
             VFS_CLOSE => do_close(caller_e, &msg),
             VFS_LSEEK => do_lseek(caller_e, &mut msg),
             VFS_PM_EXIT => do_pm_exit(caller_e, &msg, &mut parking),
+            // Slice 7.1: the descriptor requests. The first two act on the
+            // caller's own row; the last two are PM's alone.
+            VFS_DUP => do_dup(caller_e, &msg),
+            VFS_FCNTL => do_fcntl(caller_e, &msg),
+            VFS_PM_FORK => do_pm_fork(caller_e, &msg, &mut parking),
+            VFS_PM_EXEC => do_pm_exec(caller_e, &msg),
             VFS_EXEC_STAGE => do_exec_stage(
                 caller_e,
                 &mut msg,
@@ -598,12 +615,14 @@ fn main() -> ! {
 /// 1. The descriptor resolves, through the caller's own row of the fd table. The
 ///    caller is named by the kernel-stamped `m_source`, so a client cannot ask
 ///    about another process's descriptors.
-/// 2. `len < 0` → `EINVAL`. Left unchecked it would widen into a ~16 EiB `u64`
+/// 2. The descriptor is open for writing — else `EBADF` (slice 7.1, X3). Before
+///    the length and the buffer are looked at: [`rw::admit`] holds that order.
+/// 3. `len < 0` → `EINVAL`. Left unchecked it would widen into a ~16 EiB `u64`
 ///    byte count for the grant.
-/// 3. `len == 0` → `0`, a legal empty write. Deliberately *before* the grant, so
+/// 4. `len == 0` → `0`, a legal empty write. Deliberately *before* the grant, so
 ///    a client polling with `len = 0` gets no grant issued at all and cannot use
 ///    it to probe the granting path. TTY applies the same rule one layer down.
-/// 4. The buffer lies in the user address range. This is `user_range_ok`, the
+/// 5. The buffer lies in the user address range. This is `user_range_ok`, the
 ///    no-alignment variant grants use — a `write()` buffer is a byte buffer.
 ///    Defence in depth rather than the load-bearing gate: the kernel's copy
 ///    engine walks the caller's page tables and answers `EFAULT` for anything
@@ -615,6 +634,11 @@ fn main() -> ! {
 /// covering the whole buffer with a payload `offset` that moves each round; a file
 /// descriptor writes to MFS via [`write_file`], a *fresh* grant each round
 /// instead, because the FS band has no grant-offset field.
+///
+/// A file write starts at the **open file's** offset and moves it — the filp's,
+/// so every descriptor that references it (a `dup`, a forked child's copy) sees
+/// the move. The offset is copied out by the resolve and written back by filp
+/// index after the transfer; no borrow of the table is live across the SENDREC.
 ///
 /// Then the grant. `caller_e` is the **kernel-stamped `m_source`** — the one fact
 /// in this whole request a client cannot forge. VFS holds `SYS_PROC`, which is
@@ -632,20 +656,16 @@ fn do_write(
 ) -> i32 {
     let req = rw::parse(msg);
 
+    // The table's borrow ends inside `resolve`: `Open` is a copy of the filp's
+    // index, object, offset and access mode, and nothing is held across the
+    // SENDRECs below.
     let target = match fd::resolve(endpoint_proc(caller_e).get(), req.fd) {
-        Ok(Fd::CharDev { dev, minor }) => Fd::CharDev { dev, minor },
-        // Slice 5.10a: this arm was `EROFS` from 5.8, defined and refused rather
-        // than folded into `Unused` precisely so the write path would land in one
-        // place. It now writes.
-        Ok(Fd::File { ino, pos }) => Fd::File { ino, pos },
-        // `resolve` maps a closed descriptor to `EBADF` itself, so this arm is
-        // unreachable. It exists so a future `Fd` variant shows up as a compile
-        // error to be routed, not a silent fallthrough.
-        Ok(Fd::Unused) => return EBADF,
+        Ok(open) => open,
         Err(e) => return e,
     };
 
-    let len = match rw::validate(req.len, req.buf) {
+    // The access mode first, then the length and the buffer.
+    let len = match rw::admit(rw::Direction::Write, target.flags, req.len, req.buf) {
         Ok(len) => len,
         Err(e) => return e,
     };
@@ -655,8 +675,10 @@ fn do_write(
         return 0;
     }
 
-    match target {
-        Fd::CharDev { dev, minor } => {
+    // No wildcard arm: a new `Object` variant is a compile error here, to be
+    // routed, not a silent fallthrough.
+    match target.object {
+        Object::CharDev { dev, minor } => {
             // The single-copy hop: the grant names the *caller's* memory, so the
             // kernel moves the bytes from the caller straight into the driver —
             // TTY for the console, the memory driver for `/dev/null`/`/dev/zero`,
@@ -670,17 +692,20 @@ fn do_write(
             let _ = grants.revoke(gid);
             written
         }
-        Fd::File { ino, pos } => {
-            let written = write_file(mfs, grants, caller_e, ino, req.buf, len, pos);
+        // Slice 5.10a: this arm was `EROFS` from 5.8, defined and refused
+        // rather than folded into the closed case precisely so the write path
+        // would land in one place. It now writes.
+        Object::File { ino } => {
+            let written = write_file(mfs, grants, caller_e, ino, req.buf, len, target.pos);
             if written > 0 {
                 // Only on real progress: advancing on an error would silently
-                // move the descriptor past bytes nobody wrote. The `do_read`
-                // shape.
-                fd::advance(endpoint_proc(caller_e).get(), req.fd, written as u64);
+                // move the offset past bytes nobody wrote. The `do_read`
+                // shape. Written back by filp index — the caller is blocked, so
+                // the filp it resolved is still the one it holds.
+                fd::advance(target.filp, written as u64);
             }
             written
         }
-        Fd::Unused => EBADF,
     }
 }
 
@@ -845,26 +870,37 @@ fn mount_root(mount: &mut Option<Mount>, mfs: Endpoint) {
 ///    so a payload-supplied source process would let any client read any process's
 ///    memory through VFS. The source is `caller_e`, the kernel-stamped `m_source`,
 ///    and there is no payload field for it.
-/// 4. The device table ([`dev::lookup`]) is checked. A hit returns a
-///    [`Fd::CharDev`] straight away — **before the mount is consulted** — because
+/// 4. The device table ([`dev::lookup`]) is checked. A hit opens an
+///    [`Object::CharDev`] straight away — **before the mount is consulted** — because
 ///    a device open must not need a filesystem; `O_CREAT`/`O_TRUNC` are ignored
 ///    on a hit, Linux's behaviour for a device node (slice 5.11, Z6).
 /// 5. Something is mounted (retried here, not cached — see [`ensure_mounted`]).
 /// 6. MFS resolves the path — a hit optionally through [`open::classify`], a miss
-///    with `O_CREAT` through [`fs_create`] instead — and the mode becomes either a
-///    descriptor entry or an errno.
-/// 7. The entry lands at the caller's lowest free descriptor.
+///    with `O_CREAT` through [`fs_create`] instead — and the mode becomes either
+///    an object to open or an errno. **A create is sent only once
+///    [`fd::room`] has said the open it is for will be given a descriptor and
+///    an open file**: a full row is `EMFILE` and a full open-file table is
+///    `ENFILE` *before* `FS_CREATE`, so neither comes back with a new, empty
+///    file left on the disk. Nothing is reserved — VFS serves nobody else
+///    while it waits on MFS and the caller is blocked here, so the answer
+///    still holds at step 7 ([`fd::room_in`] has the argument and the test
+///    that the two steps cannot disagree).
+/// 7. A new open file lands at the caller's lowest free descriptor — counted
+///    from 0 (slice 7.1, X6). `EMFILE` when the row is full, `ENFILE` when the
+///    open-file table is; for a file this open created, step 6 has already
+///    ruled both out.
 /// 8. `O_TRUNC` on an existing hit runs [`fs_trunc`] **last**, with the descriptor
-///    already allocated and handed back if it fails. An `EMFILE` must not come
-///    back with the file already emptied.
+///    already allocated and handed back if it fails. An `EMFILE` or an `ENFILE`
+///    must not come back with the file already emptied.
 ///
 /// The path buffer is a **local**, not a static: it is 64 bytes, it is written
 /// into by the kernel's copy, and it must not be shared between requests.
 ///
-/// **`Fd::File` gains no flags.** The access mode is ignored, `O_CREAT` and
-/// `O_TRUNC` are consumed here at open time by definition, and every other bit is
-/// refused by [`open::validate_flags`] — so there is nothing left for a
-/// descriptor to remember.
+/// **What the open file and the descriptor remember** (slice 7.1): the access
+/// mode goes into the filp, where `read` and `write` enforce it and `F_GETFL`
+/// reports it; `O_CLOEXEC` goes onto the descriptor. Both on a device node
+/// exactly as on a file. `O_CREAT` and `O_TRUNC` are consumed here at open time
+/// by definition, and every other bit is refused by [`open::validate_flags`].
 #[cfg_attr(test, allow(dead_code))]
 fn do_open(caller_e: Endpoint, msg: &Message, mount: &mut Option<Mount>, mfs: Endpoint) -> i32 {
     let req = open::parse(msg);
@@ -896,8 +932,15 @@ fn do_open(caller_e: Endpoint, msg: &Message, mount: &mut Option<Mount>, mfs: En
     // filesystem. `O_CREAT` and `O_TRUNC` are ignored on a hit, Linux's behaviour
     // for a device node: creating an existing name is a plain open, and
     // truncating a device has no meaning. Every other flag rule already ran.
-    if let Some(entry) = dev::lookup(&path[..len]) {
-        return match fd::alloc(endpoint_proc(caller_e).get(), entry) {
+    // The access mode and `O_CLOEXEC` are recorded for a device node exactly as
+    // for a file (slice 7.1, X3 and X4).
+    if let Some(node) = dev::lookup(&path[..len]) {
+        return match fd::open(
+            endpoint_proc(caller_e).get(),
+            node,
+            flags.mode,
+            flags.cloexec,
+        ) {
             Ok(fd) => fd,
             Err(e) => e,
         };
@@ -907,44 +950,58 @@ fn do_open(caller_e: Endpoint, msg: &Message, mount: &mut Option<Mount>, mfs: En
         return e;
     }
 
+    let proc_nr = endpoint_proc(caller_e).get();
+
     // `O_CREAT` is reached only when the lookup says `ENOENT`, so a create that
     // races nothing still hears `EEXIST` from MFS if the file appeared in
     // between — the strict answer, which is also what `O_EXCL` will need.
+    //
+    // **Room first, then the create.** A caller whose row or whose system's
+    // open-file table is full hears `EMFILE` / `ENFILE` here, with nothing
+    // created: asked the other way round, the open would fail and leave a new
+    // empty file behind it. Only this arm asks — an open of a file that exists
+    // changes nothing before `fd::open` below, which gives the same answer.
     let (ino, mode, created) = match fs_lookup(mfs, &path[..len]) {
         Ok((ino, mode, _size)) => (ino, mode, false),
-        Err(e) if e == ENOENT && flags.create => match fs_create(mfs, &path[..len]) {
-            Ok((ino, mode, _size)) => (ino, mode, true),
-            Err(e) => return e,
-        },
+        Err(e) if e == ENOENT && flags.create => {
+            if let Err(e) = fd::room(proc_nr) {
+                return e;
+            }
+            match fs_create(mfs, &path[..len]) {
+                Ok((ino, mode, _size)) => (ino, mode, true),
+                Err(e) => return e,
+            }
+        }
         Err(e) => return e,
     };
 
     // `classify` runs **before** `FS_TRUNC` is sent, which is what keeps
     // `O_TRUNC` on a directory from ever reaching MFS — where MFS's own `EISDIR`
     // guard would be the only thing between a probe and a freed directory.
-    let entry = match open::classify(mode) {
-        Ok(entry) => entry,
+    let kind = match open::classify(mode) {
+        Ok(kind) => kind,
         Err(e) => return e,
     };
 
-    // **The descriptor is allocated before `FS_TRUNC` runs.** A full table is
-    // `EMFILE`, and a caller that hears its `open` failed has no reason to
-    // believe anything changed — so emptying the file first and *then* refusing
-    // the descriptor would destroy its contents behind a failure. Linux orders it
-    // this way for the same reason.
-    let proc_nr = endpoint_proc(caller_e).get();
-    let fd = match entry {
-        // `classify` decides the *kind* of descriptor; the inode is filled in
+    // **The descriptor is allocated before `FS_TRUNC` runs.** A full row is
+    // `EMFILE` and a full open-file table is `ENFILE`, and a caller that hears
+    // its `open` failed has no reason to believe anything changed — so emptying
+    // the file first and *then* refusing the descriptor would destroy its
+    // contents behind a failure. Linux orders it this way for the same reason.
+    let fd = match kind {
+        // `classify` decides the *kind* of object; the inode is filled in
         // here, because this is the layer that knows it.
-        Fd::File { .. } => match fd::alloc(proc_nr, Fd::File { ino, pos: 0 }) {
-            Ok(fd) => fd,
-            Err(e) => return e,
-        },
-        // No other variant is reachable — `classify` returns only `File` or an
-        // error, and the device arm lives above, before the mount — but routing
-        // it explicitly keeps a new `Fd` variant a compile error here rather than
-        // a silent `EINVAL`.
-        _ => return EINVAL,
+        Object::File { .. } => {
+            match fd::open(proc_nr, Object::File { ino }, flags.mode, flags.cloexec) {
+                Ok(fd) => fd,
+                Err(e) => return e,
+            }
+        }
+        // Not reachable — `classify` returns only `File` or an error, and the
+        // device arm lives above, before the mount — but named rather than
+        // wildcarded, so a new `Object` variant is a compile error here and
+        // not a silent `EINVAL`.
+        Object::CharDev { .. } => return EINVAL,
     };
 
     // `O_CREAT | O_TRUNC` on a missing file takes the create arm and stops there:
@@ -953,9 +1010,9 @@ fn do_open(caller_e: Endpoint, msg: &Message, mount: &mut Option<Mount>, mfs: En
     //
     // The converse of the ordering above still holds: a truncate that fails hands
     // the descriptor back before returning, so the caller is never left holding
-    // one onto a half-truncated file. `close` cannot fail on a descriptor
-    // allocated three lines up, and its errno would say nothing about why the
-    // open did.
+    // one onto a half-truncated file — and the filp it was the only reference
+    // to is freed with it. `close` cannot fail on a descriptor allocated just
+    // above, and its errno would say nothing about why the open did.
     if flags.truncate && !created {
         let rc = fs_trunc(mfs, ino as i32);
         if rc != OK {
@@ -993,6 +1050,12 @@ fn do_open(caller_e: Endpoint, msg: &Message, mount: &mut Option<Mount>, mfs: En
 /// caller hears nothing until [`retry_parked`] has a
 /// real answer for it (R2). Every check above the driver call still runs first,
 /// so a malformed read is refused and never parked.
+///
+/// **The access mode is checked first** (slice 7.1, X3): a read through a
+/// write-only descriptor is `EBADF`, before the length and the buffer are
+/// looked at ([`rw::admit`] holds the order) — and so before anything is
+/// parked. A file read starts at the **open file's** offset and moves it, for
+/// every descriptor that references that filp.
 #[cfg_attr(test, allow(dead_code))]
 fn do_read(
     caller_e: Endpoint,
@@ -1005,23 +1068,17 @@ fn do_read(
     let req = rw::parse(msg);
     let proc_nr = endpoint_proc(caller_e).get();
 
-    // The fd table's borrow ends here: `Fd` is `Copy`, so the destructuring `let`
-    // leaves values behind and nothing is held across the SENDREC below. That is
-    // the rule `fd.rs`'s module note states, and this is the call site it is
-    // about.
+    // The table's borrow ends inside `resolve`: `Open` is `Copy` — the filp's
+    // index and a copy of its object, offset and access mode — so nothing is
+    // held across the SENDREC below. That is the rule `fd.rs`'s module note
+    // states, and this is the call site it is about.
     let target = match fd::resolve(proc_nr, req.fd) {
-        Ok(Fd::File { ino, pos }) => Fd::File { ino, pos },
-        // Slice 5.11 (Z7): routed to its driver, TTY included — the answer is
-        // the driver's, never VFS's guess about it. Slice 6.5 gave TTY a
-        // `CDEV_READ` arm and, with it, the one driver answer VFS does not
-        // relay: `EAGAIN`, handled in the `CharDev` arm below. The virtio
-        // console driver (6.6) gives the same answer for the same reason.
-        Ok(Fd::CharDev { dev, minor }) => Fd::CharDev { dev, minor },
-        Ok(Fd::Unused) => return ReadOutcome::Reply(EBADF),
+        Ok(open) => open,
         Err(e) => return ReadOutcome::Reply(e),
     };
 
-    let len = match rw::validate(req.len, req.buf) {
+    // The access mode first, then the length and the buffer.
+    let len = match rw::admit(rw::Direction::Read, target.flags, req.len, req.buf) {
         Ok(len) => len,
         Err(e) => return ReadOutcome::Reply(e),
     };
@@ -1031,19 +1088,23 @@ fn do_read(
         return ReadOutcome::Reply(0);
     }
 
-    match target {
-        Fd::File { ino, pos } => {
+    // No wildcard arm: a new `Object` variant is a compile error here (the
+    // `do_write` shape).
+    match target.object {
+        Object::File { ino } => {
             let gid = match grants.grant_magic(mfs, caller_e, req.buf, len as u64, CPF_WRITE) {
                 Ok(gid) => gid,
                 Err(e) => return ReadOutcome::Reply(e),
             };
-            let n = fs_read(mfs, ino as i32, gid, len as i32, pos);
+            let n = fs_read(mfs, ino as i32, gid, len as i32, target.pos);
             let _ = grants.revoke(gid);
 
             if n > 0 {
                 // Only on real progress: advancing on an error or on EOF would
-                // silently move the descriptor past bytes nobody read.
-                fd::advance(proc_nr, req.fd, n as u64);
+                // silently move the offset past bytes nobody read. Written back
+                // by filp index: the caller is blocked, so the filp it resolved
+                // is still the one it holds.
+                fd::advance(target.filp, n as u64);
             }
             if n >= 0 {
                 // A file read MFS really served (EOF included), possibly beside
@@ -1052,9 +1113,12 @@ fn do_read(
             }
             ReadOutcome::Reply(n)
         }
-        Fd::CharDev { dev, minor } => {
+        Object::CharDev { dev, minor } => {
             // One round, no loop (the `FS_READ` stance: a short read is legal),
             // and no `fd::advance` — a character device has no position.
+            // Slice 5.11 (Z7): routed to its driver, TTY included — the answer
+            // is the driver's, never VFS's guess about it — with one exception
+            // since slice 6.5: `EAGAIN`, which is never relayed.
             let driver = peers.endpoint(dev);
             let gid = match grants.grant_magic(driver, caller_e, req.buf, len as u64, CPF_WRITE) {
                 Ok(gid) => gid,
@@ -1083,11 +1147,6 @@ fn do_read(
                 ReadOutcome::Reply(EBADF)
             }
         }
-        // `target` is only ever assigned from the `CharDev`/`File` arms of the
-        // `resolve` match above — `Unused` already returned early there — so
-        // this arm is unreachable too; kept so a future `Fd` variant is a
-        // compile error here as well (the `do_write` shape).
-        Fd::Unused => ReadOutcome::Reply(EBADF),
     }
 }
 
@@ -1151,8 +1210,11 @@ fn retry_parked(
     // the SENDREC below.
     while let Some(parked) = parking.table.oldest_after(after) {
         let proc_nr = endpoint_proc(parked.endpoint).get();
-        // `resolve` returns a copy too: the fd table's borrow ends here.
-        let rc = match retry::step(notifier, fd::resolve(proc_nr, parked.fd)) {
+        // `resolve` returns a copy too: the fd table's borrow ends here. Only
+        // the object decides the step; the access mode was judged before the
+        // read was parked and cannot have changed under a blocked caller.
+        let resolved = fd::resolve(proc_nr, parked.fd).map(|open| open.object);
+        let rc = match retry::step(notifier, resolved) {
             retry::Step::Skip => {
                 // Another driver's reader. It stays, and the walk never looks
                 // at it — or at anything older — again.
@@ -1352,8 +1414,11 @@ fn read_whole(
 /// validated, because a `close` that refused a nonzero `len` would be inventing a
 /// rule the request does not have.
 ///
-/// Nothing is sent to MFS: it keeps no per-open state, so there is no node to put
-/// back — which is why the FS band has no `PUTNODE`.
+/// The descriptor's reference to its open file is dropped, and the filp is
+/// freed if that was the last one (slice 7.1) — a `dup` or a forked child's
+/// copy keeps the file open. Nothing is sent to MFS either way: it keeps no
+/// per-open state, so there is no node to put back — which is why the FS band
+/// has no `PUTNODE`.
 #[cfg_attr(test, allow(dead_code))]
 fn do_close(caller_e: Endpoint, msg: &Message) -> i32 {
     let req = rw::parse(msg);
@@ -1366,8 +1431,9 @@ fn do_close(caller_e: Endpoint, msg: &Message) -> i32 {
 /// Serve one `VFS_LSEEK`. Returns `OK` (the new position is in the reply payload
 /// at [`VFS_POS_OFF`] as a `u64`), or `EBADF` / `ESPIPE` / `EINVAL`.
 ///
-/// Pure bookkeeping in the descriptor table — nothing is sent to MFS, which keeps
-/// no per-open state. `reply()` overwrites only `m_type`/`m_source`, so the
+/// Pure bookkeeping in the open-file table — nothing is sent to MFS, which keeps
+/// no per-open state. The offset moved is the **filp's**, so every descriptor
+/// that references it moves with it. `reply()` overwrites only `m_type`/`m_source`, so the
 /// position written here survives to the caller.
 #[cfg_attr(test, allow(dead_code))]
 fn do_lseek(caller_e: Endpoint, msg: &mut Message) -> i32 {
@@ -1385,28 +1451,153 @@ fn do_lseek(caller_e: Endpoint, msg: &mut Message) -> i32 {
 }
 
 /// Serve one `VFS_PM_EXIT`: PM reports `payload[0..4]` (an endpoint) is gone, so
-/// reset its descriptor row. `EPERM` unless the kernel-stamped sender is PM (the
-/// [`do_exec_stage`] check). Emits a diag line only when a descriptor was actually
-/// left open, so a run where nothing leaks is silent.
+/// empty its descriptor row — every descriptor closed, the standard three
+/// included. `EPERM` unless the kernel-stamped sender is PM (the
+/// [`do_exec_stage`] check).
+///
+/// **`pm-exit freed=N` is printed only when the exit freed N > 0 open files** —
+/// filps this process held the *last* reference to, which is a file its final
+/// holder never closed. Not descriptors closed: every process closes three
+/// inherited ones when it exits, and a file a parent or a child still holds
+/// stays open. So a run in which nothing leaks is silent (slice 7.1, X2; the
+/// line was `pm-exit reset closed=N` until then, counting descriptors).
 ///
 /// **A parked read goes first** (slice 6.5): the process may have died blocked
 /// in a console `read()`, and an entry left behind would have VFS reply to a
 /// dead endpoint — or, once the slot is recycled, retry the read against the
-/// next occupant's descriptors. Freed before the row is reset, so there is no
+/// next occupant's descriptors. Freed before the row is emptied, so there is no
 /// moment at which a parked entry points at a row that is already somebody
 /// else's.
+///
+/// **The row is left empty.** Nothing is put back for the next process to
+/// take this proc number: it arrives by fork, and PM's `VFS_PM_FORK` gives it
+/// its parent's descriptors before it can run ([`do_pm_fork`]).
 #[cfg_attr(test, allow(dead_code))]
 fn do_pm_exit(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
     if caller_e != boot_endpoint(PM_PROC_NR) {
         return EPERM;
     }
     let target = rd_i32(msg, VFS_PM_EXIT_PROC_OFF);
-    parking.table.free(endpoint_proc(target).get());
-    let closed = fd::reset(endpoint_proc(target).get());
-    if closed > 0 {
-        diag_fmt(format_args!("pm-exit reset closed={closed}"));
+    let proc_nr = endpoint_proc(target).get();
+    parking.table.free(proc_nr);
+    let freed = fd::exit(proc_nr);
+    if freed > 0 {
+        diag_fmt(format_args!("pm-exit freed={freed}"));
     }
     OK
+}
+
+/// Serve one `VFS_DUP` — `dup2` and `dup3` (slice 7.1, X5). Returns the reply
+/// `m_type`: the new descriptor (`>= 0`), or a negative errno.
+///
+/// The new descriptor is another reference to **the same open file** — one
+/// offset, one access mode — whose close-on-exec flag is the request's. The
+/// request always names it: plain `dup` is [`do_fcntl`]'s `F_DUPFD` with
+/// argument 0, and a target of `-1` here is `EBADF` like any other number
+/// outside the row.
+///
+/// The row is the caller's own, named by the kernel-stamped `m_source`; the
+/// request has no field for it. Every refusal and their order — `EINVAL` for a
+/// flag bit other than `O_CLOEXEC`, `EBADF` for a source that is not open,
+/// `EBADF` for a target outside the row, `EINVAL` for a target that is the
+/// source; never `EMFILE` — is [`fd::dup_in`]'s, where it is tested with two
+/// faults at once. This function adds no check of its own in front of it, on purpose:
+/// one would be a second place for the order to be wrong.
+///
+/// Pure bookkeeping: nothing is sent to MFS or to a driver, neither of which
+/// knows a descriptor exists.
+#[cfg_attr(test, allow(dead_code))]
+fn do_dup(caller_e: Endpoint, msg: &Message) -> i32 {
+    let req = desc::parse_dup(msg);
+    match fd::dup(endpoint_proc(caller_e).get(), req.fd, req.newfd, req.flags) {
+        Ok(newfd) => newfd,
+        Err(e) => e,
+    }
+}
+
+/// Serve one `VFS_FCNTL` (slice 7.1, X6). Returns the reply `m_type`: the
+/// command's result (`>= 0`), or a negative errno.
+///
+/// `F_DUPFD` and `F_DUPFD_CLOEXEC` answer the new descriptor, `F_GETFD` the
+/// descriptor's `FD_CLOEXEC` or 0, `F_SETFD` `OK`, `F_GETFL` the open file's
+/// access mode. **Every other command is `EINVAL`** — `F_SETFL` included —
+/// and not `ENOSYS`: that is the answer for a request VFS does not know, and
+/// it knows this one.
+///
+/// **`EBADF` for a descriptor that is not open comes before the command is
+/// judged**, so an unknown command on a closed descriptor is `EBADF`.
+/// [`fd::fcntl_in`] holds that order and the tests for it; the argument
+/// reaches it at its full 64 bits, so a floor of `1 << 32` is out of range
+/// rather than zero.
+///
+/// The row is the caller's own, by `m_source`, as in [`do_dup`].
+#[cfg_attr(test, allow(dead_code))]
+fn do_fcntl(caller_e: Endpoint, msg: &Message) -> i32 {
+    let req = desc::parse_fcntl(msg);
+    match fd::fcntl(endpoint_proc(caller_e).get(), req.fd, req.cmd, req.arg) {
+        Ok(result) => result,
+        Err(e) => e,
+    }
+}
+
+/// Serve one `VFS_PM_FORK`: PM reports a fork, so the child's row becomes a
+/// copy of its parent's — the same open files, one more reference each, the
+/// close-on-exec flags as they were (slice 7.1, X7). `OK`, `EINVAL` if either
+/// endpoint names a process with no row or the two are one process, and
+/// `EPERM` unless the kernel-stamped sender is PM (the [`do_pm_exit`] check,
+/// made before the payload is read at all).
+///
+/// These two endpoints are the one place a descriptor request takes a process
+/// from its payload, and the `EPERM` above is what makes that safe: anybody
+/// else naming a row would be copying a stranger's open files into it.
+///
+/// **A read parked in the child's slot is dropped first, and nothing at all
+/// changes on a refusal** — neither the rows nor the park table. Both halves
+/// are one call, [`fd::pm_fork`], whose pure body judges the request before it
+/// frees anything; the order is tested there rather than being the order of
+/// two statements here. `parking` is borrowed for that call only.
+///
+/// What the child's row held before — the boot default, or a previous
+/// occupant's leftovers if its exit never arrived — is closed by the copy.
+/// The number of open files that freed is not reported: PM has no use for it
+/// and no boot marker counts it.
+#[cfg_attr(test, allow(dead_code))]
+fn do_pm_fork(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
+    if caller_e != boot_endpoint(PM_PROC_NR) {
+        return EPERM;
+    }
+    let req = desc::parse_pm_fork(msg);
+    let parent = endpoint_proc(req.parent).get();
+    let child = endpoint_proc(req.child).get();
+    match fd::pm_fork(&mut parking.table, parent, child) {
+        Ok(_freed) => OK,
+        Err(e) => e,
+    }
+}
+
+/// Serve one `VFS_PM_EXEC`: PM reports a process has a new image, so every
+/// descriptor in its row marked close-on-exec is closed and the rest are left
+/// exactly as they were (slice 7.1, X8). `OK`, `EINVAL` for an endpoint that
+/// names a process with no row, and `EPERM` unless the kernel-stamped sender
+/// is PM.
+///
+/// PM sends this after the kernel's `SYS_EXEC` has succeeded and **before it
+/// releases the process**, which the kernel holds frozen until then — so the
+/// new image never runs with a descriptor that was marked to be closed.
+///
+/// A parked read is **not** touched, unlike in [`do_pm_exit`] and
+/// [`do_pm_fork`]: a process that execs got here from its `PM_EXEC`, not from
+/// a `read` it is still blocked in, and the slot's occupant does not change.
+#[cfg_attr(test, allow(dead_code))]
+fn do_pm_exec(caller_e: Endpoint, msg: &Message) -> i32 {
+    if caller_e != boot_endpoint(PM_PROC_NR) {
+        return EPERM;
+    }
+    let target = desc::parse_pm_exec(msg);
+    match fd::exec(endpoint_proc(target).get()) {
+        Ok(_closed) => OK,
+        Err(e) => e,
+    }
 }
 
 /// Issue one `FS_READSUPER` and decode the geometry it reports.
@@ -1915,10 +2106,13 @@ fn reply(target_e: Endpoint, msg: &mut Message, m_type: i32) {
 /// `ipc_send` blocks until PM's receive loop picks the message up, so the demo
 /// needs no assumption about the two servers' SEF init ordering. It does need
 /// one about **PM not already waiting on VFS**. Slice 5.9 made PM a client of
-/// VFS (`VFS_EXEC_STAGE`, and `VFS_PM_EXIT` on every exit), and a PM blocked in
-/// either SENDREC when this send arrives is a cycle, which the kernel refuses
-/// rather than deadlocks. No `PM_EXEC` can precede the prologue, but an exit
-/// can: a boot stub that faults while VFS is blocked on DS. So `main` calls this
+/// VFS (`VFS_EXEC_STAGE`, and `VFS_PM_EXIT` on every exit; since slice 7.1
+/// `VFS_PM_FORK` on every fork and `VFS_PM_EXEC` on every exec too), and a PM
+/// blocked in any of those SENDRECs when this send arrives is a cycle, which
+/// the kernel refuses rather than deadlocks. No `PM_EXEC` and no `PM_FORK` can
+/// precede the prologue — `init`'s first act is a write through VFS, which
+/// waits for the receive loop — but an exit can: a boot stub that faults while
+/// VFS is blocked on DS. So `main` calls this
 /// **before its DS lookups** (slice 6.6 — a fourth lookup made the stub win
 /// every time), and a refused send is printed, never discarded.
 ///

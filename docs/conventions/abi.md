@@ -251,6 +251,73 @@ Slice 6.8 added a keyboard driver and a second kind of CDEV client, and moved no
 
 (slice 6.8 — see [the design](../superpowers/specs/2026-11-27-virtio-input-design.md))
 
+Slice 7.1 (2026-12-26) made the next deliberate change — the descriptor calls, **additive**: four
+new numbers in free slots of the VFS band and new values in `fcntl.rs`. No existing value moved.
+
+- **Four requests, `VFS_RQ_BASE + 7..=10`, bumping `NR_VFS_MSGS` 7→11.**
+
+  | Number  | Request       | Payload                                                                                                                                                | Reply `m_type`                    |
+  | ------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------- |
+  | `0x807` | `VFS_DUP`     | `VFS_FD_OFF` (0, i32) the source; `VFS_DUP_NEWFD_OFF` (4, i32) the target, always a descriptor number; `VFS_DUP_FLAGS_OFF` (8, i32) `0` or `O_CLOEXEC` | the new descriptor, or an errno   |
+  | `0x808` | `VFS_FCNTL`   | `VFS_FD_OFF` (0, i32); `VFS_FCNTL_CMD_OFF` (4, i32); `VFS_FCNTL_ARG_OFF` (8, u64, 8-aligned)                                                           | the command's result, or an errno |
+  | `0x809` | `VFS_PM_FORK` | `VFS_PM_FORK_PARENT_OFF` (0, i32) and `VFS_PM_FORK_CHILD_OFF` (4, i32), endpoints                                                                      | `OK` or an errno                  |
+  | `0x80A` | `VFS_PM_EXEC` | `VFS_PM_EXEC_PROC_OFF` (0, i32), an endpoint                                                                                                           | `OK` or an errno                  |
+
+  `VFS_DUP` is `dup2` and `dup3`, and **always names its target**: a target outside the row is
+  `EBADF`, every negative value included, and a target equal to the source is `EINVAL` (`dup3`'s
+  rule — `dup2(fd, fd)` is the C library's to answer). **Plain `dup` is `VFS_FCNTL` with `F_DUPFD`
+  and argument 0**, POSIX's definition of it. (The slice first gave `VFS_DUP` a target of `-1`
+  meaning "the lowest free descriptor"; review removed it before anything was released, because musl
+  issues `dup2(fd, -1)` as `SYS_dup3(fd, -1, 0)` and C requires `EBADF` there. **A payload field
+  that carries a caller's own argument has no spare value for a sentinel** — every value of it is
+  something a C program can pass.) `VFS_FCNTL` serves `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`,
+  `F_SETFD` and `F_GETFL`, and answers `EINVAL` to every other command, `F_SETFL` included.
+  `VFS_PM_FORK` and `VFS_PM_EXEC` are **PM-only** (`EPERM` otherwise, off the kernel-stamped
+  `m_source`), like `VFS_PM_EXIT`. Each request's errnos and their precedence are in its doc comment
+  in `callnr.rs`, which is their one home.
+- **New values in `kernel-shared::fcntl`, all musl's aarch64 numbers:** `O_CLOEXEC` (`0o2000000`),
+  which joins `O_KNOWN`; the commands `F_DUPFD` (0), `F_GETFD` (1), `F_SETFD` (2), `F_GETFL` (3) and
+  `F_DUPFD_CLOEXEC` (1030); and `FD_CLOEXEC` (1). They are musl's because the shim passes `openat`'s
+  flags, `dup3`'s flags and `fcntl`'s command through untranslated. `O_KNOWN`'s own value changes
+  with the new bit; that is a derived mask no C header emits, and the freeze's "no value moves" is
+  read as not covering it (the slice's ruling 2).
+- **What is emitted to C and what is not.** Emitted into `callnr.h`: the four request numbers — the
+  band's member-count test demands a row each — and the four offsets C fills in by hand,
+  `VFS_DUP_NEWFD_OFF`, `VFS_DUP_FLAGS_OFF`, `VFS_FCNTL_CMD_OFF` and `VFS_FCNTL_ARG_OFF` (both
+  requests carry their descriptor at the existing `VFS_FD_OFF`). **Not emitted: the PM-only payload
+  offsets** — `VFS_PM_FORK_PARENT_OFF`, `VFS_PM_FORK_CHILD_OFF`, `VFS_PM_EXEC_PROC_OFF`, as
+  `VFS_PM_EXIT_PROC_OFF` never was: PM is Rust, and a constant no C reads is better absent than
+  frozen. **Nor `O_CLOEXEC`, `O_KNOWN`, any `F_*` or `FD_CLOEXEC`**: musl's `<fcntl.h>` owns them,
+  as it owns every other open flag, and a second definition would be a redefinition. `fcntl.rs` pins
+  each by a literal `const _`, and the fork's shim is to `_Static_assert` the same numbers.
+  `the_pm_only_vfs_payload_offsets_are_not_emitted` in `tools/gen-c-headers/src/callnr_h.rs` names
+  all of them.
+- **Behaviour that changed on existing numbers, without a value moving.** `VFS_OPEN` accepts
+  `O_CLOEXEC`, where it answered `EINVAL` for the bit, and **records the access mode**: a `VFS_READ`
+  through a write-only descriptor and a `VFS_WRITE` through a read-only one are now `EBADF`, judged
+  before the length. A full open-file table is a new refusal of `VFS_OPEN`, `ENFILE`. `VFS_PM_EXIT`
+  empties the row instead of resetting it to three console descriptors, and a forked process starts
+  with its parent's descriptors instead of that default. And a successful **`SYS_EXEC` no longer
+  makes its target runnable** — it leaves it frozen for the caller to release with
+  `SYS_PRIVCTL(PRIVCTL_SET_USER)` ([`kernel.md`](./kernel.md#exec--the-kernel-call)); PM is the one
+  caller of both and no C reaches either. A C program sees the VFS ones without being relinked:
+  `open(…, O_CLOEXEC)` succeeds where it failed, a `read` through a write-only descriptor fails
+  where it worked, and a forked child has its parent's files.
+- **The D8 ruling is "additive" (7.1's X10).** No `Message` layout, call number, endpoint or errno
+  value changed; `EMFILE` and `ENFILE` were already in `error.rs`. It is an ABI-bump PR all the
+  same, because C on the other side has to follow: the fork needs cases for `SYS_dup`, `SYS_dup3`
+  and `SYS_fcntl`.
+- **The hand-off.** The fork's half is
+  [`2026-12-26-descriptor-model-musl.md`](../superpowers/plans/2026-12-26-descriptor-model-musl.md)
+  and the SDK sysroot's is
+  [`2026-12-26-descriptor-model-tooling.md`](../superpowers/plans/2026-12-26-descriptor-model-tooling.md),
+  under [the rule below](#the-forks-half-is-a-hand-off-not-an-edit). The fork's commit is
+  `2fb2a93a`, which `external/musl` pins from the same PR through its merge `1d83e6ab` on the port
+  branch; until that bump the branch was red on exactly what needs the new C — `/bin/fds` from its
+  second step on — and the SDK flavour stays red until the tooling half is executed.
+
+(slice 7.1 — see [the design](../superpowers/specs/2026-12-26-descriptor-model-design.md))
+
 ## Grant ABI (D4)
 
 `kernel-shared/src/grant.rs` defines the cross-address-space copy ABI: a flat `#[repr(C)]`
@@ -379,12 +446,18 @@ holds for the tooling repo). An ABI change that needs C on the other side goes i
 2. the fork's edits are written here as a **dated hand-off plan**,
    `docs/superpowers/plans/YYYY-MM-DD-<topic>-musl.md` — the wire as the generated header names it,
    the edits, the verification, the commit — and nothing in `external/musl` is touched
-   ([chunk 8's](../superpowers/plans/2026-12-23-processes-from-c-musl.md) is the model);
+   ([chunk 8's](../superpowers/plans/2026-12-23-processes-from-c-musl.md) is the model;
+   [slice 7.1's](../superpowers/plans/2026-12-26-descriptor-model-musl.md) is the second);
 3. a **separate session in the fork's own checkout** executes it against this branch's generated
    headers and signs its own commit; the user pushes it;
 4. this branch bumps the `external/musl` submodule to that commit **in the same PR** as the ABI
    change, rebuilds with `tools/build-musl.sh --force` (the stamp keys on the musl SHA and the
    toolchain, so a header-only ABI change does not invalidate it), and only then boots the C proof.
+
+The hand-off names its **branch point as the commit `external/musl` pins**, not the fork's port
+branch: the pin can be ahead of that branch when an earlier bump has not been merged there (7.1's
+was). Once the fork merges its half, **re-pin to the merge on the port branch** in the same PR, so
+the pin does not hang on a feature branch that will be deleted; rebuild and boot once more on it.
 
 Until step 4 the branch is red on whatever needs the new C: a program built against the old pin
 compiles — the libc calls exist and answer `ENOSYS` — and fails at run time. Write the program so
@@ -406,7 +479,8 @@ gives the rule for all of them:
   deliberate change is `0.3.0`, published by Phase 7's own close-out, and **the process calls of
   `phase-7-prep.md`'s chunk 8 are its first content**: `PM_KILL`, the `PM_EXEC` argument block,
   `PM_WAIT`'s pid and options, the named PM offsets, and the additive `wstatus` module — recorded
-  under `CHANGELOG.md`'s Unreleased heading, with no crate version bumped by that PR.
+  under `CHANGELOG.md`'s Unreleased heading, with no crate version bumped by that PR. Slice 7.1's
+  descriptor calls (above) are recorded there the same way.
 
 The registry trails `main` between releases by design: a release is cut at each phase close. An
 ABI-bump PR therefore does **not** bump the crate version itself; it adds a line to

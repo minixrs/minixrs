@@ -43,8 +43,9 @@ as a banner over I4 and I9 that still described the driver-side probe H2 replace
 it.
 
 **Before naming a decision series, grep the docs for the letter.** `D`, `H` and `J` are the phase
-decisions, and `L`, `S`, `T`, `N`, `W` and `Q` are in use too (`L1`–`L3` are page-table levels).
-Phase 7's series was first drafted as `L1`–`L14` and had to be relabelled.
+decisions, and `L`, `S`, `T`, `N`, `W`, `Q` and `X` are in use too (`L1`–`L3` are page-table levels;
+`X1`–`X12` are slice 7.1's). Phase 7's series was first drafted as `L1`–`L14` and had to be
+relabelled.
 
 Two habits from 5.10a worth keeping, both of which caught real defects that slice-level review
 missed. **Give a fresh reviewer the diff as a file** and ask it to verify arithmetic by hand rather
@@ -126,7 +127,10 @@ are actually carried out.
    tasks. Each task lists its files, names the test or marker that proves it, and ends in its own
    signed, signed-off commit. The last task is always documentation, trackers and the whole-branch
    sweep. **The plan is not authority:** when a review finding contradicts the plan, the spec wins
-   and the plan is corrected in the same branch.
+   and the plan is corrected in the same branch. **Order the tasks so each one boots:** a task that
+   takes a default away comes after the task that supplies its replacement (7.1's plan emptied a
+   dead process's descriptors two tasks before `fork` handed a child its own, and needed a temporary
+   bridge to keep the boot alive between them).
 3. **Build test-first.** Write or name the failing check before the implementation — a host `cargo
    test` for logic in a host-testable crate, a QEMU boot marker for kernel and server behaviour (the
    kernel has no host tests; see [`kernel.md`](./kernel.md)). Debug by finding the root cause before

@@ -126,6 +126,19 @@ pub const ROOTFS_ARGS_PATH: &str = "/bin/args";
 /// no C header carries these paths.
 pub const ROOTFS_SPAWN_PATH: &str = "/bin/spawn";
 
+/// Path of the descriptor proof inside the root image (slice 7.1, spec X11):
+/// `userland/fds`, the C program that shares an offset across `fork`, makes
+/// and marks descriptors with `dup` / `dup2` / `dup3` / `fcntl`, and execs
+/// itself as `fds check …` to see which descriptors an exec closed — through
+/// musl, onto VFS and PM.
+///
+/// Built and packed exactly like [`ROOTFS_HELLO_PATH`] — the same toolchain
+/// flavour, the same `worker` ELF under this name in the sysroot-absent
+/// fallback. **Not a rotation entry**: the battery execs it after its rotation
+/// has ended, once bare and once in `check` mode from its `fd.cloexec` probe.
+/// `fds.c` spells this path out for itself; no C header carries these paths.
+pub const ROOTFS_FDS_PATH: &str = "/bin/fds";
+
 /// Path of the greppable message-of-the-day file.
 pub const ROOTFS_MOTD_PATH: &str = "/etc/motd";
 
@@ -466,8 +479,8 @@ pub const ROOTFS_LEAK_PROBES: usize = ROOTFS_IMAGE_BLOCKS as usize;
 /// truncated and rewritten every `fileio` exec, so it never holds more). Checked
 /// against the *built* image by `kernel/build.rs`, for the reason that check
 /// already carries: the image's largest files are the C programs (`/bin/hello`,
-/// `/bin/fileio`, `/bin/args`, `/bin/spawn`), whose sizes are a property of the
-/// toolchain flavour, so no unit test over a fixture measures this image.
+/// `/bin/fileio`, `/bin/args`, `/bin/spawn`, `/bin/fds`), whose sizes are a property of
+/// the toolchain flavour, so no unit test over a fixture measures this image.
 pub const ROOTFS_RUNTIME_ZONES: usize = ROOTFS_SCRATCH_GROWTH_ZONES + 5 + ROOTFS_SEEKHOLE_ZONES;
 
 /// Inodes the boot-time probes allocate at runtime: `/etc/new`, `/full/new` and
@@ -740,6 +753,7 @@ mod tests {
             ROOTFS_FILEIO_PATH,
             ROOTFS_ARGS_PATH,
             ROOTFS_SPAWN_PATH,
+            ROOTFS_FDS_PATH,
             ROOTFS_MOTD_PATH,
             ROOTFS_PATTERN_PATH,
             ROOTFS_SCRATCH_PATH,

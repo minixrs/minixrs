@@ -24,6 +24,24 @@
 //! a `wait` this child satisfies. The status tells an exit from a death: the
 //! exit code in bits 8..16, or the signal number in the low seven bits.
 //!
+//! PM itself is a fourth caller, on a path no healthy boot takes: a process
+//! that exec'd and that the kernel then refused to release can never run, so
+//! [`handle_exec`] ends it, with the status of a `SIGKILL`.
+//!
+//! ## What VFS is told (slice 7.1)
+//!
+//! VFS keeps each process's descriptors, and PM is the only one who knows
+//! when a process begins, changes image or ends — so PM tells it, three
+//! times, each a `SENDREC` whose answer PM reads:
+//!
+//! * [`vfs_pm_fork`] — in [`handle_fork`], while the child is still frozen:
+//!   the child's descriptors become its parent's. A refusal fails the fork.
+//! * [`vfs_pm_exec`] — in [`handle_exec`], after `SYS_EXEC` has succeeded and
+//!   before the new image is released: the close-on-exec descriptors go. A
+//!   refusal is traced; the process is released all the same.
+//! * [`vfs_pm_exit`] — in [`terminate`], after `SYS_EXIT`: the row is emptied.
+//!   A refusal is traced.
+//!
 //! There are no handlers and no masks, so a signal has only its default
 //! disposition ([`mproc::disposition`]): most terminate, the POSIX-ignored four
 //! and the four stop signals do nothing. Boot servers and `init`
@@ -88,8 +106,9 @@ use minixrs_kernel_shared::callnr::{
     PM_KILL_PID_OFF, PM_KILL_SIG_OFF, PM_WAIT, PM_WAIT_OPTIONS_OFF, PM_WAIT_PID_OFF,
     PM_WAIT_STATUS_OFF, PRIVCTL_SET_USER, SAFECOPY_FROM, SAFECOPY_TO, SCHEDULING_START,
     SCHEDULING_STOP, SYS_ENDKSIG, SYS_EXEC, SYS_EXIT, SYS_FORK, SYS_GETINFO_NAME_LEN, SYS_GETKSIG,
-    SYS_PRIVCTL, VFS_EXEC_GRANT_OFF, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_PM_EXIT,
-    VFS_PM_EXIT_PROC_OFF, VM_EXEC, VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK,
+    SYS_PRIVCTL, VFS_EXEC_GRANT_OFF, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_PM_EXEC,
+    VFS_PM_EXEC_PROC_OFF, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_PM_FORK, VFS_PM_FORK_CHILD_OFF,
+    VFS_PM_FORK_PARENT_OFF, VM_EXEC, VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK,
 };
 use minixrs_kernel_shared::com::{
     INIT_PROC_NR, SCHED_PROC_NR, SYSTEM, VFS_PROC_NR, VM_PROC_NR, boot_endpoint,
@@ -100,6 +119,7 @@ use minixrs_kernel_shared::error::{
 };
 use minixrs_kernel_shared::grant::{CPF_READ, grant_id};
 use minixrs_kernel_shared::ipc_const::NOTIFY_MESSAGE;
+use minixrs_kernel_shared::signal::SIGKILL;
 use minixrs_server_rt::{
     GrantPool, SefConfig, buf_addr, diag_fmt, rd_i32, rd_u64, sef_publish_to_ds,
     sef_retrieve_from_ds, sef_startup, sys_copy, sys_safecopy, wr_i32, wr_u64,
@@ -212,10 +232,10 @@ fn main() -> ! {
         }
         match msg.m_type {
             PM_GETPID => handle_getpid(&mut msg),
-            PM_FORK => handle_fork(system, vm, sched, &mut msg),
+            PM_FORK => handle_fork(system, vm, sched, vfs, &mut msg),
             PM_EXIT => handle_exit(system, sched, vfs, &msg),
             PM_WAIT => handle_wait(&mut msg),
-            PM_EXEC => handle_exec(system, vfs, vm, &mut msg),
+            PM_EXEC => handle_exec(system, sched, vfs, vm, &mut msg),
             PM_KILL => handle_kill(system, sched, vfs, &mut msg),
             // Define and refuse: the demo request is VFS's alone, and anyone
             // else asking gets its own errno, not the unknown-request one.
@@ -276,16 +296,37 @@ fn handle_getpid(msg: &mut Message) {
 }
 
 /// Handle `PM_FORK`: create a child of the caller. PM allocates a child slot,
-/// then drives the whole tree — `SYS_FORK` (kernel clones the frozen child +
-/// its address space), `VM_FORK` (VM clones the region set), `SCHEDULING_START`
-/// (SCHED schedules the still-frozen child), and `SYS_PRIVCTL(PRIVCTL_SET_USER)`
-/// (release the freeze; the child stays a blocked receiver). Finally PM wakes
-/// **both** halves of the shared blocked SENDREC: the child's reply carries
-/// `m_type = 0`, the parent's carries the child pid. The ordering is deliberate
-/// — release before the replies, and the replies last — so the child cannot run
-/// until its identity, memory, and scheduling are fully set up.
+/// then drives the whole tree, in this order:
+///
+/// 1. `SYS_FORK` — the kernel clones the frozen child and its address space;
+/// 2. `VM_FORK` — VM clones the region set;
+/// 3. `SCHEDULING_START` — SCHED schedules the still-frozen child;
+/// 4. `VFS_PM_FORK` — VFS gives the child its parent's descriptors (slice 7.1,
+///    X7);
+/// 5. `SYS_PRIVCTL(PRIVCTL_SET_USER)` — release the freeze; the child stays a
+///    blocked receiver;
+/// 6. the replies to **both** halves of the shared blocked SENDREC: the
+///    child's carries `m_type = 0`, the parent's the child pid.
+///
+/// The ordering is deliberate — release before the replies, and the replies
+/// last — so the child cannot run until its identity, memory, scheduling and
+/// descriptors are fully set up. VFS is told at step 4 and not later for the
+/// same reason: the child is frozen, so it cannot issue a request against a
+/// row VFS has not filled yet, and the parent is blocked in this very
+/// `PM_FORK`, so the row being copied cannot change under the copy.
+///
+/// **Every step is checked, and a refusal undoes the ones before it** and
+/// answers the parent the errno: `SYS_EXIT` of the child and
+/// [`mproc::cleanup`] of its slot, with `SCHEDULING_STOP` first once SCHED has
+/// been told (steps 4 and 5). A refused `VFS_PM_FORK` changed nothing in VFS
+/// and needs no undoing. **A refused release does**: by then VFS has filled
+/// the child's row with references to the parent's open files, so the
+/// rollback sends `VFS_PM_EXIT` for the child after its `SYS_EXIT` — the order
+/// [`terminate`] keeps — and reads the answer as `terminate` does (`[diag pm]
+/// vfs.exit FAIL e=… rc=…`). Without it the dead child's row would hold those
+/// files open until some later fork happened to take the slot.
 #[cfg_attr(test, allow(dead_code))]
-fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, msg: &mut Message) {
+fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Message) {
     let parent_e = msg.m_source;
     let Some(parent_slot) = usize::try_from(endpoint_proc(parent_e).get()).ok() else {
         return reply(parent_e, msg, EINVAL);
@@ -325,6 +366,20 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, msg: &mut Messag
         return reply(parent_e, msg, src);
     }
 
+    // VFS: the child's descriptor row becomes a copy of the parent's. Now —
+    // after SCHED, before the release — because the child is still frozen and
+    // cannot have asked VFS for anything yet. A refusal fails the fork, rolled
+    // back exactly as a failed release is below: stop SCHED first (endpoint
+    // still valid), then tear the child down. VFS changed nothing when it
+    // refused, so there is nothing of its to undo.
+    let frc = vfs_pm_fork(vfs, parent_e, child_e);
+    if frc != OK {
+        let _ = sched_stop(sched, child_e);
+        let _ = sys_exit(system, child_e);
+        mproc::cleanup(child_slot);
+        return reply(parent_e, msg, frc);
+    }
+
     // Release the freeze; the child stays RTS_RECEIVING — a blocked receiver,
     // off the run queue — until its reply below clears the last block bit. On
     // failure roll back in [`terminate`]'s order — stop SCHED first (endpoint still
@@ -332,10 +387,20 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, msg: &mut Messag
     // is never recorded as "live" (which would hang the parent's `wait()`
     // forever). Both calls are boot-server-backed and don't fail with correct
     // wiring; this is defense-in-depth.
+    //
+    // This rollback has one step the others lack: VFS filled the child's row
+    // just above, so it is told the child is gone — after `SYS_EXIT`, as
+    // `terminate` tells it, and whatever `SYS_EXIT` answered: the child was
+    // never released, so it can issue no request either way and the row is
+    // nobody's. The answer is read and traced; the fork has failed already.
     let prc = privctl_set_user(system, child_e);
     if prc != OK {
         let _ = sched_stop(sched, child_e);
         let _ = sys_exit(system, child_e);
+        let vrc = vfs_pm_exit(vfs, child_e);
+        if vrc != OK {
+            diag_fmt(format_args!("vfs.exit FAIL e={child_e} rc={vrc}"));
+        }
         mproc::cleanup(child_slot);
         return reply(parent_e, msg, prc);
     }
@@ -403,7 +468,8 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &Message) 
 
 /// End the live process in `slot`, reachable at `target_e`, and record
 /// `status` for its parent. The one termination path (spec P3): `PM_EXIT`,
-/// `PM_KILL` and the kernel-raised signals all end here.
+/// `PM_KILL` and the kernel-raised signals all end here — and so does a
+/// process [`handle_exec`] could not release.
 ///
 /// In order:
 ///
@@ -422,6 +488,17 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &Message) 
 ///    reaped on the spot. A parent waiting for some *other* child is not
 ///    woken; no asynchronous `SIGCHLD` is raised either (its default is to be
 ///    ignored, and nothing can install a handler).
+///
+/// **VFS's answer is read, and changes nothing** (slice 7.1, X9). Anything
+/// but `OK` — VFS's own errno, or the kernel's for a `SENDREC` it would not
+/// carry — is `[diag pm] vfs.exit FAIL e=… rc=…`, and the zombie and the wake
+/// follow all the same: the process is gone whatever VFS says, and its parent
+/// is owed the status. What a refusal leaves behind is the dead process's
+/// descriptor row, still holding its references until a fork into that slot
+/// closes them. The one refusal with a known cause is a process that dies
+/// while VFS, still in its prologue, is blocked sending to PM: the kernel
+/// answers PM's `SENDREC` `ELOCKED` rather than deadlock the two (see
+/// [`vfs_pm_exit`]). Until 7.1 that happened without a word.
 ///
 /// Returns `SYS_EXIT`'s answer. **A refused exit changes nothing in `mproc`**:
 /// the kernel proc is still there, so the slot stays live — no zombie, no
@@ -446,8 +523,12 @@ fn terminate(
         return rc;
     }
     // The process can issue no further request now; tell VFS before its proc
-    // number can be reused.
-    let _ = vfs_pm_exit(vfs, target_e);
+    // number can be reused. The answer is read and traced, and nothing below
+    // waits on it: the process is gone either way.
+    let vrc = vfs_pm_exit(vfs, target_e);
+    if vrc != OK {
+        diag_fmt(format_args!("vfs.exit FAIL e={target_e} rc={vrc}"));
+    }
     mproc::set_zombie(slot, status);
     if let Some(wake) = mproc::wake_parent(slot) {
         // The parent is blocked in the `SENDREC` of its `PM_WAIT`, which PM
@@ -587,13 +668,38 @@ fn handle_kill(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Messa
 /// repeated 256 times; its eighth probe is a `VFS_EXEC_STAGE` that never comes
 /// here.)
 ///
-/// The one step past that point is [`vm_exec`], which hands VM the loader's image
-/// end so it can drop the old image's regions and seed the heap origin there. It
-/// runs last and its result is discarded: the caller is already executing its new
-/// image, so there is no one left to tell and nothing to undo. Running it before
-/// `SYS_EXEC` would mean unwinding VM state on each of those denials.
+/// **Past that point the caller has its new image and is not running it**
+/// (slice 7.1, X8). A successful `SYS_EXEC` leaves its target frozen on
+/// `RTS_NO_PRIV`, off the run queue, and PM does three things before the new
+/// image executes its first instruction — on both forms, in this order:
+///
+/// 1. [`vfs_pm_exec`] — VFS closes the descriptors marked close-on-exec. A
+///    refusal is `[diag pm] vfs.exec FAIL e=… rc=…`.
+/// 2. [`vm_exec`] — VM drops the old image's regions and seeds the heap origin
+///    at the loader's image end. A refusal is `[diag pm] exec.vm FAIL e=…
+///    rc=…`.
+/// 3. [`privctl_set_user`] — the release, the call that releases a forked
+///    child. The caller was on the shared USER privilege already, so
+///    re-pointing it there changes nothing; lifting the freeze is the effect.
+///
+/// **Neither refusal stops the release.** The old image is gone, so there is
+/// no caller to hand an errno to and nothing to undo; a process left frozen
+/// because VFS or VM would not hear of it would be worse off than one running
+/// with a stale descriptor row or a stale region set, which is what the trace
+/// line is for. Telling either of them *before* `SYS_EXEC` would mean
+/// unwinding their state on every one of those denials, and telling them
+/// *after* the process was runnable — which is when VM was told, until 7.1 —
+/// let the new image run first, in the servers' own priority band, with
+/// descriptors it was never meant to have.
+///
+/// **A refused release ends the process**: `[diag pm] exec.release FAIL e=…
+/// rc=…`, then [`terminate`] with the status of a death by `SIGKILL`, so its
+/// parent's `wait` returns and its slot and descriptors come back. Frozen and
+/// unreleasable, it could never run again and would otherwise hold both for
+/// the rest of the boot. No healthy boot refuses one — the target is frozen by
+/// the call that just succeeded — and no way to provoke one was found.
 #[cfg_attr(test, allow(dead_code))]
-fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message) {
+fn handle_exec(system: Endpoint, sched: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message) {
     let caller_e = msg.m_source;
     // Read out by value first, so nothing of them borrows `msg`.
     let args = ExecArgs::read(msg);
@@ -613,27 +719,71 @@ fn handle_exec(system: Endpoint, vfs: Endpoint, vm: Endpoint, msg: &mut Message)
         Err(e) => Err(e),
     };
     match rc {
-        Ok(image_end) => {
-            // Success: the kernel already resumed the caller at the new image —
-            // no reply. VM is told *after* the point of no return, so a failure
-            // here cannot be rolled back and is relayed to no caller: the
-            // process is running either way, and the worst case is VM keeping
-            // the stale view it has kept for every exec until now.
-            //
-            // Doing this before SYS_EXEC would mean unwinding VM state on every
-            // failed exec, and the battery's exec denials send PM 273 of
-            // those per boot.
-            // The result is not relayed, but it is not discarded either: a VM
-            // that refuses this leaves the proc running against a stale region
-            // set, and a silent failure is one nothing in a boot log would ever
-            // show. Spec V7 calls for a trace line, and a trace is the only
-            // thing there is left to do with the answer.
-            let rc = vm_exec(vm, caller_e, image_end);
-            if rc != OK {
-                diag_fmt(format_args!("exec.vm FAIL e={caller_e} rc={rc}"));
-            }
-        }
+        // Success, and no reply: the caller has its new image and the kernel
+        // is holding it frozen until `finish_exec` has told VFS and VM and
+        // released it.
+        Ok(image_end) => finish_exec(system, sched, vfs, vm, caller_e, image_end),
         Err(e) => reply(caller_e, msg, e),
+    }
+}
+
+/// What PM owes a process whose `SYS_EXEC` succeeded: tell VFS, tell VM, then
+/// release it — [`handle_exec`]'s three steps, for both source forms.
+///
+/// The process is past the point of no return and **frozen**: the kernel left
+/// it on `RTS_NO_PRIV`, so nothing here races its first instruction. The two
+/// notifications are traced when refused and never relayed — there is no
+/// caller left to relay to — and **neither stops the release**, which is the
+/// one step that cannot be skipped: without it the process never runs.
+///
+/// Doing either notification before `SYS_EXEC` would mean unwinding it on
+/// every failed exec, and the battery's exec denials send PM 273 of those per
+/// boot.
+#[cfg_attr(test, allow(dead_code))]
+fn finish_exec(
+    system: Endpoint,
+    sched: Endpoint,
+    vfs: Endpoint,
+    vm: Endpoint,
+    target_e: Endpoint,
+    image_end: u64,
+) {
+    // VFS first: the descriptors marked close-on-exec are closed before the
+    // new image can look at them. A refusal leaves them open, which a silent
+    // failure would never show.
+    let rc = vfs_pm_exec(vfs, target_e);
+    if rc != OK {
+        diag_fmt(format_args!("vfs.exec FAIL e={target_e} rc={rc}"));
+    }
+
+    // Then VM. A VM that refuses this leaves the proc against a stale region
+    // set; spec V7 calls for a trace line, and a trace is the only thing there
+    // is left to do with the answer.
+    let rc = vm_exec(vm, target_e, image_end);
+    if rc != OK {
+        diag_fmt(format_args!("exec.vm FAIL e={target_e} rc={rc}"));
+    }
+
+    // The release — whatever the two above answered.
+    let rc = privctl_set_user(system, target_e);
+    if rc == OK {
+        return;
+    }
+
+    // Refused: the process is frozen and nothing else can thaw it. End it, so
+    // its parent hears of a death and its slot and descriptors are not held
+    // for the rest of the boot. `SIGKILL` is the status because that is what
+    // happened to it: it was ended from outside, and could not have caught it.
+    diag_fmt(format_args!("exec.release FAIL e={target_e} rc={rc}"));
+    if let Ok(slot) = usize::try_from(endpoint_proc(target_e).get()) {
+        let _ = terminate(
+            system,
+            sched,
+            vfs,
+            slot,
+            target_e,
+            mproc::status_signaled(SIGKILL),
+        );
     }
 }
 
@@ -1012,6 +1162,11 @@ fn sys_endksig(system: Endpoint, target_e: Endpoint) {
 
 /// `SYS_PRIVCTL(PRIVCTL_SET_USER)` — point the frozen `target_e` at the
 /// shared USER priv slot and release it. Returns the kernel-call result.
+///
+/// Two callers, and the target is frozen for a different reason in each: a
+/// forked child ([`handle_fork`]), which stays a blocked receiver until PM's
+/// reply, and a process that has just exec'd ([`finish_exec`]), which this
+/// call makes runnable. Both are on the USER slot already.
 #[cfg_attr(test, allow(dead_code))]
 fn privctl_set_user(system: Endpoint, target_e: Endpoint) -> i32 {
     let mut m = Message {
@@ -1056,7 +1211,8 @@ fn sys_fork(system: Endpoint, parent_e: Endpoint, child_nr: i32) -> (i32, Endpoi
 ///
 /// Returns the loader's page-aligned image end on success — PM forwards it to VM
 /// as the new image's heap origin — or the kernel-call / kernel error. On
-/// success the kernel has already resumed the target at the new entry.
+/// success the target has its new image and is frozen: it starts at the new
+/// entry when [`finish_exec`] releases it.
 ///
 /// The selector is written explicitly rather than left zero: a zeroed payload is
 /// deliberately *not* a valid form (slice 5.9), so a caller that forgot it gets
@@ -1108,7 +1264,8 @@ fn sys_exec_name(
 ///
 /// Returns the loader's page-aligned image end on success — PM forwards it to VM
 /// as the new image's heap origin — or the kernel-call / kernel error. On
-/// success the kernel has already resumed the target at the new entry.
+/// success the target has its new image and is frozen: it starts at the new
+/// entry when [`finish_exec`] releases it.
 #[cfg_attr(test, allow(dead_code))]
 fn sys_exec_grant(
     system: Endpoint,
@@ -1233,10 +1390,11 @@ fn vm_fork(vm: Endpoint, parent_e: Endpoint, child_e: Endpoint) -> i32 {
 /// `image_end`, so it drops the previous image's regions and seeds the heap
 /// origin there (SENDREC to VM).
 ///
-/// Returns VM's reply `m_type`. **The caller ignores it**, and deliberately: this
-/// runs after `SYS_EXEC`'s point of no return, so there is nothing to roll back
-/// and no error to report to a caller that is already running its new image.
-/// See [`handle_exec`] for why it cannot run earlier.
+/// Returns VM's reply `m_type`. **The caller traces a refusal and acts on
+/// nothing**, deliberately: this runs after `SYS_EXEC`'s point of no return, so
+/// there is nothing to roll back and nobody to report an error to — the old
+/// image is gone and the new one is still frozen. See [`handle_exec`] for why
+/// it cannot run earlier, and [`finish_exec`] for where it sits.
 #[cfg_attr(test, allow(dead_code))]
 fn vm_exec(vm: Endpoint, target_e: Endpoint, image_end: u64) -> i32 {
     let mut m = Message {
@@ -1250,12 +1408,14 @@ fn vm_exec(vm: Endpoint, target_e: Endpoint, image_end: u64) -> i32 {
     if rc != OK { rc } else { m.m_type }
 }
 
-/// `VFS_PM_EXIT` — tell VFS that `target_e` is gone so it resets that process's
-/// descriptor row (SENDREC to VFS).
+/// `VFS_PM_EXIT` — tell VFS that `target_e` is gone so it empties that
+/// process's descriptor row (SENDREC to VFS).
 ///
-/// Returns VFS's reply `m_type`. **The caller ignores it**: this runs after a
-/// successful `SYS_EXIT`, so there is nothing to roll back — a diagnostic-only
-/// helper, like [`vm_exec`].
+/// Returns VFS's reply `m_type`, or the kernel's errno for a `SENDREC` it did
+/// not carry. **[`terminate`] reads it** and traces anything but `OK`; this
+/// runs after a successful `SYS_EXIT`, so there is nothing to roll back.
+/// [`handle_fork`] sends it too, for a child whose release was refused after
+/// VFS had already been given its row, and reads it the same way.
 ///
 /// Deadlock check: a PM->VFS SENDREC blocks PM until VFS replies, so it is safe
 /// only if VFS can never be blocked sending *to PM* when a user process exits.
@@ -1263,13 +1423,18 @@ fn vm_exec(vm: Endpoint, target_e: Endpoint, image_end: u64) -> i32 {
 /// prologue; every other VFS send is a SENDREC to MFS or a character driver
 /// (none of which call PM) or a reply to a client already blocked in SENDREC.
 /// So there is no deadlock: VFS is either in its loop, waiting on a non-PM
-/// server, or about to make that one send.
+/// server, or about to make that one send. The same holds for
+/// [`vfs_pm_fork`] and [`vfs_pm_exec`], which are sent on behalf of a process
+/// that has already been served by VFS's loop.
 ///
 /// The prologue is **not** before every exit, though — a boot stub can fault
 /// while VFS is still blocked on a DS lookup. PM then waits here, and a
 /// `grant_test` sent after that is refused by the kernel's cycle check rather
 /// than deadlocking. VFS therefore sends it before its lookups (slice 6.6 found
 /// the four grant markers missing when a fourth lookup widened the window).
+/// The cycle check cuts the other way too: a process that dies while VFS is
+/// already blocked in that one send has **this** `SENDREC` refused, and the
+/// row is not emptied — which `terminate` now says (`vfs.exit FAIL`).
 #[cfg_attr(test, allow(dead_code))]
 fn vfs_pm_exit(vfs: Endpoint, target_e: Endpoint) -> i32 {
     let mut m = Message {
@@ -1278,6 +1443,43 @@ fn vfs_pm_exit(vfs: Endpoint, target_e: Endpoint) -> i32 {
         payload: [0u8; 96],
     };
     wr_i32(&mut m, VFS_PM_EXIT_PROC_OFF, target_e);
+    let rc = ipc_sendrec(vfs, &mut m);
+    if rc != OK { rc } else { m.m_type }
+}
+
+/// `VFS_PM_FORK` — tell VFS that `child_e` is a fork of `parent_e`, so the
+/// child's descriptor row becomes a copy of the parent's (SENDREC to VFS).
+///
+/// Returns VFS's reply `m_type`, or the kernel's errno for a `SENDREC` it did
+/// not carry. [`handle_fork`] treats anything but `OK` as a failed fork. VFS
+/// changes nothing when it refuses.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_pm_fork(vfs: Endpoint, parent_e: Endpoint, child_e: Endpoint) -> i32 {
+    let mut m = Message {
+        m_source: 0,
+        m_type: VFS_PM_FORK,
+        payload: [0u8; 96],
+    };
+    wr_i32(&mut m, VFS_PM_FORK_PARENT_OFF, parent_e);
+    wr_i32(&mut m, VFS_PM_FORK_CHILD_OFF, child_e);
+    let rc = ipc_sendrec(vfs, &mut m);
+    if rc != OK { rc } else { m.m_type }
+}
+
+/// `VFS_PM_EXEC` — tell VFS that `target_e` has a new image, so it closes that
+/// process's close-on-exec descriptors (SENDREC to VFS).
+///
+/// Returns VFS's reply `m_type`, or the kernel's errno for a `SENDREC` it did
+/// not carry. [`finish_exec`] traces anything but `OK` and goes on: this runs
+/// after `SYS_EXEC`'s point of no return, with the process still frozen.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_pm_exec(vfs: Endpoint, target_e: Endpoint) -> i32 {
+    let mut m = Message {
+        m_source: 0,
+        m_type: VFS_PM_EXEC,
+        payload: [0u8; 96],
+    };
+    wr_i32(&mut m, VFS_PM_EXEC_PROC_OFF, target_e);
     let rc = ipc_sendrec(vfs, &mut m);
     if rc != OK { rc } else { m.m_type }
 }

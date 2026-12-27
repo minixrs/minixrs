@@ -73,7 +73,9 @@ cargo kernel-aarch64
 # 2026-12-23, with chunk 8's `spawn` run after the rotation, it was given
 # `timeout 720` and printed the line, which was not timed -- the screen
 # check's first look, which follows the typing at `kbd wait`, passed 495 s
-# in), and
+# in; on 2026-12-27, with slice 7.1's descriptor proofs after `spawn`, again
+# under `timeout 720`, it reached the line 493.8 s in and the first look
+# passed at 493 s), and
 # what moved a boot's length before chunk 6 moves that one still -- the C
 # programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
 # in-tree musl, all of it read through MFS and VFS) and the root backend (a
@@ -388,7 +390,7 @@ cargo gen-c-headers
 
 # Build the musl fork into target/musl-sysroot (slice 5.6). Needed for the C
 # programs (the rows of kernel/build.rs's `C_PROGRAMS`: hello, fileio, args,
-# spawn);
+# spawn, fds);
 # without it kernel/build.rs warns and packs `worker` under each of their
 # names, so boots stay green but the C markers vanish. Cached via a
 # .stamp of submodule SHA + toolchain; --force rebuilds. Leaves external/musl
@@ -856,10 +858,14 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   directory, sorted by file name; the directory is watched, so a new or edited `.c` or `.h` re-runs
   the build, and it is on the include path. Append the row — table order is manifest order, and a
   row put ahead of an older one renumbers that one's inodes and zones. A program the `worker`
-  fallback can stand in for also needs its name in `worker`'s `ARGV0_NAMES` — five names since
-  pre-Phase-7 chunk 8: `worker`, `hello`, `fileio`, `args`, `spawn` ([`kernel.md`](./kernel.md)).
-  **A row is not necessarily a rotation entry**: `spawn` is exec'd by the battery once, after the
-  rotation, because it forks ([the battery](./servers-and-drivers.md#the-battery)). How the two
+  fallback can stand in for also needs its name in `worker`'s `ARGV0_NAMES` — six names since slice
+  7.1: `worker`, `hello`, `fileio`, `args`, `spawn`, `fds` ([`kernel.md`](./kernel.md)). **A program
+  the battery execs with arguments needs more than its name there**: `worker` refuses an `argc`
+  above 1 under every name but the one it is told to expect a block under (`ARGV_NAME`, `fds`), so
+  the fallback boot of a second such program prints `stack FAIL` until that is widened. **A row is
+  not necessarily a rotation entry**: `spawn` is exec'd by the battery once, after the rotation,
+  because it forks, and `fds` twice after it, as the judge of the battery's close-on-exec probe and
+  as the descriptor proof ([the battery](./servers-and-drivers.md#the-battery)). How the two
   flavours build a row is in [the book](../../book/src/libc/overview.md#adding-a-c-program).
 - **What is installed is the stripped copy.** Each flavour links `target/<name>/<name>` unstripped —
   the file for `llvm-nm` and `llvm-objdump` — and `build.rs` writes `target/<name>/<name>.stripped`

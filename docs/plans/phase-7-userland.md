@@ -24,7 +24,8 @@ wall clock inside the phase rather than after it.
 
 ## Status
 
-- [ ] **7.1** — the descriptor model: a filp layer in VFS, `fork` inheritance, `dup`, close-on-exec
+- [x] **7.1** — the descriptor model: a filp layer in VFS, `fork` inheritance, `dup`, close-on-exec
+      ([record](#slice-71-the-descriptor-model))
 - [ ] **7.2** — process identity and capacity: reparenting, pids, 64 process slots
 - [ ] **7.3** — the line discipline and `termios`: canonical input, `isatty`, a prompt that shows
 - [ ] **7.4** — the working directory, `stat` and `getdents`
@@ -368,9 +369,10 @@ file links to them as they land and does not restate them.
 
 What each slice owes beyond its row:
 
-- **7.1** — `VFS_PM_FORK` and `VFS_PM_EXEC`-shaped notifications; `fcntl` (`F_DUPFD`, `F_GETFD`,
-  `F_SETFD`, `F_GETFL`); the battery's children stop relying on a default row. PM's discarded
-  `VFS_PM_EXIT` result (6.6 debt 13) is read here.
+- **7.1** — ([design](../superpowers/specs/2026-12-26-descriptor-model-design.md)) `VFS_PM_FORK` and
+  `VFS_PM_EXEC`-shaped notifications; `fcntl` (`F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`); the
+  battery's children stop relying on a default row. PM's discarded `VFS_PM_EXIT` result (6.6
+  debt 13) is read here.
 - **7.2** — every table sized by `NR_SERVED_PROCS` and every marker that counts one; VM's `set_brk`
   refuses a break that would cross a live `mmap` region (the cheap fix chunk 5 of the last prep left
   owed, taken here because the slice is in VM already); `init` reaps whatever it is handed, not only
@@ -412,6 +414,95 @@ What each slice owes beyond its row:
   listing from PM for `ps`, and `uname`; the phase's release chunk and close-out follow it, in a
   prep file of their own.
 
+## Slice records
+
+### Slice 7.1: the descriptor model
+
+**Goal:** a descriptor is a reference to an open file that VFS shares between the processes holding
+it (J1) — the proof the slice table names: a child writes through a descriptor its parent opened,
+and the parent's offset has moved.
+
+**Design:**
+[`2026-12-26-descriptor-model-design.md`](../superpowers/specs/2026-12-26-descriptor-model-design.md),
+decisions `X1…X12`; what the built slice does differently from the approved text is its §7.
+**Plan:** [`2026-12-26-descriptor-model.md`](../superpowers/plans/2026-12-26-descriptor-model.md),
+whose ledger and rulings table record every measurement and decision made during the run.
+**Hand-offs:** [the musl fork's](../superpowers/plans/2026-12-26-descriptor-model-musl.md), executed
+— the fork's commit `2fb2a93a`, which `external/musl` pins through its merge `1d83e6ab` on the port
+branch — and [tooling's](../superpowers/plans/2026-12-26-descriptor-model-tooling.md), **not
+executed**. **Status: done** (checked in the Status list above).
+
+**What it built.** VFS keeps a system-wide table of open files (`NR_FILPS` 128) under per-process
+descriptor rows (`NR_FDS` 16, allocated lowest-free from 0); each open file carries its offset, its
+access mode — now enforced — and a reference count, and each descriptor its close-on-exec flag. Four
+requests, additive under D8 (`NR_VFS_MSGS` 7 → 11): `VFS_DUP`, which always names its target;
+`VFS_FCNTL` (`F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD`, `F_GETFL`), whose `F_DUPFD` 0 is
+plain `dup`; and PM's own `VFS_PM_FORK` and `VFS_PM_EXEC`. PM tells VFS of every fork before the
+child is released and of every exec before the new image runs, and reads the answers,
+`VFS_PM_EXIT`'s included (6.6 debt 13, paid); the kernel leaves an exec'd process frozen on
+`RTS_NO_PRIV` until PM releases it. Exit empties a row where it used to reset it. From C: `dup`,
+`dup2`, `dup3` and `fcntl` in the fork's shim, and `/bin/fds`, the fifth C program. M16 is paid.
+
+**Verification, 2026-12-27** (dev machine, QEMU 11, musl flavour unless said, `external/musl` at
+`2fb2a93a`, the boots run one at a time, load average 1.5 to 5.1, each log read whole):
+
+| Boot                                            | Checker                                      | Screen                   | To the last required line  |
+| ----------------------------------------------- | -------------------------------------------- | ------------------------ | -------------------------- |
+| default, fed and typed                          | `gpu` 325 of 325; fails `ramfb` on 3 + 6     | `typed=yes scrolled=yes` | 25.2 s (25.3 s on a rerun) |
+| reboot of its image                             | `reboot` 7 of 7                              | —                        | 8.6 s                      |
+| `MINIXRS_FB=ramfb`, fed and typed               | `ramfb` 326 of 326; fails `gpu` on 7 + 2     | `typed=yes scrolled=yes` | 25.0 s                     |
+| `--features boot-stubs`, short                  | `stubs` 157 of 157                           | —                        | 9.0 s                      |
+| `--features boot-stubs`, fed and typed, 720 s   | `gpu` but for `[idle] wake ok`; `stubs` 157  | `typed=yes scrolled=yes` | 493.8 s                    |
+| worker fallback (no C toolchain), fed and typed | `gpu` 293 of 325: 32 missing, none forbidden | `typed=yes scrolled=yes` | 24.4 s                     |
+| SDK flavour (`musl=ff8769aa`), fed and typed    | `gpu` 304 of 325: 17 missing, 4 forbidden    | `typed=yes scrolled=yes` | 22.3 s                     |
+
+The stubs-on full boot is the one
+[Prologue ordering](../conventions/servers-and-drivers.md#prologue-ordering) owes — PM now
+`SENDREC`s VFS at every fork and exec as well as every exit — and it printed no `vfs.exit FAIL`, the
+line 6.6 debt 13's window would now produce. The two red rows are by design; what each is missing is
+in [`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage). `/bin/fds` links at 39,976
+bytes and installs at 29,640, the same to the byte before and after the fork bump.
+
+**Mutations** — the full list, with the marker each moved, is in the spec's §3 and above each marker
+in `tests/qemu-boot.expected`. Three were run last, on the bumped library: the fork copy without its
+reference (`fd.inherit FAIL lseek rc=-9`; `fd.mode` no longer moves, which settles the spec's §7
+item 23); every new descriptor given an open file of its own (`fd.inherit FAIL lseek got=0`, `fd.dup
+FAIL shared-offset got=0`, `fds: inherit FAIL`; 25 host tests); and the kernel's hold removed with
+PM unchanged, **which the spec predicted would move nothing and which fails the first exec of the
+boot** — `[diag pm] exec.release FAIL e=20 rc=-1`, then `init: battery FAIL killed sig=9` — because
+the release is granted only to a frozen target.
+
+**Open debts.**
+
+1. **The SDK flavour is red, on `spawn` and on `fds`.** Its sysroot is stamped `musl=ff8769aa`, the
+   library before pre-Phase-7 chunk 8: neither that chunk's tooling hand-off nor this slice's has
+   been executed, so both programs fail at their first `fork()` with `ENOSYS`. Owner: the tooling
+   session.
+2. **`aio_read`, `aio_write`, `aio_fsync` and `lio_listio` now reach `__clone`'s raw `svc`.** They
+   probe their descriptor with `fcntl(fd, F_GETFD)` before starting a worker thread; while `fcntl`
+   was `ENOSYS` they stopped there, and with `F_GETFD` served, on an open descriptor they go on to
+   `pthread_create`, which fails closed with `EAGAIN`. Reported by the fork session and recorded in
+   the fork's `MINIXRS.md`; nothing here calls them and no boot has shown it. It is one more caller
+   of the raw trap `pthread_create` and `clone()` already reach, and `posix_spawn` is kept from only
+   by `pipe2`. Owner: whichever slice deals with `__clone` — 7.6 at the latest, when pipes make
+   `posix_spawn` reach it.
+3. **The exec race the hold closes has never been observed**, with the hold or without it. Both
+   mutations prove the mechanism — a process that is not released stays frozen, one that is not
+   frozen cannot be released — and neither shows a new image running ahead of the sweep.
+4. **`dup2` onto an open descriptor leaking the old file moves no boot marker**; four host tests
+   hold it. **VFS's two PM-only gates have no host test**; `vfs.pm ok` alone holds them.
+5. **PM does not check who sends `PM_EXEC`** (the plan's ruling 17): a process on a dedicated
+   privilege slot that sent one would come out on the USER one. Nothing sends it.
+6. **`[diag vfs] pm-exit freed=1` is a prefix of `freed=10` to `freed=16`** (ruling 8). No boot
+   exits holding ten files.
+7. **The boot-time reading has no merge-base twin and no runner reading.** The local figures above
+   sit inside the 24.6–25.4 s of the last two readings; the merge base was not re-booted that day,
+   and the runner's first reading is owed after the branch's first CI run.
+8. ~~The fork's commit is on its branch `feature/7.1-descriptors`, not yet on the port branch.~~
+   **Paid in the same PR:** the fork merged it (its PR #4), and `external/musl` now pins the merge
+   `1d83e6ab` on the port branch. That merge adds only `MINIXRS.md` lines and tool configuration
+   over `2fb2a93a`; the default boot was run again on it, 325 of 325 (2026-12-27).
+
 ## Debt assignment
 
 | Debt                                                                  | Owner                                                                                                 |
@@ -449,21 +540,21 @@ Phase 7 takes none but the rows above.
 
 ## Capacity
 
-| Limit                                    | Today              | Phase 7                                                                                                        |
-| ---------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `NR_SERVED_PROCS`                        | 32 (12 fork slots) | **64** (44) in 7.2                                                                                             |
-| VFS `NR_FDS`                             | 8                  | **16** in 7.1, with a system-wide filp table sized in its spec                                                 |
-| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                 | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                     |
-| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B             | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all           |
-| VM `MAX_REGIONS`                         | 16                 | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                          |
-| `fork`                                   | Eager copy         | Unchanged; CoW stays deferred unless 7.6's pipelines are measured too slow                                     |
-| `VFS_EXEC_MAX`                           | 512 KiB            | Unchanged; re-read against the Rust multi-call binary in 7.13                                                  |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 / 256          | Re-read by 7.4 and 7.5, which add the two large programs, and by 7.13                                          |
-| `TTY_INPUT_MAX`                          | 256                | Becomes the canonical line's limit in 7.3                                                                      |
-| DS `CAP`                                 | 16, 13 in use      | PFS is the 14th; 7.6 grows it or rules                                                                         |
-| MFS directory                            | 7 blocks           | Lifted in 7.7                                                                                                  |
-| virtqueue depth                          | 8                  | Unchanged; one request in flight a driver. First felt by a `cp` of a large file, which is slower and not wrong |
-| qemu-smoke                               | 4 boots, 60 min    | Re-measured by every slice that lengthens the boot; a login adds typed input to each                           |
+| Limit                                    | Today                                             | Phase 7                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NR_SERVED_PROCS`                        | 32 (12 fork slots)                                | **64** (44) in 7.2                                                                                                                           |
+| VFS `NR_FDS`                             | 8 when the phase began; **16** since 7.1's branch | **16**, raised in 7.1, with a system-wide filp table of **128** (`NR_FILPS`, new in 7.1 — there was none before), both VFS-local and not ABI |
+| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                                                | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                                                   |
+| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B                                            | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all                                         |
+| VM `MAX_REGIONS`                         | 16                                                | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                                                        |
+| `fork`                                   | Eager copy                                        | Unchanged; CoW stays deferred unless 7.6's pipelines are measured too slow                                                                   |
+| `VFS_EXEC_MAX`                           | 512 KiB                                           | Unchanged; re-read against the Rust multi-call binary in 7.13                                                                                |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 / 256                                         | Re-read by 7.4 and 7.5, which add the two large programs, and by 7.13                                                                        |
+| `TTY_INPUT_MAX`                          | 256                                               | Becomes the canonical line's limit in 7.3                                                                                                    |
+| DS `CAP`                                 | 16, 13 in use                                     | PFS is the 14th; 7.6 grows it or rules                                                                                                       |
+| MFS directory                            | 7 blocks                                          | Lifted in 7.7                                                                                                                                |
+| virtqueue depth                          | 8                                                 | Unchanged; one request in flight a driver. First felt by a `cp` of a large file, which is slower and not wrong                               |
+| qemu-smoke                               | 4 boots, 60 min                                   | Re-measured by every slice that lengthens the boot; a login adds typed input to each                                                         |
 
 ## Rulings to check
 

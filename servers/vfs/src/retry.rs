@@ -45,7 +45,7 @@
 use minixrs_kernel_shared::endpoint::Endpoint;
 use minixrs_kernel_shared::error::EBADF;
 
-use crate::fd::{CharDriver, Fd};
+use crate::filp::{CharDriver, Object};
 
 /// The character drivers' endpoints, resolved once in VFS's prologue and
 /// carried by value from there.
@@ -122,19 +122,20 @@ pub enum Step {
 }
 
 /// Decide what the walk run by `notifier`'s notification does with one parked
-/// read, given what that read's descriptor resolves to now (`fd::resolve`'s
-/// answer, unmodified).
+/// read, given what that read's descriptor resolves to now (the object of
+/// `fd::resolve`'s answer, or its refusal).
 ///
-/// Anything that is not a character device — a file, a closed descriptor, or a
-/// refusal from `resolve`, whatever its errno — is `EBADF`, on every driver's
-/// walk: the read cannot be completed by anyone, so there is no driver whose
-/// notification it should wait for. (A descriptor cannot be closed while its
-/// owner is blocked, so this is unreachable today; the check is free.)
-pub fn step(notifier: CharDriver, resolved: Result<Fd, i32>) -> Step {
+/// Anything that is not a character device — a file, or a refusal from
+/// `resolve` (a closed descriptor among them), whatever its errno — is `EBADF`,
+/// on every driver's walk: the read cannot be completed by anyone, so there is
+/// no driver whose notification it should wait for. (A descriptor cannot be
+/// closed while its owner is blocked, so this is unreachable today; the check
+/// is free.)
+pub fn step(notifier: CharDriver, resolved: Result<Object, i32>) -> Step {
     match resolved {
-        Ok(Fd::CharDev { dev, minor }) if dev == notifier => Step::Ask { dev, minor },
-        Ok(Fd::CharDev { .. }) => Step::Skip,
-        Ok(Fd::File { .. }) | Ok(Fd::Unused) | Err(_) => Step::Reply(EBADF),
+        Ok(Object::CharDev { dev, minor }) if dev == notifier => Step::Ask { dev, minor },
+        Ok(Object::CharDev { .. }) => Step::Skip,
+        Ok(Object::File { .. }) | Err(_) => Step::Reply(EBADF),
     }
 }
 
@@ -192,8 +193,8 @@ mod tests {
         }
     }
 
-    fn chardev(dev: CharDriver, minor: i32) -> Result<Fd, i32> {
-        Ok(Fd::CharDev { dev, minor })
+    fn chardev(dev: CharDriver, minor: i32) -> Result<Object, i32> {
+        Ok(Object::CharDev { dev, minor })
     }
 
     // ----- the step function ------------------------------------------------
@@ -287,15 +288,13 @@ mod tests {
     #[test]
     fn a_descriptor_that_is_no_longer_a_device_is_ebadf_on_any_walk() {
         for notifier in CharDriver::ALL {
-            // A file where the device was, a closed descriptor, and every way
-            // `fd::resolve` can refuse — whatever errno it refused with.
+            // A file where the device was, and every way `fd::resolve` can
+            // refuse — a closed descriptor is its `EBADF` — whatever errno it
+            // refused with.
             for resolved in [
-                Ok(Fd::File { ino: 5, pos: 0 }),
-                Ok(Fd::File {
-                    ino: 0,
-                    pos: u64::MAX,
-                }),
-                Ok(Fd::Unused),
+                Ok(Object::File { ino: 5 }),
+                Ok(Object::File { ino: 0 }),
+                Ok(Object::File { ino: u32::MAX }),
                 Err(EBADF),
                 Err(EINVAL),
                 Err(EMFILE),

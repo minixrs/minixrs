@@ -144,6 +144,14 @@ const C_PROGRAMS: &[CProgram] = &[
         name: "spawn",
         install: minixrs_kernel_shared::rootfs::ROOTFS_SPAWN_PATH,
     },
+    // The descriptor proof (slice 7.1, spec X11): `fork` and a shared offset,
+    // `dup` / `dup2` / `dup3` / `fcntl`, and close-on-exec, from C. The
+    // battery execs it twice, after its rotation: once bare, and once as
+    // `fds check …` from its `fd.cloexec` probe.
+    CProgram {
+        name: "fds",
+        install: minixrs_kernel_shared::rootfs::ROOTFS_FDS_PATH,
+    },
 ];
 
 /// A [`C_PROGRAMS`] row as built: the bytes that go into the image.
@@ -696,7 +704,8 @@ fn write_disk_image(out_dir: &std::path::Path, image: &[u8]) {
 ///     manifest but is in `ROOTFS_RUNTIME_ZONES` / `ROOTFS_RUNTIME_INODES`;
 ///     `/bin/args` is the program of two source files (pre-Phase-7 chunk 7);
 ///     `/bin/spawn` is the process proof (pre-Phase-7 chunk 8), which execs
-///     `/bin/args` with arguments.
+///     `/bin/args` with arguments; `/bin/fds` is the descriptor proof (slice
+///     7.1), which execs itself.
 ///   * `/etc/motd` — a greppable line for slice 5.8's read proof, which needs a
 ///     file whose *contents* it can assert on rather than just its length.
 ///   * `/etc/pattern` — 40 KiB, and **mandatory rather than filler**. It is what
@@ -774,8 +783,9 @@ fn build_rootfs(programs: &[BuiltC]) -> Vec<u8> {
     // toolchain flavour (`hello` ~129 KB with in-tree musl and ~34 KB with the
     // SDK; `fileio` ~153 KB with in-tree musl, stdio and mallocng linked in,
     // and ~38 KB with the SDK; `args` ~132 KB and ~38 KB; `spawn` ~136 KB
-    // with in-tree musl, not yet measured with the SDK; all four ~15 KB in
-    // the sysroot-absent fallback), so
+    // with in-tree musl, not yet measured with the SDK; `fds` ~30 KB with
+    // in-tree musl -- it links no stdio -- and ~29 KB with the SDK;
+    // all five ~15 KB in the sysroot-absent fallback), so
     // a unit test over a fixture manifest would be measuring something that is
     // not this image.
     // Without it, contents growing past the headroom is `ENOSPC` on the first

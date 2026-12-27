@@ -1229,23 +1229,30 @@ minix.rs fileio: mmap ok
 # and freed.
 minix.rs fileio: malloc ok
 
-# The exit reset (design M16): fileio's last act is to open /etc/motd and exit
-# without closing it, and VFS, told of the exit by PM's VFS_PM_EXIT, resets the
-# row and reports closing exactly one descriptor. VFS prints this, so it is not
-# `fileio:`-prefixed; it is silent when a reset closed nothing, so ordinary
-# exits never print it. fileio checks the leaked descriptor is 3, the lowest
-# above the console's 0/1/2 (open returns the lowest free one), so `closed=1`
-# is that one leak and not an earlier check's. NR_FDS is 8, so `closed=1` is
-# never a prefix of a longer count. But the marker matches ANY occurrence, from
-# any run: a fileio that died mid-check (killed, say) with one descriptor open
-# satisfies it too, so it proves the reset, not that the leak was the deliberate
-# one -- the fd-3 check speaks only for runs that got that far. Mutation-tested:
-# PM not sending VFS_PM_EXIT makes the line vanish. A full boot prints it three
-# times, once per round of the rotation, and nobody else may print it first:
-# init opens nothing, the battery and its two proof children close every
-# descriptor they open before they exit, and `args` (pre-Phase-7 chunk 7)
-# opens none.
-[diag vfs] pm-exit reset closed=1
+# The exit (design M16; slice 7.1, X2): fileio's last act is to open /etc/motd
+# and exit without closing it, and VFS, told of the exit by PM's VFS_PM_EXIT,
+# empties the row and reports that exactly one OPEN FILE lost its last
+# reference. VFS prints this, so it is not `fileio:`-prefixed. Until slice 7.1
+# the line was `pm-exit reset closed=1` and counted descriptors closed beyond
+# the default three; a descriptor is now a reference to an open file that a
+# parent or a child may share, every exit closes the three it was born with,
+# and the line counts what that leaves nobody holding. It is silent when an
+# exit freed nothing, so ordinary exits never print it. fileio checks the
+# leaked descriptor is 3, the lowest above the console's 0/1/2 (open returns
+# the lowest free one), so `freed=1` is that one leak and not an earlier
+# check's. A row holds 16 descriptors since 7.1, so `freed=1` IS a prefix of
+# `freed=10` to `freed=16` (NR_FDS was 8 and `closed=1` a prefix of nothing):
+# a process exiting with ten or more files open would satisfy this line too,
+# and nothing in a boot opens that many. The marker also matches ANY
+# occurrence, from any run: a fileio that died mid-check (killed, say) with
+# one file open satisfies it too, so it proves the exit, not that the leak was
+# the deliberate one -- the fd-3 check speaks only for runs that got that far.
+# Mutation-tested (as `closed=1`, before 7.1): PM not sending VFS_PM_EXIT makes
+# the line vanish. A full boot prints it three times, once per round of the
+# rotation, and nobody else may print it first: init opens nothing, the battery
+# and its two proof children close every descriptor they open before they
+# exit, and `args` (pre-Phase-7 chunk 7) opens none.
+[diag vfs] pm-exit freed=1
 
 # ---------------------------------------------------------------------------
 # Pre-Phase-7 chunk 7: /bin/args -- a C program of two source files.
@@ -1501,8 +1508,9 @@ minix.rs args: two-file ok sum=350
 # (forbidden).
 #
 # The child CLOSES the node before it prints this and exits. It has to: VFS
-# prints `[diag vfs] pm-exit reset closed=1` for any process that exits with
-# one descriptor open, and that line is fileio's to earn, in the rotation.
+# prints `[diag vfs] pm-exit freed=1` for any process that exits holding the
+# last reference to one open file, and that line is fileio's to earn, in the
+# rotation.
 #
 # Its exit is also what lets the battery print `minix.rs battery: kbd wait`
 # (the chunk 6 block at the end of this file).
@@ -2175,6 +2183,317 @@ minix.rs spawn: denials ok n=5
 # change what the battery exits with -- unless the wait itself failed, which
 # leaves a child unreaped and is treated as an abandoned round is.
 minix.rs battery: spawn ok
+
+# ---------------------------------------------------------------------------
+# Slice 7.1: the descriptor model -- a descriptor is a reference to an open
+# file that VFS shares between the processes holding it.
+# ---------------------------------------------------------------------------
+#
+# Six lines from the battery, by raw IPC (`fd_proofs` in
+# userland/battery/src/main.rs), printed ONCE, after the rotation's last round
+# has been reaped and straight after `spawn ok` -- beside `spawn` and for its
+# reason (spec X11): `fd_proofs` forks THREE times -- two of the six probes
+# fork (`fd.inherit` and `fd.cloexec`), and so does the exec of `/bin/fds`
+# that follows the six -- and there a fork takes a slot no line above names,
+# far past FORK_TRACE_HEAD, EXEC_TRACE_HEAD and EXIT_TRACE_HEAD. No fork-slot
+# line and no trace-head constant moved for them. (`fd.cloexec` execs with an
+# argument block, and EXEC_ARGS_TRACE_HEAD is 1: the one `[exec] argc=` line
+# of a boot is still `spawn`'s `argc=4 envc=1`, which comes first. In the
+# sysroot-absent fallback `spawn` is `worker` and execs nothing, so the line
+# there is this probe's, `[exec] argc=5 envc=0` -- on no list; observed on
+# that flavour's boot of 2026-12-27.)
+# Each probe closes every descriptor it took, pass or fail, so the battery
+# still exits holding nothing, and on a boot with the real C programs
+# `[diag vfs] pm-exit freed=1` stays fileio's line to earn. (In the fallback
+# `fileio` is `worker` and leaks nothing, and the line is printed all the
+# same, once, by `fd.cloexec`'s child: its stand-in judge is `worker`, which
+# exits still holding the one descriptor that survived the exec, on an open
+# file nobody else references. So that flavour no longer loses the line --
+# observed 2026-12-27; docs/conventions/ci.md has the row's arithmetic.)
+#
+# After the six comes `/bin/fds`, the same proofs from C, with its own block
+# below.
+#
+# All six hold on both machines and need no host help: an unfed boot prints
+# them, and so does a reboot left to run. Five do not depend on the C library
+# at all, so the sysroot-absent fallback and an SDK whose libc predates the
+# slice print them too; `fd.cloexec` execs `/bin/fds` as its judge, which
+# needs of the C library only `write` and `close` -- and in the fallback,
+# where `/bin/fds` is `worker`, the line prints and proves only that the exec
+# and the wait worked. (Both flavours were booted on 2026-12-27 and printed
+# all six, the SDK's sysroot being the one stamped `musl=ff8769aa`.)
+#
+# A failed probe prints `minix.rs battery: <probe> FAIL <step> ...` (forbidden;
+# the steps are listed there) and the battery carries on to the next one.
+#
+# Mutation-tested, 2026-12-26: spec section 3's VFS mutations, each on the
+# tree as committed, each a disk boot fed and not typed at (so the three
+# keyboard lines, and `init: battery ok` behind them, are missing by
+# construction and are not a result), with `cargo test -p minixrs-vfs` run
+# under the same mutation. Each result is with the marker it moved.
+
+# THE SLICE'S PROOF (the phase file's, J1). The battery opened /etc/scratch
+# and forked; the child opened nothing -- it wrote 5 bytes through the
+# descriptor NUMBER it was born with, which is in its row only because PM told
+# VFS of the fork (VFS_PM_FORK) and VFS copied the parent's row -- and exited;
+# the battery reaped it by pid and asked lseek(fd, 0, SEEK_CUR) of its own
+# descriptor, untouched since the open. off=5 is that answer, formatted, and
+# it was compared with the length of the text the child wrote
+# (FD_INHERIT_TEXT; a const assertion pins the 5 here to it). So parent and
+# child hold ONE open file with one offset, not two that happen to name the
+# same inode: a child with an open file of its own leaves the parent at 0
+# (`fd.inherit FAIL lseek got=0`). The battery then reads the 5 bytes back
+# through the same descriptor, so the offset is of a file that holds them,
+# and leaves /etc/scratch empty again.
+#
+# It also holds the reference COUNT of the fork copy: the child's exit drops
+# its reference and the parent's descriptor must still be open.
+#
+# Mutation-tested (2026-12-26): with the reference increment removed from the
+# fork copy (`fork_in` in servers/vfs/src/fd.rs installs the descriptor without
+# `hold_in`) the child's exit frees the parent's open file -- VFS printed
+# `pm-exit freed=1` for it -- and the boot printed `fd.inherit FAIL lseek
+# rc=-9`, this line missing. `fd.mode` moved too: `fd.mode FAIL eof-rdonly
+# rc=1`, a read that should have met end of file returning a byte. That much
+# was observed; WHY was not established, and there are two candidate causes.
+# (a) /etc/scratch was not empty: `fd.inherit` then restored the file only
+# when its steps had passed, so its failure left the child's five bytes there
+# for `fd.mode` to read past its own one. (b) A freed filp handed out again
+# while a stale descriptor still named it -- every boot process having been
+# forked by then with an uncounted row. The note first recorded (b) alone;
+# (a) is enough by itself to give `rc=1`. The review-fix commit that made
+# `fd.inherit`'s restore unconditional removed (a), and THE MUTATION WAS RUN
+# AGAIN ON 2026-12-27, on the bumped C library: `fd.inherit FAIL lseek rc=-9`
+# as before, and `fd.mode ok` -- `fd.mode` NO LONGER MOVES. So the cause was
+# (a), the scratch file left with five bytes in it, and not a reused filp.
+# `/bin/fds` now fails with it, its own way: `minix.rs fds: inherit FAIL lseek
+# rc=-1 errno=9` and `battery: fds FAIL exit status=0x100`, its seven later
+# lines missing behind the first.
+# Eleven host tests of fd.rs failed under it both times, among them
+# `fork_copies_the_row_and_counts_one_reference_per_descriptor` and
+# `a_child_that_exits_leaves_its_parents_files_open`.
+#
+# Mutation-tested (2026-12-27), spec section 3's "the offset kept per
+# descriptor": every NEW descriptor -- a fork's copy, a dup's, an F_DUPFD's --
+# given an open file of its own with the source's offset copied, where it
+# should be one more reference. `fd.inherit FAIL lseek got=0`, the parent's
+# offset unmoved by its child's write, this line missing; `fd.dup FAIL
+# shared-offset got=0`; `minix.rs fds: inherit FAIL lseek rc=0 errno=0` and
+# `battery: fds FAIL exit status=0x100`; and `[diag vfs] pm-exit freed=1`
+# missing too, every exit now freeing the three console files it owns alone
+# (`freed=3`, `freed=4`). `fd.mode`, `fd.deny`, `fd.cloexec` and `vfs.pm` held.
+# Twenty-five host tests of fd.rs fail under it.
+minix.rs battery: fd.inherit ok off=5
+
+# dup, dup2 and F_DUPFD each make another reference to the SAME open file.
+# On /etc/motd, read-only: `dup` -- which is VFS_FCNTL F_DUPFD with argument
+# 0, the lowest free descriptor; VFS_DUP always names its target -- answered
+# the next number up; 4 bytes read through the copy were the file's first four
+# and lseek on the ORIGINAL then said 4; the original was closed and the copy
+# read the next four; a second open of the file (offset 0, checked) was the
+# target of a VFS_DUP ONTO AN OPEN DESCRIPTOR, which answered the target, and
+# lseek there then said 8 -- the descriptor was replaced; and F_DUPFD with a
+# floor of 6 landed on 6, with descriptors free below it, at offset 8 too.
+#
+# What it does not prove: that the open file the dup2 target had held was
+# CLOSED rather than leaked. Nothing a process can ask shows a filp nobody
+# references.
+#
+# Mutation-tested (2026-12-26, when the probe's first step was still a
+# VFS_DUP; the dup2 step it concerns is unchanged), and NOTHING IN A BOOT
+# MOVES: with `dup_in`'s
+# close of an open target removed (the `take` before the `install`), this
+# line and every other printed, and no `pm-exit freed=` line was added -- the
+# leaked filp is referenced by no row, so no exit frees it and no request can
+# name it. One leaked filp of NR_FILPS is far from ENFILE. It is the host
+# tests' to hold, and four fail: `dup_onto_an_open_target_closes_it_first`,
+# `dup_onto_another_descriptor_of_the_same_filp_leaves_the_count_alone`,
+# `dup_with_a_target_works_in_a_full_row` and
+# `the_counts_hold_through_a_life_of_two_generations`.
+minix.rs battery: fd.dup ok
+
+# The access mode is kept and enforced (spec X3). On /etc/scratch: through an
+# O_WRONLY descriptor a read is EBADF -- a ZERO-LENGTH read too, the mode
+# being judged before the length -- and a one-byte write succeeds (the
+# control: the descriptor is not simply dead); through an O_RDONLY one a
+# write is EBADF, zero-length too, and a read returns that one byte and then
+# end of file, so the refused write wrote nothing; and F_GETFL reports
+# O_WRONLY, O_RDONLY and O_RDWR for the three opens. The file is left empty.
+#
+# Mutation-tested (2026-12-26): with the access-mode check removed from
+# `admit` (servers/vfs/src/rw.rs, the helper both `do_read` and `do_write`
+# call) the boot printed `fd.mode FAIL read-wronly rc=0`, this line missing and
+# nothing else moved. One host test fails under it,
+# `the_access_mode_is_judged_before_the_length_and_the_buffer`.
+minix.rs battery: fd.mode ok
+
+# The refusals of VFS_DUP (spec X5) and VFS_FCNTL (X6), counted. n=20 is the
+# length of the battery's two probe tables, formatted -- three refusals asked
+# for with the descriptor row FULL and seventeen with one hole in it -- and a
+# const assertion pins this 20 to them. (It was n=19 until the review-fix
+# round that took the "-1 = lowest free" value out of VFS_DUP and added the
+# probe that says so.)
+#
+# The row's edge is found, not known: NR_FDS is VFS's own constant and the
+# battery does not import it. It dups a descriptor to the lowest free number
+# -- F_DUPFD with argument 0, which is what `dup` is -- until VFS answers
+# EMFILE, each answer having to be the next number up, so the first number it
+# was refused is the row's size. With the row full, F_DUPFD and
+# F_DUPFD_CLOEXEC from floor 0 are EMFILE (`dupfd-full`,
+# `dupfd-cloexec-full`), and A VFS_DUP WITH A TARGET OF -1 IS EBADF
+# (`dup-minus1-full`): -1 is what C's dup2(fd, -1) sends, VFS_DUP always
+# names its target, and a VFS that read -1 as "the lowest free descriptor"
+# would answer EMFILE here. VFS_DUP never answers EMFILE at all. The fill
+# also gives the two probes that sit exactly on the edge: a dup target, and
+# an F_DUPFD floor, of the row's size. The other out-of-range probes aim at
+# i32::MAX, -1, -2 and i32::MIN, out of range for any row.
+#
+# With one hole (the top descriptor closed -- the "closed descriptor", and
+# where a wrongly accepted request would land): a dup flag other than
+# O_CLOEXEC is EINVAL, and still EINVAL from the closed descriptor (flags are
+# judged first); the closed descriptor as a source is EBADF; a target at the
+# edge, at i32::MAX, -1, -2 or i32::MIN is EBADF (`dup-target-minus1` is the
+# -1 again, where a "lowest free" reading would now SUCCEED and answer the
+# hole's number); a target equal to the source is
+# EINVAL; an F_DUPFD floor at the edge, at i32::MAX, of 1 << 32 (the argument
+# is 64 bits wide; narrowed it would be floor 0) or of -1 is EINVAL; F_SETFD
+# with a bit beside FD_CLOEXEC is EINVAL; an unknown command is EINVAL and so
+# is F_SETFL; and the unknown command on the CLOSED descriptor is EBADF, the
+# descriptor being judged before the command.
+#
+# Every one is also a host test in servers/vfs (`fd.rs`); this line is what
+# says the dispatch arms reach those helpers.
+minix.rs battery: fd.deny ok n=20
+
+# An exec closes the descriptors marked close-on-exec, however they were
+# marked, and no others (spec X4, X8). The battery forked; the child opened
+# /etc/scratch three times, O_RDWR -- plain; with O_CLOEXEC; and plain, then
+# marked by VFS_FCNTL F_SETFD FD_CLOEXEC -- asked F_GETFD of each (0, 1, and 1
+# after the F_SETFD), and PM_EXEC'd /bin/fds with the argument block
+# `fds check +<kept> -<gone> -<gone>`, built from the three numbers VFS had
+# answered. THE JUDGE IS THE NEW IMAGE, the only place the question can be
+# asked: `fds check` (userland/fds/fds.c) asks a write of NO bytes of each
+# descriptor -- 0 through one open for writing, EBADF through one that is not
+# open -- and exits 0 only when the `+` one is open and both `-` ones are
+# closed. The battery reaped it by pid; this line is that exit status, 0.
+#
+# The judge uses neither fcntl nor dup, so the line does not wait for a C
+# library that has them. It prints nothing itself when all is well.
+#
+# Mutation-tested (2026-12-26), three ways, in `exec_in` (servers/vfs/src/
+# fd.rs, the helper `do_pm_exec` calls):
+#   - THE SWEEP REMOVED: the judge printed `minix.rs fds: check FAIL arg3 rc=0
+#     errno=0` -- its argument 3, the descriptor opened O_CLOEXEC, took a
+#     write -- and the boot `fd.cloexec FAIL judge status=0x6700`, this line
+#     missing; VFS added `pm-exit freed=3` for the judge, which exits at once
+#     on a failure and closes nothing. Nothing else moved.
+#   - A SWEEP THAT CLOSES EVERY DESCRIPTOR of a row holding a marked one:
+#     `fd.cloexec FAIL judge status=0x6600` -- argument 2, the descriptor that
+#     should have survived -- and NO `check FAIL` line, the judge's fd 2 having
+#     gone with the rest. The status is the verdict; that is why it is one.
+#   - A SWEEP THAT CLOSES EVERY DESCRIPTOR, of every row (the spec's wording):
+#     the battery is itself exec'd, so it loses fd 0, 1 and 2 at its own exec
+#     and the boot is mute from there -- 69 expected lines missing, this one
+#     among them (and the three keyboard lines, and the eight that are red
+#     today anyway), and no forbidden line, the FAIL lines being as mute as
+#     the rest. Not a result about this probe.
+# The same four host tests fail under each of the three:
+# `exec_closes_exactly_the_close_on_exec_descriptors`,
+# `exec_sweeps_one_row_and_a_marked_standard_descriptor_goes_too`,
+# `the_counts_hold_through_a_life_of_two_generations` and
+# `the_live_table_round_trips_through_its_wrappers`.
+minix.rs battery: fd.cloexec ok
+
+# VFS_PM_FORK and VFS_PM_EXEC are PM's alone: sent by the battery, each is
+# EPERM, from VFS's check of the kernel-stamped sender. Both name NONE, an
+# endpoint with no descriptor row, so a VFS without the check answers EINVAL
+# and touches nothing. `pm-exit-gate` in `vfs.deny ok n=5` is the same probe
+# for VFS_PM_EXIT.
+#
+# Mutation-tested (2026-12-26): with the sender check removed from both
+# `do_pm_fork` and `do_pm_exec` (servers/vfs/src/main.rs, at the call sites)
+# the boot printed `vfs.pm FAIL fork rc=-22`, this line missing and nothing
+# else moved; with `do_pm_exec`'s alone removed, `vfs.pm FAIL exec rc=-22` --
+# so each of the two is held separately. NO HOST TEST FAILS under either: the
+# checks sit in the dispatch arms, above the helpers the host tests call, and
+# this line is all that holds them.
+minix.rs battery: vfs.pm ok
+
+# /bin/fds -- the descriptor model from C (userland/fds/fds.c, spec X11): what
+# `fd.inherit`, `fd.dup` and `fd.cloexec` prove by raw IPC, through musl. The
+# battery execs it once, bare, after its own probes (`fds_proof`); it prints a
+# line per step on fd 1, each in one write(2), stops at the first step that
+# fails and exits with that step's number.
+#
+# THESE NEED THE musl FORK'S dup, dup3 AND fcntl, which external/musl pins
+# since the slice's submodule bump (the fork's 2fb2a93a). All nine were first
+# observed on 2026-12-27, the default boot passing 325 of 325. Against the
+# pin before it, whose shim answered ENOSYS for each call, the same boot
+# printed step 1's line and then
+#
+#   minix.rs fds: dup FAIL dup rc=-1 errno=38
+#   minix.rs battery: fds FAIL exit status=0x200
+#
+# (both forbidden) -- step 2's FAIL line and exit status 2, a line and a
+# status, not a crash and not a hang, which was spec X11's requirement of the
+# unbumped build -- with the SEVEN step lines from `dup ok` down and `battery:
+# fds ok` MISSING: ten red checks, exactly, eight missing and two forbidden
+# (observed 2026-12-26). A C library older still, with no fork() either, fails
+# a step sooner: the SDK's sysroot (`musl=ff8769aa`, 2026-12-27) gives
+# `minix.rs fds: inherit FAIL fork rc=-1 errno=38` and `fds FAIL exit
+# status=0x100`, all eight step lines missing. `fd.cloexec ok` above execs the
+# same program in the mode that needs none of those calls, and printed on
+# every one of those boots.
+
+# Step 1 -- a forked child shares its parent's offset. `fds` opened
+# /etc/scratch (truncating it) and fork()ed; the child wrote 5 bytes through
+# the descriptor it was born with and _exit()ed; the parent waitpid()ed for it
+# and lseek(fd, 0, SEEK_CUR) answered 5 -- the number in the line is the
+# length of the text the child wrote. `fd.inherit ok off=5`, from C. It needs
+# only open, fork, write, waitpid and lseek, so it printed on the pin before
+# the bump too.
+minix.rs fds: inherit ok off=5
+
+# Step 2 -- dup(): four bytes read through the copy
+# moved the original's offset to 4, and the copy still read after the
+# original was closed.
+minix.rs fds: dup ok
+
+# Step 3 -- dup2() onto an open descriptor replaced it:
+# the target answered the source's offset, 4, where its own open file had
+# been at 0; dup2(fd, fd) answered fd; and dup2(fd, -1) was -1 with EBADF,
+# a target that is no descriptor being refused and not read as plain dup().
+minix.rs fds: dup2 ok
+
+# Step 4 -- dup3(.., O_CLOEXEC) marked the copy (F_GETFD said FD_CLOEXEC)
+# and not the source; dup3(fd, fd, 0) was EINVAL.
+minix.rs fds: dup3 ok
+
+# Step 5 -- fcntl(F_DUPFD, 10) landed at or above 10, unmarked, and shared
+# the offset.
+minix.rs fds: dupfd ok
+
+# Step 6 -- F_GETFD was 0 on a fresh descriptor, FD_CLOEXEC after F_SETFD
+# set it, and 0 after F_SETFD cleared it.
+minix.rs fds: setfd ok
+
+# Step 7 -- F_GETFL reported O_RDONLY, O_WRONLY and O_RDWR for three
+# descriptors opened so.
+minix.rs fds: getfl ok
+
+# Step 8 -- open() with O_CLOEXEC from C. `fds` opened one descriptor plain
+# and one with O_CLOEXEC, fork()ed, and the child execve()d /bin/fds as `fds
+# check +<plain> -<cloexec>`; the parent waitpid()ed and the judge had exited
+# 0. (It needs neither dup nor fcntl, and was missing before the bump all the
+# same: `fds` stops at its first failed step.)
+minix.rs fds: cloexec ok
+
+# The battery's half: /bin/fds was exec'd off the root filesystem, ran, and
+# exited 0 -- which it does only when all eight steps passed. (In the
+# sysroot-absent fallback `worker` is packed under the name and the battery
+# accepts its exit code, as for `spawn ok`: this line prints there and the
+# eight above do not -- observed on that flavour's boot of 2026-12-27.)
+minix.rs battery: fds ok
 
 # ---------------------------------------------------------------------------
 # Pre-Phase-7 chunk 6: the proof battery out of init -- a rotation that ends,
