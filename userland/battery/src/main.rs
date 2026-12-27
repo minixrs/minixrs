@@ -87,17 +87,17 @@ use minixrs_kernel_shared::error::{
 };
 use minixrs_kernel_shared::execstack::{BATTERY_PASS, EXEC_STACK_PROBE_PASS, INITIAL_STACK_MAX};
 use minixrs_kernel_shared::fcntl::{
-    F_DUPFD, F_DUPFD_CLOEXEC, F_GETFL, F_SETFD, FD_CLOEXEC, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC,
-    O_UNKNOWN_BIT, O_WRONLY, SEEK_CUR, SEEK_SET,
+    F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_SETFD, FD_CLOEXEC, O_CLOEXEC, O_CREAT, O_RDONLY,
+    O_RDWR, O_TRUNC, O_UNKNOWN_BIT, O_WRONLY, SEEK_CUR, SEEK_SET,
 };
 use minixrs_kernel_shared::message::USER_VA_TOP;
 use minixrs_kernel_shared::rootfs::{
     ROOTFS_ARGS_PATH, ROOTFS_BOOTS_INITIAL, ROOTFS_BOOTS_PATH, ROOTFS_CREATE_PATH,
-    ROOTFS_CREATE_TEXT, ROOTFS_DIRGROW_TEXT, ROOTFS_FILEIO_PATH, ROOTFS_FULL_NEW_PATH,
-    ROOTFS_HELLO_PATH, ROOTFS_HOLEY_LEN, ROOTFS_HOLEY_PATH, ROOTFS_HOLEY_TEXT, ROOTFS_LEAK_PATH,
-    ROOTFS_LEAK_PROBES, ROOTFS_LEAK_TEXT, ROOTFS_MOTD, ROOTFS_MOTD_PATH, ROOTFS_SCRATCH_LEN,
-    ROOTFS_SCRATCH_PATH, ROOTFS_SCRATCH_PERIOD, ROOTFS_SPAWN_PATH, boots_generation, boots_next,
-    rootfs_holey_byte, rootfs_scratch_byte,
+    ROOTFS_CREATE_TEXT, ROOTFS_DIRGROW_TEXT, ROOTFS_FDS_PATH, ROOTFS_FILEIO_PATH,
+    ROOTFS_FULL_NEW_PATH, ROOTFS_HELLO_PATH, ROOTFS_HOLEY_LEN, ROOTFS_HOLEY_PATH,
+    ROOTFS_HOLEY_TEXT, ROOTFS_LEAK_PATH, ROOTFS_LEAK_PROBES, ROOTFS_LEAK_TEXT, ROOTFS_MOTD,
+    ROOTFS_MOTD_PATH, ROOTFS_SCRATCH_LEN, ROOTFS_SCRATCH_PATH, ROOTFS_SCRATCH_PERIOD,
+    ROOTFS_SPAWN_PATH, boots_generation, boots_next, rootfs_holey_byte, rootfs_scratch_byte,
 };
 use minixrs_kernel_shared::uspace::{USER_DEVICE_WINDOW_BASE, USER_REGION_LIMIT};
 use minixrs_kernel_shared::wstatus::{WaitStatus, decode};
@@ -1017,20 +1017,23 @@ impl Held {
 /// marker names, long past every trace head. Raw IPC, like everything here;
 /// `/bin/fds` is the same proof through the C library.
 ///
-/// Five probes, in this order, one line each: `fd.inherit`, `fd.dup`,
-/// `fd.mode`, `fd.deny`, `vfs.pm`. The refusals come after the proofs they
-/// could take down — the standing rule — and a failed probe is reported and
-/// stepped over.
+/// Six probes, in spec X11's order, one line each: `fd.inherit`, `fd.dup`,
+/// `fd.mode`, `fd.deny`, `fd.cloexec`, `vfs.pm`; then `/bin/fds` itself
+/// ([`fds_proof`]), the C program, which says its own lines and earns the
+/// battery's `fds ok`. A failed probe is reported and stepped over.
 ///
-/// Returns whether a child was forked and **not reaped** — [`fd_inherit_probe`]'s
-/// wait failed — which [`finish`] treats as it treats an abandoned round.
+/// Returns whether a child was forked and **not reaped** — the wait of
+/// [`fd_inherit_probe`], [`fd_cloexec_probe`] or [`fds_proof`] failed — which
+/// [`finish`] treats as it treats an abandoned round.
 #[cfg_attr(test, allow(dead_code))]
 fn fd_proofs(pm: Endpoint, vfs: Endpoint) -> bool {
-    let unreaped = fd_inherit_probe(pm, vfs);
+    let mut unreaped = fd_inherit_probe(pm, vfs);
     fd_dup_probe(vfs);
     fd_mode_probe(vfs);
     fd_deny_probe(vfs);
+    unreaped |= fd_cloexec_probe(pm, vfs);
     vfs_pm_probe(vfs);
+    unreaped |= fds_proof(pm, vfs);
     unreaped
 }
 
@@ -1587,6 +1590,246 @@ fn vfs_pm_probe(vfs: Endpoint) {
     match verdict {
         Ok(()) => report_fd_ok(vfs, b"vfs.pm", None),
         Err(fail) => report_fd_fail(vfs, b"vfs.pm", fail),
+    }
+}
+
+/// The C descriptor proof, `userland/fds`: what [`fds_proof`] execs bare and
+/// [`fd_cloexec_probe`] execs as `fds check …`, and what either exits with
+/// when nothing went wrong.
+///
+/// A [`Target`] like [`SPAWN`], and for the same thing: `kernel/build.rs`
+/// packs the `worker` ELF under this path too when the build has no C
+/// toolchain, that stand-in exits with `worker`'s code — with arguments as
+/// without, `fds` being the one name `worker` accepts an argument block under
+/// — and [`exit_is_expected`] accepts it. In that build `fds ok` and
+/// `fd.cloexec ok` say only that the exec and the wait worked; `fds`'s own
+/// lines are what say the real one ran.
+const FDS: Target = Target {
+    path: ROOTFS_FDS_PATH,
+    exit: 0,
+    may_be_worker: true,
+};
+
+const _: () = assert!(!FDS.path.is_empty() && FDS.path.len() < PM_EXEC_PATH_MAX);
+
+/// The arguments [`fd_cloexec_probe`] hands `fds` ahead of the descriptors:
+/// its `argv[0]` and its mode. Each with its NUL, as the block holds them.
+const FDS_CHECK_ARGV: &[u8] = b"fds\0check\0";
+
+/// Descriptors [`fd_cloexec_probe`] names to `fds check`: one that must
+/// survive the exec and two that must not (spec X11, step 5).
+const FDS_CHECK_FDS: usize = 3;
+
+/// `argc` of that exec: the two strings of [`FDS_CHECK_ARGV`] and one
+/// argument per descriptor.
+const FDS_CHECK_ARGC: i32 = 2 + FDS_CHECK_FDS as i32;
+
+/// Room for the argument block: [`FDS_CHECK_ARGV`], and per descriptor a
+/// sign, ten digits at most and a NUL.
+const FDS_BLOCK_LEN: usize = FDS_CHECK_ARGV.len() + FDS_CHECK_FDS * 12;
+
+const _: () = assert!(FDS_BLOCK_LEN <= PM_EXEC_ARGS_MAX);
+
+/// Write the argument block of `fds check +<kept> -<gone> -<gone>` to the
+/// front of `block`, and return its length: the strings one after another,
+/// each with its NUL, no pointers — what `PM_EXEC` carries.
+///
+/// **The sign is `fds`'s convention**, not VFS's: `+N` is a descriptor that
+/// must be open in the new image, `-N` one that must be closed, so which is
+/// which does not hang on the order (`userland/fds/fds.c`).
+fn fds_check_block(block: &mut [u8], kept: i32, gone: [i32; 2]) -> usize {
+    let mut n = append(block, 0, FDS_CHECK_ARGV);
+    for (sign, fd) in [(b"+", kept), (b"-", gone[0]), (b"-", gone[1])] {
+        n = append(block, n, sign);
+        n = append_dec(block, n, u64::from(fd.unsigned_abs()));
+        n = append(block, n, b"\0");
+    }
+    n
+}
+
+/// `fd.cloexec` (spec X4 and X11, step 5): an exec closes the descriptors
+/// marked close-on-exec — by `O_CLOEXEC` at the open and by `F_SETFD` after
+/// it — and no others.
+///
+/// The battery forks. The child opens `/etc/scratch` three times: plain; with
+/// `O_CLOEXEC`; and plain again, then marked with `VFS_FCNTL` `F_SETFD`
+/// `FD_CLOEXEC`. `F_GETFD` is asked of each first, so a mark that did not
+/// take is named here rather than inferred from the exec. Then it `PM_EXEC`s
+/// `/bin/fds` with the argument block `fds check +<kept> -<gone> -<gone>`
+/// ([`fds_check_block`]), built from the three numbers VFS answered.
+///
+/// **The judge is the new image**, which is the only place the question can
+/// be asked: `fds check` asks a write of no bytes of each descriptor, and
+/// exits 0 when the `+` one is open and both `-` ones are closed. That is why
+/// all three are opened `O_RDWR` — VFS judges the access mode before the
+/// length, so a read-only descriptor would answer `EBADF` and read as closed
+/// — and why it is the scratch file: opened without `O_TRUNC` and never
+/// written, it stays empty. `fds check` closes the survivor before it exits,
+/// so the exit frees nothing VFS would report.
+///
+/// The battery reaps the child **by pid**, for [`spawn_proof`]'s reason.
+///
+/// - `minix.rs battery: fd.cloexec ok` (fd 1) — the judge exited 0 (or with
+///   `worker`'s code, where `worker` was packed in its place: [`FDS`]);
+/// - `minix.rs battery: fd.cloexec FAIL <step> …` (fd 2) — from the child:
+///   `open`, `open-cloexec`, `open-third`, `getfd-plain`, `getfd-cloexec`,
+///   `setfd`, `getfd-set` or `exec`, each with `rc=`; from the battery: `fork
+///   rc=`, `wait rc=` or `wait got=<pid>`, and `judge status=0x<hex>` — the
+///   status whole. `0x6600` is `fds check`'s argument 2, the descriptor that
+///   should have survived (a sweep that closed too much); `0x6700` and
+///   `0x6800` are arguments 3 and 4, descriptors that should have been closed
+///   (no sweep, or one deaf to one of the two ways of marking); `0x4a00` is a
+///   child that never reached its exec, which it has also said itself.
+///
+/// Returns whether the child was forked and not reaped.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_cloexec_probe(pm: Endpoint, vfs: Endpoint) -> bool {
+    let pid = match fork(pm) {
+        0 => {
+            // The child. On success this never returns: the exec replaces it.
+            let fail = fd_cloexec_child(pm, vfs);
+            report_fd_fail(vfs, b"fd.cloexec", fail);
+            exit_request(pm, FD_CHILD_FAIL)
+        }
+        pid if pid > 0 => pid,
+        rc => {
+            report_fd_fail(vfs, b"fd.cloexec", (b"fork", FdWhy::Rc(rc)));
+            return false;
+        }
+    };
+    match wait_pid(pm, pid) {
+        Ok((got, status)) if got == pid => {
+            if exit_is_expected(&FDS, status) {
+                report_fd_ok(vfs, b"fd.cloexec", None);
+            } else {
+                report_fd_fail(vfs, b"fd.cloexec", (b"judge", FdWhy::Status(status)));
+            }
+            false
+        }
+        Ok((got, _)) => {
+            let got = u64::from(got.unsigned_abs());
+            report_fd_fail(vfs, b"fd.cloexec", (b"wait", FdWhy::Got(got)));
+            true
+        }
+        Err(rc) => {
+            report_fd_fail(vfs, b"fd.cloexec", (b"wait", FdWhy::Rc(rc)));
+            true
+        }
+    }
+}
+
+/// [`fd_cloexec_probe`]'s child: open the three descriptors, mark two, and
+/// exec the judge. **Returns only on failure**, with the step that failed;
+/// the descriptors it opened are not closed on that path — the child exits at
+/// once, and VFS's `pm-exit freed=` line is then one more thing saying so.
+#[cfg_attr(test, allow(dead_code))]
+fn fd_cloexec_child(pm: Endpoint, vfs: Endpoint) -> FdFail {
+    let kept = vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR);
+    if kept < 0 {
+        return (b"open", FdWhy::Rc(kept));
+    }
+    let at_open = vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR | O_CLOEXEC);
+    if at_open < 0 {
+        return (b"open-cloexec", FdWhy::Rc(at_open));
+    }
+    let by_fcntl = vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR);
+    if by_fcntl < 0 {
+        return (b"open-third", FdWhy::Rc(by_fcntl));
+    }
+
+    let steps = [
+        (vfs_fcntl(vfs, kept, F_GETFD, 0), 0, &b"getfd-plain"[..]),
+        (
+            vfs_fcntl(vfs, at_open, F_GETFD, 0),
+            FD_CLOEXEC,
+            b"getfd-cloexec",
+        ),
+        (
+            vfs_fcntl(vfs, by_fcntl, F_SETFD, FD_CLOEXEC as u64),
+            OK,
+            b"setfd",
+        ),
+        (
+            vfs_fcntl(vfs, by_fcntl, F_GETFD, 0),
+            FD_CLOEXEC,
+            b"getfd-set",
+        ),
+    ];
+    for (rc, want, step) in steps {
+        if rc != want {
+            return (step, FdWhy::Rc(rc));
+        }
+    }
+
+    let mut block = [0u8; FDS_BLOCK_LEN];
+    let len = fds_check_block(&mut block, kept, [at_open, by_fcntl]);
+    let rc = exec_args_request(
+        pm,
+        FDS.path.as_bytes(),
+        block.as_ptr() as usize as u64,
+        len as u64,
+        FDS_CHECK_ARGC,
+        0,
+    );
+    (b"exec", FdWhy::Rc(rc))
+}
+
+/// Run `/bin/fds` once and report how it ended (spec X11): [`spawn_proof`]
+/// for the descriptor proof — fork, exec it in the child with no argument
+/// block, wait for that child by pid and check its status.
+///
+/// `fds` does through musl what [`fd_inherit_probe`], [`fd_dup_probe`] and
+/// [`fd_cloexec_probe`] do by raw IPC, and prints its own lines (`minix.rs
+/// fds: …`); the proofs are those. This step adds the parent's half: that the
+/// program was exec'd off the root filesystem, ran, and exited 0, which it
+/// does only when every one of its eight steps passed.
+///
+/// - `minix.rs battery: fds ok` (fd 1) — it exited 0 (or with `worker`'s
+///   code, when `worker` was packed in its place);
+/// - `minix.rs battery: fds FAIL exit status=0x<hex>` (fd 2) — any other end,
+///   the status printed whole: `fds` exits with the number of its first
+///   failed step, so `0x200` is its step 2, the first `dup` — **what a C
+///   library with no `dup` gives**, beside `fds`'s own `dup FAIL dup rc=-1
+///   errno=38` — and a status with nothing in bits 8..16 is a signal;
+/// - `minix.rs battery: fds FAIL fork rc=<n>` (fd 2), `… exec rc=<n>` from
+///   the child whose exec was refused, `… wait rc=<n>` or `… wait got=<pid>`.
+///
+/// A failure does not change the battery's exit status, the wait excepted:
+/// [`spawn_proof`] has the rule. Returns whether the child was forked and not
+/// reaped.
+#[cfg_attr(test, allow(dead_code))]
+fn fds_proof(pm: Endpoint, vfs: Endpoint) -> bool {
+    let pid = match fork(pm) {
+        0 => {
+            // The child, as in the rotation: on success this never returns.
+            let rc = exec_request(pm, FDS.path.as_bytes());
+            report_fd_fail(vfs, b"fds", (b"exec", FdWhy::Rc(rc)));
+            exit_request(pm, EXEC_REFUSED)
+        }
+        pid if pid > 0 => pid,
+        rc => {
+            report_fd_fail(vfs, b"fds", (b"fork", FdWhy::Rc(rc)));
+            return false;
+        }
+    };
+    match wait_pid(pm, pid) {
+        Ok((got, status)) if got == pid => {
+            if exit_is_expected(&FDS, status) {
+                report_fd_ok(vfs, b"fds", None);
+            } else {
+                report_fd_fail(vfs, b"fds", (b"exit", FdWhy::Status(status)));
+            }
+            false
+        }
+        Ok((got, _)) => {
+            let got = u64::from(got.unsigned_abs());
+            report_fd_fail(vfs, b"fds", (b"wait", FdWhy::Got(got)));
+            true
+        }
+        Err(rc) => {
+            report_fd_fail(vfs, b"fds", (b"wait", FdWhy::Rc(rc)));
+            true
+        }
     }
 }
 
@@ -4219,9 +4462,27 @@ fn exec_request(pm: Endpoint, target: &[u8]) -> i32 {
 /// is under test is the kernel's answer. **On success this never returns.**
 #[cfg_attr(test, allow(dead_code))]
 fn exec_block_request(pm: Endpoint, addr: u64, len: u64, argc: i32, envc: i32) -> i32 {
+    exec_args_request(pm, EXEC_BLOCK_IMAGE.as_bytes(), addr, len, argc, envc)
+}
+
+/// Send one `PM_EXEC` naming `target` — a module name or an absolute path —
+/// with the four argument-block fields written verbatim, and return the reply
+/// `m_type`. [`exec_request`] with a block: `addr` and `len` name it in this
+/// process's own memory, `argc` and `envc` count its strings.
+///
+/// **On success this never returns.**
+#[cfg_attr(test, allow(dead_code))]
+fn exec_args_request(
+    pm: Endpoint,
+    target: &[u8],
+    addr: u64,
+    len: u64,
+    argc: i32,
+    envc: i32,
+) -> i32 {
     let mut m = pm_msg(PM_EXEC);
-    let image = EXEC_BLOCK_IMAGE.as_bytes();
-    m.payload[PM_EXEC_PATH_OFF..PM_EXEC_PATH_OFF + image.len()].copy_from_slice(image);
+    let n = target.len().min(PM_EXEC_PATH_MAX);
+    m.payload[PM_EXEC_PATH_OFF..PM_EXEC_PATH_OFF + n].copy_from_slice(&target[..n]);
     m.payload[PM_EXEC_ARGS_ADDR_OFF..PM_EXEC_ARGS_ADDR_OFF + 8]
         .copy_from_slice(&addr.to_ne_bytes());
     m.payload[PM_EXEC_ARGS_LEN_OFF..PM_EXEC_ARGS_LEN_OFF + 8].copy_from_slice(&len.to_ne_bytes());
@@ -5092,6 +5353,23 @@ mod tests {
     /// here and asserted whole there.
     const EXPECTED: &str = include_str!("../../../tests/qemu-boot.expected");
 
+    /// `fd.cloexec`'s argument block is `fds check +<kept> -<gone> -<gone>`:
+    /// five strings, each with its NUL, in `fds`'s order, and it fits.
+    #[test]
+    fn the_cloexec_block_is_what_fds_check_reads() {
+        let mut block = [0xffu8; FDS_BLOCK_LEN];
+        let n = fds_check_block(&mut block, 3, [4, 5]);
+        assert_eq!(&block[..n], b"fds\0check\0+3\0-4\0-5\0");
+        let nuls = block[..n].iter().filter(|b| **b == 0).count();
+        assert_eq!(nuls, FDS_CHECK_ARGC as usize);
+
+        // The widest descriptors there could be still fit the block.
+        let n = fds_check_block(&mut block, i32::MAX, [i32::MAX, i32::MAX]);
+        assert!(n <= FDS_BLOCK_LEN);
+        assert_eq!(block[n - 1], 0);
+        assert_eq!(FDS.path, ROOTFS_FDS_PATH);
+    }
+
     /// The descriptor probes' lines (slice 7.1): each pass line is the marker
     /// file's, character for character, with its number formatted from the
     /// constant it counts; each `FAIL` spelling is covered by a forbidden
@@ -5115,10 +5393,27 @@ mod tests {
         assert_eq!(&line[..n], b"minix.rs battery: fd.deny ok n=19\n");
         assert!(expected(&line[..n]));
 
-        for marker in [&b"fd.dup"[..], b"fd.mode", b"vfs.pm"] {
+        for marker in [&b"fd.dup"[..], b"fd.mode", b"fd.cloexec", b"vfs.pm", b"fds"] {
             let n = fd_ok_line(&mut line, marker, None);
             assert!(expected(&line[..n]), "{:?}", core::str::from_utf8(marker));
         }
+
+        // What a C library with no `dup` earns `fds`, and the judge's three
+        // verdicts as `fd.cloexec` prints them.
+        let n = fd_fail_line(&mut line, b"fds", (b"exit", FdWhy::Status(wexit(2))));
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: fds FAIL exit status=0x200\n"
+        );
+        let n = fd_fail_line(
+            &mut line,
+            b"fd.cloexec",
+            (b"judge", FdWhy::Status(wexit(102))),
+        );
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: fd.cloexec FAIL judge status=0x6600\n"
+        );
 
         let n = fd_fail_line(&mut line, b"fd.inherit", (b"lseek", FdWhy::Got(0)));
         assert_eq!(

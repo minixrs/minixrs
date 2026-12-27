@@ -669,8 +669,71 @@ minix.rs battery: spawn FAIL
 #   vfs.pm FAIL      fork | exec -- VFS answered a user process's VFS_PM_FORK
 #                    or VFS_PM_EXEC with something other than EPERM (`rc=-22`
 #                    is a VFS that has lost the check).
+#   fd.cloexec FAIL  from the forked child, before its exec: open |
+#                    open-cloexec | open-third | getfd-plain | getfd-cloexec |
+#                    setfd | getfd-set | exec, each with rc=; from the
+#                    battery: fork | wait | judge status=0x<hex>, the status
+#                    `fds check` was reaped with. 0x6600 is its argument 2,
+#                    the descriptor that should have SURVIVED the exec and
+#                    was closed; 0x6700 and 0x6800 its arguments 3 and 4, the
+#                    descriptor opened O_CLOEXEC and the one marked by F_SETFD,
+#                    still open; 0x4a00 a child that never reached its exec.
+#   fds FAIL         fork | exec (from the child) | wait | exit status=0x<hex>,
+#                    the status /bin/fds was reaped with: the number of its
+#                    first failed step in bits 8..16.
+#                    ***** `fds FAIL exit status=0x200` IS PRINTED BY EVERY
+#                    BOOT UNTIL THE musl FORK IS BUMPED ***** -- step 2, the
+#                    first dup(), which the pinned fork answers ENOSYS. Red by
+#                    design; tests/qemu-boot.expected's `/bin/fds` block has
+#                    the whole of it. Do not remove the line to make a boot
+#                    pass.
 minix.rs battery: fd.inherit FAIL
 minix.rs battery: fd.dup FAIL
 minix.rs battery: fd.mode FAIL
 minix.rs battery: fd.deny FAIL
 minix.rs battery: vfs.pm FAIL
+minix.rs battery: fd.cloexec FAIL
+minix.rs battery: fds FAIL
+
+# /bin/fds's own lines (userland/fds/fds.c, slice 7.1), one family per step
+# and one for its `check` mode. Each is `minix.rs fds: <step> FAIL <what>
+# rc=<n> errno=<n>`: `what` names the call inside the step that answered
+# wrong, `rc` what it returned (for `wait`, the status word), `errno` what it
+# left. The steps print on fd 1, with their `ok` lines; `check` prints on
+# fd 2. The program stops at its first failed step, so a boot prints at most
+# one of the first eight -- and `check FAIL` beside `cloexec FAIL wait` or the
+# battery's `fd.cloexec FAIL judge`, whichever exec'd it.
+#
+# ***** `minix.rs fds: dup FAIL dup rc=-1 errno=38` IS PRINTED BY EVERY BOOT
+# UNTIL THE musl FORK IS BUMPED *****, with the battery's `fds FAIL exit
+# status=0x200` above: the pinned fork has no dup. Red by design, and listed
+# all the same.
+#   inherit FAIL  open | fork | child-write (from the child) | waitpid | wait |
+#                 lseek | restore
+#   dup FAIL      open-reference | read-reference | open | dup | read-copy |
+#                 shared-offset | close-original | read-after-close
+#   dup2 FAIL     open-reference | read-reference | open | read | open-target |
+#                 target-offset | dup2 | dup2-offset | dup2-self | self-offset
+#   dup3 FAIL     open | open-target | dup3 | getfd-copy | getfd-source |
+#                 dup3-self
+#   dupfd FAIL    open-reference | read-reference | open | dupfd | getfd |
+#                 read | shared-offset
+#   setfd FAIL    open | getfd-fresh | setfd | getfd-set | setfd-clear |
+#                 getfd-cleared
+#   getfl FAIL    open | rdonly | wronly | rdwr
+#   cloexec FAIL  open | open-cloexec | fork | exec (from the child) |
+#                 waitpid | wait
+#   check FAIL    usage (rc= the argc, or the index of the argument it could
+#                 not read) | arg<i> -- argv[i] named a descriptor that was
+#                 not as its sign says, rc= and errno= being what a write of
+#                 no bytes through it answered: `+N` wants 0, `-N` wants -1
+#                 and errno 9.
+minix.rs fds: inherit FAIL
+minix.rs fds: dup FAIL
+minix.rs fds: dup2 FAIL
+minix.rs fds: dup3 FAIL
+minix.rs fds: dupfd FAIL
+minix.rs fds: setfd FAIL
+minix.rs fds: getfl FAIL
+minix.rs fds: cloexec FAIL
+minix.rs fds: check FAIL
