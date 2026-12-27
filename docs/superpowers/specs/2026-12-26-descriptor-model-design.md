@@ -141,9 +141,10 @@ Reply `m_type`: the new descriptor, or an errno.
 Commands, in `fcntl.rs` with musl's values: `F_DUPFD` (0) and `F_DUPFD_CLOEXEC` (1030) — a new
 reference at the lowest free descriptor **at or above** the argument, `EINVAL` for an argument
 outside `0..NR_FDS`, `EMFILE` when none is free; `F_GETFD` (1) and `F_SETFD` (2) — the descriptor's
-`FD_CLOEXEC` (1), any other bit in a set is `EINVAL`; `F_GETFL` (3) — the filp's access mode. Every
-other command is `EINVAL`, `F_SETFL` included: there is no status flag yet that it could change.
-`EBADF` for a closed descriptor comes before the command is judged.
+`FD_CLOEXEC` (1): the get answers it or 0, the set answers `OK`, and any other bit in a set is
+`EINVAL`; `F_GETFL` (3) — the filp's access mode. Every other command is `EINVAL`, `F_SETFL`
+included: there is no status flag yet that it could change. `EBADF` for a closed descriptor comes
+before the command is judged.
 
 **Allocation is lowest-free from 0 everywhere.** `alloc_in` skips 0–2 today ("nothing ever closes
 them"). `dup2` and `close(0)` make that false, and a shell redirects by exactly `close(1); open(…)`.
@@ -168,7 +169,7 @@ copy.
 ### X8 — `VFS_PM_EXEC` (`VFS_RQ_BASE + 10`), and the kernel holds the new image until PM is done
 
 PM-only. Payload: the endpoint at `VFS_PM_EXEC_PROC_OFF` (0, i32). VFS closes every descriptor in
-that row whose close-on-exec flag is set and replies `OK`.
+that row whose close-on-exec flag is set and replies `OK`; `EINVAL` for an endpoint with no row.
 
 **It must be applied after the exec can no longer fail and before the new image runs**, and today
 there is no such moment: every refusal that leaves the caller on its old image is the kernel's,

@@ -91,12 +91,18 @@ Each ends in its own commit and is reviewed against the spec before the next sta
 
 ## Ledger
 
-| Task | Commit | Notes |
-| ---- | ------ | ----- |
+| Task | Commit     | Notes                                                                                                                                                                                                                        |
+| ---- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | `5d3e5f33` | Host tests, `gen-c-headers`, clippy and doc gates pass; no boot. The battery's VFS `ENOSYS` probe is band-relative (`VFS_RQ_BASE + NR_VFS_MSGS`) and needed no edit. Doc comments describe the slice's end state (ruling 1). |
+| 2    | this one   | The two hand-off plans.                                                                                                                                                                                                      |
 
 ## Rulings
 
 Decisions made during the build, each with its cost if wrong. The spec's own are in its §5.
 
-| # | Ruling | If wrong |
-| - | ------ | -------- |
+| # | Ruling                                                                                                                                              | If wrong                          |
+| - | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| 1 | Task 1's `callnr.rs` doc comments state the finished contracts, though VFS answers the four `ENOSYS` until tasks 3–4: the fork hand-off reads them. | A few doc lines                   |
+| 2 | `O_KNOWN`'s value changes with `O_CLOEXEC`; D8's "no value moves" is read as not covering a derived mask no C header emits.                         | Nothing to undo; a wording ruling |
+| 3 | `VFS_PM_EXEC` naming an endpoint with no row is `EINVAL`, as `VFS_PM_FORK` is; `F_SETFD` answers `OK`, `F_GETFD` answers `FD_CLOEXEC` or 0.         | A doc comment and a `match` arm   |
+| 4 | The DS and SEF range tests, left at four VFS requests since 5.8, now loop over all eleven.                                                          | A test-only revert                |
