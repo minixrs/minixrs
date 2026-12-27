@@ -19,20 +19,48 @@
 //!   at that frame (exec starts clean — no register carries over);
 //! - swap in the new `(ttbr0_pa, asid)` and tear down the *old* address space
 //!   (reusing [`do_exit`]'s teardown sequence);
-//! - unblock the target so the scheduler resumes it at `_start`.
+//! - leave the target **frozen on `RTS_NO_PRIV`**, off the run queue, with its
+//!   wait for PM's reply dropped. It runs — from `_start` — only when the
+//!   caller releases it.
 //!
 //! The target is always a clean blocked receiver: in the live flow it is
 //! mid-`SENDREC` to PM (`RTS_RECEIVING`), so its whole frame is parked. Exec
 //! discards that continuation — the proc does not return from the `PM_EXEC`
 //! call; it restarts at the new image's entry. PM therefore sends **no** reply
-//! on success (this handler resumes the target); on failure the target is left
-//! untouched on its old image and PM returns the errno to it.
+//! on success; on failure the target is left untouched on its old image and PM
+//! returns the errno to it.
+//!
+//! ## The hold (slice 7.1, decision X8)
+//!
+//! A successful `SYS_EXEC` does **not** make its target runnable. The handler
+//! sets `RTS_NO_PRIV` — the bit `do_fork` creates a child under — *before* it
+//! clears `RTS_RECEIVING`, so the target's block bits are never all clear and
+//! `sched::rts_unset` never enqueues it. The caller releases it with the call
+//! it already uses for a forked child, `SYS_PRIVCTL(PRIVCTL_SET_USER)`
+//! ([`do_privctl`](super::do_privctl)), and that release is the only thing
+//! that can: once the boot loader is done, nothing else clears the bit.
+//!
+//! It is there for what PM has to do *between* "the exec can no longer fail"
+//! and "the new image runs": tell VFS, which closes the close-on-exec
+//! descriptors, and tell VM, which drops the old image's regions. Every
+//! refusal that leaves the target on its old image is made here, and until
+//! 7.1 the same call also made the target runnable — in the servers' own
+//! priority band, so a PM preempted on its way to its next send let the new
+//! image run first, holding descriptors it was never meant to have.
+//!
+//! The release re-points the target at the shared USER privilege, so the hold
+//! assumes what was already true of every process that execs: it is on that
+//! privilege to begin with (PM's clients are `init` and what it forked; no
+//! server or driver execs), and gets back what it had. A target that is never
+//! released stays frozen and keeps its slot — PM ends such a process rather
+//! than leave it.
 //!
 //! `SELF` and the caller's own endpoint are rejected — tearing down the active
 //! TTBR0 mid-kernel-call would pull it out from under the running caller (the
 //! `do_exit` stance). PM is the sole intended holder; it always names a third
-//! party. exec preserves the proc's pid, privilege, and scheduler — only the
-//! address space and register frame change.
+//! party. exec preserves the proc's pid, privilege slot, and scheduler — only
+//! the address space, the register frame and, until the release, the right to
+//! run change.
 //!
 //! Target-taking (routed beside `SYS_FORK` in `kernel_call_dispatch`); trust
 //! model identical to `do_fork` — the `k_call_mask` gate is the only check.
@@ -114,7 +142,7 @@ use crate::arch::aarch64::context::ArchRegisterFrame;
 use crate::arch::aarch64::userland;
 use crate::boot_image::elf::ElfSource;
 use crate::proc::bitmap::clear_sys_bit;
-use crate::proc::flags::{MF_DELIVERMSG, MF_REPLY_PEND, RTS_RECEIVING, RTS_SENDING};
+use crate::proc::flags::{MF_DELIVERMSG, MF_REPLY_PEND, RTS_NO_PRIV, RTS_RECEIVING, RTS_SENDING};
 use crate::proc::proc_struct::PROC_NAME_LEN;
 use crate::proc::table::{N_PROC_SLOTS, proc_index};
 use crate::proc::{Priv, Proc, sched};
@@ -154,7 +182,8 @@ const EXEC_ARGS_TRACE_HEAD: u64 = 1;
 static EXEC_ARGS_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// `SYS_EXEC` — load the named image into a fresh address space for the
-/// target, discard its old image, and resume it at the new entry point.
+/// target, discard its old image, and leave it frozen on `RTS_NO_PRIV`, ready
+/// to start at the new entry point when the caller releases it.
 pub(super) fn do_exec(
     proc_table: &mut [Proc; N_PROC_SLOTS],
     priv_table: &mut [Priv; NR_SYS_PROCS],
@@ -386,11 +415,27 @@ pub(super) fn do_exec(
     // selftest's proof.
     let (freed, _dev_pages) = super::do_exit::teardown_addrspace(old_ttbr0, old_asid);
 
-    // Unblock: clear RTS_RECEIVING so the scheduler resumes the target at the
-    // new entry. `rts_unset` enqueues when the last block bit clears.
-    // SAFETY: single-threaded EL1; `rts_unset` captures `nr` and ends the borrow
-    // before touching the run queue.
-    unsafe { sched::rts_unset(&mut proc_table[target_idx], RTS_RECEIVING) };
+    // The hold (slice 7.1, X8 — see the module note). The target stops waiting
+    // for a reply to its `PM_EXEC`, since none is coming, but it does **not**
+    // become runnable: it is frozen on `RTS_NO_PRIV` until the caller releases
+    // it with `SYS_PRIVCTL(PRIVCTL_SET_USER)`.
+    //
+    // **The freeze goes on before the receive block comes off, and the order
+    // is the whole mechanism.** `rts_unset` enqueues when the *last* block bit
+    // clears; with `RTS_NO_PRIV` already set, clearing `RTS_RECEIVING` leaves
+    // one, and the target stays off the run queue. The other way round it
+    // would be enqueued and then frozen — on the queue, with a block bit.
+    // `rts_set` dequeues nothing here: the gate above established that the
+    // target is blocked, so it is on no run queue to be taken off.
+    //
+    // SAFETY: single-threaded EL1, the invariant `rts_set` and `rts_unset`
+    // both ask for. Each call takes its own `&mut` to the one slot, captures
+    // `nr`, and ends that borrow before it touches the run queue — and neither
+    // touches it here, for the reasons above.
+    unsafe {
+        sched::rts_set(&mut proc_table[target_idx], RTS_NO_PRIV);
+        sched::rts_unset(&mut proc_table[target_idx], RTS_RECEIVING);
+    }
 
     let n = EXEC_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     // Counted only for an exec with a block, so the legacy execs do not use

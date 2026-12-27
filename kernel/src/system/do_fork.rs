@@ -6,7 +6,8 @@
 //! (MINIX 3 `kernel/system/do_fork.c`): validate, copy the parent's saved
 //! state into the child slot PM picked, give the child its own address space
 //! (an eager page-by-page copy — CoW is deferred), and hand back the child's
-//! endpoint. PM then drives `VM_FORK`, `SCHEDULING_START`, and the
+//! endpoint. PM then drives `VM_FORK`, `SCHEDULING_START`, `VFS_PM_FORK`
+//! (since slice 7.1 — the child's descriptors), and the
 //! `SYS_PRIVCTL(PRIVCTL_SET_USER)` release before replying to both halves.
 //!
 //! The parent must be RECEIVE-blocked with no pending delivery ("fork is done
@@ -19,7 +20,7 @@
 //!
 //! The child is created **frozen**: `RTS_RECEIVING` (a faithful mid-SENDREC
 //! receiver, so PM's reply delivers normally) plus `RTS_NO_PRIV` (the
-//! stub-E freeze gate — `SYS_PRIVCTL` releases it once VM and SCHED know
+//! stub-E freeze gate — `SYS_PRIVCTL` releases it once VM, SCHED and VFS know
 //! about the child). It is not enqueued; `rts_unset` admits it when the last
 //! block bit clears. `priv_id` is inherited from the parent — the shared
 //! `USER_PRIV_ID` slot (MINIX's `static_priv` model), which is what lets PM's
@@ -182,8 +183,8 @@ pub(super) fn do_fork(
         c.scheduler = NONE; // SCHED claims the child at SCHEDULING_START
         c.next_ready = None;
         // Blocked exactly like the parent (RECEIVE, waiting on PM's reply)
-        // plus the freeze gate PM lifts via SYS_PRIVCTL once VM and SCHED
-        // know about the child. Not enqueued — `rts_unset` admits it when
+        // plus the freeze gate PM lifts via SYS_PRIVCTL once VM, SCHED and
+        // VFS know about the child. Not enqueued — `rts_unset` admits it when
         // the last bit clears.
         c.rts_flags
             .store(RTS_RECEIVING | RTS_NO_PRIV, Ordering::Relaxed);

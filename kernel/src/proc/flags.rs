@@ -43,7 +43,10 @@ pub const RTS_SIGNALED: u32 = 0x0_0010;
 pub const RTS_SIG_PENDING: u32 = 0x0_0020;
 /// Process is being traced (debugger / ptrace).
 pub const RTS_P_STOP: u32 = 0x0_0040;
-/// Forked system process awaiting privilege assignment.
+/// Built but not yet allowed to run (MINIX's "forked system process awaiting
+/// privilege assignment"): a boot process the loader has not reached, a forked
+/// child PM is still building, or a process `SYS_EXEC` has just given a new
+/// image. The loader clears the first; `SYS_PRIVCTL` releases the other two.
 pub const RTS_NO_PRIV: u32 = 0x0_0080;
 /// Process cannot send or receive — no valid endpoint.
 pub const RTS_NO_ENDPOINT: u32 = 0x0_0100;

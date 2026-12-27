@@ -1468,14 +1468,9 @@ fn do_lseek(caller_e: Endpoint, msg: &mut Message) -> i32 {
 /// moment at which a parked entry points at a row that is already somebody
 /// else's.
 ///
-/// **Then the standard three are put back — temporarily.** PM does not send
-/// `VFS_PM_FORK` yet, so nothing would fill the row for the next process to
-/// take this proc number: it would be born with no console, and its first
-/// `write(1)` would be `EBADF`. (Observed, not supposed: without the call
-/// below the battery's rotation fails in its second round, the first to reuse
-/// a fork slot.) [`fd::restore_default`] is the bridge, and `fd.rs`'s module
-/// note says when it goes: in the commit in which PM tells VFS of a fork. The
-/// count printed above is taken before it, so it is the exit's own.
+/// **The row is left empty.** Nothing is put back for the next process to
+/// take this proc number: it arrives by fork, and PM's `VFS_PM_FORK` gives it
+/// its parent's descriptors before it can run ([`do_pm_fork`]).
 #[cfg_attr(test, allow(dead_code))]
 fn do_pm_exit(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
     if caller_e != boot_endpoint(PM_PROC_NR) {
@@ -1488,8 +1483,6 @@ fn do_pm_exit(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
     if freed > 0 {
         diag_fmt(format_args!("pm-exit freed={freed}"));
     }
-    // Temporary — see the doc comment above and `fd.rs`'s module note.
-    fd::restore_default(proc_nr);
     OK
 }
 
@@ -1584,9 +1577,13 @@ fn do_pm_fork(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
 /// names a process with no row, and `EPERM` unless the kernel-stamped sender
 /// is PM.
 ///
+/// PM sends this after the kernel's `SYS_EXEC` has succeeded and **before it
+/// releases the process**, which the kernel holds frozen until then — so the
+/// new image never runs with a descriptor that was marked to be closed.
+///
 /// A parked read is **not** touched, unlike in [`do_pm_exit`] and
-/// [`do_pm_fork`]: a process that execs is running, not blocked in a `read`,
-/// and the slot's occupant does not change.
+/// [`do_pm_fork`]: a process that execs got here from its `PM_EXEC`, not from
+/// a `read` it is still blocked in, and the slot's occupant does not change.
 #[cfg_attr(test, allow(dead_code))]
 fn do_pm_exec(caller_e: Endpoint, msg: &Message) -> i32 {
     if caller_e != boot_endpoint(PM_PROC_NR) {
@@ -2105,10 +2102,13 @@ fn reply(target_e: Endpoint, msg: &mut Message, m_type: i32) {
 /// `ipc_send` blocks until PM's receive loop picks the message up, so the demo
 /// needs no assumption about the two servers' SEF init ordering. It does need
 /// one about **PM not already waiting on VFS**. Slice 5.9 made PM a client of
-/// VFS (`VFS_EXEC_STAGE`, and `VFS_PM_EXIT` on every exit), and a PM blocked in
-/// either SENDREC when this send arrives is a cycle, which the kernel refuses
-/// rather than deadlocks. No `PM_EXEC` can precede the prologue, but an exit
-/// can: a boot stub that faults while VFS is blocked on DS. So `main` calls this
+/// VFS (`VFS_EXEC_STAGE`, and `VFS_PM_EXIT` on every exit; since slice 7.1
+/// `VFS_PM_FORK` on every fork and `VFS_PM_EXEC` on every exec too), and a PM
+/// blocked in any of those SENDRECs when this send arrives is a cycle, which
+/// the kernel refuses rather than deadlocks. No `PM_EXEC` and no `PM_FORK` can
+/// precede the prologue — `init`'s first act is a write through VFS, which
+/// waits for the receive loop — but an exit can: a boot stub that faults while
+/// VFS is blocked on DS. So `main` calls this
 /// **before its DS lookups** (slice 6.6 — a fourth lookup made the stub win
 /// every time), and a refused send is printed, never discarded.
 ///

@@ -605,3 +605,37 @@ minix.rs spawn: denials FAIL
 # another child -- after which the battery exits with a status init reports
 # as `battery FAIL status=0x100`, the child being unreaped.
 minix.rs battery: spawn FAIL
+
+# Slice 7.1: the descriptor model. PM tells VFS when a process forks, when it
+# has a new image and when it is gone, and reads each answer. Re-derived with
+# tools/derive-fail-markers.sh, as above. None of the three has an `ok` twin,
+# and no healthy boot prints one.
+#
+# `vfs.exit FAIL e=<endpoint> rc=<rc>`: VFS did not take the VFS_PM_EXIT for a
+# process PM had already torn down (`terminate`, after a successful SYS_EXIT),
+# so that process's descriptor row was not emptied; the zombie and the wake of
+# a waiting parent follow all the same. `rc` is VFS's errno or the kernel's
+# for a SENDREC it would not carry -- and the one known cause is the second: a
+# process that dies while VFS, still in its prologue, is blocked sending to PM
+# is answered by the kernel's cycle check instead of deadlocking the two.
+# That is the window 6.6's debt 13 describes, and the demo stubs are what can
+# hit it (stub D faults by design), so this is the line the stubs boots are
+# read for. PM discarded the answer until this slice.
+[diag pm] vfs.exit FAIL
+# `vfs.exec FAIL e=<endpoint> rc=<rc>`: VFS refused the VFS_PM_EXEC for a
+# process whose SYS_EXEC had already succeeded, so its close-on-exec
+# descriptors are still open in the new image. PM releases the process all the
+# same -- it is past the point of no return -- exactly as for `exec.vm FAIL`
+# above, which is VM's refusal at the same point.
+[diag pm] vfs.exec FAIL
+# `exec.release FAIL e=<endpoint> rc=<rc>`: the kernel refused the
+# SYS_PRIVCTL(PRIVCTL_SET_USER) that releases a process a successful SYS_EXEC
+# left frozen. It can never run, so PM ends it through `terminate` with the
+# status of a death by SIGKILL -- its parent then prints its own `killed
+# sig=9` line -- rather than leave it holding a slot and its descriptors. A
+# PM/kernel disagreement about a process the kernel froze one call earlier; no
+# way to provoke one was found, so this line has never been seen. (A PM that
+# never SENDS the release prints nothing at all: the exec'd process stays
+# frozen, and so does everything waiting for it -- on a boot, the battery and
+# every line after its exec.)
+[diag pm] exec.release FAIL

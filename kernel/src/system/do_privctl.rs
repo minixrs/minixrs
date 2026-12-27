@@ -9,14 +9,28 @@
 //! at the shared USER priv slot ([`USER_PRIV_ID`]) and release it — MINIX's
 //! `SYS_PRIV_USER` / `get_priv(rp, 0)` semantics, where every ordinary user
 //! process shares one priv structure. The 4.6 fork path leans on this to
-//! hand forked children a privilege; the system-proc variants (`SET_SYS`,
-//! IPC/IO/IRQ grants) arrive with RS service starts.
+//! hand forked children a privilege, and since slice 7.1 the exec path leans
+//! on it to release a process `SYS_EXEC` left frozen
+//! ([`do_exec`](super::do_exec), "The hold"); the system-proc variants
+//! (`SET_SYS`, IPC/IO/IRQ grants) arrive with RS service starts.
 //!
 //! The `RTS_NO_PRIV` gate doubles as the authorization model: only a process
-//! deliberately built frozen (forked children in the 4.6 fork path) can be
-//! re-privileged, so the call can't strip or swap a live process's privilege.
-//! Beyond that the trust model matches `do_vmctl`: `k_call_mask` is the only
-//! caller check, and PM is the intended sole holder.
+//! deliberately left frozen — a forked child, by `do_fork`, or a process that
+//! has just exec'd, by `do_exec` — can be re-privileged, so the call can't
+//! strip or swap a running process's privilege. Beyond that the trust model
+//! matches `do_vmctl`: `k_call_mask` is the only caller check, and PM is the
+//! intended sole holder.
+//!
+//! **What the call does to the target's privilege is unconditional**: it
+//! writes [`USER_PRIV_ID`] over whatever `priv_id` the target had. For a
+//! forked child that is the slot it inherited, and for an exec'd process it
+//! is the slot it was already on — every process that reaches PM's `PM_EXEC`
+//! is `init` or one of its descendants, all on the shared slot — so in both
+//! flows the write changes nothing and the release is the whole effect. A
+//! process on a *dedicated* slot that exec'd through PM would come out of
+//! this call demoted to USER, its old slot still populated and still naming
+//! it; nothing does that today, and whoever first execs a server or a driver
+//! owns the subcode that gives it a privilege of its own.
 //!
 //! ## Message payload layout (offsets within `Message::payload`)
 //!
@@ -42,9 +56,10 @@ use crate::proc::{Proc, sched};
 use crate::uart::Uart;
 
 /// Leading `SYS_PRIVCTL` calls traced explicitly, plus an every-100th steady
-/// sample — 4.6's fork loop releases every child through here, so a head-only
-/// trace (the 4.5 shape, when the release was a once-per-boot event) would go
-/// silent seconds into boot.
+/// sample — every forked child is released through here, and since slice 7.1
+/// every exec'd process too, so a head-only trace (the 4.5 shape, when the
+/// release was a once-per-boot event) would go silent seconds into boot. Forks
+/// and execs share the one count; no boot marker names a line of it.
 const PRIVCTL_TRACE_HEAD: u64 = 6;
 const PRIVCTL_TRACE_EVERY: u64 = 100;
 static PRIVCTL_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -70,9 +85,10 @@ pub(super) fn do_privctl(
 
     let (nr, name0) = {
         let p = &mut proc_table[target_idx];
-        // Only a deliberately frozen process may be (re-)privileged; a live
-        // one keeps the privilege it booted with. (A `SELF` target is always
-        // running, so it lands here too.)
+        // Only a deliberately frozen process may be (re-)privileged — a
+        // forked child or a process that has just exec'd; a running one keeps
+        // the privilege it has. (A `SELF` target is always running, so it
+        // lands here too.)
         if p.rts_flags.load(Ordering::Relaxed) & RTS_NO_PRIV == 0 {
             return EPERM;
         }
@@ -80,8 +96,10 @@ pub(super) fn do_privctl(
         let out = (p.nr, p.name[0]);
         // SAFETY: single-threaded EL1 context; the exclusive `p` borrow ends
         // (NLL) as `rts_unset` captures `nr` internally — it enqueues the
-        // target if `RTS_NO_PRIV` was its only block bit (a released child that
-        // is not still a blocked `RTS_RECEIVING` receiver).
+        // target if `RTS_NO_PRIV` was its only block bit. For an exec'd
+        // process it is (`do_exec` cleared `RTS_RECEIVING`), so this call is
+        // what makes the new image runnable; a forked child is still a
+        // blocked `RTS_RECEIVING` receiver and waits for PM's reply.
         unsafe { sched::rts_unset(p, RTS_NO_PRIV) };
         out
     };

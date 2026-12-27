@@ -77,35 +77,33 @@
 //! which exists to cover the `unsafe` wrappers); everything else runs against
 //! a local [`Table`], `servers/vm/src/region.rs`'s arrangement.
 //!
-//! ## Exit, fork and exec are all served; PM sends only the first
+//! ## Exit, fork and exec: PM's three messages
+//!
+//! A row changes by its owner's requests and by three messages only PM may
+//! send, one for each thing that can happen to a process.
 //!
 //! **Exit.** Proc numbers are recycled, so a descriptor would outlive the
 //! process that opened it. PM therefore sends [`VFS_PM_EXIT`] on every exit path
 //! (`PM_EXIT` and the signal/kill path), and [`exit`] **empties** the dead
 //! process's row — every descriptor closed, the standard three included — and
-//! reports how many filps lost their last reference.
+//! reports how many filps lost their last reference. The row then stays empty
+//! until a fork fills it.
 //!
-//! **Fork.** [`fork_in`] replaces a child's row with a copy of its parent's,
-//! one more reference per descriptor. VFS serves it: [`VFS_PM_FORK`] reaches
-//! [`pm_fork`], which also drops a read parked in the child's slot — after
-//! the request has been judged, so a refusal changes nothing
-//! ([`pm_fork_in`]). **PM does not send the request yet.** Until it does, a
-//! forked child has whatever row its proc number starts with, not its
-//! parent's descriptors.
+//! **Fork.** PM sends [`VFS_PM_FORK`] for every fork, while the child is still
+//! frozen, and [`fork_in`] replaces the child's row with a copy of its
+//! parent's, one more reference per descriptor. So a forked process has
+//! exactly what its parent had — its console included, inherited all the way
+//! down from `init`, whose row is one of the boot defaults — and **a
+//! fork-pool row is filled by nothing else**: the default a row starts with
+//! serves only a process the kernel loaded at boot. [`pm_fork`] also drops a
+//! read parked in the child's slot, after the request has been judged, so a
+//! refusal changes nothing ([`pm_fork_in`]).
 //!
-//! That gap is why [`restore_default`] exists, and it is **temporary**. With
-//! exits emptying rows and no fork filling them, the second process to occupy a
-//! proc number would be born with no console at all. So `do_pm_exit` empties
-//! the row and then puts the standard three back, which is what a recycled row
-//! looked like before slice 7.1. It goes in the commit in which PM starts
-//! sending `VFS_PM_FORK`: from then on a forked child's row is its parent's,
-//! and an emptied row stays empty until the fork that fills it.
-//!
-//! **Exec.** [`exec_in`] closes a row's close-on-exec descriptors, and VFS
-//! serves it as [`VFS_PM_EXEC`]. **PM does not send that yet either**, so a
-//! descriptor marked close-on-exec — by `O_CLOEXEC` at open, by `VFS_DUP`'s
-//! flags or by `F_SETFD` — is still open in the new image for now.
-//! `VFS_EXEC_STAGE` resolves a binary by path, not through a descriptor.
+//! **Exec.** PM sends [`VFS_PM_EXEC`] once a process's new image is in place
+//! and before the kernel lets it run, and [`exec_in`] closes the row's
+//! close-on-exec descriptors — those marked by `O_CLOEXEC` at open, by
+//! `VFS_DUP`'s flags or by `F_SETFD` — and leaves the rest. `VFS_EXEC_STAGE`,
+//! which comes before it, resolves a binary by path, not through a descriptor.
 //!
 //! ## A process's own row: `dup` and `fcntl`
 //!
@@ -697,48 +695,6 @@ pub fn exit_in(t: &mut Table, proc_nr: i32) -> usize {
     }
 }
 
-/// Put the standard three descriptors back into `proc_nr`'s row: each of 0, 1
-/// and 2 that is empty references the console filp again.
-///
-/// **Temporary — see the module note.** It exists only while exits empty rows
-/// and no fork fills them, and it goes when PM sends `VFS_PM_FORK`.
-///
-/// It re-references the filp every row started on, and only that one: if entry
-/// [`CONSOLE_FILP`] is no longer the read-write console (it cannot be freed
-/// while any boot server's row stands, and none of those exits), the row is
-/// left as it is rather than given a console made up on the spot. An
-/// out-of-range `proc_nr` touches nothing.
-pub fn restore_default_in(t: &mut Table, proc_nr: i32) {
-    let Some(slot) = slot_of(proc_nr) else {
-        return;
-    };
-    for fd in 0..DEFAULT_FDS {
-        if t.rows
-            .get(slot)
-            .and_then(|row| row.get(fd))
-            .copied()
-            .flatten()
-            .is_some()
-        {
-            continue;
-        }
-        let is_console = filp::get_in(&t.filps, CONSOLE_FILP)
-            .is_some_and(|f| f.object == CONSOLE && f.flags == O_RDWR);
-        if !is_console || filp::hold_in(&mut t.filps, CONSOLE_FILP).is_err() {
-            return;
-        }
-        install(
-            t,
-            slot,
-            fd,
-            Desc {
-                filp: CONSOLE_FILP,
-                cloexec: false,
-            },
-        );
-    }
-}
-
 /// Resolve `(proc_nr, fd)` against the live table.
 pub fn resolve(proc_nr: i32, fd: i32) -> Result<Open, i32> {
     // SAFETY: single-mutator invariant (see the module note). The borrow is taken
@@ -815,13 +771,6 @@ pub fn exec(proc_nr: i32) -> Result<usize, i32> {
 pub fn exit(proc_nr: i32) -> usize {
     // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
     exit_in(unsafe { &mut *TABLE.0.get() }, proc_nr)
-}
-
-/// Put the standard descriptors back into a row of the live table. Temporary —
-/// see [`restore_default_in`].
-pub fn restore_default(proc_nr: i32) {
-    // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
-    restore_default_in(unsafe { &mut *TABLE.0.get() }, proc_nr)
 }
 
 #[cfg(test)]
@@ -1036,7 +985,7 @@ mod tests {
             assert_eq!(get_mode_in(&t, proc_nr, 1), Err(EBADF), "{proc_nr}");
             assert_eq!(exec_in(&mut t, proc_nr), Err(EINVAL), "{proc_nr}");
             assert_eq!(exit_in(&mut t, proc_nr), 0, "{proc_nr}");
-            restore_default_in(&mut t, proc_nr);
+            assert_eq!(room_in(&t, proc_nr), Err(EBADF), "{proc_nr}");
             assert_eq!(t, table(), "proc {proc_nr} changed something");
         }
     }
@@ -2313,57 +2262,6 @@ mod tests {
         assert_eq!(filps_in_use(&t), 0);
     }
 
-    // ----- the temporary bridge --------------------------------------------------
-
-    #[test]
-    fn restoring_the_default_after_an_exit_gives_back_a_fresh_row() {
-        let mut t = table();
-        let p = 20;
-        open_file(&mut t, p, 5);
-        assert_eq!(close_in(&mut t, p, 1), Ok(()));
-        assert_eq!(set_cloexec_in(&mut t, p, 2, FD_CLOEXEC as u64), Ok(()));
-        assert_eq!(exit_in(&mut t, p), 1);
-        restore_default_in(&mut t, p);
-        check(&t);
-        assert_eq!(t, table(), "indistinguishable from a row nobody used");
-        // Idempotent: a second call adds no reference.
-        restore_default_in(&mut t, p);
-        assert_eq!(t, table());
-    }
-
-    #[test]
-    fn restoring_the_default_fills_only_the_empty_standard_descriptors() {
-        let mut t = table();
-        let p = 20;
-        assert_eq!(close_in(&mut t, p, 0), Ok(()));
-        assert_eq!(close_in(&mut t, p, 2), Ok(()));
-        assert_eq!(open_file(&mut t, p, 5), 0);
-        restore_default_in(&mut t, p);
-        check(&t);
-        assert_eq!(resolve_in(&t, p, 0).unwrap().object, file(5), "left alone");
-        assert_eq!(resolve_in(&t, p, 2).unwrap().object, CONSOLE);
-        assert_eq!(resolve_in(&t, p, 3), Err(EBADF), "nothing above 2");
-        assert_eq!(console_count(&t), CONSOLE_REFS - 1);
-    }
-
-    #[test]
-    fn restoring_the_default_never_invents_a_console() {
-        // With the console filp gone — unreachable on a boot — the entry may
-        // have been reused for a file, and a row must not be pointed at it.
-        let mut t = table();
-        for proc_nr in 0..NR_SERVED_PROCS as i32 {
-            exit_in(&mut t, proc_nr);
-        }
-        let before = t.clone();
-        restore_default_in(&mut t, 20);
-        assert_eq!(t, before, "free entry");
-        let fd = open_file(&mut t, 3, 5);
-        assert_eq!(filp_of(&t, 3, fd), CONSOLE_FILP, "the entry was reused");
-        let before = t.clone();
-        restore_default_in(&mut t, 20);
-        assert_eq!(t, before, "somebody's file");
-    }
-
     // ----- everything at once ----------------------------------------------------
 
     #[test]
@@ -2535,8 +2433,6 @@ mod tests {
         assert_eq!(leaked, 3);
         assert_eq!(exit(p), 1, "the one file this row alone held");
         assert_eq!(resolve(p, 1), Err(EBADF), "emptied, not reset");
-        restore_default(p);
-        assert_eq!(resolve(p, 1).map(|o| o.object), Ok(CONSOLE));
         assert_eq!(resolve(p, leaked), Err(EBADF));
     }
 }

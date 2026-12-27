@@ -48,8 +48,12 @@ pub const SYS_FORK: i32 = KERNEL_CALL + 2;
 /// are [`PM_EXEC`]'s — `EINVAL`, `E2BIG`, `EFAULT` — and all of them leave the
 /// target on its old image.
 ///
-/// Target-taking (like `SYS_FORK`). On success the target is resumed at the new
-/// image with no reply; failures return a negative errno to PM.
+/// Target-taking (like `SYS_FORK`). On success the target has the new image
+/// and gets no reply, and it is **left frozen** (`RTS_NO_PRIV`, off the run
+/// queue) rather than resumed: PM tells VFS and VM of the exec and then
+/// releases it with `SYS_PRIVCTL(`[`PRIVCTL_SET_USER`]`)`, which is when it
+/// first runs (slice 7.1). Failures return a negative errno to PM and leave
+/// the target on its old image, blocked as it was.
 pub const SYS_EXEC: i32 = KERNEL_CALL + 3;
 pub const SYS_EXIT: i32 = KERNEL_CALL + 4;
 /// Raw privileged cross-address-space copy (MINIX 3 `sys_datacopy`), real as of
@@ -578,9 +582,12 @@ const _: () = assert!((8 + GETINFO_SCANOUT_PITCH_OFF).is_multiple_of(4));
 // ---------------------------------------------------------------------------
 
 /// Point a frozen (`RTS_NO_PRIV`) target at the shared USER privilege slot
-/// and release it. The USER slot carries `USR_T` traps, `ipc_to` = {PM, VFS}, and
-/// an empty kernel-call mask — ordinary user processes make no kernel calls.
-/// The 4.6 fork path leans on this to hand forked children a privilege.
+/// and release it. The USER slot carries `USR_T` traps, `ipc_to` = {PM, VFS,
+/// VM}, and an empty kernel-call mask — ordinary user processes make no kernel
+/// calls. The 4.6 fork path leans on this to hand forked children a privilege,
+/// and since slice 7.1 the exec path leans on it to release a process a
+/// successful [`SYS_EXEC`] left frozen — one that was on the USER slot
+/// already, so only the release changes anything.
 pub const PRIVCTL_SET_USER: i32 = 1;
 
 // ---------------------------------------------------------------------------
@@ -716,11 +723,12 @@ pub const PM_GETPID_PPID_OFF: usize = 0;
 
 /// User → PM: `fork()`. No request payload — the kernel-stamped `m_source` names
 /// the parent. PM allocates a child slot, drives `SYS_FORK` + `VM_FORK` +
-/// `SCHEDULING_START` + `SYS_PRIVCTL(PRIVCTL_SET_USER)`, then replies to **both**
-/// halves of the shared blocked SENDREC: the child receives `m_type = 0`, the
-/// parent receives `m_type = child_pid` (MINIX fork-returns-twice). On failure
-/// the parent's reply carries a negative errno (`EAGAIN` if PM's process table
-/// is full). (slice 4.6b)
+/// `SCHEDULING_START` + [`VFS_PM_FORK`] + `SYS_PRIVCTL(PRIVCTL_SET_USER)`, then
+/// replies to **both** halves of the shared blocked SENDREC: the child receives
+/// `m_type = 0`, the parent receives `m_type = child_pid` (MINIX
+/// fork-returns-twice). On failure the parent's reply carries a negative errno
+/// (`EAGAIN` if PM's process table is full). (slice 4.6b; VFS is told since
+/// slice 7.1, so the child has its parent's descriptors before it can run)
 pub const PM_FORK: i32 = PM_RQ_BASE + 1;
 
 /// User → PM: `exit(status)`. Exit status at [`PM_EXIT_STATUS_OFF`] (i32). PM
@@ -834,8 +842,10 @@ pub const PM_WAIT_WCONTINUED: i32 = 8;
 ///   not fit the one page the initial stack frame is bounded by;
 /// * `EFAULT` — a block that is not mapped in the caller.
 ///
-/// PM sends **no** reply on success (the kernel resumes the caller at the new
-/// image's entry point); on failure the reply `m_type` carries a negative errno
+/// PM sends **no** reply on success: the caller does not return from this
+/// call, it starts again at the new image's entry point — once PM has told VFS
+/// ([`VFS_PM_EXEC`]) and VM ([`VM_EXEC`]) and released the hold the kernel left
+/// it under (slice 7.1). On failure the reply `m_type` carries a negative errno
 /// and the caller continues in its old image — so a failed exec is also the
 /// rollback proof.
 ///
@@ -2121,7 +2131,9 @@ pub const VM_FORK: i32 = VM_RQ_BASE + 4;
 ///
 /// Sent **after** `SYS_EXEC`, which is the point of no return, so a failure here
 /// cannot roll anything back and PM treats it as a diagnostic rather than an
-/// error. Doing the bookkeeping first would mean unwinding it on every failed
+/// error — and, since slice 7.1, **before** PM releases the process the kernel
+/// left frozen, so the new image never runs against the old image's regions.
+/// Doing the bookkeeping first would mean unwinding it on every failed
 /// exec, and the battery's exec denials fire eight of those every boot.
 pub const VM_EXEC: i32 = VM_RQ_BASE + 5;
 
