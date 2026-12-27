@@ -9,7 +9,9 @@
   "excludes": [
     "target/**",
     "external/**",
-    "book/book/**"
+    "book/book/**",
+    ".entire/agent-guide.md",
+    "AGENTS.md"
   ],
   "plugins": [
     "https://plugins.dprint.dev/markdown-0.31.1.wasm@6025e8b44d529ab34bbdaa6763d817920b516106c9ec99ded2b647bf3ff87f53"

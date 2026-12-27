@@ -286,6 +286,12 @@ Configuration is `dprint.json` at the repo root, pinning dprint-plugin-markdown 
 fenced code blocks, and bare URLs are exempt — dprint leaves them alone. `<!-- dprint-ignore -->`
 exempts the block that follows it.
 
+**Files the Entire CLI generates are exempt, not reformatted.** `.entire/agent-guide.md` and
+`AGENTS.md` are in `dprint.json`'s `excludes`, and the Entire-managed block at the foot of
+`CLAUDE.md` sits inside `<!-- dprint-ignore-start -->` / `<!-- dprint-ignore-end -->`. Entire
+rewrites all three, so formatting them would be undone by its next run — and reflowing would join
+the `@.entire/agent-guide.md` import and the guide's one-command-per-line listings into paragraphs.
+
 **`textWrap: "always"` reflows a whole paragraph**, so consecutive lines separated only by a newline
 are joined before being rewrapped. Anything that must keep its own line has to be a real markdown
 block: a list item, a table row, or a paragraph separated by a blank line.
