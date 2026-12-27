@@ -46,10 +46,13 @@ pub const O_CLOEXEC: i32 = 0o2000000;
 
 /// Every bit this build reads. Any other bit in an `open` request is `EINVAL`.
 ///
-/// The access mode is in here because it is **accepted and ignored**: there is no
-/// uid, no gid and no permission check anywhere in the tree, so honouring it
-/// would be a check with nothing behind it. `O_CREAT`, `O_TRUNC` and
-/// `O_CLOEXEC` are in here because they are acted on.
+/// All of them are acted on. The access mode is **kept and enforced** since
+/// slice 7.1: the open file records it, a read through a write-only descriptor
+/// and a write through a read-only one are `EBADF`, and [`F_GETFL`] reports
+/// it. (It was accepted and ignored until then. There is still no uid, no gid
+/// and no permission check at `open`: the mode is the descriptor honouring
+/// what its opener asked for, nothing more.) `O_CREAT` and `O_TRUNC` are
+/// consumed at open; `O_CLOEXEC` becomes the new descriptor's flag.
 pub const O_KNOWN: i32 = O_ACCMODE | O_CREAT | O_TRUNC | O_CLOEXEC;
 
 /// `fcntl` command: duplicate the descriptor onto the lowest free one at or

@@ -6,7 +6,7 @@
 //! There is no `/dev` on the image and no device inode — the deliberate
 //! simplification decision D11 names — so `open` matches these paths
 //! **byte-for-byte** before it consults the filesystem, and a hit becomes a
-//! [`Fd::CharDev`] naming the driver and minor. Everything else, `/dev/other`
+//! [`Object::CharDev`] naming the driver and minor. Everything else, `/dev/other`
 //! included, falls through to MFS unchanged and answers whatever the FS path
 //! answers (`ENOENT`, from the walk of a `/dev` that does not exist).
 //!
@@ -21,7 +21,7 @@ use minixrs_kernel_shared::callnr::{
     DEV_HVC0_PATH, DEV_NULL_PATH, DEV_ZERO_PATH,
 };
 
-use crate::fd::{CharDriver, Fd};
+use crate::filp::{CharDriver, Object};
 
 /// Rows in the table.
 pub const NR_DEV_NODES: usize = 4;
@@ -41,11 +41,11 @@ static DEV_NODES: [(&str, CharDriver, i32); NR_DEV_NODES] = [
 
 /// Resolve `path` — the exact bytes VFS copied in, no terminator — against the
 /// table.
-pub fn lookup(path: &[u8]) -> Option<Fd> {
+pub fn lookup(path: &[u8]) -> Option<Object> {
     DEV_NODES
         .iter()
         .find(|(p, _, _)| p.as_bytes() == path)
-        .map(|&(_, dev, minor)| Fd::CharDev { dev, minor })
+        .map(|&(_, dev, minor)| Object::CharDev { dev, minor })
 }
 
 #[cfg(test)]
@@ -56,28 +56,28 @@ mod tests {
     fn every_row_resolves_to_its_driver_and_minor() {
         assert_eq!(
             lookup(b"/dev/console"),
-            Some(Fd::CharDev {
+            Some(Object::CharDev {
                 dev: CharDriver::Tty,
                 minor: CDEV_MINOR_CONSOLE,
             })
         );
         assert_eq!(
             lookup(b"/dev/null"),
-            Some(Fd::CharDev {
+            Some(Object::CharDev {
                 dev: CharDriver::Memory,
                 minor: CDEV_MINOR_NULL,
             })
         );
         assert_eq!(
             lookup(b"/dev/zero"),
-            Some(Fd::CharDev {
+            Some(Object::CharDev {
                 dev: CharDriver::Memory,
                 minor: CDEV_MINOR_ZERO,
             })
         );
         assert_eq!(
             lookup(b"/dev/hvc0"),
-            Some(Fd::CharDev {
+            Some(Object::CharDev {
                 dev: CharDriver::Vcon,
                 minor: CDEV_MINOR_HVC0,
             })
@@ -92,7 +92,7 @@ mod tests {
         for &(path, dev, minor) in &DEV_NODES {
             assert_eq!(
                 lookup(path.as_bytes()),
-                Some(Fd::CharDev { dev, minor }),
+                Some(Object::CharDev { dev, minor }),
                 "{path}"
             );
         }

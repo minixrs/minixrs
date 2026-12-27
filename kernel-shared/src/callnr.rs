@@ -1038,9 +1038,10 @@ pub const VFS_RQ_BASE: i32 = 0x800;
 ///
 /// Reply `m_type` is the **number of bytes written** (`>= 0`; `0` is legal), or a
 /// negative errno — identical to [`CDEV_WRITE`]'s contract, and exactly what
-/// musl's `write()` returns. `EBADF` for a descriptor that is not open,
-/// `EINVAL` for a negative length, `EFAULT` for a buffer outside the caller's
-/// user-address range.
+/// musl's `write()` returns. `EBADF` for a descriptor that is not open, or
+/// that was opened `O_RDONLY` (slice 7.1 — judged before the length and the
+/// buffer), `EINVAL` for a negative length, `EFAULT` for a buffer outside the
+/// caller's user-address range.
 ///
 /// A short write from the underlying driver is **not** visible here: [`CDEV_MAX_IO`]
 /// is a driver staging detail, so VFS re-sends `CDEV_WRITE` with `offset` advanced
@@ -1063,19 +1064,26 @@ pub const VFS_WRITE: i32 = VFS_RQ_BASE;
 /// read one), `ENOTDIR` for an intermediate component that is not a directory,
 /// `ENAMETOOLONG` past [`FS_PATH_MAX`], `EINVAL` for a relative or empty path
 /// or a flag bit outside [`crate::fcntl::O_KNOWN`], `EMFILE` when the caller's
-/// descriptor row is full, `ENODEV` when no filesystem is mounted.
+/// descriptor row is full, `ENFILE` when VFS's open-file table is, `ENODEV`
+/// when no filesystem is mounted.
 ///
-/// **Every descriptor this request hands out is readable and writable alike**
-/// — slice 5.10a made writes real without needing a flags field, because the
-/// file it wrote to was already in the image. The flags field arrives with
-/// slice 5.10b: `O_CREAT` names a file that does not exist yet (dispatched to
-/// [`FS_CREATE`] after a lookup answers `ENOENT`), and `O_TRUNC` discards an
-/// existing file's contents (dispatched to [`FS_TRUNC`]) — both acted on by
-/// VFS, not by the FS server's [`FS_LOOKUP`] path. The access-mode bits
-/// (`O_RDONLY`/`O_WRONLY`/`O_RDWR`) are accepted and ignored, per
-/// [`crate::fcntl::O_KNOWN`]'s doc comment. The lowest free descriptor is
-/// returned, which is POSIX's rule and what makes the `fs.fd` boot probe (open,
-/// open, close both, re-open) mean anything.
+/// The flags field arrived with slice 5.10b: `O_CREAT` names a file that does
+/// not exist yet (dispatched to [`FS_CREATE`] after a lookup answers `ENOENT`),
+/// and `O_TRUNC` discards an existing file's contents (dispatched to
+/// [`FS_TRUNC`]) — both acted on by VFS, not by the FS server's [`FS_LOOKUP`]
+/// path.
+///
+/// **The access mode is kept, and enforced** (slice 7.1): the open file
+/// records `O_RDONLY` / `O_WRONLY` / `O_RDWR`, a [`VFS_READ`] through a
+/// write-only descriptor and a [`VFS_WRITE`] through a read-only one are
+/// `EBADF`, and `F_GETFL` reports it. Until then every descriptor was readable
+/// and writable alike. This is the descriptor honouring what its opener asked
+/// for, not a permission check: `open` itself still refuses nobody.
+///
+/// **The lowest free descriptor is returned, counted from 0** — POSIX's rule,
+/// and what makes the `fs.fd` boot probe (open, open, close both, re-open)
+/// mean anything. From 0 since slice 7.1, so that `close(1)` followed by an
+/// `open` lands on 1.
 ///
 /// **[`crate::fcntl::O_CLOEXEC`]** (slice 7.1) sets the new descriptor's
 /// close-on-exec flag, on a device node as on a file: [`VFS_PM_EXEC`] closes
@@ -1090,8 +1098,10 @@ pub const VFS_OPEN: i32 = VFS_RQ_BASE + 1;
 ///
 /// Reply `m_type` is the **number of bytes read** (`>= 0`), or a negative errno.
 /// `0` is end of file, not an error: no size is cached anywhere along the path, so
-/// this is the only way a client learns where a file ends. The descriptor's
-/// position advances by the count returned.
+/// this is the only way a client learns where a file ends. The open file's
+/// offset advances by the count returned — for every descriptor that
+/// references it, since slice 7.1. `EBADF` for a descriptor that is not open,
+/// or that was opened `O_WRONLY` (judged before the length and the buffer).
 ///
 /// A short read is possible and legal — `FS_MAX_IO` bounds one FS transfer — and
 /// unlike [`VFS_WRITE`], VFS does **not** loop to hide it. `read()` is allowed to
@@ -1104,8 +1114,11 @@ pub const VFS_READ: i32 = VFS_RQ_BASE + 2;
 /// or `EBADF`.
 ///
 /// Closing a descriptor frees its slot for the next [`VFS_OPEN`], which is what
-/// makes "the lowest free descriptor" observable at all. Nothing else happens:
-/// MFS keeps no per-open state, so there is no FS-side request to send.
+/// makes "the lowest free descriptor" observable at all, and drops its
+/// reference to the open file — which stays open for as long as another
+/// descriptor (a [`VFS_DUP`], a forked child's copy) references it. Nothing
+/// else happens: MFS keeps no per-open state, so there is no FS-side request
+/// to send.
 pub const VFS_CLOSE: i32 = VFS_RQ_BASE + 3;
 
 /// PM → VFS: read a whole executable into VFS's staging buffer and grant it
@@ -1156,15 +1169,19 @@ pub const VFS_EXEC_STAGE: i32 = VFS_RQ_BASE + 4;
 /// later read there returns 0 and a later write leaves a hole.
 pub const VFS_LSEEK: i32 = VFS_RQ_BASE + 5;
 
-/// PM → VFS: a process is gone; reset its descriptor row.
+/// PM → VFS: a process is gone; close every descriptor in its row.
 ///
 /// Payload: the exiting endpoint in [`VFS_PM_EXIT_PROC_OFF`]`..+4` (i32). Reply
 /// `m_type = OK`. **PM-only**: VFS checks the kernel-stamped `m_source` (as it
-/// does for [`VFS_EXEC_STAGE`]) and answers `EPERM` to anyone else. VFS resets
-/// that process's row to `DEFAULT_ROW` — the state a fresh process starts in
-/// (0/1/2 on the console, everything else closed) — so a recycled proc number
-/// never inherits a dead process's descriptors. Not used by C; its header row
-/// exists because the band's member-count test requires one.
+/// does for [`VFS_EXEC_STAGE`]) and answers `EPERM` to anyone else. VFS
+/// **empties** that process's row (slice 7.1) — every descriptor closed, the
+/// standard three included, each dropping its reference to its open file — so
+/// a recycled proc number never inherits a dead process's descriptors, and a
+/// file the process held the last reference to is closed. Until slice 7.1 the
+/// row was reset to the default (0/1/2 on the console) instead; the next
+/// process to take the proc number now gets its row from [`VFS_PM_FORK`]. Not
+/// used by C; its header row exists because the band's member-count test
+/// requires one.
 pub const VFS_PM_EXIT: i32 = VFS_RQ_BASE + 6;
 
 /// User → VFS: `dup`, `dup2` and `dup3`, one request for all three (slice 7.1).

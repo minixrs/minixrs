@@ -39,12 +39,19 @@
 //! and is resolved separately by the caller. The two are deliberately not merged:
 //! a descriptor is looked up in per-process state, a length is judged on its own,
 //! and only the first grows a mount and a seek position under it.
+//!
+//! [`admit`] is where the two meet, since slice 7.1: it takes the **access
+//! mode** the resolve produced — a plain value, not a descriptor — and puts
+//! the mode check in front of [`validate`], so that the order of the two is a
+//! tested property rather than the order of two calls in `main.rs`.
 
 use minixrs_kernel_shared::Message;
 use minixrs_kernel_shared::callnr::{VFS_BUF_OFF, VFS_FD_OFF, VFS_LEN_OFF};
-use minixrs_kernel_shared::error::{EFAULT, EINVAL};
+use minixrs_kernel_shared::error::{EBADF, EFAULT, EINVAL};
 use minixrs_kernel_shared::message::user_range_ok;
 use minixrs_server_rt::{rd_i32, rd_u64};
+
+use crate::filp;
 
 /// A parsed `VFS_WRITE` / `VFS_READ` request. Field-for-field the payload, with
 /// no interpretation applied — [`validate`] and `fd::resolve` do that.
@@ -108,6 +115,38 @@ pub fn validate(len: i32, buf: u64) -> Result<usize, i32> {
         return Err(EFAULT);
     }
     Ok(len)
+}
+
+/// Which way a transfer moves bytes, as seen by the caller.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Direction {
+    /// `VFS_READ`: into the caller's buffer.
+    Read,
+    /// `VFS_WRITE`: out of it.
+    Write,
+}
+
+/// Decide whether a transfer in direction `dir` may go ahead through a
+/// descriptor whose open file has access mode `mode`, and for how many bytes.
+///
+/// **The access mode is judged first** (slice 7.1, decision X3): a `read`
+/// through a write-only descriptor and a `write` through a read-only one are
+/// `EBADF`, whatever the length and the buffer are — a zero-length transfer
+/// and a nonsense pointer included. Only then does [`validate`] look at the
+/// rest, and its answer is passed through unchanged.
+///
+/// `EBADF` rather than `EACCES`: it is POSIX's errno for a descriptor "not open
+/// for reading" / "not open for writing", and it is about the descriptor, not
+/// about who the caller is. There is no permission check behind it.
+pub fn admit(dir: Direction, mode: i32, len: i32, buf: u64) -> Result<usize, i32> {
+    let open_for_it = match dir {
+        Direction::Read => filp::readable(mode),
+        Direction::Write => filp::writable(mode),
+    };
+    if !open_for_it {
+        return Err(EBADF);
+    }
+    validate(len, buf)
 }
 
 /// What the short-write loop should do after one `CDEV_WRITE` reply.
@@ -174,6 +213,64 @@ mod tests {
         wr_i32(&mut m, VFS_LEN_OFF, len);
         wr_u64(&mut m, VFS_BUF_OFF, buf);
         m
+    }
+
+    #[test]
+    fn the_access_mode_is_judged_before_the_length_and_the_buffer() {
+        // Decision X3, with two faults at once in every row: the descriptor is
+        // not open for this direction AND the length or the buffer is wrong.
+        // `EBADF` must win. A check placed after `validate` would answer
+        // `EINVAL` or `EFAULT` here — or `Ok(0)` for the empty transfer.
+        use minixrs_kernel_shared::fcntl::{O_ACCMODE, O_RDONLY, O_RDWR, O_WRONLY};
+        let wrong = [
+            (Direction::Read, O_WRONLY),
+            (Direction::Write, O_RDONLY),
+            // The reserved mode is open for neither.
+            (Direction::Read, O_ACCMODE),
+            (Direction::Write, O_ACCMODE),
+        ];
+        for (dir, mode) in wrong {
+            for (len, buf) in [
+                (-1, BUF),
+                (i32::MIN, BUF),
+                (8, 0),
+                (8, u64::MAX),
+                (0, 0),
+                (8, BUF),
+            ] {
+                assert_eq!(
+                    admit(dir, mode, len, buf),
+                    Err(EBADF),
+                    "{dir:?} {mode} {len}"
+                );
+            }
+        }
+        // Open for the direction: `validate`'s answer, unchanged, every time.
+        let right = [
+            (Direction::Read, O_RDONLY),
+            (Direction::Read, O_RDWR),
+            (Direction::Write, O_WRONLY),
+            (Direction::Write, O_RDWR),
+        ];
+        for (dir, mode) in right {
+            for (len, buf) in [
+                (-1, BUF),
+                (8, 0),
+                (8, u64::MAX),
+                (0, 0),
+                (8, BUF),
+                (i32::MAX, BUF),
+            ] {
+                assert_eq!(
+                    admit(dir, mode, len, buf),
+                    validate(len, buf),
+                    "{dir:?} {mode} {len}"
+                );
+            }
+            assert_eq!(admit(dir, mode, 8, BUF), Ok(8));
+            assert_eq!(admit(dir, mode, -1, BUF), Err(EINVAL));
+            assert_eq!(admit(dir, mode, 8, 0), Err(EFAULT));
+        }
     }
 
     #[test]

@@ -1229,23 +1229,30 @@ minix.rs fileio: mmap ok
 # and freed.
 minix.rs fileio: malloc ok
 
-# The exit reset (design M16): fileio's last act is to open /etc/motd and exit
-# without closing it, and VFS, told of the exit by PM's VFS_PM_EXIT, resets the
-# row and reports closing exactly one descriptor. VFS prints this, so it is not
-# `fileio:`-prefixed; it is silent when a reset closed nothing, so ordinary
-# exits never print it. fileio checks the leaked descriptor is 3, the lowest
-# above the console's 0/1/2 (open returns the lowest free one), so `closed=1`
-# is that one leak and not an earlier check's. NR_FDS is 8, so `closed=1` is
-# never a prefix of a longer count. But the marker matches ANY occurrence, from
-# any run: a fileio that died mid-check (killed, say) with one descriptor open
-# satisfies it too, so it proves the reset, not that the leak was the deliberate
-# one -- the fd-3 check speaks only for runs that got that far. Mutation-tested:
-# PM not sending VFS_PM_EXIT makes the line vanish. A full boot prints it three
-# times, once per round of the rotation, and nobody else may print it first:
-# init opens nothing, the battery and its two proof children close every
-# descriptor they open before they exit, and `args` (pre-Phase-7 chunk 7)
-# opens none.
-[diag vfs] pm-exit reset closed=1
+# The exit (design M16; slice 7.1, X2): fileio's last act is to open /etc/motd
+# and exit without closing it, and VFS, told of the exit by PM's VFS_PM_EXIT,
+# empties the row and reports that exactly one OPEN FILE lost its last
+# reference. VFS prints this, so it is not `fileio:`-prefixed. Until slice 7.1
+# the line was `pm-exit reset closed=1` and counted descriptors closed beyond
+# the default three; a descriptor is now a reference to an open file that a
+# parent or a child may share, every exit closes the three it was born with,
+# and the line counts what that leaves nobody holding. It is silent when an
+# exit freed nothing, so ordinary exits never print it. fileio checks the
+# leaked descriptor is 3, the lowest above the console's 0/1/2 (open returns
+# the lowest free one), so `freed=1` is that one leak and not an earlier
+# check's. A row holds 16 descriptors since 7.1, so `freed=1` IS a prefix of
+# `freed=10` to `freed=16` (NR_FDS was 8 and `closed=1` a prefix of nothing):
+# a process exiting with ten or more files open would satisfy this line too,
+# and nothing in a boot opens that many. The marker also matches ANY
+# occurrence, from any run: a fileio that died mid-check (killed, say) with
+# one file open satisfies it too, so it proves the exit, not that the leak was
+# the deliberate one -- the fd-3 check speaks only for runs that got that far.
+# Mutation-tested (as `closed=1`, before 7.1): PM not sending VFS_PM_EXIT makes
+# the line vanish. A full boot prints it three times, once per round of the
+# rotation, and nobody else may print it first: init opens nothing, the battery
+# and its two proof children close every descriptor they open before they
+# exit, and `args` (pre-Phase-7 chunk 7) opens none.
+[diag vfs] pm-exit freed=1
 
 # ---------------------------------------------------------------------------
 # Pre-Phase-7 chunk 7: /bin/args -- a C program of two source files.
@@ -1501,8 +1508,9 @@ minix.rs args: two-file ok sum=350
 # (forbidden).
 #
 # The child CLOSES the node before it prints this and exits. It has to: VFS
-# prints `[diag vfs] pm-exit reset closed=1` for any process that exits with
-# one descriptor open, and that line is fileio's to earn, in the rotation.
+# prints `[diag vfs] pm-exit freed=1` for any process that exits holding the
+# last reference to one open file, and that line is fileio's to earn, in the
+# rotation.
 #
 # Its exit is also what lets the battery print `minix.rs battery: kbd wait`
 # (the chunk 6 block at the end of this file).
