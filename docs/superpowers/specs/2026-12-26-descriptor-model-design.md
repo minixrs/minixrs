@@ -181,8 +181,8 @@ So the kernel changes: **a successful `SYS_EXEC` leaves the target frozen on `RT
 bit a forked child is created under — instead of runnable, and PM releases it with the call it
 already uses for a child, `SYS_PRIVCTL(PRIVCTL_SET_USER)`. PM's order after a successful `SYS_EXEC`
 becomes: `VFS_PM_EXEC`, `VM_EXEC`, release. That also closes the same window `VM_EXEC` has had since
-4.7. Every process that can exec is on the shared USER privilege (`PM_EXEC`'s callers are PM's
-clients; no server or driver execs), so `SET_USER` gives it back what it had.
+it was added. Every process that can exec is on the shared USER privilege (`PM_EXEC`'s callers are
+PM's clients; no server or driver execs), so `SET_USER` gives it back what it had.
 
 A refused `VFS_PM_EXEC` or `VM_EXEC` is traced and does not stop the release — the process is past
 the point of no return. **A refused release ends the process** through `terminate`, with a `SIGKILL`
