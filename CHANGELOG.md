@@ -29,8 +29,9 @@ additive names off the frozen surface:
   and a forked process starts with its parent's descriptors; and a successful `SYS_EXEC` leaves its
   target frozen until its caller releases it with `SYS_PRIVCTL(PRIVCTL_SET_USER)`, where it used to
   make it runnable. `rootfs` gains `ROOTFS_FDS_PATH`, the C proof `/bin/fds`. The C library's half —
-  `dup`, `dup3` and `fcntl` in the musl fork — is a separate commit this change is released with.
-  Design: [the spec](docs/superpowers/specs/2026-12-26-descriptor-model-design.md).
+  `dup`, `dup3` and `fcntl` in the musl fork — is a separate commit, the fork's `2fb2a93a`, which
+  `external/musl` pins and this change is released with. Design:
+  [the spec](docs/superpowers/specs/2026-12-26-descriptor-model-design.md).
 
 - **`minixrs-kernel-shared`: the ramdisk root's names are removed (pre-Phase-7 chunk 9), not
   source-compatible.** The ramdisk root is retired — the root filesystem is the disk's — and every

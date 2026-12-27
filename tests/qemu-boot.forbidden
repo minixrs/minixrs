@@ -704,10 +704,12 @@ minix.rs battery: fds FAIL
 # one of the first eight -- and `check FAIL` beside `cloexec FAIL wait` or the
 # battery's `fd.cloexec FAIL judge`, whichever exec'd it.
 #
-# ***** `minix.rs fds: dup FAIL dup rc=-1 errno=38` IS PRINTED BY EVERY BOOT
-# UNTIL THE musl FORK IS BUMPED *****, with the battery's `fds FAIL exit
-# status=0x200` above: the pinned fork has no dup. Red by design, and listed
-# all the same.
+# `minix.rs fds: dup FAIL dup rc=-1 errno=38`, with the battery's `fds FAIL
+# exit status=0x200` above, is what a C library with no dup gives: every boot
+# printed the pair until external/musl was bumped to the fork's dup, dup3 and
+# fcntl (2fb2a93a), and none has since (2026-12-27). An SDK-flavour boot still
+# prints `inherit FAIL fork rc=-1 errno=38` and `status=0x100` until tooling
+# rebuilds the SDK's sysroot.
 #   inherit FAIL  open | fork | child-write (from the child) | waitpid | wait |
 #                 lseek | restore
 #   dup FAIL      open-reference | read-reference | open | dup | read-copy |

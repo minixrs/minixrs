@@ -528,7 +528,9 @@ a slice. Starts from Phase 6's
 [Debt assignment](plans/phase-7-userland.md#debt-assignment) table gives each Phase 7 debt its
 slice.
 
-- [ ] **7.1** — the descriptor model: a filp layer in VFS, `fork` inheritance, `dup`, close-on-exec
+- [x] **7.1** — the descriptor model: a filp layer in VFS, `fork` inheritance, `dup`, close-on-exec;
+      a forked child writes through a descriptor its parent opened and the parent's offset moves,
+      from raw IPC and from C (`/bin/fds`)
 - [ ] **7.2** — process identity and capacity: reparenting, pids, 64 process slots
 - [ ] **7.3** — the line discipline and `termios`: canonical input, `isatty`, a prompt that shows
 - [ ] **7.4** — the working directory, `stat` and `getdents`

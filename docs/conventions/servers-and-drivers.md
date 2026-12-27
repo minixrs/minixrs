@@ -611,12 +611,13 @@ one line each, a failed one reported and stepped over, then `/bin/fds`. What eac
   damaging the process that sent it.
 - **`fds` is a row of `C_PROGRAMS` and a name in `worker`'s `ARGV0_NAMES`**, and the one name
   `worker` accepts an argument block under. In the worker-fallback flavour `fd.cloexec ok` and `fds
-  ok` are expected to print and to say only that the exec and the wait worked (ruling 21) — from the
-  code and `worker`'s host tests; that flavour has not been booted with the slice.
-- **`fds ok` and `fds`'s last seven lines need the musl fork's `dup`/`dup3`/`fcntl` commit** — the
-  hand-off rule, [`abi.md`](./abi.md#the-forks-half-is-a-hand-off-not-an-edit). Against a library
-  without it the run is `fds: dup FAIL dup rc=-1 errno=38` and `battery: fds FAIL exit
-  status=0x200`, a line and a status.
+  ok` print and say only that the exec and the wait worked (ruling 21) — observed on that flavour's
+  boot of 2026-12-27, where `fds`'s own eight lines are missing ([`ci.md`](./ci.md)).
+- **`fds ok` and `fds`'s last seven lines need the musl fork's `dup`/`dup3`/`fcntl` commit**, which
+  `external/musl` pins since the slice's bump — the hand-off rule,
+  [`abi.md`](./abi.md#the-forks-half-is-a-hand-off-not-an-edit). Against a library without it the
+  run is `fds: dup FAIL dup rc=-1 errno=38` and `battery: fds FAIL exit status=0x200`, a line and a
+  status; against the SDK's older one, `fds: inherit FAIL fork rc=-1 errno=38` and `status=0x100`.
 
 **The proof children are forked in a fixed order, hold a fork slot each, and are reaped by pid.**
 The `read(0)` child is the battery's first fork and the `/dev/hvc0` child its second, both through

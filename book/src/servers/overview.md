@@ -1332,8 +1332,8 @@ read-write.
 
 **`fds`'s last seven lines and `battery: fds ok` need the musl fork's `dup`, `dup3` and `fcntl`**
 ([C Library & musl Port](../libc/overview.md#descriptors)), a commit in the fork's repository that
-this slice hands off and `external/musl` has to pin. Built against a C library that predates it,
-`fds` is exactly
+this slice handed off and `external/musl` pins. Built against a C library that predates it, `fds` is
+exactly
 
 ```text
 minix.rs fds: inherit ok off=5
@@ -1341,15 +1341,16 @@ minix.rs fds: dup FAIL dup rc=-1 errno=38
 minix.rs battery: fds FAIL exit status=0x200
 ```
 
-— `fork`, `open`, `write` and `lseek` are older calls, so step 1 passes; `dup` answers `ENOSYS`. The
-six raw-IPC probes do not go through the C library and are unaffected, `fd.cloexec` included: its
-judge uses neither call.
+— `fork`, `open`, `write` and `lseek` are older calls, so step 1 passes; `dup` answers `ENOSYS`.
+That is what every boot printed until the submodule bump. A library older still fails a step sooner:
+the SDK's own copy, which has no `fork` until its sysroot is rebuilt, gives `minix.rs fds: inherit
+FAIL fork rc=-1 errno=38` and exit status 1. The six raw-IPC probes do not go through the C library
+and are unaffected in every case, `fd.cloexec` included: its judge uses neither call.
 
-In a build with no C toolchain, where `worker` is packed under `/bin/fds`' name, the code has
-`fd.cloexec ok` and `fds ok` both still print and say only that the exec and the wait worked — the
-stand-in exits with `worker`'s own code, which the battery accepts there as the rotation does. That
-build has not been booted since the slice, so this is what the source says and not something a boot
-has shown.
+In a build with no C toolchain, where `worker` is packed under `/bin/fds`' name, `fd.cloexec ok` and
+`fds ok` both still print and say only that the exec and the wait worked — the stand-in exits with
+`worker`'s own code, which the battery accepts there as the rotation does — and none of `fds`'s own
+eight lines appears. A boot of that build shows exactly this.
 
 ### The end, and the keyboard's gate
 

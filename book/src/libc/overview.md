@@ -130,10 +130,10 @@ switches on the Linux number and issues the corresponding server round-trip:
 | `ioctl`              | `-ENOTTY`                                                              |
 | everything else      | `-ENOSYS`                                                              |
 
-\* The three starred rows are slice 7.1's, and **they are not in the library this tree pins yet**:
-they are a commit in the fork's repository, specified by a hand-off
-(`docs/superpowers/plans/2026-12-26-descriptor-model-musl.md`), and until `external/musl` is bumped
-to it all three fall under "everything else". [Descriptors](#descriptors) has the detail.
+\* The three starred rows are slice 7.1's: one commit in the fork's repository, written from a
+hand-off (`docs/superpowers/plans/2026-12-26-descriptor-model-musl.md`), which `external/musl` pins.
+A library built before it — the SDK's sysroot, until it is rebuilt — has all three under "everything
+else". [Descriptors](#descriptors) has the detail.
 
 Keeping musl's ~297 call sites unmodified is what lets the other ~1900 source files stay
 byte-identical to upstream — and therefore rebase for free onto the next release. The **entire**
@@ -197,9 +197,8 @@ unmapped range is not reused.
 
 **What stays `-ENOSYS`.** Everything not in the table. The ones a real program will notice are
 `mprotect` (mallocng tolerates its `ENOSYS`), `mremap` (`realloc` falls back to malloc, copy, free),
-`fstat`/`stat` (no FS-band request exists), `pipe` (and `dup` and `fcntl`, until
-[the fork commit that adds them](#descriptors) is pinned), `getdents`, the time calls, and every
-signal call but `kill` and `tkill` (which is how `raise` and `abort` arrive) — `sigaction` and
+`fstat`/`stat` (no FS-band request exists), `pipe`, `getdents`, the time calls, and every signal
+call but `kill` and `tkill` (which is how `raise` and `abort` arrive) — `sigaction` and
 `sigprocmask` included ([Processes](#processes)). `madvise` is never issued: mallocng's
 `USE_MADV_FREE` is 0.
 
@@ -334,20 +333,21 @@ forked child has its parent's descriptors and shares their offsets, descriptors 
 and one marked close-on-exec is gone in the image an `execve` starts. Part of that reaches a C
 program with no change to the library, and part needs three new cases in the shim.
 
-**What works on the library this tree pins.** Inheritance is VFS's and PM's doing, not the
-library's: after `fork()` the child reads and writes through the numbers its parent opened, and the
-two share one offset. `open(…, O_CLOEXEC)` passes its flags through as every `open` does, and VFS
-now accepts the bit. The access mode is enforced. None of that needed a line of C.
+**What needed no C.** Inheritance is VFS's and PM's doing, not the library's: after `fork()` the
+child reads and writes through the numbers its parent opened, and the two share one offset. `open(…,
+O_CLOEXEC)` passes its flags through as every `open` does, and VFS now accepts the bit. The access
+mode is enforced. None of that needed a line of C.
 
-> **`dup`, `dup2`, `dup3` and `fcntl` are a commit in the fork's repository that `external/musl`
-> does not pin yet.** It is written from a hand-off
+> **`dup`, `dup2`, `dup3` and `fcntl` are one commit in the fork's repository, which `external/musl`
+> pins.** It was written from a hand-off
 > (`docs/superpowers/plans/2026-12-26-descriptor-model-musl.md`), in the fork's own checkout, and
-> this tree's half of slice 7.1 ends with the submodule bump to it. Until then all four answer `-1`
-> with `ENOSYS`, and [`/bin/fds`](../servers/overview.md#the-descriptor-proofs) stops at its second
-> step: `minix.rs fds: dup FAIL dup rc=-1 errno=38`. The SDK's sysroot is a second copy and needs
-> its own rebuild after that (`docs/superpowers/plans/2026-12-26-descriptor-model-tooling.md`).
+> this tree's half of slice 7.1 ended with the submodule bump to it. Against a library without it
+> all four answer `-1` with `ENOSYS`, and [`/bin/fds`](../servers/overview.md#the-descriptor-proofs)
+> stops at its second step: `minix.rs fds: dup FAIL dup rc=-1 errno=38`. **The SDK's sysroot is a
+> second copy and still lacks them** — and `fork` — until its own rebuild
+> (`docs/superpowers/plans/2026-12-26-descriptor-model-tooling.md`).
 
-What the hand-off specifies, and so what the calls are once it is pinned:
+What the calls are:
 
 - **`dup(fd)`** is `VFS_FCNTL` with `F_DUPFD` and argument 0 — the lowest free descriptor, on the
   same open file, which is how POSIX defines `dup`. It is not `VFS_DUP`: that request always names
@@ -362,17 +362,26 @@ What the hand-off specifies, and so what the calls are once it is pinned:
   `EINVAL` — `F_SETFL` and the file locks included.
 
 The command numbers, `O_CLOEXEC` and `FD_CLOEXEC` on the wire are musl's own, as the signal numbers
-are: `kernel-shared::fcntl` pins them with literal asserts, the hand-off has the shim
-`_Static_assert` the same values against `<fcntl.h>`, and the generated headers emit none of them.
+are: `kernel-shared::fcntl` pins them with literal asserts, the shim `_Static_assert`s the same
+values against `<fcntl.h>`, and the generated headers emit none of them.
 
 **What still does not work.** There are no pipes, so `pipe` and `pipe2` are `ENOSYS`, and with them
 `posix_spawn`, `system` and `popen` ([Processes](#processes)). There is no `F_SETFL`, so no
 `O_NONBLOCK` and no `O_APPEND`.
 
+**One failure changed its shape.** `aio_read`, `aio_write` and `aio_fsync` — and `lio_listio`, which
+calls them — probe their descriptor with `fcntl(fd, F_GETFD)` before starting a worker thread. While
+`fcntl` answered `ENOSYS` they stopped there. Now that `F_GETFD` is served, on an open descriptor
+they go on to `pthread_create`, and so to `__clone`'s raw `svc` ([Processes](#processes)), which
+fails closed: the call returns `-1` with `EAGAIN`, as every `pthread_create` does here. Asynchronous
+I/O did not work before and does not work now; it fails one step later and with another errno.
+Nothing in this tree calls it, so no boot has shown the `EAGAIN`: it is the fork's reading of its
+own code, recorded in its `MINIXRS.md` as known and open.
+
 **The proof** is [`/bin/fds`](../servers/overview.md#the-descriptor-proofs): `fork` and a shared
 offset, `dup`, `dup2`, `dup3`, `fcntl`'s five commands, and a descriptor that an `execve` closes,
-from one C file that includes nothing of minix.rs's. Its first line is green on the pinned library;
-the other seven, and the battery's `fds ok`, wait for the bump.
+from one C file that includes nothing of minix.rs's. All eight of its lines and the battery's `fds
+ok` are required of every full boot.
 
 ## What a `write` actually does
 
@@ -500,13 +509,16 @@ installs at 136,288; `args`, which now prints every argument, links at 240,080 a
 at the table's sizes still. The SDK column predates all of it — the SDK's library has not been
 rebuilt, and `spawn` was not measured there.
 
-Slice 7.1's `fds` (2026-12-26, musl flavor only, against the library *before* its `dup` and `fcntl`
-cases) links at 39,976 bytes and installs at 29,640 — a quarter of the others, because it uses no
-stdio at all. It will be re-measured, a little larger, once the library has the three cases.
+Slice 7.1's `fds` links at 39,976 bytes and installs at 29,640 in the musl flavor — a quarter of the
+others, because it uses no stdio at all. That is the figure against the library with its `dup` and
+`fcntl` cases (2026-12-27) and, to the byte, the one against the library before them (2026-12-26):
+the shim's three new cases grew the text inside its last page, and the segments are page-aligned.
+Built with the SDK as it stands — the older library — it links at 41,216 and installs at 29,472.
 
-In the `worker` fallback every row is the same `worker` ELF (14,904 bytes on that day's tree),
-installed as cargo built it, unstripped. A boot log's `len=` on a `[ksys SYS_EXEC] … src=grant` line
-is the installed size, which is the way to tell from a log which flavor built the image.
+In the `worker` fallback every row is the same `worker` ELF (14,904 bytes on that day's tree, 14,992
+on 2026-12-27), installed as cargo built it, unstripped. A boot log's `len=` on a `[ksys SYS_EXEC] …
+src=grant` line is the installed size, which is the way to tell from a log which flavor built the
+image.
 
 **The ceiling is checked at build time.** VFS stages an exec image whole in a 512 KiB buffer,
 `callnr::VFS_EXEC_MAX`, so a file larger than that cannot be exec'd at all. `build.rs` compares
@@ -672,8 +684,9 @@ The SDK links **its own** musl, built from the same fork but at whatever commit 
 pre-Phase-7 chunk 8 moved `external/musl` to the fork's process calls the two differ in substance:
 the stamp still names `ff8769aa…`, the commit before them, until tooling rebuilds the sysroot. Slice
 7.1 adds a second step of the same kind — the fork commit with `dup`, `dup3` and `fcntl`
-([Descriptors](#descriptors)), which the SDK's copy will lack until its own rebuild. Even when the
-two agree an equality check is impossible, because the two SHAs legitimately differ. So it is a
+([Descriptors](#descriptors)), which the SDK's copy lacks until its own rebuild; an SDK-flavour boot
+of 2026-12-27 failed `spawn` and `fds` at their first `fork()` for exactly this. Even when the two
+agree an equality check is impossible, because the two SHAs legitimately differ. So it is a
 **manual** check, and the consequence of skipping it is that the two flavors quietly test different
 libc code — rebase the fork without re-running `build-sysroot.sh` and that is exactly what happens.
 

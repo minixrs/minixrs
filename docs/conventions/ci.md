@@ -460,27 +460,34 @@ whole-project picture.
   `MINIXRS_FB=ramfb` machine's, and by the dumper's own clock the battery's `kbd ok` and the passing
   look came **25 s** after the script started on the ramfb boot and **25 s** on the disk boot before
   it — the same boot on another screen. The runner has not run a ramfb boot since slice 6.10 and has
-  never run this one; its reading is owed after the branch's first runs. **The signature of a
-  timeout that is too tight**: a full boot whose markers are missing from some point to the end,
-  with `minix.rs battery: kbd wait` present, `minix.rs init: battery ok` missing, and the dumper
-  "still running when the boot ended" — a boot stopped in the middle of its typing. Suspect the
-  budget before a regression, and raise the boot's timeout, its `FEED_CONSOLE_CEILING` (the timeout
-  plus 100) and `timeout-minutes` together. A stubs-on *full* boot is no CI boot and keeps the old
-  shape: it is the slow one, and the figures before this paragraph are still what to compare it
-  with. Two mechanical notes: `git stash` does **not** give you the "before" once the slice is
-  committed on a branch — detach to the merge base, and stash only the doc edits so `target/` and
-  `target/musl-sysroot` survive and the two boots differ in nothing but the code. And build (`cargo
-  build`) before the timed `cargo run`, or the rebuild lands inside the timeout and is counted in
-  the seconds read. A third, which has already cost one silently-wrong measurement: **`$MINIXRS_SDK`
-  does not persist across separate shell invocations**, so setting it in one command and booting in
-  another measures the **SDK** flavour, not the musl one the number is defined against. Confirm the
-  flavour from the installed `hello`'s size, the `len=` on the log's `name=hello` line — 128,536
-  musl and 34,048 SDK as read on 2026-12-22, and in the fallback whatever `len=` the same log's
-  `name=worker` line carries (14,904 that day); the installed file is the stripped one since
-  pre-Phase-7 chunk 7, and the numbers move with the toolchain — rather than trusting the build
-  warning. A boot-time selftest that reads a **configuration-dependent** file is the usual culprit:
-  prefer `/etc/pattern` (40 KiB in every config, so its count is assertable too) over `/bin/hello`,
-  whose size is a property of the flavour
+  never run this one; its reading is owed after the branch's first runs. **Slice 7.1 did not move
+  it** (2026-12-27, the same machine, the step's four boots run locally, each once, the load average
+  1.5–2.4 for them and 5.1 for a second default boot): `minix.rs init: battery ok` came **25.2 and
+  25.3 s** into two default boots and **25.0 s** into the ramfb boot, the screen check passing at
+  its first look 25–26 s in; the reboot's `persist gen=1` at **8.6 s** and the stubs boot's last
+  required line at **9.0 s**. The battery's six descriptor probes and `/bin/fds` — three more forks
+  and two more execs, after the rotation — are lost in a boot that is mostly the host's clock. The
+  merge base was not re-read that day; the comparison is with the 24.6–25.4 s of chunks 7 and 9. No
+  timeout moved. **The signature of a timeout that is too tight**: a full boot whose markers are
+  missing from some point to the end, with `minix.rs battery: kbd wait` present, `minix.rs init:
+  battery ok` missing, and the dumper "still running when the boot ended" — a boot stopped in the
+  middle of its typing. Suspect the budget before a regression, and raise the boot's timeout, its
+  `FEED_CONSOLE_CEILING` (the timeout plus 100) and `timeout-minutes` together. A stubs-on *full*
+  boot is no CI boot and keeps the old shape: it is the slow one, and the figures before this
+  paragraph are still what to compare it with. Two mechanical notes: `git stash` does **not** give
+  you the "before" once the slice is committed on a branch — detach to the merge base, and stash
+  only the doc edits so `target/` and `target/musl-sysroot` survive and the two boots differ in
+  nothing but the code. And build (`cargo build`) before the timed `cargo run`, or the rebuild lands
+  inside the timeout and is counted in the seconds read. A third, which has already cost one
+  silently-wrong measurement: **`$MINIXRS_SDK` does not persist across separate shell invocations**,
+  so setting it in one command and booting in another measures the **SDK** flavour, not the musl one
+  the number is defined against. Confirm the flavour from the installed `hello`'s size, the `len=`
+  on the log's `name=hello` line — 128,536 musl and 34,048 SDK as read on 2026-12-22, and in the
+  fallback whatever `len=` the same log's `name=worker` line carries (14,904 that day, 14,992 on
+  2026-12-27); the installed file is the stripped one since pre-Phase-7 chunk 7, and the numbers
+  move with the toolchain — rather than trusting the build warning. A boot-time selftest that reads
+  a **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in every
+  config, so its count is assertable too) over `/bin/hello`, whose size is a property of the flavour
 - **Check the host before believing a budget reading.** A wall-clock reading moves with the host's
   load directly, so note the load average beside it and read each boot twice. A byte fraction — the
   method until pre-Phase-7 chunk 6, and still the one for a stubs-on full boot — is a position in a
@@ -577,73 +584,87 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   recorded that as a passing fourth row.
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
   name of every C program (`hello`, `fileio`, `args`, `spawn` and, since slice 7.1, `fds`), so the C
-  programs' own markers cannot appear. Exactly **twenty-five** expected markers went missing and
-  nothing else when this row was last run, before `fds` existed (slice 7.1 changes the set, by the
-  code: eight more and one fewer — see the next bullet) — on a [fed](./build-and-boot.md#fed-boots),
-  typed boot; one that lacks its feeder or its dumper loses the host-helped lines of
-  [Markers](./testing-and-markers.md#markers) on top — `hello`'s five (`hello: Hello from C!`,
-  `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten
-  (`fileio: read ok`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk
-  ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two (`args: argc=1 argv[0]=args`, `args:
-  two-file ok sum=350`), VFS's `[diag vfs] pm-exit freed=1` (`pm-exit reset closed=1` until slice
-  7.1 renamed it), since `worker` exits with no file of its own left open (true of that run; since
-  slice 7.1 one `worker` does exit holding a file, and the line is expected back — the next bullet),
-  and the seven pre-Phase-7 chunk 8 added: `spawn`'s five lines (`ppid ok`, `exited status=4`,
-  `wnohang ok`, `killed sig=15`, `denials ok n=5`), `args`'s four-argument line and the kernel's
-  `[exec] argc=4 envc=1`. `battery: spawn ok` still prints, because the battery accepts the
-  stand-in's exit code there as the rotation does. The five exec-trace markers that name the C
-  programs still match — `name=hello src=grant entry=`, `name=fileio src=grant entry=`, `name=args
-  src=grant entry=`, `[ksys SYS_EXEC] target=26 name=fileio` and `[ksys SYS_EXEC] target=27
-  name=args` — because `worker` is exec'd under those names, off the root filesystem. So does
-  everything the battery says about its rotation and its end: `rotation ok rounds=3 n=15` (the
-  rotation accepts `worker`'s exit code from the three stand-ins, for exactly this build), the two
-  slot lines `child_nr=24` and `child_nr=25`, `exec stack ok`, `kbd wait` and `init: battery ok`; no
-  forbidden line fires, and the screen check still gives both verdicts, the shorter console
-  scrolling all the same. (Last observed in pre-Phase-7 chunk 8's verification, 2026-12-23, fed and
-  typed on a disk boot: 271 of 296, these twenty-five `MISSING` and no others, no `FORBIDDEN` line,
-  `len=14952` on all three `src=grant` lines, `rotation ok rounds=3 n=15`, `battery: spawn ok`,
-  `fs.leak ok n=512` — the built image's free zones were not recounted — and the dumper's exit 0
-  with both verdicts at look 1. Chunk 7's review round saw the same shape on 2026-12-22, before
-  `spawn` existed: 258 of 276, the eighteen of then, `len=14904`, 472 free zones in the built image.
-  Chunk 6 saw it on 2026-12-20 with two C programs: 256 of 272, the sixteen of then, `len=14856`.)
-  Any *other* missing marker is a real regression — and a **full `PASS` on row 3 (every check of the
-  common and machine sets, none missing) means the fallback did not engage**, so what you measured
-  was the musl row again. Rows 1 and 2 must be fully clean — **with one standing exception for row 1
-  after an ABI change the C library has to follow**: the SDK's sysroot is built by the tooling repo,
-  so until that repo's hand-off rebuilds it, an SDK-built program calls a libc that predates the
-  change. After pre-Phase-7 chunk 8 that means `spawn` built with the SDK fails at its first
-  `fork()` (`spawn: fork FAIL child=a errno=38`, `battery: spawn FAIL status=0xa00`) until
+  programs' own markers cannot appear. Exactly **thirty-two** expected markers go missing and
+  nothing else (observed with slice 7.1 complete, 2026-12-27; the next bullet has the run) — the
+  twenty-five of the run before `fds` existed, which this sentence goes on to list, less one, plus
+  `fds`'s eight — on a [fed](./build-and-boot.md#fed-boots), typed boot; one that lacks its feeder
+  or its dumper loses the host-helped lines of [Markers](./testing-and-markers.md#markers) on top —
+  `hello`'s five (`hello: Hello from C!`, `hello: stderr works`, `hello: errno ok`, `iov-end`,
+  `hello: iov ok match=1`), `fileio`'s ten (`fileio: read ok`, `lseek ok`, `lseek deny ok`, `readv
+  ok`, `fresh-buf ok`, `seek-hole ok`, `brk ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two
+  (`args: argc=1 argv[0]=args`, `args: two-file ok sum=350`), VFS's `[diag vfs] pm-exit freed=1`
+  (`pm-exit reset closed=1` until slice 7.1 renamed it), since `worker` exits with no file of its
+  own left open (true of that run; since slice 7.1 one `worker` does exit holding a file, and the
+  line is back — the next bullet), and the seven pre-Phase-7 chunk 8 added: `spawn`'s five lines
+  (`ppid ok`, `exited status=4`, `wnohang ok`, `killed sig=15`, `denials ok n=5`), `args`'s
+  four-argument line and the kernel's `[exec] argc=4 envc=1`. `battery: spawn ok` still prints,
+  because the battery accepts the stand-in's exit code there as the rotation does. The five
+  exec-trace markers that name the C programs still match — `name=hello src=grant entry=`,
+  `name=fileio src=grant entry=`, `name=args src=grant entry=`, `[ksys SYS_EXEC] target=26
+  name=fileio` and `[ksys SYS_EXEC] target=27 name=args` — because `worker` is exec'd under those
+  names, off the root filesystem. So does everything the battery says about its rotation and its
+  end: `rotation ok rounds=3 n=15` (the rotation accepts `worker`'s exit code from the three
+  stand-ins, for exactly this build), the two slot lines `child_nr=24` and `child_nr=25`, `exec
+  stack ok`, `kbd wait` and `init: battery ok`; no forbidden line fires, and the screen check still
+  gives both verdicts, the shorter console scrolling all the same. (Last observed in pre-Phase-7
+  chunk 8's verification, 2026-12-23, fed and typed on a disk boot: 271 of 296, these twenty-five
+  `MISSING` and no others, no `FORBIDDEN` line, `len=14952` on all three `src=grant` lines,
+  `rotation ok rounds=3 n=15`, `battery: spawn ok`, `fs.leak ok n=512` — the built image's free
+  zones were not recounted — and the dumper's exit 0 with both verdicts at look 1. Chunk 7's review
+  round saw the same shape on 2026-12-22, before `spawn` existed: 258 of 276, the eighteen of then,
+  `len=14904`, 472 free zones in the built image. Chunk 6 saw it on 2026-12-20 with two C programs:
+  256 of 272, the sixteen of then, `len=14856`.) Any *other* missing marker is a real regression —
+  and a **full `PASS` on row 3 (every check of the common and machine sets, none missing) means the
+  fallback did not engage**, so what you measured was the musl row again. Rows 1 and 2 must be fully
+  clean — **with one standing exception for row 1 after an ABI change the C library has to follow**:
+  the SDK's sysroot is built by the tooling repo, so until that repo's hand-off rebuilds it, an
+  SDK-built program calls a libc that predates the change. After pre-Phase-7 chunk 8 that means
+  `spawn` built with the SDK fails at its first `fork()` (`spawn: fork FAIL child=a errno=38`,
+  `battery: spawn FAIL status=0xa00`) until
   [the tooling hand-off](../superpowers/plans/2026-12-23-processes-from-c-tooling.md) is executed.
   Run the row and record its result as it is. (Observed 2026-12-23, fed and typed on a disk boot
   against the SDK whose build warning names `musl=ff8769aa…`, the libc before chunk 8: 286 of 296 —
   exactly eight `MISSING`, which are `[exec] argc=4 envc=1`, `args`'s four-argument line, `spawn`'s
   five and `battery: spawn ok`, and those two `FORBIDDEN` lines; every other marker there, and the
   screen check passed. Row 2 on the same day, with the bumped in-tree musl: 296 of 296.)
-- **Slice 7.1 moved all three rows, and none has been re-run with it complete.** What the code says
-  each must now show, to be replaced by an observation when the matrix is next run:
-  - *Row 3* also loses `fds`'s eight step lines (`minix.rs fds: inherit ok off=5` … `cloexec ok`),
-    which only the real program prints. `battery: fd.cloexec ok` and `battery: fds ok` still print —
-    `worker` is the one stand-in that accepts an argument block, under the name `fds`, and the
-    battery accepts its exit code — so there they prove only the exec and the wait; the other five
-    descriptor lines (`fd.inherit`, `fd.dup`, `fd.mode`, `fd.deny`, `vfs.pm`) are raw IPC and do not
-    depend on the flavour. **And the row no longer loses `[diag vfs] pm-exit freed=1`**:
-    `fd.cloexec`'s child execs `/bin/fds`, which here is `worker`; the exec's sweep closes the two
-    marked descriptors, and the stand-in — which closes nothing — exits still holding the third, on
-    an open file no other process references, so VFS prints the line for that exit. (The real judge
-    closes the survivor before it exits, which is why the musl and SDK rows get the line from
-    `fileio` alone.) By the code the row's missing set is therefore the twenty-five, less that one,
-    plus `fds`'s eight: **25 − 1 + 8 = 32**, and no forbidden line. **Derived from the code and not
-    yet observed**: row 3 has not been booted since the slice.
-  - *Row 2* is red by design until `external/musl` pins the fork's `dup`/`dup3`/`fcntl` commit
-    ([the hand-off](../superpowers/plans/2026-12-26-descriptor-model-musl.md)): observed on
-    2026-12-26, a fed and typed musl-flavour boot failed exactly ten of 325 checks — eight `MISSING`
-    (`fds`'s seven lines after `inherit ok off=5`, and `battery: fds ok`) and two `FORBIDDEN`
-    (`minix.rs fds: dup FAIL dup rc=-1 errno=38`, `minix.rs battery: fds FAIL exit status=0x200`) —
-    and passed the other 315 and the screen check.
-  - *Row 1* has the same standing exception as after chunk 8, one step on: an SDK-built `fds` will
-    fail the same way until
+- **Slice 7.1 moved all three rows; all three were run with it complete on 2026-12-27**, each a fed
+  and typed default-machine boot on the dev machine, `external/musl` at the fork's
+  `dup`/`dup3`/`fcntl` commit (`2fb2a93a`).
+  - *Row 2*, the musl flavour: **325 of 325**, the screen check `typed=yes scrolled=yes` at look 1,
+    `len=128536` on `hello`'s line. (Before the bump the same boot failed exactly ten checks — eight
+    `MISSING`, `fds`'s seven lines after `inherit ok off=5` and `battery: fds ok`, and two
+    `FORBIDDEN`, `minix.rs fds: dup FAIL dup rc=-1 errno=38` and `minix.rs battery: fds FAIL exit
+    status=0x200` — observed 2026-12-26.)
+  - *Row 3*, the fallback: **293 of 325 — thirty-two `MISSING` and no `FORBIDDEN` line**, the screen
+    check passing with both verdicts at look 1, `len=14992` on all four `src=grant` lines (`hello`,
+    `fileio`, `args`, `fds`). The thirty-two are the twenty-five above less `[diag vfs] pm-exit
+    freed=1`, plus `fds`'s eight step lines (`minix.rs fds: inherit ok off=5` … `cloexec ok`), which
+    only the real program prints: **25 − 1 + 8 = 32**, as the code had it. `battery: fd.cloexec ok`
+    and `battery: fds ok` both print — `worker` is the one stand-in that accepts an argument block,
+    under the name `fds`, and the battery accepts its exit code — so there they prove only the exec
+    and the wait; the other five descriptor lines (`fd.inherit`, `fd.dup`, `fd.mode`, `fd.deny ok
+    n=20`, `vfs.pm`) are raw IPC and print as on any flavour. **`[diag vfs] pm-exit freed=1` is
+    printed, once**: `fd.cloexec`'s child execs `/bin/fds`, which here is `worker`; the exec's sweep
+    closes the two marked descriptors, and the stand-in — which closes nothing — exits still holding
+    the third, on an open file no other process references, so VFS prints the line for that exit.
+    (The real judge closes the survivor before it exits, which is why the musl row gets the line
+    from `fileio` alone, three times.) The one `[exec] argc=` line with a block is that probe's too,
+    `[exec] argc=5 envc=0`, where the other rows have `spawn`'s `argc=4 envc=1`.
+  - *Row 1*, the SDK flavour, is **red, and one step redder than this file predicted**: 304 of 325,
+    seventeen `MISSING` and four `FORBIDDEN`, against the SDK at `~/toolchains/minixrs` whose build
+    warning names `musl=ff8769aa…` — the libc before pre-Phase-7 chunk 8, since neither tooling
+    hand-off has been executed. Chunk 8's ten are unchanged (`[exec] argc=4 envc=1`, `args`'s
+    four-argument line, `spawn`'s five and `battery: spawn ok` missing; `minix.rs spawn: fork FAIL
+    child=a errno=38` and `minix.rs battery: spawn FAIL status=0xa00`). Slice 7.1 adds eleven: all
+    **eight** of `fds`'s step lines and `battery: fds ok` missing, and `minix.rs fds: inherit FAIL
+    fork rc=-1 errno=38` with `minix.rs battery: fds FAIL exit status=0x100` — `fds` stops at its
+    *first* step there, at `fork()`, not at its second, because that library has no `fork` either.
+    The battery's six raw-IPC lines print, `fd.cloexec ok` included (its judge, built with the SDK,
+    needs only `write` and `close`), `[diag vfs] pm-exit freed=1` prints, the screen check passes
+    (`wraps=4`), and `len=34048` is on `hello`'s line. The row stays red until
     [the tooling hand-off](../superpowers/plans/2026-12-26-descriptor-model-tooling.md) rebuilds the
-    SDK's sysroot, whatever `external/musl` pins.
+    SDK's sysroot against the new fork commit, whatever `external/musl` pins; a sysroot rebuilt only
+    as far as chunk 8's commit would show the ten-check `dup FAIL` shape of row 2 before the bump.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.

@@ -306,9 +306,10 @@ that is not open. The consequence is that a `+N` descriptor must be open **for w
 status is the verdict — 0, or a code naming the first argument that was wrong.
 
 **In the worker-fallback flavour** `/bin/fds` is the `worker` ELF, which accepts an argument block
-under that one name. By the code, `fd.cloexec ok` and `fds ok` then print having proved only an exec
-and a wait, as `spawn ok` does there. **That flavour was not booted with the slice**: this is what
-the code says, held by `worker`'s host tests, and not an observation.
+under that one name. `fd.cloexec ok` and `fds ok` then print having proved only an exec and a wait,
+as `spawn ok` does there. Derived from the code while the slice was built, and **observed on
+2026-12-27**, after the fork bump: that flavour's boot passes 293 of 325, the 32 missing being the
+25 of before the slice less `pm-exit freed=1`, plus `fds`'s eight; no forbidden line.
 
 **The kernel's hold** has no line of its own that a healthy boot could print. Its proof is the
 mutation in §3.
@@ -343,10 +344,12 @@ the plan's ledger and above each marker in `tests/qemu-boot.expected`):
 
 - the reference increment in the fork copy removed — a child's exit frees the parent's filp:
   `fd.inherit FAIL lseek rc=-9`, and `fd.mode FAIL eof-rdonly rc=1` behind it; 11 host tests. Why
-  `fd.mode` moved was not established: `fd.inherit` then restored the scratch file only on success,
-  so its failure left five bytes for `fd.mode` to find, and a freed filp reused under a stale
-  descriptor would do it too. The restore is unconditional since the review-fix round, and the
-  mutation was not run again;
+  `fd.mode` moved was not established at the time: `fd.inherit` then restored the scratch file only
+  on success, so its failure left five bytes for `fd.mode` to find, and a freed filp reused under a
+  stale descriptor would do it too. The restore is unconditional since the review-fix round, and the
+  mutation **was run again on 2026-12-27**: `fd.inherit FAIL lseek rc=-9` still, `fd.mode ok` — so
+  it was the scratch file. `/bin/fds` fails with it too (`fds: inherit FAIL lseek rc=-1 errno=9`);
+  the same 11 host tests;
 - the close-on-exec sweep removed — `fd.cloexec FAIL judge status=0x6700`;
 - **the sweep closing every descriptor of a row that holds a marked one** — `fd.cloexec FAIL judge
   status=0x6600`, the descriptor that should have survived. (As first written, "the sweep closing
@@ -361,12 +364,25 @@ the plan's ledger and above each marker in `tests/qemu-boot.expected`):
   the first `SYS_EXEC` (`target=20 name=battery`), with no `SYS_PRIVCTL` line and 72 markers
   missing.
 
-Two the list first held have no recorded run. `pos` kept per descriptor instead of per filp is no
-longer a one-line change once X1 is built — the descriptor has no `pos` to keep — and what it would
-have shown is what the first bullet shows. **The kernel's hold removed with `VFS_PM_EXEC` still
-sent** was expected to move nothing on a healthy boot, since the race needs a preemption in a window
-of a few hundred instructions; it was not run, and the release-removed row above is what proves the
-hold exists.
+Two the list first held were run last, on 2026-12-27, after the fork bump:
+
+- **the offset kept per descriptor instead of per filp.** No longer a one-line change once X1 is
+  built — the descriptor has no `pos` to keep — so it was run as its equivalent: every new
+  descriptor (a fork's copy, a `dup`'s, an `F_DUPFD`'s) given an open file of its own with the
+  source's offset copied. `fd.inherit FAIL lseek got=0`, `fd.dup FAIL shared-offset got=0`, `fds:
+  inherit FAIL lseek rc=0 errno=0` with `battery: fds FAIL exit status=0x100`, and `pm-exit freed=1`
+  missing (every exit frees three or four files of its own); `fd.mode`, `fd.deny`, `fd.cloexec` and
+  `vfs.pm` hold. 25 host tests of `fd.rs` fail.
+- **the kernel's hold removed with `VFS_PM_EXEC` and the release still sent.** Expected to move
+  nothing on a healthy boot, since the race needs a preemption in a window of a few hundred
+  instructions. **The expectation was wrong, and for a reason that has nothing to do with the
+  race:** the release is `PRIVCTL_SET_USER`, which `do_privctl` grants only to a target frozen on
+  `RTS_NO_PRIV`. With the freeze not set, the first exec of the boot runs at once — the battery
+  prints its first line — until PM's release is refused: `[diag pm] exec.release FAIL e=20 rc=-1`,
+  PM kills it as X8 rules, and `init` prints `battery FAIL killed sig=9`. Two forbidden lines, 85
+  missing (fed, not typed). So the hold is held from both ends: the release-removed row shows an
+  exec'd process stays frozen, and this one that an unfrozen one cannot be released. What neither
+  shows is the race itself.
 
 No boot was run between the commit that added the four requests and the one that made PM send them
 (plan ruling 10): nothing sent them in between, and the second commit's boots ran the same code.
@@ -446,24 +462,30 @@ costs if it was wrong.
     is green against the unbumped fork.
 14. **`fds` has eight steps**, not the three the spec sketched (X11): `dup3`, `dupfd`, `setfd` and
     `getfl` each have a line, and `dup` and `dup2` are separate.
-15. **In the worker-fallback flavour `fd.cloexec ok` and `fds ok` are expected to prove only exec
-    and wait** (X11; ruling 21); `worker` learned to accept an argument block under the name `fds`.
-    Derived from the code and `worker`'s host tests: that flavour was not booted with the slice.
+15. **In the worker-fallback flavour `fd.cloexec ok` and `fds ok` prove only exec and wait** (X11;
+    ruling 21); `worker` learned to accept an argument block under the name `fds`. Derived from the
+    code and `worker`'s host tests, then observed on that flavour's boot of 2026-12-27.
 16. **The "sweep closes every descriptor" mutation is unobservable as worded** (§3): the battery is
     itself exec'd and goes mute. A row-scoped form replaced it.
 17. **`dup`'s close of an open target moves no boot marker** (§3); the spec guessed at `pm-exit
     freed=`. Four host tests hold it.
-18. **Two of §3's mutations were not run**: `pos` per descriptor, which the built types no longer
-    allow as a small change, and the hold removed with `VFS_PM_EXEC` still sent, which was expected
-    to move nothing. Neither is recorded as a result.
+18. **Two of §3's mutations were run last, and one contradicted its prediction** (§3). `pos` per
+    descriptor, which the built types no longer allow as a small change, was run as "every new
+    descriptor gets its own open file" and moved what it should. The hold removed with `VFS_PM_EXEC`
+    still sent was expected to move nothing; it fails the boot's first exec, because the release is
+    refused for a target that was never frozen (`exec.release FAIL`, then `init: battery FAIL killed
+    sig=9`). Until 2026-12-27 neither had a recorded run.
 19. **The battery's VFS `ENOSYS` probe needed no edit** (X12): it was already band-relative. The DS
     and SEF range tests grew instead (ruling 4).
 20. **The plan's task order needed a bridge** (X2; ruling 5): "exit empties the row" landed two
     tasks before PM's fork notification, and a recycled slot then had no console. A temporary
     `fd::restore_default` carried the gap and was deleted by the task that added `VFS_PM_FORK`.
-21. **The C proof is red until the fork commit is pinned**, by the hand-off rule: `fds` was built
+21. **The C proof was red until the fork commit was pinned**, by the hand-off rule: `fds` was built
     and booted against the unbumped musl, where it stops at its first `dup` with `ENOSYS` — a line
-    and an exit status — and the bump is the slice's last code step.
+    and an exit status — and the bump was the slice's last code step. With `external/musl` at the
+    fork's `2fb2a93a` the default boot passes 325 of 325 (2026-12-27). The SDK flavour is red
+    further than this spec foresaw: its sysroot predates `fork` as well, so `fds` stops at step 1
+    there (`inherit FAIL fork rc=-1 errno=38`), not step 2.
 22. **`VFS_DUP` always names its target, and `dup` is `F_DUPFD` with argument 0** (X5, X6, X11) —
     found by the whole-branch review, before the C library was edited or anything released. The spec
     made `-1` in `VFS_DUP_NEWFD_OFF` mean "the lowest free descriptor", and the build did so. But
@@ -473,9 +495,10 @@ costs if it was wrong.
     constant's value moved. `fd.deny` grew to `n=20` with two probes of exactly this, `fd.dup` and
     the row fill dup through `F_DUPFD`, and `fds`'s `dup2` step requires `dup2(fd, -1)` to fail. *If
     wrong:* a second request number for `dup`, additive.
-23. **Why `fd.mode` moved under the first mutation is not known** (§3) — found in review. The record
-    said "a freed filp reused"; `fd.inherit` not restoring its scratch file after a failure explains
-    the same line. The restore is now unconditional, and the mutation was not re-run.
+23. **Why `fd.mode` moved under the first mutation was the scratch file** (§3) — the question found
+    in review. The record said "a freed filp reused"; `fd.inherit` not restoring its scratch file
+    after a failure explains the same line. The restore was made unconditional, and the mutation
+    re-run on 2026-12-27 leaves `fd.mode ok`: the first record's cause was wrong.
 24. **The ABI names carried their finished contracts before the code served them** (X10, X12; ruling
     1). `callnr.rs`'s doc comments described the four requests from the commit that added the
     numbers, while VFS still answered `ENOSYS` to each; the spec did not say which came first. The

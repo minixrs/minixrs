@@ -73,7 +73,9 @@ cargo kernel-aarch64
 # 2026-12-23, with chunk 8's `spawn` run after the rotation, it was given
 # `timeout 720` and printed the line, which was not timed -- the screen
 # check's first look, which follows the typing at `kbd wait`, passed 495 s
-# in), and
+# in; on 2026-12-27, with slice 7.1's descriptor proofs after `spawn`, again
+# under `timeout 720`, it reached the line 493.8 s in and the first look
+# passed at 493 s), and
 # what moved a boot's length before chunk 6 moves that one still -- the C
 # programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
 # in-tree musl, all of it read through MFS and VFS) and the root backend (a

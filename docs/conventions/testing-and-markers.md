@@ -105,8 +105,8 @@ execs) and begins `minix.rs battery: `.
   ends there; and it forbids `[fb] gpu`, `drv=vgpu`, `access=devio` and `vgpu`'s three success
   lines. **Each set fails the other machine's log**, which is the point: measured on 2026-12-25, a
   default-machine log fails `ramfb` on three missing and six forbidden lines, and a ramfb log fails
-  `gpu` on seven missing and two forbidden. The stubs boot is of the default machine and still reads
-  the two forbidden lines, from the `gpu` file.
+  `gpu` on seven missing and two forbidden (the same counts on 2026-12-27, with slice 7.1). The
+  stubs boot is of the default machine and still reads the two forbidden lines, from the `gpu` file.
 - **Every full boot has its root on the boot disk, and the common pair says so** (pre-Phase-7 chunk
   9). The device's bring-up, `[diag vblk] root ok …`, the flush, `bdev.ds ok name=vblk` and
   `bdev.minor ok` are required of every full boot, and the four lines of a boot with no disk root
@@ -360,15 +360,18 @@ execs) and begins `minix.rs battery: `.
     FAIL` for the judge. `fds` stops at its first failed step and exits with that step's number,
     which the battery prints, so one cause gives two forbidden lines, as with `spawn`.
   - **`fds`'s last seven lines and `battery: fds ok` need the musl fork's `dup`, `dup3` and
-    `fcntl`**, a commit `external/musl` does not pin until the slice's submodule bump. Against the
-    library before it, the whole of `fds` is `minix.rs fds: inherit ok off=5`, `minix.rs fds: dup
-    FAIL dup rc=-1 errno=38` and `minix.rs battery: fds FAIL exit status=0x200` — eight `MISSING`
-    and two `FORBIDDEN`, and nothing else moves (observed 2026-12-26: 315 of 325 passed). The six
-    battery probes do not use the C library, `fd.cloexec` included: its judge asks with a
-    zero-length `write`. In the worker-fallback flavour `fd.cloexec ok` and `fds ok` are expected to
-    print having proved only an exec and a wait — what the code says; that row has not been booted
-    with the slice ([`ci.md`](./ci.md#the-sdk-flavor-has-zero-ci-coverage), the bullet "Slice 7.1
-    moved all three rows").
+    `fcntl`**, which `external/musl` has pinned since the slice's submodule bump (the fork's
+    `2fb2a93a`; observed green on 2026-12-27). Against the library before it, the whole of `fds` is
+    `minix.rs fds: inherit ok off=5`, `minix.rs fds: dup FAIL dup rc=-1 errno=38` and `minix.rs
+    battery: fds FAIL exit status=0x200` — eight `MISSING` and two `FORBIDDEN`, and nothing else
+    moves (observed 2026-12-26: 315 of 325 passed). Against one with no `fork` either — the SDK's
+    sysroot, until tooling rebuilds it — `fds` stops a step sooner: `minix.rs fds: inherit FAIL fork
+    rc=-1 errno=38` and `status=0x100`, all eight of its lines missing (observed 2026-12-27). The
+    six battery probes do not use the C library, `fd.cloexec` included: its judge asks with a
+    zero-length `write`. In the worker-fallback flavour `fd.cloexec ok` and `fds ok` print having
+    proved only an exec and a wait, and `fds`'s eight lines are missing (observed 2026-12-27;
+    [`ci.md`](./ci.md#the-sdk-flavor-has-zero-ci-coverage), the bullet "Slice 7.1 moved all three
+    rows").
 - **A new marker goes in the common pair unless it exists because of one machine.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required on both. A marker moved into a per-machine file stops being required
@@ -468,9 +471,9 @@ A few properties of the checker matter when you're reading its output rather tha
   eight and `battery: fds ok` — and nineteen forbidden ones, so **325** for a `gpu` boot, **326**
   for a `ramfb` one, still 7, and **157** for the stubs kind — counted from the files as committed
   on 2026-12-26: 173 + 143 common, 7 + 2 `gpu`, 4 + 6 `ramfb`, 3 + 4 for the reboot, 11 + 1 for the
-  stubs. Of those only the `gpu` total has been observed with the slice whole, and as a failure: 315
-  of 325, the ten that wait for the musl bump); count the marker files rather than quoting a number
-  from a plan.
+  stubs. All four were observed as passes on 2026-12-27, after the musl bump — 325, 326, 7 and 157 —
+  the `gpu` total having first been seen as a failure, 315 of 325, the ten that waited for it);
+  count the marker files rather than quoting a number from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
@@ -1229,6 +1232,14 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   marked one** — which the battery's own row never does — and prints `fd.cloexec FAIL judge
   status=0x6600`, the descriptor that should have survived. When a guard sits on a path every
   process takes, scope the mutation to the process the probe controls.
+- **Run the mutation a spec predicts will move nothing.** 7.1's spec expected the kernel's exec
+  hold, removed with PM still sending `VFS_PM_EXEC` and the release, to move no marker, "the race
+  not being hit in practice", and for that reason it was first left unrun. Run, it failed the first
+  exec of the boot: the release is `SYS_PRIVCTL(PRIVCTL_SET_USER)`, whose gate is the freeze bit
+  itself, so a target that was never frozen is refused — `[diag pm] exec.release FAIL e=20 rc=-1`,
+  PM kills the battery, `minix.rs init: battery FAIL killed sig=9`, 85 lines missing on a fed,
+  untyped boot. The guard had a second holder nobody had counted. A "nothing moves" row is a result
+  only once it has been observed.
 - **A count that no boot can see is held by host tests, and the record says how many.** Deleting
   `dup`'s close of an open target moves no boot marker: the leaked reference is to a file nothing
   later counts. Four host tests in `servers/vfs/src/fd.rs` fail instead. The converse was recorded

@@ -311,8 +311,10 @@ new numbers in free slots of the VFS band and new values in `fcntl.rs`. No exist
   [`2026-12-26-descriptor-model-musl.md`](../superpowers/plans/2026-12-26-descriptor-model-musl.md)
   and the SDK sysroot's is
   [`2026-12-26-descriptor-model-tooling.md`](../superpowers/plans/2026-12-26-descriptor-model-tooling.md),
-  under [the rule below](#the-forks-half-is-a-hand-off-not-an-edit). Until the submodule bump the
-  branch is red on exactly what needs the new C — `/bin/fds` from its second step on.
+  under [the rule below](#the-forks-half-is-a-hand-off-not-an-edit). The fork's commit is
+  `2fb2a93a`, which `external/musl` pins from the same PR; until that bump the branch was red on
+  exactly what needs the new C — `/bin/fds` from its second step on — and the SDK flavour stays red
+  until the tooling half is executed.
 
 (slice 7.1 — see [the design](../superpowers/specs/2026-12-26-descriptor-model-design.md))
 
