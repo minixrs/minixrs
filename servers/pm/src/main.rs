@@ -318,10 +318,13 @@ fn handle_getpid(msg: &mut Message) {
 /// **Every step is checked, and a refusal undoes the ones before it** and
 /// answers the parent the errno: `SYS_EXIT` of the child and
 /// [`mproc::cleanup`] of its slot, with `SCHEDULING_STOP` first once SCHED has
-/// been told (steps 4 and 5). VFS needs no undoing: a refused `VFS_PM_FORK`
-/// changed nothing, and after a refused release the row VFS filled is closed
-/// by whichever fork next takes the slot — VFS empties a child's row before
-/// it copies into it.
+/// been told (steps 4 and 5). A refused `VFS_PM_FORK` changed nothing in VFS
+/// and needs no undoing. **A refused release does**: by then VFS has filled
+/// the child's row with references to the parent's open files, so the
+/// rollback sends `VFS_PM_EXIT` for the child after its `SYS_EXIT` — the order
+/// [`terminate`] keeps — and reads the answer as `terminate` does (`[diag pm]
+/// vfs.exit FAIL e=… rc=…`). Without it the dead child's row would hold those
+/// files open until some later fork happened to take the slot.
 #[cfg_attr(test, allow(dead_code))]
 fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &mut Message) {
     let parent_e = msg.m_source;
@@ -384,10 +387,20 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, vfs: Endpoint, m
     // is never recorded as "live" (which would hang the parent's `wait()`
     // forever). Both calls are boot-server-backed and don't fail with correct
     // wiring; this is defense-in-depth.
+    //
+    // This rollback has one step the others lack: VFS filled the child's row
+    // just above, so it is told the child is gone — after `SYS_EXIT`, as
+    // `terminate` tells it, and whatever `SYS_EXIT` answered: the child was
+    // never released, so it can issue no request either way and the row is
+    // nobody's. The answer is read and traced; the fork has failed already.
     let prc = privctl_set_user(system, child_e);
     if prc != OK {
         let _ = sched_stop(sched, child_e);
         let _ = sys_exit(system, child_e);
+        let vrc = vfs_pm_exit(vfs, child_e);
+        if vrc != OK {
+            diag_fmt(format_args!("vfs.exit FAIL e={child_e} rc={vrc}"));
+        }
         mproc::cleanup(child_slot);
         return reply(parent_e, msg, prc);
     }
@@ -1401,6 +1414,8 @@ fn vm_exec(vm: Endpoint, target_e: Endpoint, image_end: u64) -> i32 {
 /// Returns VFS's reply `m_type`, or the kernel's errno for a `SENDREC` it did
 /// not carry. **[`terminate`] reads it** and traces anything but `OK`; this
 /// runs after a successful `SYS_EXIT`, so there is nothing to roll back.
+/// [`handle_fork`] sends it too, for a child whose release was refused after
+/// VFS had already been given its row, and reads it the same way.
 ///
 /// Deadlock check: a PM->VFS SENDREC blocks PM until VFS replies, so it is safe
 /// only if VFS can never be blocked sending *to PM* when a user process exits.
