@@ -25,22 +25,22 @@
 
 ## Review focus
 
-| Attack                                                                                     | Pinned by                                                    |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
-| A reference count off by one in fork copy, `dup`, `dup2`-over-open, close, exit, exec      | `filp.rs` / `fd.rs` host tests asserting the count each time |
-| A filp freed while a row still names it (then reused: one process reads another's file)    | host test: every row reference resolves after each operation |
-| `dup2` onto the source; a target of `-1`, `NR_FDS`, `i32::MIN`; a floor outside the row    | host tests, one per refusal; `fd.deny`                       |
-| The errno precedences of X5 and X6                                                         | host tests with two faults at once                           |
-| The fork copy into a row that is not empty (boot default, a stale occupant)                | host test; the old references are dropped, counted           |
-| `VFS_PM_FORK` with parent == child, or an endpoint outside the table                       | host test; nothing changes on a refusal                      |
-| The exec sweep closing a non-cloexec descriptor, or missing one set by `F_SETFD`           | host tests; `fd.cloexec`                                     |
-| A position written back to a filp index that was freed and reallocated during the transfer | reading: the caller is blocked and VFS is one thread         |
-| A parked console read whose descriptor was inherited, then the child exits                 | host test on `do_pm_exit`'s order; the existing park probes  |
-| The exec'd process left frozen: a failed `VFS_PM_EXEC` / `VM_EXEC` must still release      | reading; the release-removed mutation shows what a miss does |
-| `SET_USER` on a process that is not frozen, or not USER-privileged                         | `do_privctl`'s own gate, unchanged; reading of who can exec  |
-| The stubs boot: stubs exit while VFS is in its prologue (6.6 debt 13's window)             | `check-boot-log.sh stubs`; no `vfs.exit FAIL`                |
-| A count-the-fields tripwire in `callnr.rs` or `callnr_h.rs` not grown                      | task 1                                                       |
-| "fork does not duplicate", "nothing ever closes 0/1/2", "`NR_FDS` is 8", still in prose    | task 9's sweep                                               |
+| Attack                                                                                     | Pinned by                                                        |
+| ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| A reference count off by one in fork copy, `dup`, `dup2`-over-open, close, exit, exec      | `filp.rs` / `fd.rs` host tests asserting the count each time     |
+| A filp freed while a row still names it (then reused: one process reads another's file)    | host test: every row reference resolves after each operation     |
+| `dup2` onto the source; a target of `-1`, `NR_FDS`, `i32::MIN`; a floor outside the row    | host tests, one per refusal; `fd.deny`                           |
+| The errno precedences of X5 and X6                                                         | host tests with two faults at once                               |
+| The fork copy into a row that is not empty (boot default, a stale occupant)                | host test; the old references are dropped, counted               |
+| `VFS_PM_FORK` with parent == child, or an endpoint outside the table                       | host test; nothing changes on a refusal                          |
+| The exec sweep closing a non-cloexec descriptor, or missing one set by `F_SETFD`           | host tests; `fd.cloexec`                                         |
+| A position written back to a filp index that was freed and reallocated during the transfer | reading: the caller is blocked and VFS is one thread             |
+| A parked console read whose descriptor was inherited, then the child exits                 | reading: two adjacent calls, no SENDREC between; the park probes |
+| The exec'd process left frozen: a failed `VFS_PM_EXEC` / `VM_EXEC` must still release      | reading; the release-removed mutation shows what a miss does     |
+| `SET_USER` on a process that is not frozen, or not USER-privileged                         | `do_privctl`'s own gate, unchanged; reading of who can exec      |
+| The stubs boot: stubs exit while VFS is in its prologue (6.6 debt 13's window)             | `check-boot-log.sh stubs`; no `vfs.exit FAIL`                    |
+| A count-the-fields tripwire in `callnr.rs` or `callnr_h.rs` not grown                      | task 1                                                           |
+| "fork does not duplicate", "nothing ever closes 0/1/2", "`NR_FDS` is 8", still in prose    | task 9's sweep                                                   |
 
 ## Tasks
 
@@ -89,7 +89,9 @@ Each ends in its own commit and is reviewed against the spec before the next sta
    `tools/build-musl.sh --force`. *Proof:* a default boot with `fds ok` and `fd.cloexec ok`.
 9. **Documentation, trackers, the sweep, the definition of done.** Spec §4's list; the stale-claim
    sweep and the `book/` read; the four boots, both screen checks, the flavour matrix with row 1
-   recorded red; the remaining mutations; boxes checked in `plan.md` and the phase file.
+   recorded red; the remaining mutations; the stale `pm-exit reset closed=` comments in
+   `userland/battery/src/main.rs` and `userland/fileio/fileio.c`, which spec §4 does not list; boxes
+   checked in `plan.md` and the phase file.
 
 ## Ledger
 
@@ -98,18 +100,25 @@ Each ends in its own commit and is reviewed against the spec before the next sta
 | 1    | `5d3e5f33` | Host tests, `gen-c-headers`, clippy and doc gates pass; no boot. The battery's VFS `ENOSYS` probe is band-relative (`VFS_RQ_BASE + NR_VFS_MSGS`) and needed no edit. Doc comments describe the slice's end state (ruling 1).                                                                                                                                                                                                                                                                                            |
 | 2    | this one   | The two hand-off plans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 3    | `22be5dcd` | 160 VFS host tests; six host mutations each failed tests; default boot PASS, 291 markers, `typed=yes scrolled=yes`; `pm-exit freed=1` seen three times. **The plan was the defect:** exit-empties (X2) without PM's fork notification (task 5) leaves a recycled fork slot with no console — the literal version failed the boot (`rotation FAIL round=2`). Bridged by `fd::restore_default`, which task 5 deletes (ruling 5). The parked-read-then-exit order has no host test: it is two adjacent calls in `main.rs`. |
+| 4    | `3e2e408a` | 177 VFS host tests; gates pass; no boot (ruling 10). `desc.rs` parses; `fcntl_in` and `pm_fork_in` live in `fd.rs` so both precedence properties and "a refused fork changes nothing, the parked read included" are host-tested. The `EPERM` guards and the dispatch arms are pinned by reading until task 6's markers.                                                                                                                                                                                                 |
 
 ## Rulings
 
 Decisions made during the build, each with its cost if wrong. The spec's own are in its §5.
 
-| # | Ruling                                                                                                                                                                                                                                 | If wrong                              |
-| - | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| 1 | Task 1's `callnr.rs` doc comments state the finished contracts, though VFS answers the four `ENOSYS` until tasks 3–4: the fork hand-off reads them.                                                                                    | A few doc lines                       |
-| 2 | `O_KNOWN`'s value changes with `O_CLOEXEC`; D8's "no value moves" is read as not covering a derived mask no C header emits.                                                                                                            | Nothing to undo; a wording ruling     |
-| 3 | `VFS_PM_EXEC` naming an endpoint with no row is `EINVAL`, as `VFS_PM_FORK` is; `F_SETFD` answers `OK`, `F_GETFD` answers `FD_CLOEXEC` or 0.                                                                                            | A doc comment and a `match` arm       |
-| 4 | The DS and SEF range tests, left at four VFS requests since 5.8, now loop over all eleven.                                                                                                                                             | A test-only revert                    |
-| 5 | Between tasks 3 and 5 `VFS_PM_EXIT` empties the row and then re-seeds 0, 1 and 2 on the console (`fd::restore_default`), so a recycled slot looks as it did before the slice. Task 5 removes the call, the helper and its three tests. | A red boot for two tasks instead      |
-| 6 | A full row is `EMFILE` before a full filp table is `ENFILE`; the descriptor is found before a filp is taken.                                                                                                                           | Two lines and a test                  |
-| 7 | The access mode is judged before the length too, so a zero-length read through `O_WRONLY` is `EBADF`, not 0.                                                                                                                           | Fold the check back into the handlers |
-| 8 | `pm-exit freed=1` is a prefix of `freed=10`…`16` as a marker; left, since no boot leaks ten files.                                                                                                                                     | A trailing token on the line          |
+| #  | Ruling                                                                                                                                                                                                                                                  | If wrong                                                        |
+| -- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 1  | Task 1's `callnr.rs` doc comments state the finished contracts, though VFS answers the four `ENOSYS` until tasks 3–4: the fork hand-off reads them.                                                                                                     | A few doc lines                                                 |
+| 2  | `O_KNOWN`'s value changes with `O_CLOEXEC`; D8's "no value moves" is read as not covering a derived mask no C header emits.                                                                                                                             | Nothing to undo; a wording ruling                               |
+| 3  | `VFS_PM_EXEC` naming an endpoint with no row is `EINVAL`, as `VFS_PM_FORK` is; `F_SETFD` answers `OK`, `F_GETFD` answers `FD_CLOEXEC` or 0.                                                                                                             | A doc comment and a `match` arm                                 |
+| 4  | The DS and SEF range tests, left at four VFS requests since 5.8, now loop over all eleven.                                                                                                                                                              | A test-only revert                                              |
+| 5  | Between tasks 3 and 5 `VFS_PM_EXIT` empties the row and then re-seeds 0, 1 and 2 on the console (`fd::restore_default`), so a recycled slot looks as it did before the slice. Task 5 removes the call, the helper and its three tests.                  | A red boot for two tasks instead                                |
+| 6  | A full row is `EMFILE` before a full filp table is `ENFILE`; the descriptor is found before a filp is taken.                                                                                                                                            | Two lines and a test                                            |
+| 7  | The access mode is judged before the length too, so a zero-length read through `O_WRONLY` is `EBADF`, not 0.                                                                                                                                            | Fold the check back into the handlers                           |
+| 8  | `pm-exit freed=1` is a prefix of `freed=10`…`16` as a marker; left, since no boot leaks ten files.                                                                                                                                                      | A trailing token on the line                                    |
+| 9  | One static, not two: `fd.rs` holds a single `Table { filps, rows }` and `filp.rs` has no static and no `unsafe`, where spec X1 said `filp.rs` would have its own. One borrow then covers a row and the count it changes.                                | A second static and a two-borrow rule                           |
+| 10 | Task 4 ran no boot: nothing sends its four requests until task 5, whose boots run the same code.                                                                                                                                                        | A boot owed before task 5's, if a regression has to be bisected |
+| 11 | Task 3's review (no functional defect) found `open(O_CREAT)` refused `EMFILE` / `ENFILE` leaves the file created — `EMFILE` predates the slice, `ENFILE` is new. Fixed in a round after task 4: the descriptor and filp are reserved before the create. | The gap is written down instead                                 |
+| 12 | `VFS_PM_FORK` and `VFS_PM_EXEC` use each endpoint's proc number and ignore its generation, as `VFS_PM_EXIT` does; VFS keeps no process table to check one against.                                                                                      | VFS learns generations                                          |
+| 13 | `fd.rs` imports the park table so `pm_fork_in` can free the child's parked read under test; a fork into a stale row and an exec sweep print no diag line.                                                                                               | The call moves to `main.rs` untested; one `diag_fmt`            |
+| 14 | `F_GETFD` and `F_GETFL` ignore their argument, as Linux does.                                                                                                                                                                                           | One check per arm                                               |
