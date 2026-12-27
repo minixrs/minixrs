@@ -110,7 +110,7 @@ boot-marker gotchas; the cases with no available proof), see
 
 ## Slice workflow
 
-Every slice or prep chunk beyond a one-line fix runs these six steps in order. No plugin enforces
+Every slice or prep chunk beyond a one-line fix runs these seven steps in order. No plugin enforces
 them; this section does. The habits in [Documentation](#documentation) above are how steps 4 and 5
 are actually carried out.
 
@@ -162,7 +162,11 @@ are actually carried out.
    against the spec, verifies arithmetic by hand, and re-reads every touched `book/` chapter end to
    end. Fix rounds follow, each owing the grep-the-phrase sweep. The user then reviews the diff in
    Hunk (below). Nothing is pushed until both reviews are clean.
-6. **Report the rulings.** The final summary lists every decision made on the user's behalf — from
+6. **Triage the trail after the push.** The push starts the project's review agents on the PR's
+   Entire trail, and a fix made for one of their findings is a review-fix round like any other,
+   owing the same sweeps. [Review tooling: Entire trails](#review-tooling-entire-trails) is the
+   rule.
+7. **Report the rulings.** The final summary lists every decision made on the user's behalf — from
    the spec's table and from the ledger — with what each costs if it was wrong. A ruling the user
    never hears about is one they cannot undo.
 
@@ -190,6 +194,45 @@ at `hunk skill path hunk-review` has the full CLI). Two standing rules:
   `fix` box, and a dim `see also` line.
 - PR review comments (Grok, a reviewer) get mirrored into the session as one `comment apply` batch,
   one note per thread anchored at the thread's `newLine`, `author` set to the reviewer's name.
+
+## Review tooling: Entire trails
+
+Entire opens a **trail** for every pull request, and the trail is where the service-side review
+lands. Three of Entire's preset agents review this repository, added to the `gh/minixrs` project on
+2026-12-26:
+
+| Agent             | Harness | Reports                                                                |
+| ----------------- | ------- | ---------------------------------------------------------------------- |
+| `code-review`     | codex   | bugs, regressions and broken invariants the change introduces          |
+| `security-review` | claude  | vulnerabilities with an exploit path through the changed code          |
+| `slop`            | claude  | a small / medium / large rating of avoidable, low-trust work, itemised |
+
+- **The agents are project configuration on entire.io, not a file in this repository.** Nothing
+  under `.entire/` names them: `entire project agent list` is the only place to see them, and
+  `entire project agent add <preset>` — the user's to run — the only way to change them.
+- **They run on a push to a PR that is ready for review**, never on a draft, and each reads the diff
+  from its base. `code-review` reads `CLAUDE.md` *as it is at the diff base*, so a PR cannot rewrite
+  the rules it is reviewed against. None of them builds or boots anything: a finding is a reading of
+  the code, and QEMU is still what proves kernel behaviour.
+- **After every push, read the dashboard**: `entire trail finding` on the PR's branch (`--severity
+  high,medium` to narrow it, `entire trail finding show <id>` for one). A run can take up to twenty
+  minutes, so an empty dashboard straight after a push proves nothing: check the dashboard's
+  `Agents:` line, which reads `no project agent is on this change` when none has run.
+- **Every finding is settled before the merge.** Fix it and `entire trail finding resolve <id> -m
+  <commit>`, or `entire trail finding dismiss <id> -m <reason>` when it is wrong or out of scope —
+  the reason is what makes a dismissal reviewable. Answer or question one with `entire trail finding
+  reply <id> -m …`. `entire trail finding apply <id> --check` tests a suggested patch before it
+  touches the worktree.
+- **Feedback on a trail is a finding, never a trail comment**: comments are for people. An agent
+  that reviews a branch here posts with `entire trail finding add`.
+- `entire trail rerun-review` reviews the current head again without a new push; it spends the
+  project's agent budget, so it is the user's call.
+- **A merged trail stays `open`**: the service refuses to close a trail that has changes (`only
+  trails without changes can be opened or closed`), so the `PHASE` column — `complete` once merged —
+  is the one to read in `entire trail list --project gh/minixrs`, not `STATUS`.
+- These agents are **in addition to** the fresh reviewer and the Hunk pass of step 5, which happen
+  before anything leaves the machine. They are not a gate GitHub enforces; the discipline is this
+  section.
 
 ## One home is not enough: the pointers have to land
 

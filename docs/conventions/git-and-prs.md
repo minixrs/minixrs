@@ -42,6 +42,8 @@ Branching, signing, sign-off, and what a PR owes the plan trackers.
   add claude-code`; it rewrites `.claude/settings.json` and `.entire/settings.json`, and both get
   committed. Pushing checkpoints by hand without a terminal needs `entire checkpoint push
   <id>@<commit>` (ids and commits from `entire checkpoint list --outgoing --json`)
+- **A PR has an Entire trail, and what its review findings owe before the merge** is in
+  [Review tooling: Entire trails](./docs-and-workflow.md#review-tooling-entire-trails)
 - PRs land by **regular merge commit** (never squash; rebase merge only for a solo series where a
   linear history is specifically wanted). A merge preserves every commit object byte-for-byte, so
   both the `Signed-off-by:` trailer **and** the author's GPG signature reach `main` intact — the
