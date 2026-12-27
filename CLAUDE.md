@@ -85,7 +85,7 @@ Working rules — read the area file before touching that area:
 | [`abi.md`](docs/conventions/abi.md)                                 | `kernel-shared` — message layouts, request bands, errno bands, generated C headers, the D8 freeze                     |
 | [`rust-style.md`](docs/conventions/rust-style.md)                   | SPDX headers, overflow-safe arithmetic, `Display` width, clippy traps in `no_std` crates                              |
 | [`testing-and-markers.md`](docs/conventions/testing-and-markers.md) | trace samplers, the boot-marker files, and the mutation-testing discipline                                            |
-| [`docs-and-workflow.md`](docs/conventions/docs-and-workflow.md)     | which documentation tree owns what, the slice workflow, and the review sweeps                                         |
+| [`docs-and-workflow.md`](docs/conventions/docs-and-workflow.md)     | which documentation tree owns what, the slice workflow, the review sweeps, and the Entire trail review loop           |
 
 Everything else:
 
