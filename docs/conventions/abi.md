@@ -454,6 +454,11 @@ holds for the tooling repo). An ABI change that needs C on the other side goes i
    change, rebuilds with `tools/build-musl.sh --force` (the stamp keys on the musl SHA and the
    toolchain, so a header-only ABI change does not invalidate it), and only then boots the C proof.
 
+The hand-off names its **branch point as the commit `external/musl` pins**, not the fork's port
+branch: the pin can be ahead of that branch when an earlier bump has not been merged there (7.1's
+was). Once the fork merges its half, **re-pin to the merge on the port branch** in the same PR, so
+the pin does not hang on a feature branch that will be deleted; rebuild and boot once more on it.
+
 Until step 4 the branch is red on whatever needs the new C: a program built against the old pin
 compiles — the libc calls exist and answer `ENOSYS` — and fails at run time. Write the program so
 that failure is a line and an exit status, not a hang.

@@ -127,7 +127,10 @@ are actually carried out.
    tasks. Each task lists its files, names the test or marker that proves it, and ends in its own
    signed, signed-off commit. The last task is always documentation, trackers and the whole-branch
    sweep. **The plan is not authority:** when a review finding contradicts the plan, the spec wins
-   and the plan is corrected in the same branch.
+   and the plan is corrected in the same branch. **Order the tasks so each one boots:** a task that
+   takes a default away comes after the task that supplies its replacement (7.1's plan emptied a
+   dead process's descriptors two tasks before `fork` handed a child its own, and needed a temporary
+   bridge to keep the boot alive between them).
 3. **Build test-first.** Write or name the failing check before the implementation — a host `cargo
    test` for logic in a host-testable crate, a QEMU boot marker for kernel and server behaviour (the
    kernel has no host tests; see [`kernel.md`](./kernel.md)). Debug by finding the root cause before
