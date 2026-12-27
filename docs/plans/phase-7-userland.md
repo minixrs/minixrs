@@ -428,9 +428,9 @@ decisions `X1…X12`; what the built slice does differently from the approved te
 **Plan:** [`2026-12-26-descriptor-model.md`](../superpowers/plans/2026-12-26-descriptor-model.md),
 whose ledger and rulings table record every measurement and decision made during the run.
 **Hand-offs:** [the musl fork's](../superpowers/plans/2026-12-26-descriptor-model-musl.md), executed
-— the fork's commit `2fb2a93a`, which `external/musl` pins — and
-[tooling's](../superpowers/plans/2026-12-26-descriptor-model-tooling.md), **not executed**.
-**Status: done** (checked in the Status list above).
+— the fork's commit `2fb2a93a`, which `external/musl` pins through its merge `1d83e6ab` on the port
+branch — and [tooling's](../superpowers/plans/2026-12-26-descriptor-model-tooling.md), **not
+executed**. **Status: done** (checked in the Status list above).
 
 **What it built.** VFS keeps a system-wide table of open files (`NR_FILPS` 128) under per-process
 descriptor rows (`NR_FDS` 16, allocated lowest-free from 0); each open file carries its offset, its
@@ -498,9 +498,10 @@ the release is granted only to a frozen target.
 7. **The boot-time reading has no merge-base twin and no runner reading.** The local figures above
    sit inside the 24.6–25.4 s of the last two readings; the merge base was not re-booted that day,
    and the runner's first reading is owed after the branch's first CI run.
-8. **The fork's commit is on its branch `feature/7.1-descriptors`, not yet on the port branch.**
-   `external/musl` pins a commit reachable from that branch alone (read 2026-12-27: the port
-   branch's head is `d7db8002`, the merge of chunk 8's work) until it is merged there.
+8. ~~The fork's commit is on its branch `feature/7.1-descriptors`, not yet on the port branch.~~
+   **Paid in the same PR:** the fork merged it (its PR #4), and `external/musl` now pins the merge
+   `1d83e6ab` on the port branch. That merge adds only `MINIXRS.md` lines and tool configuration
+   over `2fb2a93a`; the default boot was run again on it, 325 of 325 (2026-12-27).
 
 ## Debt assignment
 
