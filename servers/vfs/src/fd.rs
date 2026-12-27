@@ -120,7 +120,7 @@
 
 use minixrs_kernel_shared::callnr::CDEV_MINOR_CONSOLE;
 use minixrs_kernel_shared::com::NR_SERVED_PROCS;
-use minixrs_kernel_shared::error::{EBADF, EINVAL, EMFILE, OK};
+use minixrs_kernel_shared::error::{EBADF, EINVAL, EMFILE, ENFILE, OK};
 use minixrs_kernel_shared::fcntl::{
     F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_SETFD, FD_CLOEXEC, O_CLOEXEC, O_RDWR,
 };
@@ -362,14 +362,45 @@ pub fn open_in(
     flags: i32,
     cloexec: bool,
 ) -> Result<i32, i32> {
-    let slot = slot_of(proc_nr).ok_or(EBADF)?;
-    // The descriptor is found first and the filp taken second, so a refusal
-    // of either leaves nothing behind: `lowest_free` only looks.
-    let idx = lowest_free(t.rows.get(slot).ok_or(EBADF)?, 0).ok_or(EMFILE)?;
-    let fd = i32::try_from(idx).map_err(|_| EMFILE)?;
+    // Both halves are found before either is taken, so a refusal leaves
+    // nothing behind: `vacancy_in` only looks.
+    let (slot, idx, fd) = vacancy_in(t, proc_nr)?;
     let filp = filp::alloc_in(&mut t.filps, object, flags)?;
     install(t, slot, idx, Desc { filp, cloexec });
     Ok(fd)
+}
+
+/// Where an open by `proc_nr` would land, as `(row, index, descriptor)` — or
+/// the errno [`open_in`] answers when it has nowhere to: `EBADF` for a proc
+/// number outside the table, `EMFILE` for a full row, `ENFILE` for a row with
+/// room and a filp table with none, in that order.
+///
+/// **The one judge of "is there room"**: [`open_in`] takes what this finds and
+/// [`room_in`] reports it, so the two cannot disagree.
+fn vacancy_in(t: &Table, proc_nr: i32) -> Result<(usize, usize, i32), i32> {
+    let slot = slot_of(proc_nr).ok_or(EBADF)?;
+    let idx = lowest_free(t.rows.get(slot).ok_or(EBADF)?, 0).ok_or(EMFILE)?;
+    let fd = i32::try_from(idx).map_err(|_| EMFILE)?;
+    if !t.filps.iter().any(Filp::is_free) {
+        return Err(ENFILE);
+    }
+    Ok((slot, idx, fd))
+}
+
+/// Whether an open by `proc_nr` would be given a descriptor and a filp:
+/// `Ok(())`, or exactly the errno [`open_in`] would answer. Changes nothing.
+///
+/// **This is what keeps `open(O_CREAT)` from creating a file it then refuses
+/// to open.** `do_open` asks here before it sends `FS_CREATE`, so a full row
+/// (`EMFILE`) or a full open-file table (`ENFILE`) is answered with nothing on
+/// the disk. An answer of `Ok` still holds when the descriptor is installed a
+/// few SENDRECs later, for the reason a filp cannot be freed under a transfer
+/// (the module note): VFS is one thread, it serves no other request while it
+/// waits on MFS, and the caller — the only process that can change its own
+/// row — is blocked in this very `open`. Nothing is reserved, so there is
+/// nothing to hand back on the failures in between.
+pub fn room_in(t: &Table, proc_nr: i32) -> Result<(), i32> {
+    vacancy_in(t, proc_nr).map(|_| ())
 }
 
 /// Close `fd` in `proc_nr`'s row: the descriptor becomes free and its filp
@@ -728,6 +759,13 @@ pub fn open(proc_nr: i32, object: Object, flags: i32, cloexec: bool) -> Result<i
     )
 }
 
+/// Whether an open by `proc_nr` would find room in the live table — asked
+/// before a file is created for it. See [`room_in`].
+pub fn room(proc_nr: i32) -> Result<(), i32> {
+    // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
+    room_in(unsafe { &*TABLE.0.get() }, proc_nr)
+}
+
 /// Close `fd` in the live table.
 pub fn close(proc_nr: i32, fd: i32) -> Result<(), i32> {
     // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
@@ -791,7 +829,7 @@ mod tests {
     use super::*;
     use crate::park::Parked;
     use minixrs_kernel_shared::endpoint::{Endpoint, ProcNr, make_endpoint};
-    use minixrs_kernel_shared::error::{ENFILE, ESPIPE};
+    use minixrs_kernel_shared::error::ESPIPE;
     use minixrs_kernel_shared::fcntl::{O_RDONLY, O_WRONLY, SEEK_CUR, SEEK_END, SEEK_SET};
 
     /// The console filp's count in an untouched table: three per row.
@@ -1164,6 +1202,55 @@ mod tests {
         assert_eq!(resolve_in(&t, 0, NR_FDS as i32 - 1).map(|_| ()), Ok(()));
         assert_eq!(open_in(&mut t, 0, file(5), O_RDWR, false), Err(EMFILE));
         assert_eq!(open_in(&mut t, 30, file(5), O_RDWR, false), Err(ENFILE));
+    }
+
+    #[test]
+    fn room_is_open_s_own_answer_and_changes_nothing() {
+        // `do_open` asks `room_in` before it creates a file, and installs the
+        // descriptor with `open_in` afterwards. The property that matters is
+        // that the two never disagree: an `Ok` here that `open_in` then
+        // refused would be a file created for an open that failed.
+        let mut t = table();
+        fill_filps(&mut t, 30);
+        // Row 0 is full and so is the filp table; row 30 has room and no filp.
+        let states: [(i32, Result<(), i32>); 4] = [
+            (0, Err(EMFILE)),
+            (30, Err(ENFILE)),
+            (NO_ROW[0], Err(EBADF)),
+            (NO_ROW[2], Err(EBADF)),
+        ];
+        for (proc_nr, want) in states {
+            let before = t.clone();
+            assert_eq!(room_in(&t, proc_nr), want, "proc {proc_nr}");
+            assert_eq!(
+                open_in(&mut t, proc_nr, file(5), O_RDWR, false).map(|_| ()),
+                want,
+                "proc {proc_nr}: open disagrees with room"
+            );
+            assert_eq!(t, before, "proc {proc_nr}: a refusal changed the table");
+        }
+
+        // One filp freed: there is room for row 30, and the open that follows
+        // gets exactly the descriptor `room_in` promised existed.
+        assert_eq!(close_in(&mut t, 1, 3), Ok(()));
+        let before = t.clone();
+        assert_eq!(room_in(&t, 30), Ok(()));
+        assert_eq!(t, before, "asking took something");
+        assert_eq!(room_in(&t, 0), Err(EMFILE), "row 0 is still full");
+        assert_eq!(open_in(&mut t, 30, file(5), O_RDWR, false), Ok(3));
+        check(&t);
+        // And it was the last one.
+        assert_eq!(room_in(&t, 30), Err(ENFILE));
+    }
+
+    #[test]
+    fn room_agrees_with_open_for_every_row_of_a_fresh_table() {
+        for proc_nr in (0..NR_SERVED_PROCS as i32).chain(NO_ROW) {
+            let mut t = table();
+            let asked = room_in(&t, proc_nr);
+            let opened = open_in(&mut t, proc_nr, file(5), O_RDWR, false);
+            assert_eq!(asked, opened.map(|_| ()), "proc {proc_nr}");
+        }
     }
 
     // ----- close ---------------------------------------------------------------
@@ -2399,6 +2486,8 @@ mod tests {
         // collides loudly rather than silently sharing proc 0's row.
         let p = NR_SERVED_PROCS as i32 - 1;
         assert_eq!(resolve(p, 1).map(|o| o.object), Ok(CONSOLE));
+        assert_eq!(room(p), Ok(()));
+        assert_eq!(room(NR_SERVED_PROCS as i32), Err(EBADF));
         let fd = open(p, file(9), O_RDWR, false).expect("a free descriptor");
         assert_eq!(fd, 3);
         let opened = resolve(p, fd).expect("just opened");

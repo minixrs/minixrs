@@ -876,10 +876,18 @@ fn mount_root(mount: &mut Option<Mount>, mfs: Endpoint) {
 /// 5. Something is mounted (retried here, not cached — see [`ensure_mounted`]).
 /// 6. MFS resolves the path — a hit optionally through [`open::classify`], a miss
 ///    with `O_CREAT` through [`fs_create`] instead — and the mode becomes either
-///    an object to open or an errno.
+///    an object to open or an errno. **A create is sent only once
+///    [`fd::room`] has said the open it is for will be given a descriptor and
+///    an open file**: a full row is `EMFILE` and a full open-file table is
+///    `ENFILE` *before* `FS_CREATE`, so neither comes back with a new, empty
+///    file left on the disk. Nothing is reserved — VFS serves nobody else
+///    while it waits on MFS and the caller is blocked here, so the answer
+///    still holds at step 7 ([`fd::room_in`] has the argument and the test
+///    that the two steps cannot disagree).
 /// 7. A new open file lands at the caller's lowest free descriptor — counted
 ///    from 0 (slice 7.1, X6). `EMFILE` when the row is full, `ENFILE` when the
-///    open-file table is.
+///    open-file table is; for a file this open created, step 6 has already
+///    ruled both out.
 /// 8. `O_TRUNC` on an existing hit runs [`fs_trunc`] **last**, with the descriptor
 ///    already allocated and handed back if it fails. An `EMFILE` or an `ENFILE`
 ///    must not come back with the file already emptied.
@@ -941,15 +949,28 @@ fn do_open(caller_e: Endpoint, msg: &Message, mount: &mut Option<Mount>, mfs: En
         return e;
     }
 
+    let proc_nr = endpoint_proc(caller_e).get();
+
     // `O_CREAT` is reached only when the lookup says `ENOENT`, so a create that
     // races nothing still hears `EEXIST` from MFS if the file appeared in
     // between — the strict answer, which is also what `O_EXCL` will need.
+    //
+    // **Room first, then the create.** A caller whose row or whose system's
+    // open-file table is full hears `EMFILE` / `ENFILE` here, with nothing
+    // created: asked the other way round, the open would fail and leave a new
+    // empty file behind it. Only this arm asks — an open of a file that exists
+    // changes nothing before `fd::open` below, which gives the same answer.
     let (ino, mode, created) = match fs_lookup(mfs, &path[..len]) {
         Ok((ino, mode, _size)) => (ino, mode, false),
-        Err(e) if e == ENOENT && flags.create => match fs_create(mfs, &path[..len]) {
-            Ok((ino, mode, _size)) => (ino, mode, true),
-            Err(e) => return e,
-        },
+        Err(e) if e == ENOENT && flags.create => {
+            if let Err(e) = fd::room(proc_nr) {
+                return e;
+            }
+            match fs_create(mfs, &path[..len]) {
+                Ok((ino, mode, _size)) => (ino, mode, true),
+                Err(e) => return e,
+            }
+        }
         Err(e) => return e,
     };
 
@@ -966,7 +987,6 @@ fn do_open(caller_e: Endpoint, msg: &Message, mount: &mut Option<Mount>, mfs: En
     // its `open` failed has no reason to believe anything changed — so emptying
     // the file first and *then* refusing the descriptor would destroy its
     // contents behind a failure. Linux orders it this way for the same reason.
-    let proc_nr = endpoint_proc(caller_e).get();
     let fd = match kind {
         // `classify` decides the *kind* of object; the inode is filled in
         // here, because this is the layer that knows it.
