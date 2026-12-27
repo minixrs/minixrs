@@ -42,8 +42,10 @@
 //!    not in it, so the rotation's fork slots are where they were.
 //! 6. **The descriptor model** (slice 7.1, [`fd_proofs`]): a forked child
 //!    writing through a descriptor it inherited, `dup` and `fcntl`, the access
-//!    mode, their refusals, and the two requests only PM may send VFS. After
-//!    the rotation too, and for the same reason: one of them forks.
+//!    mode, their refusals, close-on-exec across a real exec, the two
+//!    requests only PM may send VFS, and `/bin/fds` — the same model from C.
+//!    After the rotation too, and for the same reason: three of them fork
+//!    (`fd.inherit`, `fd.cloexec` and the exec of `/bin/fds`).
 //! 7. **The end** ([`finish`]): wait for the two proof children, then exit
 //!    with [`BATTERY_PASS`], which `init` reports as `battery ok`.
 //!
@@ -416,8 +418,9 @@ fn main() -> ! {
     // and its one child take are ones nothing names. See [`spawn_proof`].
     let unreaped = spawn_proof(pm, vfs);
     // Slice 7.1: the descriptor proofs, **after the rotation and beside
-    // `spawn`** for `spawn`'s reason (spec X11): one of them forks, and here
-    // that fork takes a slot no marker names. After `spawn`, the standing
+    // `spawn`** for `spawn`'s reason (spec X11): three of them fork, one
+    // after another, and here each fork takes a slot no marker names. After
+    // `spawn`, the standing
     // rule: they are the newest, so a hang in one costs its own line and
     // what follows it, and none of the proofs above. See [`fd_proofs`].
     let fd_unreaped = fd_proofs(pm, vfs);
@@ -804,9 +807,11 @@ const _: () = assert!(FD_CHILD_FAIL > 0 && FD_CHILD_FAIL <= 0xff);
 const _: () = assert!(FD_CHILD_PASS != FD_CHILD_FAIL);
 const _: () = assert!(FD_CHILD_PASS != EXEC_REFUSED && FD_CHILD_FAIL != EXEC_REFUSED);
 
-/// `VFS_DUP`'s "no target" — the lowest free descriptor, which is `dup`.
-/// `servers/vfs/src/fd.rs` calls it `DUP_LOWEST`; the wire value is spec X5's.
-const DUP_LOWEST: i32 = -1;
+/// What C's `dup2(fd, -1)` puts in `VFS_DUP`'s target field. **Not** a
+/// request for the lowest free descriptor — `VFS_DUP` has no such value (spec
+/// X5) and plain `dup` is `F_DUPFD` with argument 0 ([`vfs_dup_lowest`]) — so
+/// it is `EBADF`, which [`fd_deny_probe`] asks for twice.
+const DUP_TARGET_MINUS_ONE: i32 = -1;
 
 /// The floor [`fd_dup_probe`] hands `F_DUPFD`.
 ///
@@ -859,10 +864,10 @@ const FD_FAR: i32 = i32::MAX;
 /// `tests/qemu-boot.expected` asserts the line whole, so adding a probe
 /// without moving the marker makes the marker vanish.
 const FD_DENY_FULL_PROBES: usize = 3;
-const FD_DENY_HOLE_PROBES: usize = 16;
+const FD_DENY_HOLE_PROBES: usize = 17;
 
-// The `n=19` of the marker file's line.
-const _: () = assert!(FD_DENY_FULL_PROBES + FD_DENY_HOLE_PROBES == 19);
+// The `n=20` of the marker file's line.
+const _: () = assert!(FD_DENY_FULL_PROBES + FD_DENY_HOLE_PROBES == 20);
 
 // `vfs.pm` puts its endpoints where [`desc_request`] puts its first two
 // fields.
@@ -1013,8 +1018,9 @@ impl Held {
 }
 
 /// The descriptor proofs (slice 7.1, spec X11), **once, after the rotation
-/// and beside [`spawn_proof`]** — so the one fork among them takes a slot no
-/// marker names, long past every trace head. Raw IPC, like everything here;
+/// and beside [`spawn_proof`]** — so the three forks among them
+/// ([`fd_inherit_probe`], [`fd_cloexec_probe`] and [`fds_proof`], each reaped
+/// before the next) take slots no marker names, long past every trace head. Raw IPC, like everything here;
 /// `/bin/fds` is the same proof through the C library.
 ///
 /// Six probes, in spec X11's order, one line each: `fd.inherit`, `fd.dup`,
@@ -1087,7 +1093,10 @@ fn fd_inherit_probe(pm: Endpoint, vfs: Endpoint) -> bool {
     let mut unreaped = false;
     let verdict = fd_inherit_steps(pm, vfs, &mut held, &mut unreaped);
     held.close_all(vfs);
-    match verdict.and_then(|off| scratch_restore(vfs).map(|()| off)) {
+    // Restored whichever way the steps ended, as [`fd_mode_probe`] does: a
+    // failed `fd.inherit` must not leave its bytes for `fd.mode` to trip on.
+    let restored = scratch_restore(vfs);
+    match verdict.and_then(|off| restored.map(|()| off)) {
         Ok(off) => report_fd_ok(vfs, b"fd.inherit", Some((b"off", off))),
         Err(fail) => report_fd_fail(vfs, b"fd.inherit", fail),
     }
@@ -1162,7 +1171,8 @@ fn fd_inherit_steps(
 ///
 /// On `/etc/motd`, read-only, in this order:
 ///
-/// 1. `VFS_DUP` to the lowest free descriptor (`dup`) answers the next one up;
+/// 1. `dup` — `F_DUPFD` with argument 0, the lowest free descriptor
+///    ([`vfs_dup_lowest`]) — answers the next one up;
 ///    four bytes read through the copy are the file's first four, and `lseek`
 ///    on the **original** then says 4 — one offset, two descriptors.
 /// 2. The original is closed and the copy still reads, the next four bytes:
@@ -1214,7 +1224,7 @@ fn fd_dup_steps(vfs: Endpoint, held: &mut Held) -> Result<(), FdFail> {
     }
     // `orig` was the lowest free descriptor a moment ago and the battery holds
     // nothing above it, so the lowest free one now is the next.
-    let copy = held.keep(vfs_dup(vfs, orig, DUP_LOWEST, 0));
+    let copy = held.keep(vfs_dup_lowest(vfs, orig));
     if copy != orig + 1 {
         return Err((b"dup", FdWhy::Rc(copy)));
     }
@@ -1382,7 +1392,8 @@ fn first_not_refused(vfs: Endpoint, probes: &[DenyProbe]) -> Result<(), FdFail> 
 /// `VFS_FCNTL` (X6), as two probe tables, counted.
 ///
 /// **The row's edge is found, not imported.** The probe opens `/etc/motd` and
-/// `dup`s it to the lowest free descriptor until VFS answers `EMFILE` — each
+/// `dup`s it to the lowest free descriptor (`F_DUPFD` with argument 0, which
+/// is what `dup` is) until VFS answers `EMFILE` — each
 /// answer has to be the next number up — so the first number it could not
 /// have is the size of the row, `NR_FDS`, which VFS keeps to itself. That is
 /// the only way to ask for the two refusals that sit exactly on the edge, and
@@ -1391,23 +1402,29 @@ fn first_not_refused(vfs: Endpoint, probes: &[DenyProbe]) -> Result<(), FdFail> 
 ///
 /// With the row full ([`FD_DENY_FULL_PROBES`]):
 ///
-///   - `dup-full` — `dup`. `EMFILE`.
+///   - `dup-minus1-full` — `VFS_DUP` with a target of `-1`, what C's
+///     `dup2(fd, -1)` sends. **`EBADF`**, and not the `EMFILE` a VFS that
+///     read `-1` as "lowest free" would answer here: `VFS_DUP` always names
+///     its target, and never answers `EMFILE` at all.
 ///   - `dupfd-full`, `dupfd-cloexec-full` — `F_DUPFD` and `F_DUPFD_CLOEXEC`
-///     from floor 0. `EMFILE`.
+///     from floor 0, which are `dup` and its close-on-exec twin. `EMFILE`.
 ///
 /// Then the top descriptor is closed — the row has **one hole**, which is the
 /// "closed descriptor" below, and which is what a wrongly accepted request
 /// would land in ([`FD_DENY_HOLE_PROBES`]):
 ///
 ///   - `dup-flags` — a flag bit other than `O_CLOEXEC` (`O_CREAT`, which
-///     `open` knows and `dup` must not). `EINVAL`.
-///   - `dup-flags-first` — the same, from the closed descriptor: `EINVAL`
+///     `open` knows and `dup` must not), onto the hole — a target with
+///     nothing wrong with it. `EINVAL`.
+///   - `dup-flags-first` — the same flag, from the closed descriptor: `EINVAL`
 ///     still, the flags being judged before the source (X5's precedence).
 ///   - `dup-closed` — the closed descriptor as the source. `EBADF`.
 ///   - `dup-target-edge`, `dup-target-far` — a target of exactly the row's
 ///     size, and [`FD_FAR`]. `EBADF`.
-///   - `dup-target-neg`, `dup-target-min` — `-2` and `i32::MIN`: negative,
-///     and not the `-1` that means "lowest free". `EBADF`.
+///   - `dup-target-minus1` — a target of `-1` again, now with the hole there
+///     to land in: a VFS that read it as "lowest free" answers the hole's
+///     number. `EBADF`.
+///   - `dup-target-neg`, `dup-target-min` — `-2` and `i32::MIN`. `EBADF`.
 ///   - `dup-self` — the target is the source. `EINVAL`, `dup3`'s rule.
 ///   - `dupfd-floor-edge`, `dupfd-floor-far` — a floor of exactly the row's
 ///     size, and [`FD_FAR`]. `EINVAL`.
@@ -1424,7 +1441,7 @@ fn first_not_refused(vfs: Endpoint, probes: &[DenyProbe]) -> Result<(), FdFail> 
 ///     **`EBADF`**: the descriptor is judged before the command (X6's
 ///     precedence).
 ///
-/// - `minix.rs battery: fd.deny ok n=19` (fd 1) — the number formatted from
+/// - `minix.rs battery: fd.deny ok n=20` (fd 1) — the number formatted from
 ///   the two tables' lengths;
 /// - `minix.rs battery: fd.deny FAIL <probe> rc=<n>` (fd 2) — the first probe
 ///   that answered something else, or a step of the arrangement: `open`,
@@ -1464,7 +1481,7 @@ fn fd_deny_steps(vfs: Endpoint, base: i32, top: &mut i32) -> Result<usize, FdFai
     // Fill the row. Every answer but the last is the next descriptor up.
     let mut full = false;
     for _ in 0..FD_FILL_LIMIT {
-        let rc = vfs_dup(vfs, base, DUP_LOWEST, 0);
+        let rc = vfs_dup_lowest(vfs, base);
         if rc == EMFILE {
             full = true;
             break;
@@ -1486,13 +1503,13 @@ fn fd_deny_steps(vfs: Endpoint, base: i32, top: &mut i32) -> Result<usize, FdFai
 
     let when_full: [DenyProbe; FD_DENY_FULL_PROBES] = [
         (
-            "dup-full",
+            "dup-minus1-full",
             DescRequest::Dup {
                 fd: base,
-                newfd: DUP_LOWEST,
+                newfd: DUP_TARGET_MINUS_ONE,
                 flags: 0,
             },
-            EMFILE,
+            EBADF,
         ),
         (
             "dupfd-full",
@@ -1525,11 +1542,16 @@ fn fd_deny_steps(vfs: Endpoint, base: i32, top: &mut i32) -> Result<usize, FdFai
     let dup = |fd, newfd, flags| DescRequest::Dup { fd, newfd, flags };
     let fcntl = |fd, cmd, arg| DescRequest::Fcntl { fd, cmd, arg };
     let with_a_hole: [DenyProbe; FD_DENY_HOLE_PROBES] = [
-        ("dup-flags", dup(base, DUP_LOWEST, O_CREAT), EINVAL),
-        ("dup-flags-first", dup(hole, DUP_LOWEST, O_CREAT), EINVAL),
-        ("dup-closed", dup(hole, DUP_LOWEST, 0), EBADF),
+        ("dup-flags", dup(base, hole, O_CREAT), EINVAL),
+        ("dup-flags-first", dup(hole, base, O_CREAT), EINVAL),
+        ("dup-closed", dup(hole, base, 0), EBADF),
         ("dup-target-edge", dup(base, edge, 0), EBADF),
         ("dup-target-far", dup(base, FD_FAR, 0), EBADF),
+        (
+            "dup-target-minus1",
+            dup(base, DUP_TARGET_MINUS_ONE, 0),
+            EBADF,
+        ),
         ("dup-target-neg", dup(base, -2, 0), EBADF),
         ("dup-target-min", dup(base, i32::MIN, 0), EBADF),
         ("dup-self", dup(base, base, 0), EINVAL),
@@ -1856,7 +1878,15 @@ fn vfs_lseek(vfs: Endpoint, fd: i32, whence: i32, offset: i64) -> Result<u64, i3
     Ok(u64::from_ne_bytes(pos))
 }
 
-/// `VFS_DUP` — `dup` (`newfd` [`DUP_LOWEST`]), `dup2` and `dup3`: the new
+/// `dup(fd)` — `VFS_FCNTL` with `F_DUPFD` and argument 0, which is POSIX's
+/// definition of it: the lowest free descriptor, or a negative errno
+/// (`EMFILE` for a full row). Not `VFS_DUP`, which always names its target.
+#[cfg_attr(test, allow(dead_code))]
+fn vfs_dup_lowest(vfs: Endpoint, fd: i32) -> i32 {
+    vfs_fcntl(vfs, fd, F_DUPFD, 0)
+}
+
+/// `VFS_DUP` — `dup2` and `dup3`, onto the descriptor `newfd`: the new
 /// descriptor, or a negative errno.
 #[cfg_attr(test, allow(dead_code))]
 fn vfs_dup(vfs: Endpoint, fd: i32, newfd: i32, flags: i32) -> i32 {
@@ -5397,7 +5427,7 @@ mod tests {
 
         let probes = (FD_DENY_FULL_PROBES + FD_DENY_HOLE_PROBES) as u64;
         let n = fd_ok_line(&mut line, b"fd.deny", Some((b"n", probes)));
-        assert_eq!(&line[..n], b"minix.rs battery: fd.deny ok n=19\n");
+        assert_eq!(&line[..n], b"minix.rs battery: fd.deny ok n=20\n");
         assert!(expected(&line[..n]));
 
         for marker in [&b"fd.dup"[..], b"fd.mode", b"fd.cloexec", b"vfs.pm", b"fds"] {
@@ -5460,6 +5490,8 @@ mod tests {
             "minix.rs battery: fd.mode FAIL",
             "minix.rs battery: fd.deny FAIL",
             "minix.rs battery: vfs.pm FAIL",
+            "minix.rs battery: fd.cloexec FAIL",
+            "minix.rs battery: fds FAIL",
         ] {
             assert!(FORBIDDEN.lines().any(|l| l == family), "{family}");
         }
@@ -5497,7 +5529,7 @@ mod tests {
             assert_ne!(FD_CHILD_FAIL, other);
         }
         assert_ne!(PROOF_CHILD_PASS, FD_CHILD_PASS);
-        assert_eq!(DUP_LOWEST, -1);
+        assert_eq!(DUP_TARGET_MINUS_ONE, -1, "what dup2(fd, -1) sends");
         // Above the standard three and the probe's own, below the old row's 8.
         assert!((5..8).contains(&FD_DUP_FLOOR));
         // Not a command VFS serves.

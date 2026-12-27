@@ -46,7 +46,8 @@ use minixrs_server_rt::{rd_i32, rd_u64};
 pub struct DupRequest {
     /// The descriptor to duplicate.
     pub fd: i32,
-    /// The target, or `-1` (`fd::DUP_LOWEST`) for the lowest free descriptor.
+    /// The target. Always one: a value outside the row, `-1` included, is
+    /// `fd::dup_in`'s `EBADF`.
     pub newfd: i32,
     /// `0` or `O_CLOEXEC`.
     pub flags: i32,
@@ -157,10 +158,10 @@ mod tests {
 
     #[test]
     fn parse_dup_keeps_the_sign_of_every_field() {
-        // `-1` is plain `dup`'s target on the wire, and a negative source or
-        // a negative flag word must reach `fd::dup_in` as what it is, not as
-        // a large positive number that happens to be in range of something.
-        assert_eq!(fd::DUP_LOWEST, -1, "the wire value of \"no target\"");
+        // `-1` is what C's `dup2(fd, -1)` puts in the target, and a negative
+        // source, target or flag word must reach `fd::dup_in` as what it is,
+        // not as a large positive number that happens to be in range of
+        // something.
         assert_eq!(
             parse_dup(&dup_request(-1, -1, -1)),
             DupRequest {
@@ -181,9 +182,9 @@ mod tests {
 
     #[test]
     fn a_zeroed_dup_payload_is_dup3_of_descriptor_zero_onto_itself() {
-        // A client that sent nothing asked for `dup3(0, 0, 0)` — NOT for plain
-        // `dup(0)`: "lowest free" is `-1` on the wire, never the zero an
-        // unfilled field holds. So it is refused, and nothing changes.
+        // A client that sent nothing asked for `dup3(0, 0, 0)`: the target is
+        // always a descriptor number, and the zero an unfilled field holds
+        // names descriptor 0. So it is refused, and nothing changes.
         let req = parse_dup(&empty());
         assert_eq!(
             req,

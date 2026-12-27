@@ -1194,12 +1194,16 @@ pub const VFS_LSEEK: i32 = VFS_RQ_BASE + 5;
 /// requires one.
 pub const VFS_PM_EXIT: i32 = VFS_RQ_BASE + 6;
 
-/// User → VFS: `dup`, `dup2` and `dup3`, one request for all three (slice 7.1).
+/// User → VFS: `dup2` and `dup3` — duplicate a descriptor onto a **named**
+/// target (slice 7.1). Plain `dup(fd)` is not this request: it is
+/// [`VFS_FCNTL`] with [`F_DUPFD`](crate::fcntl::F_DUPFD) and argument 0, which
+/// is POSIX's definition of it (and `F_DUPFD_CLOEXEC` for a close-on-exec
+/// copy).
 ///
 /// | request offset | type | constant | meaning |
 /// |---|---|---|---|
 /// | `0..4` | i32 | [`VFS_FD_OFF`] | the descriptor to duplicate |
-/// | `4..8` | i32 | [`VFS_DUP_NEWFD_OFF`] | the target; `-1` = the lowest free (`dup`) |
+/// | `4..8` | i32 | [`VFS_DUP_NEWFD_OFF`] | the target; always a descriptor number |
 /// | `8..12` | i32 | [`VFS_DUP_FLAGS_OFF`] | `0` or [`crate::fcntl::O_CLOEXEC`] |
 ///
 /// Reply `m_type`: the **new descriptor** (`>= 0`), or a negative errno.
@@ -1208,18 +1212,19 @@ pub const VFS_PM_EXIT: i32 = VFS_RQ_BASE + 6;
 /// offset and one access mode, shared — and its close-on-exec flag is the
 /// request's, never the old descriptor's.
 ///
-/// **With a target** (`dup2`, `dup3`): `EBADF` for a target outside the
-/// descriptor row; **`EINVAL` when the target equals the source**, which is
-/// `dup3`'s rule — `dup2(fd, fd)` never reaches VFS, because the C library
-/// answers it itself after an `F_GETFD`; a target that is open is closed first,
-/// silently, in the same request.
-///
-/// **With `-1`** (`dup`): the lowest free descriptor, counted from 0, and
-/// `EMFILE` when the row is full.
+/// **The target is always named, and no value of it is special.** `EBADF` for
+/// a target outside the descriptor row — **every negative value included, `-1`
+/// too**: C's `dup2(fd, -1)` arrives as exactly that and must fail, so there
+/// is no in-band "lowest free". **`EINVAL` when the target equals the
+/// source**, which is `dup3`'s rule — `dup2(fd, fd)` never reaches VFS, because
+/// the C library answers it itself after an `F_GETFD`. A target that is open
+/// is closed first, silently, in the same request.
 ///
 /// **Errno precedence**, first fault wins: `EINVAL` (a flag bit other than
 /// `O_CLOEXEC`), `EBADF` (the source is not open), `EBADF` (the target is out
-/// of range), `EINVAL` (the target is the source), `EMFILE`.
+/// of range), `EINVAL` (the target is the source). **Never `EMFILE`**: the
+/// request names its descriptor and searches for none, so a full row does not
+/// stop it — `EMFILE` is `F_DUPFD`'s.
 pub const VFS_DUP: i32 = VFS_RQ_BASE + 7;
 
 /// User → VFS: `fcntl(fd, cmd, arg)` (slice 7.1).
@@ -1391,7 +1396,8 @@ pub const VFS_POS_OFF: usize = 0;
 pub const VFS_PM_EXIT_PROC_OFF: usize = 0;
 
 /// Offset of the target descriptor in a [`VFS_DUP`] request (i32): the
-/// descriptor the copy must land on, or `-1` for the lowest free one.
+/// descriptor the copy must land on. Always a descriptor number — a value
+/// outside the row, `-1` included, is `EBADF`.
 pub const VFS_DUP_NEWFD_OFF: usize = 4;
 /// Offset of the flags in a [`VFS_DUP`] request (i32): `0` or
 /// [`crate::fcntl::O_CLOEXEC`].
@@ -3103,8 +3109,8 @@ mod tests {
 
     #[test]
     fn vfs_dup_payload_offsets_are_ordered_and_disjoint() {
-        // One request for `dup`, `dup2` and `dup3`: the descriptor, the target
-        // (`-1` for the lowest free) and the flags. C in the musl fork builds
+        // One request for `dup2` and `dup3`: the descriptor, the target (always
+        // a descriptor number) and the flags. C in the musl fork builds
         // it by hand, so the length assertion makes a fourth field a visible
         // edit.
         let fields = [

@@ -713,7 +713,8 @@ minix.rs battery: fds FAIL
 #   dup FAIL      open-reference | read-reference | open | dup | read-copy |
 #                 shared-offset | close-original | read-after-close
 #   dup2 FAIL     open-reference | read-reference | open | read | open-target |
-#                 target-offset | dup2 | dup2-offset | dup2-self | self-offset
+#                 target-offset | dup2 | dup2-offset | dup2-self | self-offset |
+#                 dup2-minus1 (dup2(fd, -1) was not -1/EBADF)
 #   dup3 FAIL     open | open-target | dup3 | getfd-copy | getfd-source |
 #                 dup3-self
 #   dupfd FAIL    open-reference | read-reference | open | dupfd | getfd |

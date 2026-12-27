@@ -162,7 +162,8 @@
 //! per-process AddrSpace at boot by `arch::aarch64::userland::load_boot_server`.
 
 // Freestanding for the real (bare-metal) build, but a normal host binary under
-// `cargo test` (no host tests yet — the SEF/IPC glue is QEMU-verified). The
+// `cargo test`: the pure modules (`fd`, `filp`, `desc`, `open`, `rw`, …) carry
+// the host tests, and the SEF/IPC glue in this file is QEMU-verified. The
 // `_start` shim and panic handler are gated to `not(test)`.
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
@@ -1486,18 +1487,21 @@ fn do_pm_exit(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
     OK
 }
 
-/// Serve one `VFS_DUP` — `dup`, `dup2` and `dup3` (slice 7.1, X5). Returns the
-/// reply `m_type`: the new descriptor (`>= 0`), or a negative errno.
+/// Serve one `VFS_DUP` — `dup2` and `dup3` (slice 7.1, X5). Returns the reply
+/// `m_type`: the new descriptor (`>= 0`), or a negative errno.
 ///
 /// The new descriptor is another reference to **the same open file** — one
-/// offset, one access mode — whose close-on-exec flag is the request's.
+/// offset, one access mode — whose close-on-exec flag is the request's. The
+/// request always names it: plain `dup` is [`do_fcntl`]'s `F_DUPFD` with
+/// argument 0, and a target of `-1` here is `EBADF` like any other number
+/// outside the row.
 ///
 /// The row is the caller's own, named by the kernel-stamped `m_source`; the
 /// request has no field for it. Every refusal and their order — `EINVAL` for a
 /// flag bit other than `O_CLOEXEC`, `EBADF` for a source that is not open,
 /// `EBADF` for a target outside the row, `EINVAL` for a target that is the
-/// source, `EMFILE` — is [`fd::dup_in`]'s, where it is tested with two faults
-/// at once. This function adds no check of its own in front of it, on purpose:
+/// source; never `EMFILE` — is [`fd::dup_in`]'s, where it is tested with two
+/// faults at once. This function adds no check of its own in front of it, on purpose:
 /// one would be a second place for the order to be wrong.
 ///
 /// Pure bookkeeping: nothing is sent to MFS or to a driver, neither of which

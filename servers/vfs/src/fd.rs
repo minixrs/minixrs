@@ -33,11 +33,12 @@
 //!
 //! ## Allocation is lowest-free, from 0
 //!
-//! [`open_in`], [`dup_in`] and [`dup_from_in`] take the lowest free descriptor
-//! — POSIX's rule, and the one thing about `open` a client can observe without
-//! reading the file. The scan starts at 0, not above the standard three: a
-//! shell redirects by exactly `close(1); open(…)`, and that only works if the
-//! `open` lands on 1.
+//! [`open_in`] and [`dup_from_in`] take the lowest free descriptor — POSIX's
+//! rule, and the one thing about `open` a client can observe without reading
+//! the file. The scan starts at 0, not above the standard three: a shell
+//! redirects by exactly `close(1); open(…)`, and that only works if the `open`
+//! lands on 1. [`dup_in`] allocates nothing: it is always told its target, and
+//! plain `dup` is [`dup_from_in`] from a floor of 0.
 //!
 //! ## The storage is interior-mutable, and that is the hazard
 //!
@@ -165,10 +166,6 @@ const CONSOLE: Object = Object::CharDev {
     dev: CharDriver::Tty,
     minor: CDEV_MINOR_CONSOLE,
 };
-
-/// [`dup_in`]'s "no target": take the lowest free descriptor. `VFS_DUP`'s wire
-/// value for plain `dup`.
-pub const DUP_LOWEST: i32 = -1;
 
 /// Rows in the table — one per process, indexed by **kernel proc number**.
 ///
@@ -427,39 +424,39 @@ pub fn seek_in(t: &mut Table, proc_nr: i32, fd: i32, whence: i32, offset: i64) -
     filp::seek_in(&mut t.filps, desc.filp, whence, offset)
 }
 
-/// Duplicate `fd` — `dup`, `dup2` and `dup3` (decision X5). Returns the new
-/// descriptor, which references **the same filp** as `fd` (one more count) and
-/// whose close-on-exec flag is the request's, never the old descriptor's.
+/// Duplicate `fd` onto the descriptor `newfd` — `dup2` and `dup3` (decision
+/// X5). Returns `newfd`, which then references **the same filp** as `fd` (one
+/// more count) and whose close-on-exec flag is the request's, never the old
+/// descriptor's.
 ///
-/// `newfd` is the target, or [`DUP_LOWEST`] for the lowest free descriptor. An
-/// open target is closed first, silently. `flags` is `0` or `O_CLOEXEC`.
+/// **A target is always named.** There is no "lowest free" value of `newfd`:
+/// every number outside `0..NR_FDS` is refused, `-1` like any other negative
+/// one, because that is what C's `dup2(fd, -1)` must get. Plain `dup` is
+/// [`dup_from_in`] with a floor of 0 — `F_DUPFD`, which is how POSIX defines
+/// it. An open target is closed first, silently. `flags` is `0` or `O_CLOEXEC`.
 ///
 /// The refusals, first fault wins:
 ///
 /// 1. `EINVAL` — a bit of `flags` other than `O_CLOEXEC`;
 /// 2. `EBADF` — `fd` is not open (or `proc_nr` has no row);
-/// 3. `EBADF` — the target is outside `0..NR_FDS` (and is not [`DUP_LOWEST`]);
-/// 4. `EINVAL` — the target is `fd` itself, `dup3`'s rule;
-/// 5. `EMFILE` — no target was named and the row is full.
+/// 3. `EBADF` — the target is outside `0..NR_FDS`, negative ones included;
+/// 4. `EINVAL` — the target is `fd` itself, `dup3`'s rule.
 ///
-/// Nothing changes on a refusal.
+/// `EMFILE` is not among them: a request that names its descriptor never
+/// searches for one, so a full row is no obstacle. Nothing changes on a
+/// refusal.
 pub fn dup_in(t: &mut Table, proc_nr: i32, fd: i32, newfd: i32, flags: i32) -> Result<i32, i32> {
     if flags & !O_CLOEXEC != 0 {
         return Err(EINVAL);
     }
     let (slot, src, desc) = desc_in(t, proc_nr, fd)?;
-    let target = if newfd == DUP_LOWEST {
-        lowest_free(t.rows.get(slot).ok_or(EBADF)?, 0).ok_or(EMFILE)?
-    } else {
-        let target = usize::try_from(newfd)
-            .ok()
-            .filter(|&target| target < NR_FDS)
-            .ok_or(EBADF)?;
-        if target == src {
-            return Err(EINVAL);
-        }
-        target
-    };
+    let target = usize::try_from(newfd)
+        .ok()
+        .filter(|&target| target < NR_FDS)
+        .ok_or(EBADF)?;
+    if target == src {
+        return Err(EINVAL);
+    }
     let new = i32::try_from(target).map_err(|_| EBADF)?;
     // Every refusal is behind us. The new reference is counted BEFORE the
     // target's old one is dropped: if both name the same filp, the count never
@@ -842,6 +839,13 @@ mod tests {
         fd
     }
 
+    /// Plain `dup(fd)`, as a client gets it: `F_DUPFD` with a floor of 0 — or
+    /// `F_DUPFD_CLOEXEC` with `cloexec` — since `VFS_DUP` always names its
+    /// target (decision X5).
+    fn dup_low(t: &mut Table, proc_nr: i32, fd: i32, cloexec: bool) -> Result<i32, i32> {
+        dup_from_in(t, proc_nr, fd, 0, cloexec)
+    }
+
     /// The filp index behind an open descriptor.
     fn filp_of(t: &Table, proc_nr: i32, fd: i32) -> usize {
         resolve_in(t, proc_nr, fd).expect("an open descriptor").filp
@@ -962,11 +966,6 @@ mod tests {
             assert_eq!(close_in(&mut t, proc_nr, 1), Err(EBADF), "{proc_nr}");
             assert_eq!(
                 seek_in(&mut t, proc_nr, 1, SEEK_SET, 0),
-                Err(EBADF),
-                "{proc_nr}"
-            );
-            assert_eq!(
-                dup_in(&mut t, proc_nr, 1, DUP_LOWEST, 0),
                 Err(EBADF),
                 "{proc_nr}"
             );
@@ -1133,7 +1132,7 @@ mod tests {
         assert_eq!(resolve_in(&t, 30, 3), Err(EBADF));
 
         // `dup` allocates no filp, so it cannot hit the limit (decision X1)...
-        assert_eq!(dup_in(&mut t, 30, 0, DUP_LOWEST, 0), Ok(3));
+        assert_eq!(dup_low(&mut t, 30, 0, false), Ok(3));
         check(&t);
         // ...and one close anywhere makes room for exactly one open.
         assert_eq!(close_in(&mut t, 0, 3), Ok(()));
@@ -1223,8 +1222,8 @@ mod tests {
         let mut t = table();
         let a = open_file(&mut t, 0, 5);
         let filp = filp_of(&t, 0, a);
-        let b = dup_in(&mut t, 0, a, DUP_LOWEST, 0).unwrap();
-        let c = dup_in(&mut t, 0, a, DUP_LOWEST, 0).unwrap();
+        let b = dup_low(&mut t, 0, a, false).unwrap();
+        let c = dup_low(&mut t, 0, a, false).unwrap();
         assert_eq!(t.filps[filp].count, 3);
         check(&t);
 
@@ -1253,7 +1252,7 @@ mod tests {
         let mut t = table();
         let a = open_file(&mut t, 0, 5);
         let filp = filp_of(&t, 0, a);
-        let b = dup_in(&mut t, 0, a, DUP_LOWEST, 0).unwrap();
+        let b = dup_low(&mut t, 0, a, false).unwrap();
         assert_eq!(close_in(&mut t, 0, a), Ok(()));
         // Still held by `b`: another process's open must NOT get this filp.
         let other = open_file(&mut t, 1, 6);
@@ -1275,7 +1274,7 @@ mod tests {
     fn two_descriptors_on_one_filp_share_the_offset() {
         let mut t = table();
         let a = open_file(&mut t, 0, 5);
-        let b = dup_in(&mut t, 0, a, DUP_LOWEST, 0).unwrap();
+        let b = dup_low(&mut t, 0, a, false).unwrap();
         let alone = open_file(&mut t, 0, 5);
 
         // A transfer through `a` writes back by filp index...
@@ -1331,11 +1330,13 @@ mod tests {
     // ----- dup (X5) --------------------------------------------------------------
 
     #[test]
-    fn dup_takes_the_lowest_free_descriptor_and_shares_the_filp() {
+    fn plain_dup_takes_the_lowest_free_descriptor_and_shares_the_filp() {
+        // `dup(fd)` is `F_DUPFD` with a floor of 0 (decision X5): `VFS_DUP`
+        // has no "lowest free" target.
         let mut t = table();
         let a = open_file(&mut t, 0, 5);
         let filp = filp_of(&t, 0, a);
-        assert_eq!(dup_in(&mut t, 0, a, DUP_LOWEST, 0), Ok(4));
+        assert_eq!(dup_low(&mut t, 0, a, false), Ok(4));
         assert_eq!(t.filps[filp].count, 2);
         check(&t);
         assert_eq!(filp_of(&t, 0, 4), filp);
@@ -1343,13 +1344,13 @@ mod tests {
 
         // Lowest free is from 0 here too.
         assert_eq!(close_in(&mut t, 0, 0), Ok(()));
-        assert_eq!(dup_in(&mut t, 0, a, DUP_LOWEST, 0), Ok(0));
+        assert_eq!(dup_low(&mut t, 0, a, false), Ok(0));
         assert_eq!(t.filps[filp].count, 3);
         assert_eq!(console_count(&t), CONSOLE_REFS - 1);
         check(&t);
 
         // A standard descriptor duplicates like any other.
-        assert_eq!(dup_in(&mut t, 0, 1, DUP_LOWEST, 0), Ok(5));
+        assert_eq!(dup_low(&mut t, 0, 1, false), Ok(5));
         assert_eq!(console_count(&t), CONSOLE_REFS);
         check(&t);
     }
@@ -1360,9 +1361,9 @@ mod tests {
         let marked = open_in(&mut t, 0, file(5), O_RDWR, true).unwrap();
         let plain = open_in(&mut t, 0, file(6), O_RDWR, false).unwrap();
 
-        let from_marked = dup_in(&mut t, 0, marked, DUP_LOWEST, 0).unwrap();
+        let from_marked = dup_low(&mut t, 0, marked, false).unwrap();
         assert_eq!(get_cloexec_in(&t, 0, from_marked), Ok(0), "not inherited");
-        let from_plain = dup_in(&mut t, 0, plain, DUP_LOWEST, O_CLOEXEC).unwrap();
+        let from_plain = dup_low(&mut t, 0, plain, true).unwrap();
         assert_eq!(get_cloexec_in(&t, 0, from_plain), Ok(FD_CLOEXEC));
         // The sources keep their own.
         assert_eq!(get_cloexec_in(&t, 0, marked), Ok(FD_CLOEXEC));
@@ -1426,7 +1427,7 @@ mod tests {
         // the source holds one — but the net count is what a client would see.
         let mut t = table();
         let a = open_file(&mut t, 0, 5);
-        let b = dup_in(&mut t, 0, a, DUP_LOWEST, O_CLOEXEC).unwrap();
+        let b = dup_low(&mut t, 0, a, true).unwrap();
         let filp = filp_of(&t, 0, a);
         assert_eq!(t.filps[filp].count, 2);
         assert_eq!(dup_in(&mut t, 0, a, b, 0), Ok(b));
@@ -1441,12 +1442,13 @@ mod tests {
 
     #[test]
     fn dup_with_a_target_works_in_a_full_row() {
-        // `EMFILE` is for "no target named and nothing free" only.
+        // `EMFILE` is `F_DUPFD`'s, which has to find a descriptor; a request
+        // that names one never looks.
         let mut t = table();
         for _ in DEFAULT_FDS..NR_FDS {
             open_file(&mut t, 0, 5);
         }
-        assert_eq!(dup_in(&mut t, 0, 3, DUP_LOWEST, 0), Err(EMFILE));
+        assert_eq!(dup_low(&mut t, 0, 3, false), Err(EMFILE));
         assert_eq!(dup_in(&mut t, 0, 3, 4, 0), Ok(4));
         assert_eq!(count_of(&t, 0, 3), 2);
         check(&t);
@@ -1461,26 +1463,23 @@ mod tests {
 
         // 1. A flag bit other than `O_CLOEXEC`.
         for flags in [1, O_RDWR, O_CLOEXEC | 1, O_CLOEXEC << 1, -1, i32::MIN] {
-            assert_eq!(
-                dup_in(&mut t, 0, a, DUP_LOWEST, flags),
-                Err(EINVAL),
-                "{flags:o}"
-            );
+            assert_eq!(dup_in(&mut t, 0, a, -1, flags), Err(EINVAL), "{flags:o}");
             assert_eq!(dup_in(&mut t, 0, a, 9, flags), Err(EINVAL), "{flags:o}");
         }
         // 2. The source is not open.
         for fd in [4, nr - 1, nr, -1, i32::MIN, i32::MAX] {
-            assert_eq!(dup_in(&mut t, 0, fd, DUP_LOWEST, 0), Err(EBADF), "fd {fd}");
             assert_eq!(dup_in(&mut t, 0, fd, 9, 0), Err(EBADF), "fd {fd}");
         }
-        // 3. The target is outside the row. -1 is "lowest free", so the
-        //    negative targets start at -2.
-        for target in [nr, nr + 1, i32::MAX, -2, i32::MIN] {
-            assert_eq!(
-                dup_in(&mut t, 0, a, target, 0),
-                Err(EBADF),
-                "target {target}"
-            );
+        // 3. The target is outside the row. -1 is no exception: it is what
+        //    C's `dup2(fd, -1)` sends, and that must fail, not act as `dup`.
+        for target in [nr, nr + 1, i32::MAX, -1, -2, i32::MIN] {
+            for flags in [0, O_CLOEXEC] {
+                assert_eq!(
+                    dup_in(&mut t, 0, a, target, flags),
+                    Err(EBADF),
+                    "target {target} flags {flags:o}"
+                );
+            }
         }
         // 4. The target is the source: `dup3`'s rule.
         assert_eq!(dup_in(&mut t, 0, a, a, 0), Err(EINVAL));
@@ -1488,20 +1487,24 @@ mod tests {
         assert_eq!(dup_in(&mut t, 0, 1, 1, 0), Err(EINVAL));
         assert_eq!(t, before, "a refused dup changed the table");
 
-        // 5. No target, and the row is full.
+        // There is no fifth: with the row full the same four still answer as
+        // above, and `EMFILE` is never one of them. A target of -1 in a full
+        // row is the case a "lowest free" reading would answer `EMFILE` to.
         for _ in a as usize + 1..NR_FDS {
             open_file(&mut t, 0, 5);
         }
         let before = t.clone();
-        assert_eq!(dup_in(&mut t, 0, a, DUP_LOWEST, 0), Err(EMFILE));
-        assert_eq!(dup_in(&mut t, 0, a, DUP_LOWEST, O_CLOEXEC), Err(EMFILE));
+        assert_eq!(dup_in(&mut t, 0, a, -1, 0), Err(EBADF));
+        assert_eq!(dup_in(&mut t, 0, a, -1, O_CLOEXEC), Err(EBADF));
+        assert_eq!(dup_in(&mut t, 0, a, nr, 0), Err(EBADF));
+        assert_eq!(dup_in(&mut t, 0, a, a, 0), Err(EINVAL));
         assert_eq!(t, before);
     }
 
     #[test]
     fn dup_reports_the_first_fault_of_two() {
         // X5's precedence: EINVAL (flags), EBADF (source), EBADF (target
-        // range), EINVAL (target == source), EMFILE.
+        // range), EINVAL (target == source). A full row adds nothing to it.
         let mut t = table();
         let a = open_file(&mut t, 0, 5);
         for _ in a as usize + 1..NR_FDS {
@@ -1512,7 +1515,7 @@ mod tests {
         let (closed, nr, bad) = (9, NR_FDS as i32, 1);
 
         // Flags beat everything behind them.
-        assert_eq!(dup_in(&mut t, 0, closed, DUP_LOWEST, bad), Err(EINVAL));
+        assert_eq!(dup_in(&mut t, 0, closed, -1, bad), Err(EINVAL));
         assert_eq!(dup_in(&mut t, 0, a, nr, bad), Err(EINVAL));
         assert_eq!(dup_in(&mut t, 0, closed, nr, bad), Err(EINVAL));
         // A closed source beats "target == source" — the only pairing in which
@@ -1522,16 +1525,22 @@ mod tests {
         // target-is-source check that ran first would say EINVAL.
         assert_eq!(dup_in(&mut t, 0, nr, nr, 0), Err(EBADF));
         assert_eq!(dup_in(&mut t, 0, -2, -2, 0), Err(EBADF));
+        assert_eq!(dup_in(&mut t, 0, -1, -1, 0), Err(EBADF));
         assert_eq!(t, before);
 
         // Fill the hole: now the row is full as well.
         assert_eq!(open_file(&mut t, 0, 5), closed);
         let before = t.clone();
-        // Flags beat EMFILE; a closed source beats EMFILE.
-        assert_eq!(dup_in(&mut t, 0, a, DUP_LOWEST, bad), Err(EINVAL));
-        assert_eq!(dup_in(&mut t, 0, nr, DUP_LOWEST, 0), Err(EBADF));
-        // In a full row "target == source" is still EINVAL, not EMFILE.
+        // Every answer is what it was with a hole in the row: flags first,
+        // then the source, then the target's range, then target == source.
+        assert_eq!(dup_in(&mut t, 0, a, -1, bad), Err(EINVAL));
+        assert_eq!(dup_in(&mut t, 0, nr, -1, 0), Err(EBADF));
+        assert_eq!(dup_in(&mut t, 0, a, -1, 0), Err(EBADF));
         assert_eq!(dup_in(&mut t, 0, a, a, 0), Err(EINVAL));
+        assert_eq!(t, before);
+        // `F_DUPFD` is the one that reports the full row.
+        assert_eq!(dup_low(&mut t, 0, a, false), Err(EMFILE));
+        assert_eq!(dup_low(&mut t, 0, a, true), Err(EMFILE));
         assert_eq!(t, before);
     }
 
@@ -1627,7 +1636,7 @@ mod tests {
     fn close_on_exec_is_set_read_and_cleared_per_descriptor() {
         let mut t = table();
         let a = open_file(&mut t, 0, 5);
-        let b = dup_in(&mut t, 0, a, DUP_LOWEST, 0).unwrap();
+        let b = dup_low(&mut t, 0, a, false).unwrap();
         let before_counts = (count_of(&t, 0, a), console_count(&t));
 
         assert_eq!(get_cloexec_in(&t, 0, a), Ok(0));
@@ -1681,7 +1690,7 @@ mod tests {
         let mut t = table();
         for (mode, ino) in [(O_RDONLY, 5), (O_WRONLY, 6), (O_RDWR, 7)] {
             let fd = open_in(&mut t, 0, file(ino), mode, false).unwrap();
-            let copy = dup_in(&mut t, 0, fd, DUP_LOWEST, O_CLOEXEC).unwrap();
+            let copy = dup_low(&mut t, 0, fd, true).unwrap();
             assert_eq!(get_mode_in(&t, 0, fd), Ok(mode));
             assert_eq!(get_mode_in(&t, 0, copy), Ok(mode), "shared with the dup");
             assert_eq!(resolve_in(&t, 0, copy).unwrap().flags, mode);
@@ -1858,7 +1867,7 @@ mod tests {
         let (parent, child) = (20, 21);
         let a = open_file(&mut t, parent, 5);
         let b = open_in(&mut t, parent, file(6), O_WRONLY, true).unwrap();
-        let c = dup_in(&mut t, parent, a, DUP_LOWEST, O_CLOEXEC).unwrap();
+        let c = dup_low(&mut t, parent, a, true).unwrap();
         let (fa, fb) = (filp_of(&t, parent, a), filp_of(&t, parent, b));
         assert_eq!((t.filps[fa].count, t.filps[fb].count), (2, 1));
 
@@ -2135,7 +2144,7 @@ mod tests {
             set_cloexec_in(&mut t, p, by_setfd, FD_CLOEXEC as u64),
             Ok(())
         );
-        let by_dup = dup_in(&mut t, p, kept, DUP_LOWEST, O_CLOEXEC).unwrap();
+        let by_dup = dup_low(&mut t, p, kept, true).unwrap();
         // Set and then cleared again: must survive.
         let cleared = open_in(&mut t, p, file(8), O_RDWR, true).unwrap();
         assert_eq!(set_cloexec_in(&mut t, p, cleared, 0), Ok(()));
@@ -2199,7 +2208,7 @@ mod tests {
         let a = open_file(&mut t, p, 7);
         open_file(&mut t, p, 8);
         // Two descriptors on one filp: ONE filp freed, not two.
-        dup_in(&mut t, p, a, DUP_LOWEST, 0).unwrap();
+        dup_low(&mut t, p, a, false).unwrap();
         dup_in(&mut t, p, a, 12, O_CLOEXEC).unwrap();
         let neighbour = open_file(&mut t, 21, 9);
         check(&t);

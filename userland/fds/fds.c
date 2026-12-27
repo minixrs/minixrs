@@ -43,8 +43,10 @@
  *                  minix.rs fds: dup ok
  *
  *   3. dup2      dup2() onto an OPEN descriptor replaces it -- the target
- *                answers the source's offset, not its own -- and dup2(fd, fd)
- *                answers fd and changes nothing.
+ *                answers the source's offset, not its own -- dup2(fd, fd)
+ *                answers fd and changes nothing, and dup2(fd, -1) is
+ *                -1/EBADF: a target that is no descriptor is refused, never
+ *                read as "any free one".
  *
  *                  minix.rs fds: dup2 ok
  *
@@ -435,7 +437,7 @@ out:
 	return bad;
 }
 
-/* Step 3: dup2() onto an open descriptor, and onto itself. */
+/* Step 3: dup2() onto an open descriptor, onto itself, and onto -1. */
 static int step_dup2(void)
 {
 	char first[2 * HALF];
@@ -479,6 +481,18 @@ static int step_dup2(void)
 	}
 	if (at_offset("dup2", "self-offset", fd, HALF))
 		goto out;
+
+	/* A target that is no descriptor. The C library passes it on -- as
+	 * dup3(fd, -1, 0) -- and VFS_DUP has no value meaning "the lowest free
+	 * one": -1 is out of range like any other, so this must not behave as
+	 * dup(fd) does. A descriptor that came back is closed again. */
+	errno = 0;
+	rc = dup2(fd, -1);
+	if (rc != -1 || errno != EBADF) {
+		(void)fail("dup2", "dup2-minus1", rc);
+		shut(rc);
+		goto out;
+	}
 	bad = 0;
 out:
 	shut(target);
