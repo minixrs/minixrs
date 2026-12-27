@@ -590,11 +590,12 @@ one line each, a failed one reported and stepped over, then `/bin/fds`. What eac
 - **`fd.inherit` is the slice's proof**: the child writes through a descriptor it never opened and
   the parent's `lseek(fd, 0, SEEK_CUR)` says 5. The offset is asked of the *parent's* descriptor,
   untouched since the open — `got=0` is a child that wrote through an open file of its own.
-- **A size VFS keeps to itself is found, not imported.** `fd.deny` fills its row by `dup` until
-  `EMFILE`, each answer having to be the next number up, and takes the first number it could not
-  have as the row's size. The battery does not name `NR_FDS`, which is not ABI.
-- **A refusal is probed with one hole in the row.** Three of `fd.deny`'s nineteen need the row full;
-  the other sixteen are sent with exactly one free descriptor — the "closed descriptor" several of
+- **A size VFS keeps to itself is found, not imported.** `fd.deny` fills its row by `dup` —
+  `F_DUPFD` with argument 0 — until `EMFILE`, each answer having to be the next number up, and takes
+  the first number it could not have as the row's size. The battery does not name `NR_FDS`, which is
+  not ABI.
+- **A refusal is probed with one hole in the row.** Three of `fd.deny`'s twenty need the row full;
+  the other seventeen are sent with exactly one free descriptor — the "closed descriptor" several of
   them name, and the place a wrongly accepted request would land, so that it is accepted visibly
   instead of being refused for want of room.
 - **An exact answer where the request names one.** `fd.dup` requires the copy to be exactly the next
@@ -610,7 +611,8 @@ one line each, a failed one reported and stepped over, then `/bin/fds`. What eac
   damaging the process that sent it.
 - **`fds` is a row of `C_PROGRAMS` and a name in `worker`'s `ARGV0_NAMES`**, and the one name
   `worker` accepts an argument block under. In the worker-fallback flavour `fd.cloexec ok` and `fds
-  ok` say only that the exec and the wait worked (ruling 21).
+  ok` are expected to print and to say only that the exec and the wait worked (ruling 21) — from the
+  code and `worker`'s host tests; that flavour has not been booted with the slice.
 - **`fds ok` and `fds`'s last seven lines need the musl fork's `dup`/`dup3`/`fcntl` commit** — the
   hand-off rule, [`abi.md`](./abi.md#the-forks-half-is-a-hand-off-not-an-edit). Against a library
   without it the run is `fds: dup FAIL dup rc=-1 errno=38` and `battery: fds FAIL exit
@@ -1777,6 +1779,13 @@ because the kernel's page-table walk answers `EFAULT` regardless (slice 5.4 — 
   every "did I get a descriptor" check.
 - **`EMFILE` before `ENFILE`.** A full row is the caller's own limit and is reported first when the
   open-file table is full too (`vacancy_in`; ruling 6).
+- **`VFS_DUP` always names its target; plain `dup` is `F_DUPFD` with argument 0.** No value of
+  `VFS_DUP_NEWFD_OFF` is special: a target outside the row is `EBADF`, `-1` included, and the
+  request never answers `EMFILE`. The first build read `-1` as "the lowest free descriptor", which
+  made C's `dup2(fd, -1)` — `SYS_dup3(fd, -1, 0)` from musl — succeed as a `dup`; review caught it
+  before the C library was written. **Do not put a sentinel in a field that carries a caller's own
+  argument.** `fd.deny` holds it at boot with a target of `-1` twice, in a full row (where the wrong
+  reading says `EMFILE`) and with a hole (where it succeeds).
 - **A request's refusals and their order live in one pure function** — `dup_in` is `VFS_DUP` whole,
   `fcntl_in` is `VFS_FCNTL` whole — so the handler in `main.rs` is a parse (`desc.rs`), one call and
   a reply, and the precedence is host-tested with two faults at once. The orders themselves are in

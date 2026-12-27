@@ -338,7 +338,7 @@ execs) and begins `minix.rs battery: `.
 - **The descriptor lines are common, need no host's help, and come after `spawn ok`** (slice 7.1).
   Required, in the order a boot prints them: the battery's six raw-IPC probes — `minix.rs battery:
   fd.inherit ok off=5` (**the slice's proof**: a forked child wrote through a descriptor its parent
-  opened, and the parent's own offset moved), `fd.dup ok`, `fd.mode ok`, `fd.deny ok n=19`,
+  opened, and the parent's own offset moved), `fd.dup ok`, `fd.mode ok`, `fd.deny ok n=20`,
   `fd.cloexec ok` and `vfs.pm ok` — then `/bin/fds`'s eight (`minix.rs fds: inherit ok off=5`, `dup
   ok`, `dup2 ok`, `dup3 ok`, `dupfd ok`, `setfd ok`, `getfl ok`, `cloexec ok`) and the battery's
   `fds ok`. What each proves, the mutation each was shown to catch and the two that moved no marker
@@ -346,8 +346,10 @@ execs) and begins `minix.rs battery: `.
   - **`minix.rs battery: fd.inherit ok off=5` and `minix.rs fds: inherit ok off=5` are two
     markers.** Neither is a substring of the other — the prefixes differ — so each has to be earned
     by its own process.
-  - **`n=19` is formatted from the two probe tables' lengths**, three with the row full and sixteen
-    with one hole; a probe added or removed moves the digit, so recompute it from the tables.
+  - **`n=20` is formatted from the two probe tables' lengths**, three with the row full and
+    seventeen with one hole (`n=19` until the review-fix round that took the `-1` target out of
+    `VFS_DUP` and added the probe for it); a probe added or removed moves the digit, so recompute it
+    from the tables.
   - **`[diag vfs] pm-exit freed=1` replaced `pm-exit reset closed=1`**, and it is a prefix of
     `freed=10` to `freed=16`, which the old line (a row held 8) was not. Left as it is: nothing in a
     boot exits holding ten files (the slice's ruling 8).
@@ -363,8 +365,10 @@ execs) and begins `minix.rs battery: `.
     FAIL dup rc=-1 errno=38` and `minix.rs battery: fds FAIL exit status=0x200` — eight `MISSING`
     and two `FORBIDDEN`, and nothing else moves (observed 2026-12-26: 315 of 325 passed). The six
     battery probes do not use the C library, `fd.cloexec` included: its judge asks with a
-    zero-length `write`. In the worker-fallback flavour `fd.cloexec ok` and `fds ok` print having
-    proved only an exec and a wait ([`ci.md`](./ci.md)).
+    zero-length `write`. In the worker-fallback flavour `fd.cloexec ok` and `fds ok` are expected to
+    print having proved only an exec and a wait — what the code says; that row has not been booted
+    with the slice ([`ci.md`](./ci.md#the-sdk-flavor-has-zero-ci-coverage), the bullet "Slice 7.1
+    moved all three rows").
 - **A new marker goes in the common pair unless it exists because of one machine.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required on both. A marker moved into a per-machine file stops being required

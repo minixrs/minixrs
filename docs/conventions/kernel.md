@@ -745,9 +745,12 @@ follows is the engine and the policy.
   531 KiB (~543 KB). Eager save is the cheap fix; lazy FP switching is deferred (see
   [`phase-6-prep.md`](../plans/phase-6-prep.md)). `do_exec` resets the frame to `EMPTY`, so a fresh
   image starts with a zero thread pointer and zeroed vectors; `do_fork` copies the whole frame.
-- **exec preserves pid, priv slot and scheduler.** The target gets **no reply on success** — it
-  starts at the new entry once released — and an errno reply on failure, which is why PM's
-  `handle_exec` replies only on `rc != OK`
+- **`SYS_EXEC` itself preserves pid, priv slot and scheduler** — the kernel call writes none of
+  them. What the process has once it *runs* is another matter for the priv slot: PM's release,
+  `SYS_PRIVCTL(PRIVCTL_SET_USER)`, then writes the USER privilege over it unconditionally (the
+  release bullet above), which changes nothing for any process that execs today. The target gets
+  **no reply on success** — it starts at the new entry once released — and an errno reply on
+  failure, which is why PM's `handle_exec` replies only on `rc != OK`
 - `userland::load_exec_image` is factored out of `load_boot_server` (`AddrSpace::new` +
   `elf::load_into` + `USER_STACK_PAGES` RW stack pages at `uspace::USER_STACK_BASE` + `alloc_asid`,
   `mem::forget` the tree) and **cleans up on OOM** via `destroy_addrspace_with_leaves` — the

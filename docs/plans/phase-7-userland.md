@@ -450,21 +450,21 @@ Phase 7 takes none but the rows above.
 
 ## Capacity
 
-| Limit                                    | Today              | Phase 7                                                                                                        |
-| ---------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `NR_SERVED_PROCS`                        | 32 (12 fork slots) | **64** (44) in 7.2                                                                                             |
-| VFS `NR_FDS`                             | 8                  | **16** in 7.1, with a system-wide filp table of **128** (`NR_FILPS`), both VFS-local and not ABI               |
-| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                 | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                     |
-| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B             | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all           |
-| VM `MAX_REGIONS`                         | 16                 | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                          |
-| `fork`                                   | Eager copy         | Unchanged; CoW stays deferred unless 7.6's pipelines are measured too slow                                     |
-| `VFS_EXEC_MAX`                           | 512 KiB            | Unchanged; re-read against the Rust multi-call binary in 7.13                                                  |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 / 256          | Re-read by 7.4 and 7.5, which add the two large programs, and by 7.13                                          |
-| `TTY_INPUT_MAX`                          | 256                | Becomes the canonical line's limit in 7.3                                                                      |
-| DS `CAP`                                 | 16, 13 in use      | PFS is the 14th; 7.6 grows it or rules                                                                         |
-| MFS directory                            | 7 blocks           | Lifted in 7.7                                                                                                  |
-| virtqueue depth                          | 8                  | Unchanged; one request in flight a driver. First felt by a `cp` of a large file, which is slower and not wrong |
-| qemu-smoke                               | 4 boots, 60 min    | Re-measured by every slice that lengthens the boot; a login adds typed input to each                           |
+| Limit                                    | Today                                             | Phase 7                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NR_SERVED_PROCS`                        | 32 (12 fork slots)                                | **64** (44) in 7.2                                                                                                                           |
+| VFS `NR_FDS`                             | 8 when the phase began; **16** since 7.1's branch | **16**, raised in 7.1, with a system-wide filp table of **128** (`NR_FILPS`, new in 7.1 — there was none before), both VFS-local and not ABI |
+| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                                                | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                                                   |
+| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B                                            | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all                                         |
+| VM `MAX_REGIONS`                         | 16                                                | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                                                        |
+| `fork`                                   | Eager copy                                        | Unchanged; CoW stays deferred unless 7.6's pipelines are measured too slow                                                                   |
+| `VFS_EXEC_MAX`                           | 512 KiB                                           | Unchanged; re-read against the Rust multi-call binary in 7.13                                                                                |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 / 256                                         | Re-read by 7.4 and 7.5, which add the two large programs, and by 7.13                                                                        |
+| `TTY_INPUT_MAX`                          | 256                                               | Becomes the canonical line's limit in 7.3                                                                                                    |
+| DS `CAP`                                 | 16, 13 in use                                     | PFS is the 14th; 7.6 grows it or rules                                                                                                       |
+| MFS directory                            | 7 blocks                                          | Lifted in 7.7                                                                                                                                |
+| virtqueue depth                          | 8                                                 | Unchanged; one request in flight a driver. First felt by a `cp` of a large file, which is slower and not wrong                               |
+| qemu-smoke                               | 4 boots, 60 min                                   | Re-measured by every slice that lengthens the boot; a login adds typed input to each                                                         |
 
 ## Rulings to check
 

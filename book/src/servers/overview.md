@@ -89,12 +89,13 @@ quantum exhaustion the kernel dequeues it, leaves `RTS_NO_QUANTUM` set, and send
 `SCHEDULING_NO_QUANTUM` to its scheduler, which decides when to re-admit it via `SYS_SCHEDULE`.
 
 **SCHED** (`servers/sched/`) is that scheduler. It claims a target with `SYS_SCHEDCTL` (setting
-`scheduler = SCHED`), tracks it in a static `[SchedProc; 16]` policy table
-(`servers/sched/src/policy.rs`, host-tested), and on each `SCHEDULING_NO_QUANTUM` refreshes the
-quantum at a fixed managed band (`USER_Q = 8`, the boot-server band, so a CPU-bound managed process
-round-robins instead of starving behind kernel-scheduled work). SCHED itself and the kernel tasks
-stay `NONE` — a scheduler must not schedule itself. `SCHEDULING_START` / `STOP` are the hooks PM
-drives during fork and exit; MINIX-style priority aging is left for later.
+`scheduler = SCHED`), tracks it in a static `[SchedProc; NR_SERVED_PROCS]` policy table — 32 rows,
+one per proc number PM, VM and VFS serve — (`servers/sched/src/policy.rs`, host-tested), and on each
+`SCHEDULING_NO_QUANTUM` refreshes the quantum at a fixed managed band (`USER_Q = 8`, the boot-server
+band, so a CPU-bound managed process round-robins instead of starving behind kernel-scheduled work).
+SCHED itself and the kernel tasks stay `NONE` — a scheduler must not schedule itself.
+`SCHEDULING_START` / `STOP` are the hooks PM drives during fork and exit; MINIX-style priority aging
+is left for later.
 
 ## RS: the reincarnation server
 
@@ -378,21 +379,24 @@ can do something about.
 Two requests work on the caller's own row (the row is chosen by the kernel-stamped `m_source`, and
 neither has a field that could name another process):
 
-- **`VFS_DUP`** is `dup`, `dup2` and `dup3` in one request: a descriptor, a target and flags. A
-  target of `-1` asks for the lowest free descriptor (`dup`); a target in the row's range is the
-  descriptor to use, closing whatever it held first (`dup2`/`dup3`). The only flag is `O_CLOEXEC`,
-  which marks the new descriptor; a copy is otherwise born with the flag clear, whatever the
-  original's. The refusals come in a fixed order: an unknown flag bit (`EINVAL`), a source that is
-  not open (`EBADF`), a target outside the row (`EBADF`), a target equal to the source (`EINVAL`), a
-  full row (`EMFILE`). The new reference is taken *before* an open target is closed, so duplicating
-  over the last other reference to the same file cannot free it on the way. The equal case is
-  `EINVAL` here because that is what `dup3` says; `dup2(fd, fd)` returning `fd` is the C library's
-  to answer without sending this request.
+- **`VFS_DUP`** is `dup2` and `dup3` in one request: a descriptor, a target and flags. The target is
+  always named — it is the descriptor to use, closing whatever it held first — and no value of it is
+  special: one outside the row is refused, `-1` like any other, because that is what C's `dup2(fd,
+  -1)` sends, and POSIX has it fail. Plain `dup` is not this request but `F_DUPFD` with argument 0,
+  below. The only flag is `O_CLOEXEC`, which marks the new descriptor; a copy is otherwise born with
+  the flag clear, whatever the original's. The refusals come in a fixed order: an unknown flag bit
+  (`EINVAL`), a source that is not open (`EBADF`), a target outside the row (`EBADF`), a target
+  equal to the source (`EINVAL`). A full row is not among them: the request names its descriptor and
+  looks for none, so it never answers `EMFILE`. The new reference is taken *before* an open target
+  is closed, so duplicating over the last other reference to the same file cannot free it on the
+  way. The equal case is `EINVAL` here because that is what `dup3` says; `dup2(fd, fd)` returning
+  `fd` is the C library's to answer without sending this request.
 - **`VFS_FCNTL`** takes a descriptor, a command and an argument, and serves five commands: `F_DUPFD`
   and `F_DUPFD_CLOEXEC` (the lowest free descriptor at or above the argument; an argument outside
-  the row is `EINVAL`), `F_GETFD` and `F_SETFD` (the close-on-exec flag; `FD_CLOEXEC` is the only
-  bit `F_SETFD` accepts), and `F_GETFL`, which answers the access mode. Every other command is
-  `EINVAL` — `F_SETFL` included, there being no status flag to set yet. A descriptor that is not
+  the row is `EINVAL`, a row with nothing free there is `EMFILE`; with argument 0 this is `dup`,
+  which is how POSIX defines it), `F_GETFD` and `F_SETFD` (the close-on-exec flag; `FD_CLOEXEC` is
+  the only bit `F_SETFD` accepts), and `F_GETFL`, which answers the access mode. Every other command
+  is `EINVAL` — `F_SETFL` included, there being no status flag to set yet. A descriptor that is not
   open is `EBADF` before the command is looked at.
 
 Neither reaches MFS or a driver, and neither can park: both are answered from the table.
@@ -1253,10 +1257,10 @@ whole of `spawn`'s output is `minix.rs spawn: fork FAIL child=a errno=38`.
 
 ### The descriptor proofs
 
-After `spawn`, and for the same reason after the rotation — two of them fork, and no marker may name
-the slot — the battery proves [the descriptor table](#the-descriptor-table) of slice 7.1. Six probes
-by raw IPC, a line each, a failed one reported and stepped over; then the same proof through the C
-library.
+After `spawn`, and for the same reason after the rotation — two of the six probes fork, and so does
+the exec of `/bin/fds` that follows them, and no marker may name a slot — the battery proves
+[the descriptor table](#the-descriptor-table) of slice 7.1. Six probes by raw IPC, a line each, a
+failed one reported and stepped over; then the same proof through the C library.
 
 1. **`fd.inherit` — the slice's proof.** The battery opens `/etc/scratch` and forks. The child opens
    nothing: it writes five bytes through the descriptor number it was born with and exits. The
@@ -1265,26 +1269,28 @@ library.
    fd.inherit ok off=5`. Then it reads the five bytes back through that descriptor. The child does
    not close before it exits — its exit drops its reference and the battery's keeps the file open,
    which is the count VFS has to keep right.
-2. **`fd.dup`.** On `/etc/motd`: a `VFS_DUP` to the lowest free descriptor answers the next number
-   up, four bytes read through the copy move the *original's* offset to 4, and the copy still reads
-   after the original is closed. A `VFS_DUP` onto an open descriptor replaces it — the target then
-   answers the source's offset, not the one its own open file had. `F_DUPFD` with a floor lands on
-   the floor exactly and shares the offset too.
+2. **`fd.dup`.** On `/etc/motd`: a `dup` — `F_DUPFD` with argument 0, the lowest free descriptor —
+   answers the next number up, four bytes read through the copy move the *original's* offset to 4,
+   and the copy still reads after the original is closed. A `VFS_DUP` onto an open descriptor
+   replaces it — the target then answers the source's offset, not the one its own open file had.
+   `F_DUPFD` with a floor lands on the floor exactly and shares the offset too.
 3. **`fd.mode`.** `/etc/scratch` opened write-only: `F_GETFL` says so, a read is `EBADF`, a
    zero-length read is `EBADF` too, and a one-byte write succeeds — the control, since a dead
    descriptor would refuse everything. Opened read-only: the converse, and a read finds exactly the
    one byte, so the refused write wrote nothing. Opened read-write: `F_GETFL` says so.
-4. **`fd.deny ok n=19`.** The refusals of `VFS_DUP` and `VFS_FCNTL`, counted from two tables. The
+4. **`fd.deny ok n=20`.** The refusals of `VFS_DUP` and `VFS_FCNTL`, counted from two tables. The
    battery does not know how long a row is and does not import it: it duplicates a descriptor until
    VFS says `EMFILE`, each answer having to be the next number up, and the first number it could not
-   have is the row's size. Three probes need the row full (`dup`, `F_DUPFD` and `F_DUPFD_CLOEXEC`,
-   all `EMFILE`). Then it closes the top descriptor and sends sixteen more with exactly one hole in
-   the row — the hole being both the "closed descriptor" several of them name and the place a
-   wrongly accepted request would land: bad flags, a closed source, targets and floors on the row's
-   edge, far past it, negative, and `1 << 32` (a floor narrowed to 32 bits would be 0), `dup` onto
-   itself, `F_SETFD` with a second bit, an unknown command, `F_SETFL`, and two that pin the
-   precedence — bad flags from a closed source is still `EINVAL`, an unknown command on a closed
-   descriptor is `EBADF`.
+   have is the row's size. Three probes need the row full: `F_DUPFD` and `F_DUPFD_CLOEXEC` from
+   floor 0, both `EMFILE`, and a `VFS_DUP` whose target is `-1`, which is `EBADF` — where a VFS that
+   read `-1` as "the lowest free descriptor" would say `EMFILE`. Then it closes the top descriptor
+   and sends seventeen more with exactly one hole in the row — the hole being both the "closed
+   descriptor" several of them name and the place a wrongly accepted request would land: bad flags,
+   a closed source, targets and floors on the row's edge, far past it, negative — a target of `-1`
+   again, which the wrong reading would now accept into the hole — and `1 << 32` (a floor narrowed
+   to 32 bits would be 0), `dup` onto itself, `F_SETFD` with a second bit, an unknown command,
+   `F_SETFL`, and two that pin the precedence — bad flags from a closed source is still `EINVAL`, an
+   unknown command on a closed descriptor is `EBADF`.
 5. **`fd.cloexec`.** The battery forks, and the child opens `/etc/scratch` three times: plain, with
    `O_CLOEXEC`, and plain again then marked with `F_SETFD`. It asks `F_GETFD` of each, and then
    execs `/bin/fds` with the arguments `check +<kept> -<gone> -<gone>` — the three numbers VFS gave
@@ -1339,9 +1345,11 @@ minix.rs battery: fds FAIL exit status=0x200
 six raw-IPC probes do not go through the C library and are unaffected, `fd.cloexec` included: its
 judge uses neither call.
 
-In a build with no C toolchain, where `worker` is packed under `/bin/fds`' name, `fd.cloexec ok` and
-`fds ok` both still print and say only that the exec and the wait worked — the stand-in exits with
-`worker`'s own code, which the battery accepts there as the rotation does.
+In a build with no C toolchain, where `worker` is packed under `/bin/fds`' name, the code has
+`fd.cloexec ok` and `fds ok` both still print and say only that the exec and the wait worked — the
+stand-in exits with `worker`'s own code, which the battery accepts there as the rotation does. That
+build has not been booted since the slice, so this is what the source says and not something a boot
+has shown.
 
 ### The end, and the keyboard's gate
 

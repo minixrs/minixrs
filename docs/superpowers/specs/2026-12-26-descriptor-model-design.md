@@ -93,7 +93,9 @@ on a default row" falls out: they inherit the battery's 0, 1 and 2, which the ba
 
 `[diag vfs] pm-exit reset closed=N` changes meaning with it: every exit now closes three inherited
 descriptors, so the line would print for every process. It becomes `pm-exit freed=N`, printed only
-when the exit dropped the **last** reference to N filps — a file its final holder never closed.
+when the exit dropped the **last** reference to N filps — a file its final holder never closed. As a
+marker, `pm-exit freed=1` is a prefix of `freed=10` to `freed=16`, which the old line was of nothing
+while a row held 8; it is left so, no boot exiting with ten files open.
 
 *Rejected:* rows that start empty, with `init` opening `/dev/console` three times (the honest UNIX
 shape, and a change to every boot-loaded user process for no behaviour a test could see; 7.12's
@@ -121,24 +123,33 @@ Not here: `O_APPEND` (needs the file's size — 7.4's `stat`; 7.6's `>>` is its 
 
 ### X5 — `VFS_DUP` (`VFS_RQ_BASE + 7`)
 
-One request for `dup`, `dup2` and `dup3`:
+One request for `dup2` and `dup3`. **It always names its target.** Plain `dup(fd)` is not this
+request: it is `VFS_FCNTL` with `F_DUPFD` and argument 0 (X6) — POSIX's own definition of `dup` —
+and `F_DUPFD_CLOEXEC` for a close-on-exec copy.
 
 | Payload | Constant            | Type | Meaning                                       |
 | ------- | ------------------- | ---- | --------------------------------------------- |
 | `0..4`  | `VFS_FD_OFF`        | i32  | the descriptor to duplicate                   |
-| `4..8`  | `VFS_DUP_NEWFD_OFF` | i32  | the target; `-1` = the lowest free (`dup`)    |
+| `4..8`  | `VFS_DUP_NEWFD_OFF` | i32  | the target: always a descriptor number        |
 | `8..12` | `VFS_DUP_FLAGS_OFF` | i32  | `0` or `O_CLOEXEC`; any other bit is `EINVAL` |
 
 Reply `m_type`: the new descriptor, or an errno.
 
 - The new descriptor references **the same filp** (`count + 1`); its close-on-exec flag is the
   request's, never the old descriptor's.
-- With a target: `EBADF` for a target outside `0..NR_FDS`; **`EINVAL` when the target equals the
-  source** (`dup3`'s rule — `dup2(fd, fd)` never reaches VFS: musl answers it itself after an
-  `F_GETFD`); an open target is closed first, silently, in the same request.
-- With `-1`: lowest free from 0 — see X6 for why 0, not 3 — and `EMFILE` when the row is full.
+- **No value of the target is special.** `EBADF` for a target outside `0..NR_FDS`, every negative
+  value included: musl issues `dup2(fd, -1)` and `dup3(fd, -1, f)` as `SYS_dup3(fd, -1, f)`, both
+  must fail with `EBADF`, and so `-1` cannot also mean "the lowest free descriptor".
+- **`EINVAL` when the target equals the source** (`dup3`'s rule — `dup2(fd, fd)` never reaches VFS:
+  musl answers it itself after an `F_GETFD`); an open target is closed first, silently, in the same
+  request.
 - **Errno precedence:** `EINVAL` (flags), `EBADF` (source), `EBADF` (target range), `EINVAL`
-  (target == source), `EMFILE`.
+  (target == source). `EMFILE` is not reachable: the request names its descriptor and searches for
+  none, so a full row does not stop it. `EMFILE` is `F_DUPFD`'s.
+
+As approved and first built, a target of `-1` meant "the lowest free descriptor" and `dup` was this
+request; the whole-branch review found what that does to `dup2(fd, -1)`
+([§7](#7-corrections-found-in-implementation), item 22).
 
 ### X6 — `VFS_FCNTL` (`VFS_RQ_BASE + 8`), and lowest-free from 0
 
@@ -150,16 +161,18 @@ Reply `m_type`: the new descriptor, or an errno.
 
 Commands, in `fcntl.rs` with musl's values: `F_DUPFD` (0) and `F_DUPFD_CLOEXEC` (1030) — a new
 reference at the lowest free descriptor **at or above** the argument, `EINVAL` for an argument
-outside `0..NR_FDS`, `EMFILE` when none is free; `F_GETFD` (1) and `F_SETFD` (2) — the descriptor's
-`FD_CLOEXEC` (1): the get answers it or 0, the set answers `OK`, and any other bit in a set is
-`EINVAL`; `F_GETFL` (3) — the filp's access mode. `F_GETFD` and `F_GETFL` ignore their argument, as
-Linux does. Every other command is `EINVAL`, `F_SETFL` included: there is no status flag yet that it
-could change. `EBADF` for a closed descriptor comes before the command is judged. The floor of
-`F_DUPFD` is judged on the whole 64-bit argument, so `1 << 32` is `EINVAL` and not floor 0.
+outside `0..NR_FDS`, `EMFILE` when none is free, and with argument 0 exactly `dup` (X5); `F_GETFD`
+(1) and `F_SETFD` (2) — the descriptor's `FD_CLOEXEC` (1): the get answers it or 0, the set answers
+`OK`, and any other bit in a set is `EINVAL`; `F_GETFL` (3) — the filp's access mode. `F_GETFD` and
+`F_GETFL` ignore their argument, as Linux does. Every other command is `EINVAL`, `F_SETFL` included:
+there is no status flag yet that it could change. `EBADF` for a closed descriptor comes before the
+command is judged. The floor of `F_DUPFD` is judged on the whole 64-bit argument, so `1 << 32` is
+`EINVAL` and not floor 0.
 
 **Allocation is lowest-free from 0 everywhere.** `alloc_in` skips 0–2 today ("nothing ever closes
 them"). `dup2` and `close(0)` make that false, and a shell redirects by exactly `close(1); open(…)`.
-`FIRST_FREE_FD` goes; `open`, `dup` and `F_DUPFD(0)` all take the lowest free descriptor.
+`FIRST_FREE_FD` goes; `open` and `F_DUPFD(0)` — which is `dup` — both take the lowest free
+descriptor. `VFS_DUP` allocates nothing: it is told where to land.
 
 ### X7 — `VFS_PM_FORK` (`VFS_RQ_BASE + 9`)
 
@@ -257,17 +270,19 @@ Additive: four request numbers (`NR_VFS_MSGS` 7 → 11), their payload offsets, 
 1. `fd.inherit` — open the scratch file, fork; the child writes 5 bytes through the inherited
    descriptor and exits; the parent reaps it and asks `lseek(fd, 0, SEEK_CUR)`. Marker `fd.inherit
    ok off=5`: **the phase file's proof for the slice**.
-2. `fd.dup` — `dup`, read 4 bytes through the copy, `lseek` on the original says 4; close the
-   original and the copy still reads; `dup2` onto an open descriptor replaces it; `F_DUPFD` with a
-   floor lands **exactly on** it. The copy is likewise required at exactly the original + 1 — both
-   stricter than "at or above", so that a VFS allocating from the wrong end fails. Marker `fd.dup
-   ok`.
+2. `fd.dup` — `dup` (sent as `F_DUPFD` with argument 0, X5), read 4 bytes through the copy, `lseek`
+   on the original says 4; close the original and the copy still reads; `dup2` onto an open
+   descriptor replaces it; `F_DUPFD` with a floor lands **exactly on** it. The copy is likewise
+   required at exactly the original + 1 — both stricter than "at or above", so that a VFS allocating
+   from the wrong end fails. Marker `fd.dup ok`.
 3. `fd.mode` — a read through `O_WRONLY` and a write through `O_RDONLY` are both `EBADF`, a
    zero-length one of each too, with a successful transfer the right way as the control; `F_GETFL`
    reports each mode. Marker `fd.mode ok`.
-4. `fd.deny` — the refusals of X5 and X6, counted: marker **`fd.deny ok n=19`**, the number
-   formatted from the two probe tables — three sent with the row full, sixteen with exactly one hole
-   in it. The row's size is found by filling it; `NR_FDS` is not imported.
+4. `fd.deny` — the refusals of X5 and X6, counted: marker **`fd.deny ok n=20`**, the number
+   formatted from the two probe tables — three sent with the row full, seventeen with exactly one
+   hole in it. Two of the twenty are a `VFS_DUP` whose target is `-1`, once in a full row and once
+   with the hole to land in: `EBADF` both times. The row's size is found by filling it; `NR_FDS` is
+   not imported.
 5. `fd.cloexec` — fork; the child opens one descriptor plain and one `O_CLOEXEC`, sets `FD_CLOEXEC`
    on a third with `F_SETFD`, and execs `/bin/fds check +<kept> -<gone> -<gone>`. All three are
    opened read-write, for the judge's reason below. Marker `fd.cloexec ok` for exit 0.
@@ -291,8 +306,9 @@ that is not open. The consequence is that a `+N` descriptor must be open **for w
 status is the verdict — 0, or a code naming the first argument that was wrong.
 
 **In the worker-fallback flavour** `/bin/fds` is the `worker` ELF, which accepts an argument block
-under that one name. `fd.cloexec ok` and `fds ok` then print having proved only an exec and a wait,
-as `spawn ok` does there.
+under that one name. By the code, `fd.cloexec ok` and `fds ok` then print having proved only an exec
+and a wait, as `spawn ok` does there. **That flavour was not booted with the slice**: this is what
+the code says, held by `worker`'s host tests, and not an observation.
 
 **The kernel's hold** has no line of its own that a healthy boot could print. Its proof is the
 mutation in §3.
@@ -326,7 +342,11 @@ Mutations, each observed to move its marker or recorded as "nothing moves" (the 
 the plan's ledger and above each marker in `tests/qemu-boot.expected`):
 
 - the reference increment in the fork copy removed — a child's exit frees the parent's filp:
-  `fd.inherit FAIL lseek rc=-9`, and `fd.mode FAIL` behind it on a freed filp reused; 11 host tests;
+  `fd.inherit FAIL lseek rc=-9`, and `fd.mode FAIL eof-rdonly rc=1` behind it; 11 host tests. Why
+  `fd.mode` moved was not established: `fd.inherit` then restored the scratch file only on success,
+  so its failure left five bytes for `fd.mode` to find, and a freed filp reused under a stale
+  descriptor would do it too. The restore is unconditional since the review-fix round, and the
+  mutation was not run again;
 - the close-on-exec sweep removed — `fd.cloexec FAIL judge status=0x6700`;
 - **the sweep closing every descriptor of a row that holds a marked one** — `fd.cloexec FAIL judge
   status=0x6600`, the descriptor that should have survived. (As first written, "the sweep closing
@@ -348,6 +368,9 @@ sent** was expected to move nothing on a healthy boot, since the race needs a pr
 of a few hundred instructions; it was not run, and the release-removed row above is what proves the
 hold exists.
 
+No boot was run between the commit that added the four requests and the one that made PM send them
+(plan ruling 10): nothing sent them in between, and the second commit's boots ran the same code.
+
 The four boots and both screen checks; the stubs-on full boot (PM's fork and exec paths change, and
 the stubs' exits are the case 6.6 debt 13 describes); the three-row flavour matrix, row 1 recorded
 red.
@@ -365,19 +388,19 @@ that adds `VFS_PM_FORK`.
 
 ## 5. Rulings to check
 
-| #   | Ruling                                                                                          | If wrong                                                                        |
-| --- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| X1  | `NR_FILPS` 128                                                                                  | A VFS-local constant                                                            |
-| X2  | Rows start as the console default; exit empties; `pm-exit reset closed=` becomes `freed=`       | `init` opens its console; one marker's commentary                               |
-| X3  | The access mode is enforced now, ahead of permissions                                           | One check removed; a caller that opened read-only and writes is found by a boot |
-| X4  | `O_CLOEXEC` only; `O_APPEND` waits for 7.6                                                      | 7.6 adds it either way                                                          |
-| X5  | One `VFS_DUP` for three calls; `dup2(fd, fd)` is the C library's                                | A second number is additive                                                     |
-| X6  | `F_DUPFD_CLOEXEC` is in; `F_SETFL` is `EINVAL`; allocation is lowest-free from 0                | Each is a `match` arm; the last is one constant restored                        |
-| X7  | VFS is told of a fork before the child is released, and a refusal fails the fork                | The send moves after the release and its result becomes a trace                 |
-| X8  | **The kernel freezes an exec'd process until PM releases it**, reusing `RTS_NO_PRIV`/`SET_USER` | A kernel revert and the after-the-fact notification, with its race written down |
-| X8  | A refused release kills the process                                                             | It stays frozen for the boot, holding a slot                                    |
-| X10 | The PM-only offsets are not emitted, as `VFS_PM_EXIT_PROC_OFF` is not                           | A header row                                                                    |
-| X11 | The proofs run once after the rotation; the C proof is a new program, `/bin/fds`                | Steps move into `spawn`; the image holds one program fewer                      |
+| #   | Ruling                                                                                                            | If wrong                                                                        |
+| --- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| X1  | `NR_FILPS` 128                                                                                                    | A VFS-local constant                                                            |
+| X2  | Rows start as the console default; exit empties; `pm-exit reset closed=` becomes `freed=`                         | `init` opens its console; one marker's commentary                               |
+| X3  | The access mode is enforced now, ahead of permissions                                                             | One check removed; a caller that opened read-only and writes is found by a boot |
+| X4  | `O_CLOEXEC` only; `O_APPEND` waits for 7.6                                                                        | 7.6 adds it either way                                                          |
+| X5  | One `VFS_DUP` for `dup2` and `dup3`, target always named; `dup` is `F_DUPFD` 0; `dup2(fd, fd)` is the C library's | A second number is additive                                                     |
+| X6  | `F_DUPFD_CLOEXEC` is in; `F_SETFL` is `EINVAL`; allocation is lowest-free from 0                                  | Each is a `match` arm; the last is one constant restored                        |
+| X7  | VFS is told of a fork before the child is released, and a refusal fails the fork                                  | The send moves after the release and its result becomes a trace                 |
+| X8  | **The kernel freezes an exec'd process until PM releases it**, reusing `RTS_NO_PRIV`/`SET_USER`                   | A kernel revert and the after-the-fact notification, with its race written down |
+| X8  | A refused release kills the process                                                                               | It stays frozen for the boot, holding a slot                                    |
+| X10 | The PM-only offsets are not emitted, as `VFS_PM_EXIT_PROC_OFF` is not                                             | A header row                                                                    |
+| X11 | The proofs run once after the rotation; the C proof is a new program, `/bin/fds`                                  | Steps move into `spawn`; the image holds one program fewer                      |
 
 ## 6. Out of scope
 
@@ -414,8 +437,8 @@ costs if it was wrong.
    is true of every caller there is, and is not enforced.
 10. **The PM-only offsets are not emitted**, and `O_KNOWN`'s value moves (X10; ruling 2). The spec
     left the first to be read from `VFS_PM_EXIT_PROC_OFF`.
-11. **`fd.deny` is `n=19`** — three probes with the row full and sixteen with one hole — and finds
-    the row's size by filling it (X11). The spec said `n=<N>`.
+11. **`fd.deny` is `n=20`** — three probes with the row full and seventeen with one hole — and finds
+    the row's size by filling it (X11). The spec said `n=<N>`; it was `n=19` until item 22.
 12. **`fd.dup` requires exact answers** — the copy at the original + 1, `F_DUPFD` on its floor (X11;
     ruling 20).
 13. **`fds check` takes `+N` and `-N`, and judges with a zero-length write** (X11; ruling 19), not
@@ -423,8 +446,9 @@ costs if it was wrong.
     is green against the unbumped fork.
 14. **`fds` has eight steps**, not the three the spec sketched (X11): `dup3`, `dupfd`, `setfd` and
     `getfl` each have a line, and `dup` and `dup2` are separate.
-15. **In the worker-fallback flavour `fd.cloexec ok` and `fds ok` prove only exec and wait** (X11;
-    ruling 21); `worker` learned to accept an argument block under the name `fds`.
+15. **In the worker-fallback flavour `fd.cloexec ok` and `fds ok` are expected to prove only exec
+    and wait** (X11; ruling 21); `worker` learned to accept an argument block under the name `fds`.
+    Derived from the code and `worker`'s host tests: that flavour was not booted with the slice.
 16. **The "sweep closes every descriptor" mutation is unobservable as worded** (§3): the battery is
     itself exec'd and goes mute. A row-scoped form replaced it.
 17. **`dup`'s close of an open target moves no boot marker** (§3); the spec guessed at `pm-exit
@@ -440,3 +464,28 @@ costs if it was wrong.
 21. **The C proof is red until the fork commit is pinned**, by the hand-off rule: `fds` was built
     and booted against the unbumped musl, where it stops at its first `dup` with `ENOSYS` — a line
     and an exit status — and the bump is the slice's last code step.
+22. **`VFS_DUP` always names its target, and `dup` is `F_DUPFD` with argument 0** (X5, X6, X11) —
+    found by the whole-branch review, before the C library was edited or anything released. The spec
+    made `-1` in `VFS_DUP_NEWFD_OFF` mean "the lowest free descriptor", and the build did so. But
+    musl issues `dup2(fd, -1)` and `dup3(fd, -1, f)` as `SYS_dup3(fd, -1, f)`, so both would have
+    succeeded as a plain `dup` where C requires `EBADF`. The in-band value is gone: any target
+    outside `0..NR_FDS` is `EBADF`, `EMFILE` is no longer reachable from `VFS_DUP`, and no
+    constant's value moved. `fd.deny` grew to `n=20` with two probes of exactly this, `fd.dup` and
+    the row fill dup through `F_DUPFD`, and `fds`'s `dup2` step requires `dup2(fd, -1)` to fail. *If
+    wrong:* a second request number for `dup`, additive.
+23. **Why `fd.mode` moved under the first mutation is not known** (§3) — found in review. The record
+    said "a freed filp reused"; `fd.inherit` not restoring its scratch file after a failure explains
+    the same line. The restore is now unconditional, and the mutation was not re-run.
+24. **The ABI names carried their finished contracts before the code served them** (X10, X12; ruling
+    1). `callnr.rs`'s doc comments described the four requests from the commit that added the
+    numbers, while VFS still answered `ENOSYS` to each; the spec did not say which came first. The
+    fork's hand-off reads those comments, which is why.
+25. **Three answers the spec left open** (X6, X8; ruling 3): `VFS_PM_EXEC` naming an endpoint with
+    no row is `EINVAL`, as `VFS_PM_FORK` is; `F_SETFD` answers `OK`; `F_GETFD` answers `FD_CLOEXEC`
+    or 0. Each is in its paragraph above.
+26. **`pm-exit freed=1` is a prefix of `freed=10` to `freed=16`** (X2; ruling 8). The spec renamed
+    the line without saying so; with rows of 16 a process exiting with ten or more files open
+    satisfies the marker too. Left: no boot does.
+27. **No boot between the four requests and their first sender** (§3; ruling 10). The plan asked for
+    one after the commit that added them; nothing sent them until the next commit, whose boots ran
+    the same code.

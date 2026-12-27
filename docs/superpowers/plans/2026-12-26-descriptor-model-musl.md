@@ -33,14 +33,21 @@ they land in `target/gen-c-headers/include/minixrs/`.
 Every offset is into the 96-byte payload. Use the existing `put_i32` and `put_u64` helpers; zero the
 message first.
 
-| Request     | Request payload                                                                                                                                | Reply                                     |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `VFS_DUP`   | `VFS_FD_OFF` (i32) the source; `VFS_DUP_NEWFD_OFF` (i32) the target, or `-1` for the lowest free; `VFS_DUP_FLAGS_OFF` (i32) `0` or `O_CLOEXEC` | `m_type` = the new descriptor or `-errno` |
-| `VFS_FCNTL` | `VFS_FD_OFF` (i32); `VFS_FCNTL_CMD_OFF` (i32); `VFS_FCNTL_ARG_OFF` (u64)                                                                       | `m_type` = the result or `-errno`         |
+| Request     | Request payload                                                                                                                               | Reply                                     |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `VFS_DUP`   | `VFS_FD_OFF` (i32) the source; `VFS_DUP_NEWFD_OFF` (i32) the target, always a descriptor number; `VFS_DUP_FLAGS_OFF` (i32) `0` or `O_CLOEXEC` | `m_type` = the new descriptor or `-errno` |
+| `VFS_FCNTL` | `VFS_FD_OFF` (i32); `VFS_FCNTL_CMD_OFF` (i32); `VFS_FCNTL_ARG_OFF` (u64)                                                                      | `m_type` = the result or `-errno`         |
 
-`VFS_DUP` with a target equal to the source answers `EINVAL` (`dup3`'s rule). `VFS_FCNTL` serves
-`F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD` and `F_GETFL`; every other command, `F_SETFL`
-included, is `EINVAL`. `VFS_OPEN` now accepts `O_CLOEXEC` in its flags and honours it.
+**`VFS_DUP` is `dup2` and `dup3` only: it always names its target.** No value of the target is
+special — anything outside the descriptor row, every negative number included, answers `EBADF` — and
+a target equal to the source answers `EINVAL` (`dup3`'s rule). It never answers `EMFILE`. **Plain
+`dup` is `VFS_FCNTL` with `F_DUPFD` and argument 0**, which is how POSIX defines it; a full row is
+`EMFILE` from there. (An earlier revision of this plan sent `dup` as `VFS_DUP` with a target of
+`-1`. That value is gone: `dup2(fd, -1)` reaches the shim as `SYS_dup3(fd, -1, 0)` and has to fail.)
+
+`VFS_FCNTL` serves `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD` and `F_GETFL`; every other
+command, `F_SETFL` included, is `EINVAL`. `VFS_OPEN` now accepts `O_CLOEXEC` in its flags and
+honours it.
 
 `VFS_PM_FORK` and `VFS_PM_EXEC` are in the header because the band's row list demands it. They are
 PM's alone and the shim must not send them.
@@ -50,11 +57,14 @@ PM's alone and the shim must not send them.
 All in `src/minixrs/_syscall.c` unless said otherwise. Follow the file's existing shape: one
 `static` function per syscall, a `case` in `__minixrs_syscall`, results through `call()`.
 
-1. **`SYS_dup(fd)`** → `VFS_DUP` with the target `-1` and flags 0.
+1. **`SYS_dup(fd)`** → `VFS_FCNTL` with the command `F_DUPFD` and the argument 0 — the same message
+   `fcntl(fd, F_DUPFD, 0)` sends, so the case can call the `fcntl` one. **Not `VFS_DUP`**: that
+   request has no "no target" value.
 2. **`SYS_dup3(old, new, flags)`** → `VFS_DUP` with all three passed through untranslated. Do not
-   pre-check anything: VFS owns the errnos and their precedence. (`dup2` needs no case — aarch64 has
-   no `SYS_dup2`, and musl's `dup2` is `dup3` with flags 0, answering `old == new` itself after an
-   `F_GETFD`.)
+   pre-check anything: VFS owns the errnos and their precedence. That includes a negative `new` —
+   `dup2(fd, -1)` arrives here as `dup3(fd, -1, 0)` — which is VFS's `EBADF`, so there is still
+   nothing to check first. (`dup2` needs no case — aarch64 has no `SYS_dup2`, and musl's `dup2` is
+   `dup3` with flags 0, answering `old == new` itself after an `F_GETFD`.)
 3. **`SYS_fcntl(fd, cmd, arg)`** → `VFS_FCNTL`, `cmd` and `arg` passed through untranslated, `arg`
    widened to `u64`. No command list in the shim: an unknown command is VFS's `EINVAL`, which is
    what musl's `F_DUPFD_CLOEXEC` and `F_GETOWN` fallbacks expect of an old kernel.

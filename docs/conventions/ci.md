@@ -578,17 +578,19 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
   name of every C program (`hello`, `fileio`, `args`, `spawn` and, since slice 7.1, `fds`), so the C
   programs' own markers cannot appear. Exactly **twenty-five** expected markers went missing and
-  nothing else when this row was last run, before `fds` existed (slice 7.1 adds to them — see the
-  end of this bullet) — on a [fed](./build-and-boot.md#fed-boots), typed boot; one that lacks its
-  feeder or its dumper loses the host-helped lines of [Markers](./testing-and-markers.md#markers) on
-  top — `hello`'s five (`hello: Hello from C!`, `hello: stderr works`, `hello: errno ok`, `iov-end`,
-  `hello: iov ok match=1`), `fileio`'s ten (`fileio: read ok`, `lseek ok`, `lseek deny ok`, `readv
-  ok`, `fresh-buf ok`, `seek-hole ok`, `brk ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two
-  (`args: argc=1 argv[0]=args`, `args: two-file ok sum=350`), VFS's `[diag vfs] pm-exit freed=1`
-  (`pm-exit reset closed=1` until slice 7.1 renamed it), since `worker` exits with no file of its
-  own left open, and the seven pre-Phase-7 chunk 8 added: `spawn`'s five lines (`ppid ok`, `exited
-  status=4`, `wnohang ok`, `killed sig=15`, `denials ok n=5`), `args`'s four-argument line and the
-  kernel's `[exec] argc=4 envc=1`. `battery: spawn ok` still prints, because the battery accepts the
+  nothing else when this row was last run, before `fds` existed (slice 7.1 changes the set, by the
+  code: eight more and one fewer — see the next bullet) — on a [fed](./build-and-boot.md#fed-boots),
+  typed boot; one that lacks its feeder or its dumper loses the host-helped lines of
+  [Markers](./testing-and-markers.md#markers) on top — `hello`'s five (`hello: Hello from C!`,
+  `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok match=1`), `fileio`'s ten
+  (`fileio: read ok`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf ok`, `seek-hole ok`, `brk
+  ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two (`args: argc=1 argv[0]=args`, `args:
+  two-file ok sum=350`), VFS's `[diag vfs] pm-exit freed=1` (`pm-exit reset closed=1` until slice
+  7.1 renamed it), since `worker` exits with no file of its own left open (true of that run; since
+  slice 7.1 one `worker` does exit holding a file, and the line is expected back — the next bullet),
+  and the seven pre-Phase-7 chunk 8 added: `spawn`'s five lines (`ppid ok`, `exited status=4`,
+  `wnohang ok`, `killed sig=15`, `denials ok n=5`), `args`'s four-argument line and the kernel's
+  `[exec] argc=4 envc=1`. `battery: spawn ok` still prints, because the battery accepts the
   stand-in's exit code there as the rotation does. The five exec-trace markers that name the C
   programs still match — `name=hello src=grant entry=`, `name=fileio src=grant entry=`, `name=args
   src=grant entry=`, `[ksys SYS_EXEC] target=26 name=fileio` and `[ksys SYS_EXEC] target=27
@@ -624,7 +626,14 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
     `worker` is the one stand-in that accepts an argument block, under the name `fds`, and the
     battery accepts its exit code — so there they prove only the exec and the wait; the other five
     descriptor lines (`fd.inherit`, `fd.dup`, `fd.mode`, `fd.deny`, `vfs.pm`) are raw IPC and do not
-    depend on the flavour.
+    depend on the flavour. **And the row no longer loses `[diag vfs] pm-exit freed=1`**:
+    `fd.cloexec`'s child execs `/bin/fds`, which here is `worker`; the exec's sweep closes the two
+    marked descriptors, and the stand-in — which closes nothing — exits still holding the third, on
+    an open file no other process references, so VFS prints the line for that exit. (The real judge
+    closes the survivor before it exits, which is why the musl and SDK rows get the line from
+    `fileio` alone.) By the code the row's missing set is therefore the twenty-five, less that one,
+    plus `fds`'s eight: **25 − 1 + 8 = 32**, and no forbidden line. **Derived from the code and not
+    yet observed**: row 3 has not been booted since the slice.
   - *Row 2* is red by design until `external/musl` pins the fork's `dup`/`dup3`/`fcntl` commit
     ([the hand-off](../superpowers/plans/2026-12-26-descriptor-model-musl.md)): observed on
     2026-12-26, a fed and typed musl-flavour boot failed exactly ten of 325 checks — eight `MISSING`

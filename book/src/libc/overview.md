@@ -113,7 +113,7 @@ switches on the Linux number and issues the corresponding server round-trip:
 | `openat`             | `VFS_OPEN` (see [Files and memory](#files-and-memory-from-c))          |
 | `close`              | `VFS_CLOSE`                                                            |
 | `lseek`              | `VFS_LSEEK`                                                            |
-| `dup` *              | `VFS_DUP` with no target (see [Descriptors](#descriptors))             |
+| `dup` *              | `VFS_FCNTL`: `F_DUPFD`, argument 0 (see [Descriptors](#descriptors))   |
 | `dup3` *             | `VFS_DUP`, all three arguments passed through; `dup2` is musl's `dup3` |
 | `fcntl` *            | `VFS_FCNTL`, command and argument passed through                       |
 | `brk`                | `VM_BRK`, with Linux's return convention                               |
@@ -230,7 +230,8 @@ freed=1`). Each step prints its own `minix.rs fileio: … ok` marker; the list l
 `tests/qemu-boot.expected`. Every run truncates and rewrites `/etc/seekhole`, so the battery keeps
 at most one `fileio` alive at a time — each round of its rotation forks one and reaps the whole
 round before the next — while still running `hello`, `fileio` and `args` side by side within a
-round. (`spawn` and `fds` each run once, after the rotation.)
+round. (`spawn` runs once, after the rotation; `fds` is exec'd twice after it, once as the judge of
+the battery's close-on-exec probe and once as the proof.)
 
 Two kernel defects surfaced while building it, and both were fixed in this chunk because they hit
 every user process, not just fileio. The kernel never saved the user **thread pointer**
@@ -348,11 +349,14 @@ now accepts the bit. The access mode is enforced. None of that needed a line of 
 
 What the hand-off specifies, and so what the calls are once it is pinned:
 
-- **`dup(fd)`** is `VFS_DUP` with no target: the lowest free descriptor, on the same open file.
+- **`dup(fd)`** is `VFS_FCNTL` with `F_DUPFD` and argument 0 — the lowest free descriptor, on the
+  same open file, which is how POSIX defines `dup`. It is not `VFS_DUP`: that request always names
+  its target.
 - **`dup3(old, new, flags)`** is `VFS_DUP` with all three passed through. The shim pre-checks
-  nothing; VFS owns the errnos and their order. **`dup2`** has no case of its own — aarch64 has no
-  `dup2` syscall, and musl's `dup2` is `dup3` with no flags, answering `old == new` itself after an
-  `F_GETFD` (VFS says `EINVAL` to that, which is `dup3`'s rule).
+  nothing; VFS owns the errnos and their order, a `new` that is no descriptor included — `dup2(fd,
+  -1)` arrives as `dup3(fd, -1, 0)` and VFS answers `EBADF`. **`dup2`** has no case of its own —
+  aarch64 has no `dup2` syscall, and musl's `dup2` is `dup3` with no flags, answering `old == new`
+  itself after an `F_GETFD` (VFS says `EINVAL` to that, which is `dup3`'s rule).
 - **`fcntl(fd, cmd, arg)`** is `VFS_FCNTL` with the command and the argument passed through. VFS
   serves `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD` and `F_GETFL`; every other command is
   `EINVAL` — `F_SETFL` and the file locks included.

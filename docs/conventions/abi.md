@@ -256,19 +256,25 @@ new numbers in free slots of the VFS band and new values in `fcntl.rs`. No exist
 
 - **Four requests, `VFS_RQ_BASE + 7..=10`, bumping `NR_VFS_MSGS` 7→11.**
 
-  | Number  | Request       | Payload                                                                                                                                        | Reply `m_type`                    |
-  | ------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-  | `0x807` | `VFS_DUP`     | `VFS_FD_OFF` (0, i32) the source; `VFS_DUP_NEWFD_OFF` (4, i32) the target, `-1` = lowest free; `VFS_DUP_FLAGS_OFF` (8, i32) `0` or `O_CLOEXEC` | the new descriptor, or an errno   |
-  | `0x808` | `VFS_FCNTL`   | `VFS_FD_OFF` (0, i32); `VFS_FCNTL_CMD_OFF` (4, i32); `VFS_FCNTL_ARG_OFF` (8, u64, 8-aligned)                                                   | the command's result, or an errno |
-  | `0x809` | `VFS_PM_FORK` | `VFS_PM_FORK_PARENT_OFF` (0, i32) and `VFS_PM_FORK_CHILD_OFF` (4, i32), endpoints                                                              | `OK` or an errno                  |
-  | `0x80A` | `VFS_PM_EXEC` | `VFS_PM_EXEC_PROC_OFF` (0, i32), an endpoint                                                                                                   | `OK` or an errno                  |
+  | Number  | Request       | Payload                                                                                                                                                | Reply `m_type`                    |
+  | ------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------- |
+  | `0x807` | `VFS_DUP`     | `VFS_FD_OFF` (0, i32) the source; `VFS_DUP_NEWFD_OFF` (4, i32) the target, always a descriptor number; `VFS_DUP_FLAGS_OFF` (8, i32) `0` or `O_CLOEXEC` | the new descriptor, or an errno   |
+  | `0x808` | `VFS_FCNTL`   | `VFS_FD_OFF` (0, i32); `VFS_FCNTL_CMD_OFF` (4, i32); `VFS_FCNTL_ARG_OFF` (8, u64, 8-aligned)                                                           | the command's result, or an errno |
+  | `0x809` | `VFS_PM_FORK` | `VFS_PM_FORK_PARENT_OFF` (0, i32) and `VFS_PM_FORK_CHILD_OFF` (4, i32), endpoints                                                                      | `OK` or an errno                  |
+  | `0x80A` | `VFS_PM_EXEC` | `VFS_PM_EXEC_PROC_OFF` (0, i32), an endpoint                                                                                                           | `OK` or an errno                  |
 
-  `VFS_DUP` is `dup`, `dup2` and `dup3` in one request; a target equal to the source is `EINVAL`
-  (`dup3`'s rule — `dup2(fd, fd)` is the C library's to answer). `VFS_FCNTL` serves `F_DUPFD`,
-  `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD` and `F_GETFL`, and answers `EINVAL` to every other
-  command, `F_SETFL` included. `VFS_PM_FORK` and `VFS_PM_EXEC` are **PM-only** (`EPERM` otherwise,
-  off the kernel-stamped `m_source`), like `VFS_PM_EXIT`. Each request's errnos and their precedence
-  are in its doc comment in `callnr.rs`, which is their one home.
+  `VFS_DUP` is `dup2` and `dup3`, and **always names its target**: a target outside the row is
+  `EBADF`, every negative value included, and a target equal to the source is `EINVAL` (`dup3`'s
+  rule — `dup2(fd, fd)` is the C library's to answer). **Plain `dup` is `VFS_FCNTL` with `F_DUPFD`
+  and argument 0**, POSIX's definition of it. (The slice first gave `VFS_DUP` a target of `-1`
+  meaning "the lowest free descriptor"; review removed it before anything was released, because musl
+  issues `dup2(fd, -1)` as `SYS_dup3(fd, -1, 0)` and C requires `EBADF` there. **A payload field
+  that carries a caller's own argument has no spare value for a sentinel** — every value of it is
+  something a C program can pass.) `VFS_FCNTL` serves `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`,
+  `F_SETFD` and `F_GETFL`, and answers `EINVAL` to every other command, `F_SETFL` included.
+  `VFS_PM_FORK` and `VFS_PM_EXEC` are **PM-only** (`EPERM` otherwise, off the kernel-stamped
+  `m_source`), like `VFS_PM_EXIT`. Each request's errnos and their precedence are in its doc comment
+  in `callnr.rs`, which is their one home.
 - **New values in `kernel-shared::fcntl`, all musl's aarch64 numbers:** `O_CLOEXEC` (`0o2000000`),
   which joins `O_KNOWN`; the commands `F_DUPFD` (0), `F_GETFD` (1), `F_SETFD` (2), `F_GETFL` (3) and
   `F_DUPFD_CLOEXEC` (1030); and `FD_CLOEXEC` (1). They are musl's because the shim passes `openat`'s
