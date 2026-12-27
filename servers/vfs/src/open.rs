@@ -282,9 +282,8 @@ mod tests {
 
     #[test]
     fn o_cloexec_is_accepted_and_reported_beside_every_mode() {
-        // Slice 7.1 (X4): a descriptor has somewhere to keep the flag now, so
-        // the refusal the slice's first commit put here is gone. It is reported
-        // — not merely tolerated — and it changes nothing else in the answer.
+        // Slice 7.1 (X4): `O_CLOEXEC` is reported — not merely tolerated — and
+        // it changes nothing else in the answer.
         for mode in [O_RDONLY, O_WRONLY, O_RDWR] {
             assert_eq!(
                 validate_flags(mode | O_CLOEXEC),
