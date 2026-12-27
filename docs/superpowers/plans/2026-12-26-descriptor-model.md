@@ -72,9 +72,11 @@ Each ends in its own commit and is reviewed against the spec before the next sta
    a successful exec sets `RTS_NO_PRIV` and leaves the target off the run queue. `servers/pm`:
    `handle_fork` sends `VFS_PM_FORK` between `SCHEDULING_START` and the release; after a successful
    `SYS_EXEC`, `VFS_PM_EXEC`, `VM_EXEC`, then `PRIVCTL_SET_USER`, a refused release ending in
-   `terminate`; `terminate` reads `VFS_PM_EXIT`'s answer. The three `FAIL` lines into the forbidden
-   files. *Proof:* default boot, stubs boot and the stubs-on full boot with existing markers; the
-   release-removed mutation observed to hang the first exec, then reverted.
+   `terminate`; `terminate` reads `VFS_PM_EXIT`'s answer. Task 3's bridge goes in this commit: the
+   `fd::restore_default` call in `do_pm_exit`, the helper, its tests and its module-note paragraph.
+   The three `FAIL` lines into the forbidden files. *Proof:* default boot, stubs boot and the
+   stubs-on full boot with existing markers; the release-removed mutation observed to hang the first
+   exec, then reverted.
 6. **The battery's probes.** `fd.inherit`, `fd.dup`, `fd.mode`, `fd.deny`, `vfs.pm`, after the
    rotation beside `spawn`; their lines into the marker files with commentary. `fd.cloexec` waits
    for task 7's program. *Proof:* the new markers on a default boot; spec §3's VFS mutations.
@@ -91,18 +93,23 @@ Each ends in its own commit and is reviewed against the spec before the next sta
 
 ## Ledger
 
-| Task | Commit     | Notes                                                                                                                                                                                                                        |
-| ---- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | `5d3e5f33` | Host tests, `gen-c-headers`, clippy and doc gates pass; no boot. The battery's VFS `ENOSYS` probe is band-relative (`VFS_RQ_BASE + NR_VFS_MSGS`) and needed no edit. Doc comments describe the slice's end state (ruling 1). |
-| 2    | this one   | The two hand-off plans.                                                                                                                                                                                                      |
+| Task | Commit     | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | `5d3e5f33` | Host tests, `gen-c-headers`, clippy and doc gates pass; no boot. The battery's VFS `ENOSYS` probe is band-relative (`VFS_RQ_BASE + NR_VFS_MSGS`) and needed no edit. Doc comments describe the slice's end state (ruling 1).                                                                                                                                                                                                                                                                                            |
+| 2    | this one   | The two hand-off plans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 3    | `22be5dcd` | 160 VFS host tests; six host mutations each failed tests; default boot PASS, 291 markers, `typed=yes scrolled=yes`; `pm-exit freed=1` seen three times. **The plan was the defect:** exit-empties (X2) without PM's fork notification (task 5) leaves a recycled fork slot with no console — the literal version failed the boot (`rotation FAIL round=2`). Bridged by `fd::restore_default`, which task 5 deletes (ruling 5). The parked-read-then-exit order has no host test: it is two adjacent calls in `main.rs`. |
 
 ## Rulings
 
 Decisions made during the build, each with its cost if wrong. The spec's own are in its §5.
 
-| # | Ruling                                                                                                                                              | If wrong                          |
-| - | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| 1 | Task 1's `callnr.rs` doc comments state the finished contracts, though VFS answers the four `ENOSYS` until tasks 3–4: the fork hand-off reads them. | A few doc lines                   |
-| 2 | `O_KNOWN`'s value changes with `O_CLOEXEC`; D8's "no value moves" is read as not covering a derived mask no C header emits.                         | Nothing to undo; a wording ruling |
-| 3 | `VFS_PM_EXEC` naming an endpoint with no row is `EINVAL`, as `VFS_PM_FORK` is; `F_SETFD` answers `OK`, `F_GETFD` answers `FD_CLOEXEC` or 0.         | A doc comment and a `match` arm   |
-| 4 | The DS and SEF range tests, left at four VFS requests since 5.8, now loop over all eleven.                                                          | A test-only revert                |
+| # | Ruling                                                                                                                                                                                                                                 | If wrong                              |
+| - | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| 1 | Task 1's `callnr.rs` doc comments state the finished contracts, though VFS answers the four `ENOSYS` until tasks 3–4: the fork hand-off reads them.                                                                                    | A few doc lines                       |
+| 2 | `O_KNOWN`'s value changes with `O_CLOEXEC`; D8's "no value moves" is read as not covering a derived mask no C header emits.                                                                                                            | Nothing to undo; a wording ruling     |
+| 3 | `VFS_PM_EXEC` naming an endpoint with no row is `EINVAL`, as `VFS_PM_FORK` is; `F_SETFD` answers `OK`, `F_GETFD` answers `FD_CLOEXEC` or 0.                                                                                            | A doc comment and a `match` arm       |
+| 4 | The DS and SEF range tests, left at four VFS requests since 5.8, now loop over all eleven.                                                                                                                                             | A test-only revert                    |
+| 5 | Between tasks 3 and 5 `VFS_PM_EXIT` empties the row and then re-seeds 0, 1 and 2 on the console (`fd::restore_default`), so a recycled slot looks as it did before the slice. Task 5 removes the call, the helper and its three tests. | A red boot for two tasks instead      |
+| 6 | A full row is `EMFILE` before a full filp table is `ENFILE`; the descriptor is found before a filp is taken.                                                                                                                           | Two lines and a test                  |
+| 7 | The access mode is judged before the length too, so a zero-length read through `O_WRONLY` is `EBADF`, not 0.                                                                                                                           | Fold the check back into the handlers |
+| 8 | `pm-exit freed=1` is a prefix of `freed=10`…`16` as a marker; left, since no boot leaks ten files.                                                                                                                                     | A trailing token on the line          |
