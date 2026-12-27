@@ -80,7 +80,7 @@ const ARGV0_NAMES: [&[u8]; 6] = [b"worker", b"hello", b"fileio", b"args", b"spaw
 
 /// The one name this image is exec'd under **with an argument block**: the
 /// battery's `fd.cloexec` probe (slice 7.1) execs `/bin/fds` as `fds check
-/// <kept> <gone> <gone>`, and in the sysroot-absent fallback `/bin/fds` is this
+/// +<kept> -<gone> -<gone>`, and in the sysroot-absent fallback `/bin/fds` is this
 /// ELF. Under this name, and no other, [`validate`] accepts an `argc` above 1
 /// and walks the vectors by it; without that the fallback boot would print
 /// `stack FAIL` and `fd.cloexec FAIL`, both forbidden, for a frame that is

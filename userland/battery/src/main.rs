@@ -2180,9 +2180,10 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 /// parked for good. Nothing is runnable then, so the boot is at rest; `init`
 /// prints no verdict.
 ///
-/// The exit is with every descriptor closed: each probe above closes what it
-/// opens, so VFS's exit reset finds nothing of the battery's to close and
-/// `[diag vfs] pm-exit reset closed=1` stays `fileio`'s line to earn.
+/// The exit is with every descriptor it opened closed: each probe above
+/// closes what it opens, so when VFS empties the battery's row no open file
+/// loses its last reference — the console's is `init`'s too — and `[diag vfs]
+/// pm-exit freed=1` stays `fileio`'s line to earn.
 ///
 /// A `wait()` that fails while a proof child is still on the books prints
 /// `minix.rs battery: end FAIL wait rc=-<N>` and exits with [`ENDED_EARLY`]
@@ -2237,11 +2238,13 @@ fn may_say_kbd_wait(proofs: &ProofChildren, abandoned: bool) -> bool {
 
 // ----- Slice 6.5: the console read proof ------------------------------------
 
-/// Standard input, pre-opened by VFS to the console like fds 1 and 2
-/// (`servers/vfs/src/fd.rs`'s `DEFAULT_ROW`). A forked child does not inherit
-/// its parent's descriptors — it is born with the same default row — so fd 0
-/// is the console in the proof child for the same reason it is in the battery
-/// and in `init`.
+/// Standard input: the console, like fds 1 and 2. `init`'s row is one of the
+/// defaults VFS builds at boot (`servers/vfs/src/fd.rs`, `Table::new`), and
+/// since slice 7.1 a forked child has its parent's descriptors, so fd 0 is
+/// the console in the battery and in its proof child by inheritance from
+/// `init` — one open file, shared all the way down. (Until then a child was
+/// born with a fresh default row, and the answer was the same for another
+/// reason.)
 #[cfg_attr(test, allow(dead_code))]
 const STDIN: i32 = 0;
 
@@ -2704,7 +2707,8 @@ fn fork_hvc0_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
 ///
 /// Six steps, each with its own `step=` name in the failure line, all through
 /// one descriptor (spec C11 lists five; **close** was added when a child that
-/// exited with the node open made `pm-exit reset closed=1` vacuous):
+/// exited with the node open made `pm-exit reset closed=1` — `pm-exit freed=1`
+/// since slice 7.1 — vacuous):
 ///
 /// 1. **open** [`DEV_HVC0_PATH`](minixrs_kernel_shared::callnr::DEV_HVC0_PATH),
 ///    read-write.
@@ -2760,10 +2764,11 @@ fn hvc0_probe_child(pm: Endpoint, vfs: Endpoint) -> ! {
     }
     let verdict = hvc0_steps(vfs, fd);
     // Closed on every path, pass or fail, and before the verdict is printed.
-    // A process that exits with a descriptor open makes VFS print `[diag vfs]
-    // pm-exit reset closed=1` — the line `fileio` earns by leaking one on
-    // purpose, during the rotation. This child exiting with its descriptor
-    // open would print that line first and leave fileio's proof vacuous
+    // A process that exits holding the last reference to an open file makes
+    // VFS print `[diag vfs] pm-exit freed=1` (`pm-exit reset closed=1` until
+    // slice 7.1) — the line `fileio` earns by leaking one on purpose, during
+    // the rotation. This child exiting with its descriptor open would print
+    // that line first and leave fileio's proof vacuous
     // (seen in slice 6.6, when the rotation ran for the whole boot: the
     // marker moved from ~63% of a fed disk log to 3.6%, minutes early).
     let closed = vfs_close(vfs, fd);
@@ -3127,9 +3132,10 @@ fn fs_demo(vfs: Endpoint) {
 /// Prove the descriptor allocator: lowest free, and freed by `close`.
 ///
 /// The numbers are absolute rather than relative because they are a *contract*:
-/// fds 0/1/2 are pre-opened in every process, so the first `open` must be 3. An
-/// allocator scanning from the wrong end would return 7 here and pass any
-/// "did I get a descriptor" check.
+/// the battery holds 0, 1 and 2 — the console, inherited from `init` — and
+/// nothing else when this runs, so the first `open` must be 3. An allocator
+/// scanning from the wrong end would return the top of the row here and pass
+/// any "did I get a descriptor" check.
 ///
 /// The re-open is what makes `close` observable at all — without it a `close` that
 /// did nothing would look identical.
@@ -4546,9 +4552,10 @@ fn vfs_open_flags(vfs: Endpoint, path: &str, flags: i32) -> i32 {
 
 /// `open(path, O_RDWR)` through VFS — every existing caller's intent.
 ///
-/// `O_RDWR` rather than 0: the access mode is accepted and ignored by VFS, so
-/// either works, and naming the one that matches what the battery then does with
-/// the descriptor keeps a non-zero access mode on the live path.
+/// `O_RDWR` rather than 0 (`O_RDONLY`): since slice 7.1 VFS enforces the
+/// access mode, so a caller that writes through what this returns needs it —
+/// a read-only open would have the write answered `EBADF`. (Until then the
+/// mode was accepted and ignored and either worked.)
 #[cfg_attr(test, allow(dead_code))]
 fn vfs_open(vfs: Endpoint, path: &str) -> i32 {
     vfs_open_flags(vfs, path, O_RDWR)

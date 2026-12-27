@@ -55,8 +55,11 @@ including the table of calls it routes.
 A C program can start another one. `fork`, `execve` with arguments and an environment, `waitpid` and
 `kill` each have a case in the dispatch onto PM, which since the preparation for Phase 7's shell
 serves a `wait` for one child, a `kill`, and an `exec` whose arguments the kernel lays out on the
-new stack ([Processes](libc/overview.md#processes)). What is still missing for a shell is beyond
-those four: signal handlers, pipes and `dup`, a working directory, and a terminal's job control.
+new stack ([Processes](libc/overview.md#processes)). Phase 7's first slice (7.1) gave VFS the
+descriptor model a shell redirects with — a forked child shares its parent's open files, `dup` and
+close-on-exec exist ([Descriptors](libc/overview.md#descriptors), which also says which of it the
+pinned C library reaches yet). What is still missing for a shell is beyond those: signal handlers,
+pipes, a working directory, and a terminal's job control.
 
 ## File systems
 
@@ -66,12 +69,11 @@ and truncate to VFS over the `FS_*` request band, and VFS stages executables thr
 boots from, served by `virtio-blk`; there is no second root (see [Boot](boot/overview.md)).
 
 Ahead, in Phase 7: the requests a shell and its commands need (`stat`, directory reads, `unlink`,
-`mkdir`, `rename`), a working directory, descriptors shared across `fork`, pipes, signal handlers
-and job control, a line discipline, a wall clock, and uids with permission checks — under a shell
-and tools written in Rust (the slices are in the Phase 7 tracker, `docs/plans/phase-7-userland.md`).
-**PFS** — the Pipe File System, MINIX 3's in-memory server for pipes and FIFOs — is a placeholder
-crate with a reserved boot slot; Phase 7's design puts pipes there, with VFS owning the descriptors
-and the blocking.
+`mkdir`, `rename`), a working directory, pipes, signal handlers and job control, a line discipline,
+a wall clock, and uids with permission checks — under a shell and tools written in Rust (the slices
+are in the Phase 7 tracker, `docs/plans/phase-7-userland.md`). **PFS** — the Pipe File System, MINIX
+3's in-memory server for pipes and FIFOs — is a placeholder crate with a reserved boot slot; Phase
+7's design puts pipes there, with VFS owning the descriptors and the blocking.
 
 ## Device drivers
 

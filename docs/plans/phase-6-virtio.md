@@ -1451,10 +1451,15 @@ ledger's, each with what it costs if it was wrong.
     nothing caps the re-posts per interrupt.
 12. **A feed cut short can leave bytes in `target/hvc0.in`** that reach the next *unfed* local boot,
     whose `/dev/hvc0` child may then print `hvc0 FAIL` (owner: with debt 1). Only fed boots drain.
-13. **PM discards the result of its `VFS_PM_EXIT` send** (owner: whoever next touches PM's exit
+13. ~~**PM discards the result of its `VFS_PM_EXIT` send** (owner: whoever next touches PM's exit
     path). With `grant_test` first, a process that dies while VFS is blocked sending to PM gets its
     exit SENDREC refused instead, and VFS never resets that descriptor row. Harmless for a boot
-    stub, which holds none.
+    stub, which holds none.~~ **Paid by slice 7.1** (`0261cbed`, 2026-12-26): `terminate` reads the
+    answer and prints `[diag pm] vfs.exit FAIL e=… rc=…`, forbidden, for anything but `OK`; the
+    zombie and the wake follow all the same. The refusal itself can still happen in that window — it
+    now says so, and the row it leaves is overwritten by the slot's next fork (`VFS_PM_FORK`). The
+    fork rollback that tells VFS of a child it has already filled a row for reads its answer the
+    same way (`7a2cf7a9`).
 14. **`kernel/src/proc/table.rs` still says only `vblk` has a boot module** (owner: the next slice
     that touches the kernel). Left alone to keep `kernel/src` unchanged by this slice. **Paid by
     6.7**, which corrected the comment in the commit that added the kernel's framebuffer code.

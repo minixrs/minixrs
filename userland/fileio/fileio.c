@@ -903,14 +903,20 @@ out:
 }
 
 /*
- * The exit-reset leak (design M16), LAST: open /etc/motd and exit without
- * closing it. VFS's exit reset then closes exactly this one descriptor and
- * says so -- `[diag vfs] pm-exit reset closed=1` -- which is the proof that PM
- * told VFS about the exit at all.
+ * The exit leak (design M16), LAST: open /etc/motd and exit without closing
+ * it. Told of the exit by PM, VFS empties this process's descriptor row,
+ * finds that exactly one open file lost its last reference, and says so --
+ * `[diag vfs] pm-exit freed=1` -- which is the proof that PM told VFS about
+ * the exit at all. (Until slice 7.1 the row was reset to the console's three
+ * and the line was `pm-exit reset closed=1`, counting descriptors. It counts
+ * open FILES now: the three console descriptors this process was born with
+ * are references its parent still holds, and closing them frees nothing.)
  *
- * The descriptor must be 3, the lowest above the console's 0/1/2: open
- * returns the lowest free descriptor, so anything higher means an earlier
- * check leaked one, and VFS's count would be judging that leak too.
+ * The descriptor must be 3: this program holds 0, 1 and 2 -- the console,
+ * inherited -- and open returns the lowest free descriptor, so anything
+ * higher means an earlier check leaked one, and VFS's count would be judging
+ * that leak too. The name below is this file's own; VFS has no such constant
+ * and allocates from 0.
  *
  * Mutation: PM not sending VFS_PM_EXIT makes the diag line vanish.
  */
@@ -950,7 +956,7 @@ int main(void)
 	check_mmap();
 	check_malloc();
 
-	/* Last: one descriptor deliberately left open for VFS's exit reset. */
+	/* Last: one descriptor deliberately left open for VFS to find at exit. */
 	leak_one_descriptor();
 	return 0;
 }

@@ -5,10 +5,11 @@
 //!
 //! **The Linux/musl values**, for decision D7's reason applied to a second ABI:
 //! musl's `open()` passes its own `O_CREAT` straight to the syscall, so matching
-//! the numbers means the `__minixrs_syscall` shim will need no translation table
-//! when it grows `openat`. Today's only client is `userland/battery`, which is Rust
-//! — the choice is forward-looking, and that is the honest framing, not a claim
-//! that C uses it now.
+//! the numbers means the `__minixrs_syscall` shim needs no translation table:
+//! its `openat` case passes the flags through as they are. (When slice 5.10b
+//! chose the values the only client was `userland/battery`, which is Rust, and
+//! the choice was forward-looking; the shim has had `openat` since pre-Phase-6
+//! chunk 5, and the C programs under `userland/` open files through it.)
 //!
 //! **Not emitted by `tools/gen-c-headers`**, exactly like the `AT_*` auxv values
 //! slice 5.5 added: musl's own `fcntl.h` defines these, and a second definition

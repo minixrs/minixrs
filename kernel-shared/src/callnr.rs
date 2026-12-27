@@ -2134,7 +2134,8 @@ pub const VM_FORK: i32 = VM_RQ_BASE + 4;
 /// error — and, since slice 7.1, **before** PM releases the process the kernel
 /// left frozen, so the new image never runs against the old image's regions.
 /// Doing the bookkeeping first would mean unwinding it on every failed
-/// exec, and the battery's exec denials fire eight of those every boot.
+/// exec, and the battery's exec denials fire hundreds of those every boot
+/// (one refusal alone is sent 256 times).
 pub const VM_EXEC: i32 = VM_RQ_BASE + 5;
 
 /// `VM_EXEC` payload: target endpoint (i32).

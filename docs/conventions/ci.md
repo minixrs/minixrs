@@ -576,55 +576,74 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
   selector never reaches the sysroot, so moving it aside alone re-runs the SDK row — 5.10a nearly
   recorded that as a passing fourth row.
 - **A correct row 3 FAILS `check-boot-log.sh`, by design.** The fallback packs `worker` under the
-  name of every C program (`hello`, `fileio`, `args`, `spawn`), so the C programs' own markers
-  cannot appear. Exactly **twenty-five** expected markers go missing and nothing else — on a
-  [fed](./build-and-boot.md#fed-boots), typed boot; one that lacks its feeder or its dumper loses
-  the host-helped lines of [Markers](./testing-and-markers.md#markers) on top — `hello`'s five
-  (`hello: Hello from C!`, `hello: stderr works`, `hello: errno ok`, `iov-end`, `hello: iov ok
-  match=1`), `fileio`'s ten (`fileio: read ok`, `lseek ok`, `lseek deny ok`, `readv ok`, `fresh-buf
-  ok`, `seek-hole ok`, `brk ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two (`args: argc=1
-  argv[0]=args`, `args: two-file ok sum=350`), VFS's `[diag vfs] pm-exit reset closed=1`, since
-  `worker` leaves no descriptor open for the exit reset to close, and the seven pre-Phase-7 chunk 8
-  added: `spawn`'s five lines (`ppid ok`, `exited status=4`, `wnohang ok`, `killed sig=15`, `denials
-  ok n=5`), `args`'s four-argument line and the kernel's `[exec] argc=4 envc=1`. `battery: spawn ok`
-  still prints, because the battery accepts the stand-in's exit code there as the rotation does. The
-  five exec-trace markers that name the C programs still match — `name=hello src=grant entry=`,
-  `name=fileio src=grant entry=`, `name=args src=grant entry=`, `[ksys SYS_EXEC] target=26
-  name=fileio` and `[ksys SYS_EXEC] target=27 name=args` — because `worker` is exec'd under those
-  names, off the root filesystem. So does everything the battery says about its rotation and its
-  end: `rotation ok rounds=3 n=15` (the rotation accepts `worker`'s exit code from the three
-  stand-ins, for exactly this build), the two slot lines `child_nr=24` and `child_nr=25`, `exec
-  stack ok`, `kbd wait` and `init: battery ok`; no forbidden line fires, and the screen check still
-  gives both verdicts, the shorter console scrolling all the same. (Last observed in pre-Phase-7
-  chunk 8's verification, 2026-12-23, fed and typed on a disk boot: 271 of 296, these twenty-five
-  `MISSING` and no others, no `FORBIDDEN` line, `len=14952` on all three `src=grant` lines,
-  `rotation ok rounds=3 n=15`, `battery: spawn ok`, `fs.leak ok n=512` — the built image's free
-  zones were not recounted — and the dumper's exit 0 with both verdicts at look 1. Chunk 7's review
-  round saw the same shape on 2026-12-22, before `spawn` existed: 258 of 276, the eighteen of then,
-  `len=14904`, 472 free zones in the built image. Chunk 6 saw it on 2026-12-20 with two C programs:
-  256 of 272, the sixteen of then, `len=14856`.) Any *other* missing marker is a real regression —
-  and a **full `PASS` on row 3 (every check of the common and machine sets, none missing) means the
-  fallback did not engage**, so what you measured was the musl row again. Rows 1 and 2 must be fully
-  clean — **with one standing exception for row 1 after an ABI change the C library has to follow**:
-  the SDK's sysroot is built by the tooling repo, so until that repo's hand-off rebuilds it, an
-  SDK-built program calls a libc that predates the change. After pre-Phase-7 chunk 8 that means
-  `spawn` built with the SDK fails at its first `fork()` (`spawn: fork FAIL child=a errno=38`,
-  `battery: spawn FAIL status=0xa00`) until
+  name of every C program (`hello`, `fileio`, `args`, `spawn` and, since slice 7.1, `fds`), so the C
+  programs' own markers cannot appear. Exactly **twenty-five** expected markers went missing and
+  nothing else when this row was last run, before `fds` existed (slice 7.1 adds to them — see the
+  end of this bullet) — on a [fed](./build-and-boot.md#fed-boots), typed boot; one that lacks its
+  feeder or its dumper loses the host-helped lines of [Markers](./testing-and-markers.md#markers) on
+  top — `hello`'s five (`hello: Hello from C!`, `hello: stderr works`, `hello: errno ok`, `iov-end`,
+  `hello: iov ok match=1`), `fileio`'s ten (`fileio: read ok`, `lseek ok`, `lseek deny ok`, `readv
+  ok`, `fresh-buf ok`, `seek-hole ok`, `brk ok`, `stdio ok`, `mmap ok`, `malloc ok`), `args`'s two
+  (`args: argc=1 argv[0]=args`, `args: two-file ok sum=350`), VFS's `[diag vfs] pm-exit freed=1`
+  (`pm-exit reset closed=1` until slice 7.1 renamed it), since `worker` exits with no file of its
+  own left open, and the seven pre-Phase-7 chunk 8 added: `spawn`'s five lines (`ppid ok`, `exited
+  status=4`, `wnohang ok`, `killed sig=15`, `denials ok n=5`), `args`'s four-argument line and the
+  kernel's `[exec] argc=4 envc=1`. `battery: spawn ok` still prints, because the battery accepts the
+  stand-in's exit code there as the rotation does. The five exec-trace markers that name the C
+  programs still match — `name=hello src=grant entry=`, `name=fileio src=grant entry=`, `name=args
+  src=grant entry=`, `[ksys SYS_EXEC] target=26 name=fileio` and `[ksys SYS_EXEC] target=27
+  name=args` — because `worker` is exec'd under those names, off the root filesystem. So does
+  everything the battery says about its rotation and its end: `rotation ok rounds=3 n=15` (the
+  rotation accepts `worker`'s exit code from the three stand-ins, for exactly this build), the two
+  slot lines `child_nr=24` and `child_nr=25`, `exec stack ok`, `kbd wait` and `init: battery ok`; no
+  forbidden line fires, and the screen check still gives both verdicts, the shorter console
+  scrolling all the same. (Last observed in pre-Phase-7 chunk 8's verification, 2026-12-23, fed and
+  typed on a disk boot: 271 of 296, these twenty-five `MISSING` and no others, no `FORBIDDEN` line,
+  `len=14952` on all three `src=grant` lines, `rotation ok rounds=3 n=15`, `battery: spawn ok`,
+  `fs.leak ok n=512` — the built image's free zones were not recounted — and the dumper's exit 0
+  with both verdicts at look 1. Chunk 7's review round saw the same shape on 2026-12-22, before
+  `spawn` existed: 258 of 276, the eighteen of then, `len=14904`, 472 free zones in the built image.
+  Chunk 6 saw it on 2026-12-20 with two C programs: 256 of 272, the sixteen of then, `len=14856`.)
+  Any *other* missing marker is a real regression — and a **full `PASS` on row 3 (every check of the
+  common and machine sets, none missing) means the fallback did not engage**, so what you measured
+  was the musl row again. Rows 1 and 2 must be fully clean — **with one standing exception for row 1
+  after an ABI change the C library has to follow**: the SDK's sysroot is built by the tooling repo,
+  so until that repo's hand-off rebuilds it, an SDK-built program calls a libc that predates the
+  change. After pre-Phase-7 chunk 8 that means `spawn` built with the SDK fails at its first
+  `fork()` (`spawn: fork FAIL child=a errno=38`, `battery: spawn FAIL status=0xa00`) until
   [the tooling hand-off](../superpowers/plans/2026-12-23-processes-from-c-tooling.md) is executed.
   Run the row and record its result as it is. (Observed 2026-12-23, fed and typed on a disk boot
   against the SDK whose build warning names `musl=ff8769aa…`, the libc before chunk 8: 286 of 296 —
   exactly eight `MISSING`, which are `[exec] argc=4 envc=1`, `args`'s four-argument line, `spawn`'s
   five and `battery: spawn ok`, and those two `FORBIDDEN` lines; every other marker there, and the
   screen check passed. Row 2 on the same day, with the bumped in-tree musl: 296 of 296.)
+- **Slice 7.1 moved all three rows, and none has been re-run with it complete.** What the code says
+  each must now show, to be replaced by an observation when the matrix is next run:
+  - *Row 3* also loses `fds`'s eight step lines (`minix.rs fds: inherit ok off=5` … `cloexec ok`),
+    which only the real program prints. `battery: fd.cloexec ok` and `battery: fds ok` still print —
+    `worker` is the one stand-in that accepts an argument block, under the name `fds`, and the
+    battery accepts its exit code — so there they prove only the exec and the wait; the other five
+    descriptor lines (`fd.inherit`, `fd.dup`, `fd.mode`, `fd.deny`, `vfs.pm`) are raw IPC and do not
+    depend on the flavour.
+  - *Row 2* is red by design until `external/musl` pins the fork's `dup`/`dup3`/`fcntl` commit
+    ([the hand-off](../superpowers/plans/2026-12-26-descriptor-model-musl.md)): observed on
+    2026-12-26, a fed and typed musl-flavour boot failed exactly ten of 325 checks — eight `MISSING`
+    (`fds`'s seven lines after `inherit ok off=5`, and `battery: fds ok`) and two `FORBIDDEN`
+    (`minix.rs fds: dup FAIL dup rc=-1 errno=38`, `minix.rs battery: fds FAIL exit status=0x200`) —
+    and passed the other 315 and the screen check.
+  - *Row 1* has the same standing exception as after chunk 8, one step on: an SDK-built `fds` will
+    fail the same way until
+    [the tooling hand-off](../superpowers/plans/2026-12-26-descriptor-model-tooling.md) rebuilds the
+    SDK's sysroot, whatever `external/musl` pins.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.
 
-| Flavour               | Warning on the build                                                                                                                |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `HelloFlavor::Sdk`    | `hello, fileio, args, spawn: built with the minix.rs SDK at <prefix> (<stamp>)`                                                     |
-| `HelloFlavor::Musl`   | **none** — silent by design                                                                                                         |
-| `HelloFlavor::Worker` | ``no C toolchain for the C programs (hello, fileio, args, spawn); packing `worker` under each name. …`` (grep for `no C toolchain`) |
+| Flavour               | Warning on the build                                                                                                                     |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `HelloFlavor::Sdk`    | `hello, fileio, args, spawn, fds: built with the minix.rs SDK at <prefix> (<stamp>)`                                                     |
+| `HelloFlavor::Musl`   | **none** — silent by design                                                                                                              |
+| `HelloFlavor::Worker` | ``no C toolchain for the C programs (hello, fileio, args, spawn, fds); packing `worker` under each name. …`` (grep for `no C toolchain`) |
 
 `Musl` is silent on purpose (the comment over the flavour `match` at the end of `kernel/build.rs`'s
 `build_boot_image`): it is what every CI job builds, and warning on the norm is how people learn to

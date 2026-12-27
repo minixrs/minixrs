@@ -335,6 +335,36 @@ execs) and begins `minix.rs battery: `.
   whole of `spawn` is `spawn: fork FAIL child=a errno=38` and `battery: spawn FAIL status=0xa00`,
   and the boot still reaches `init: battery ok`. In the worker-fallback flavour `battery: spawn ok`
   prints without `spawn` having run ([`ci.md`](./ci.md)).
+- **The descriptor lines are common, need no host's help, and come after `spawn ok`** (slice 7.1).
+  Required, in the order a boot prints them: the battery's six raw-IPC probes — `minix.rs battery:
+  fd.inherit ok off=5` (**the slice's proof**: a forked child wrote through a descriptor its parent
+  opened, and the parent's own offset moved), `fd.dup ok`, `fd.mode ok`, `fd.deny ok n=19`,
+  `fd.cloexec ok` and `vfs.pm ok` — then `/bin/fds`'s eight (`minix.rs fds: inherit ok off=5`, `dup
+  ok`, `dup2 ok`, `dup3 ok`, `dupfd ok`, `setfd ok`, `getfl ok`, `cloexec ok`) and the battery's
+  `fds ok`. What each proves, the mutation each was shown to catch and the two that moved no marker
+  are in `tests/qemu-boot.expected` above the lines. Rules:
+  - **`minix.rs battery: fd.inherit ok off=5` and `minix.rs fds: inherit ok off=5` are two
+    markers.** Neither is a substring of the other — the prefixes differ — so each has to be earned
+    by its own process.
+  - **`n=19` is formatted from the two probe tables' lengths**, three with the row full and sixteen
+    with one hole; a probe added or removed moves the digit, so recompute it from the tables.
+  - **`[diag vfs] pm-exit freed=1` replaced `pm-exit reset closed=1`**, and it is a prefix of
+    `freed=10` to `freed=16`, which the old line (a row held 8) was not. Left as it is: nothing in a
+    boot exits holding ten files (the slice's ruling 8).
+  - **Forbidden, nineteen lines:** PM's three — `[diag pm] vfs.exit FAIL`, `[diag pm] vfs.exec
+    FAIL`, `[diag pm] exec.release FAIL` (`[diag pm] exec.vm FAIL` was already there) — the
+    battery's seven (`fd.inherit FAIL`, `fd.dup FAIL`, `fd.mode FAIL`, `fd.deny FAIL`, `fd.cloexec
+    FAIL`, `vfs.pm FAIL`, `fds FAIL`) and `fds`'s nine, one family per step and `minix.rs fds: check
+    FAIL` for the judge. `fds` stops at its first failed step and exits with that step's number,
+    which the battery prints, so one cause gives two forbidden lines, as with `spawn`.
+  - **`fds`'s last seven lines and `battery: fds ok` need the musl fork's `dup`, `dup3` and
+    `fcntl`**, a commit `external/musl` does not pin until the slice's submodule bump. Against the
+    library before it, the whole of `fds` is `minix.rs fds: inherit ok off=5`, `minix.rs fds: dup
+    FAIL dup rc=-1 errno=38` and `minix.rs battery: fds FAIL exit status=0x200` — eight `MISSING`
+    and two `FORBIDDEN`, and nothing else moves (observed 2026-12-26: 315 of 325 passed). The six
+    battery probes do not use the C library, `fd.cloexec` included: its judge asks with a
+    zero-length `write`. In the worker-fallback flavour `fd.cloexec ok` and `fds ok` print having
+    proved only an exec and a wait ([`ci.md`](./ci.md)).
 - **A new marker goes in the common pair unless it exists because of one machine.** Everything the
   filesystem proves — mount, read, write, create/truncate, the hole probe, exec from the root — is
   common and therefore required on both. A marker moved into a per-machine file stops being required
@@ -428,8 +458,15 @@ A few properties of the checker matter when you're reading its output rather tha
   memory] ramdisk ok` and the kernel's `[ramdisk]` line) and three forbidden ones (`bdev.ds FAIL`,
   `name=memory` and `[diag memory] ramdisk FAIL`, none of which any code can print now), so **290**
   for a `gpu` boot, **291** for a `ramfb` one, still 7, and **138** for the stubs kind — 157 + 124
-  common, the other four pairs unchanged); count the marker files rather than quoting a number from
-  a plan.
+  common, the other four pairs unchanged; the Limine bump that followed added one common expected
+  line, `[limine] base revision 6 el=1`, which this list did not record at the time, so 291, 292 and
+  still 138; and slice 7.1 renamed one expected line and added fifteen — the battery's six, `fds`'s
+  eight and `battery: fds ok` — and nineteen forbidden ones, so **325** for a `gpu` boot, **326**
+  for a `ramfb` one, still 7, and **157** for the stubs kind — counted from the files as committed
+  on 2026-12-26: 173 + 143 common, 7 + 2 `gpu`, 4 + 6 `ramfb`, 3 + 4 for the reboot, 11 + 1 for the
+  stubs. Of those only the `gpu` total has been observed with the slice whole, and as a failure: 315
+  of 325, the ten that wait for the musl bump); count the marker files rather than quoting a number
+  from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
@@ -453,8 +490,10 @@ A few properties of the checker matter when you're reading its output rather tha
   battery forks `/bin/spawn` once the last round has been reaped, and `spawn` forks its two children
   one at a time, so they take whichever slots are free — two at a time on top of the battery's
   three, five of the twelve — far past every trace head, and no marker names a slot of theirs. That
-  is the reason `spawn` is a step after the rotation and not a `ROTATION` entry. **Each of the
-  eleven has to be inside its trace's head** (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and
+  is the reason `spawn` is a step after the rotation and not a `ROTATION` entry. **The descriptor
+  proofs' forks (slice 7.1) come after `spawn` and name nothing either**: `fd.inherit`'s child,
+  `fd.cloexec`'s, and `fds` with the one child it has alive at a time. **Each of the eleven has to
+  be inside its trace's head** (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and
   `EXIT_TRACE_HEAD`, 7 since chunk 7, in `kernel/src/system/do_{fork,exec,exit}.rs`; past the head
   only every 100th call is traced), and the margins differ:
   - **Forks: none.** Eight forks happen before the first round is reaped and the six asserted are
@@ -474,7 +513,8 @@ A few properties of the checker matter when you're reading its output rather tha
     becoming `/bin/args`, about the eighteenth exec of the boot — past the head and short of the
     hundredth — and its `[exec] argc=4 envc=1` line is the kernel's half of "the arguments arrived".
     The second head is counted only for execs with a block, so the legacy execs do not use it up; an
-    exec with a block added *ahead of* `spawn`'s takes the line and changes its numbers.
+    exec with a block added *ahead of* `spawn`'s takes the line and changes its numbers. (Slice
+    7.1's two execs with a block — the battery's `fds check …` and `fds`'s own — come after it.)
   - **The exit: one call on a default boot, none with the stubs on.** Nothing orders the first
     worker's exit: the round's other four and the `/dev/hvc0` child (on a host slow enough for the
     feeder to beat the rotation) can all exit before it, which makes it the sixth at worst — and the
@@ -494,15 +534,22 @@ A few properties of the checker matter when you're reading its output rather tha
   `SYS_KILL` lines that name them, by one), and pre-Phase-7 chunk 6 moved it 22 → 23 by putting the
   battery between `init` and everything else.
 - **A proof child closes every descriptor it opened before it exits, and so does the battery.** VFS
-  prints `[diag vfs] pm-exit reset closed=1` for any process that exits with one descriptor open,
-  and that line is `fileio`'s to earn by leaking one on purpose. 6.6's `/dev/hvc0` child first
-  exited with its descriptor open: the line printed at 3.6% of a fed disk log instead of about 63%
-  (positions in the stubs-on boot of that slice, whose rotation never ended), every check still
-  passed, and `fileio`'s proof had become vacuous — satisfied minutes early by a different process.
-  The child now closes the node on every path, pass or fail, before it prints its verdict, and a
-  failed close is its own `hvc0 FAIL step=close`. Since pre-Phase-7 chunk 6 the battery itself
-  exits, so the rule binds it too: each of its probes closes what it opens, and VFS's exit reset
-  finds nothing of the battery's. The general form: **a first-occurrence marker is owned by the
+  prints `[diag vfs] pm-exit freed=1` for any process whose exit drops the last reference to one
+  open file (`pm-exit reset closed=1`, counting descriptors, until slice 7.1 — the percentages below
+  were read under that name), and that line is `fileio`'s to earn by leaking one on purpose. 6.6's
+  `/dev/hvc0` child first exited with its descriptor open: the line printed at 3.6% of a fed disk
+  log instead of about 63% (positions in the stubs-on boot of that slice, whose rotation never
+  ended), every check still passed, and `fileio`'s proof had become vacuous — satisfied minutes
+  early by a different process. The child now closes the node on every path, pass or fail, before it
+  prints its verdict, and a failed close is its own `hvc0 FAIL step=close`. Since pre-Phase-7 chunk
+  6 the battery itself exits, so the rule binds it too: each of its probes closes what it opens, and
+  VFS's emptying of its row frees nothing. Since slice 7.1 the rule has a second half: **a
+  descriptor a child inherits is not the child's to count** — its exit drops a reference the parent
+  still holds, frees nothing and prints nothing, which is why `fd.inherit`'s child may exit without
+  closing. What prints the line is the *last* holder going, so a new proof that forks with a file
+  open must make sure the parent outlives the child or closes first. `fd.cloexec`'s child, on its
+  failure path only, exits with what it opened still open and does print a `freed=` line — beside
+  the `FAIL` it has already printed. The general form: **a first-occurrence marker is owned by the
   first process that can print it**, so a new process that can print an existing marker's text has
   to be kept from doing so.
 - **Never copy a count into a marker from a plan** — recompute it from the constant. 5.8's plan said
@@ -1170,6 +1217,19 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   keeps `FEATURES_OK`, and only the exact `features=` marker text and the host tests catch that
   (re-observed in 6.4 with optional features requested: `virtio ok features=0x200`, and the device
   kept working fully).
+- **A mutation must not silence the process that reports it.** 7.1's spec called for "the exec sweep
+  closes every descriptor" and predicted `fd.cloexec FAIL`. The battery is itself an exec'd process:
+  with its console descriptors closed at its own exec it goes mute, and the boot shows every battery
+  line missing rather than the one predicted — a result that reads as a hang and proves nothing
+  about the sweep. The mutation that was run closes every descriptor only of **a row that holds a
+  marked one** — which the battery's own row never does — and prints `fd.cloexec FAIL judge
+  status=0x6600`, the descriptor that should have survived. When a guard sits on a path every
+  process takes, scope the mutation to the process the probe controls.
+- **A count that no boot can see is held by host tests, and the record says how many.** Deleting
+  `dup`'s close of an open target moves no boot marker: the leaked reference is to a file nothing
+  later counts. Four host tests in `servers/vfs/src/fd.rs` fail instead. The converse was recorded
+  too: removing VFS's two new PM-only gates fails `vfs.pm` at boot and **no host test**, because the
+  checks sit in the dispatch arms, above the helpers the host tests call.
 
 Two mechanical notes from 5.11: rust-analyzer diagnostics (`dead_code`, unused imports) that appear
 mid-run are usually residue of a mutated or half-edited file — trust `cargo clippy … -D warnings` on

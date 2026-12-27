@@ -453,7 +453,7 @@ Phase 7 takes none but the rows above.
 | Limit                                    | Today              | Phase 7                                                                                                        |
 | ---------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- |
 | `NR_SERVED_PROCS`                        | 32 (12 fork slots) | **64** (44) in 7.2                                                                                             |
-| VFS `NR_FDS`                             | 8                  | **16** in 7.1, with a system-wide filp table sized in its spec                                                 |
+| VFS `NR_FDS`                             | 8                  | **16** in 7.1, with a system-wide filp table of **128** (`NR_FILPS`), both VFS-local and not ABI               |
 | `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                 | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                     |
 | `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B             | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all           |
 | VM `MAX_REGIONS`                         | 16                 | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                          |

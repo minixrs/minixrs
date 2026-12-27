@@ -354,15 +354,15 @@ first place one exists); the detail is in [`phase-5-musl-fs.md`](phase-5-musl-fs
 Chunk 5 took the cheap fix in each of the following by the user's ruling; each row names the proper
 fix a later slice owes.
 
-| Cheap fix taken in chunk 5 (spec §4)      | Proper fix owed later                                                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| M15: the musl shim pre-faults buffers     | The kernel copy engine asks VM to map a missing page and retries (MINIX's VM-request path); then drop the shim pre-fault |
-| M17: kill the faulter on `PT_MAP` failure | A per-process memory cap in VM, so one process cannot exhaust guest memory for everyone                                  |
-| M7: `VM_PAGEFAULT` left ungated           | A kernel "from kernel" IPC status flag (MINIX's `IPC_FLG_MSG_FROM_KERNEL`) so VM can refuse a forged fault               |
-| M4: `prot` ignored, `MAP_FIXED` refused   | `PROT_NONE`/`mprotect`, so mallocng's guard pages actually guard                                                         |
-| `SEEK_END` → `EINVAL`                     | An FS-band size/stat request, with `fstat` as its consumer                                                               |
-| M19: eager FP/SIMD save on every trap     | Lazy FP switching (trap first FP use via `CPACR_EL1`), so a process that never touches FP pays nothing                   |
-| M16: descriptor rows reset on exit        | `fork` duplicates the parent's descriptors (POSIX)                                                                       |
+| Cheap fix taken in chunk 5 (spec §4)      | Proper fix owed later                                                                                                                                                         |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M15: the musl shim pre-faults buffers     | The kernel copy engine asks VM to map a missing page and retries (MINIX's VM-request path); then drop the shim pre-fault                                                      |
+| M17: kill the faulter on `PT_MAP` failure | A per-process memory cap in VM, so one process cannot exhaust guest memory for everyone                                                                                       |
+| M7: `VM_PAGEFAULT` left ungated           | A kernel "from kernel" IPC status flag (MINIX's `IPC_FLG_MSG_FROM_KERNEL`) so VM can refuse a forged fault                                                                    |
+| M4: `prot` ignored, `MAP_FIXED` refused   | `PROT_NONE`/`mprotect`, so mallocng's guard pages actually guard                                                                                                              |
+| `SEEK_END` → `EINVAL`                     | An FS-band size/stat request, with `fstat` as its consumer                                                                                                                    |
+| M19: eager FP/SIMD save on every trap     | Lazy FP switching (trap first FP use via `CPACR_EL1`), so a process that never touches FP pays nothing                                                                        |
+| ~~M16: descriptor rows reset on exit~~    | ~~`fork` duplicates the parent's descriptors (POSIX)~~ **Paid by slice 7.1** (`22be5dcd`, `0261cbed`, 2026-12-26): VFS's `VFS_PM_FORK` copies the row, and an exit empties it |
 
 Found during execution rather than planned:
 

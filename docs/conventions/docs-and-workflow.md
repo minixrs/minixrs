@@ -43,8 +43,9 @@ as a banner over I4 and I9 that still described the driver-side probe H2 replace
 it.
 
 **Before naming a decision series, grep the docs for the letter.** `D`, `H` and `J` are the phase
-decisions, and `L`, `S`, `T`, `N`, `W` and `Q` are in use too (`L1`–`L3` are page-table levels).
-Phase 7's series was first drafted as `L1`–`L14` and had to be relabelled.
+decisions, and `L`, `S`, `T`, `N`, `W`, `Q` and `X` are in use too (`L1`–`L3` are page-table levels;
+`X1`–`X12` are slice 7.1's). Phase 7's series was first drafted as `L1`–`L14` and had to be
+relabelled.
 
 Two habits from 5.10a worth keeping, both of which caught real defects that slice-level review
 missed. **Give a fresh reviewer the diff as a file** and ask it to verify arithmetic by hand rather

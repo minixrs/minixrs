@@ -1,6 +1,7 @@
 # Slice 7.1 — the descriptor model
 
-**Status:** approved 2026-12-26 in chat. **Phase file:**
+**Status:** approved 2026-12-26 in chat; corrected in place where the build departed from it, each
+correction numbered in [§7](#7-corrections-found-in-implementation). **Phase file:**
 [`phase-7-userland.md`](../../plans/phase-7-userland.md#j1-descriptors-are-references-to-a-shared-open-file-table-in-vfs)
 (J1, J13). **Branch:** `feature/phase-7-1-descriptor-model`.
 
@@ -48,13 +49,21 @@ cases; a C program and battery probes that prove the lot.
 ### X1 — the filp table
 
 A new pure module, `servers/vfs/src/filp.rs`, in `fd.rs`'s shape (`*_in` helpers over a borrowed
-table, host-tested; one `UnsafeCell` static behind thin wrappers).
+table, host-tested). **It has no static and no `unsafe`**: the filps and the rows are one `Table {
+filps, rows }` in the one `UnsafeCell` static `fd.rs` already had, because every operation that
+changes a row changes a count, and one static is one borrow to keep off a SENDREC.
 
 - A **filp** is `{ object, pos, flags, count }`: the object is `CharDev { dev, minor }` or `File {
   ino }`; `pos` is the offset (meaningless for a device); `flags` is the access mode as opened;
   `count` is the number of descriptors, in any row, that reference it. `count == 0` is a free entry.
 - `NR_FILPS` = **128**, VFS-local. A table with no free entry is `ENFILE` from `open`. `dup` and
-  `fork` allocate none, so they cannot hit it.
+  `fork` allocate none, so they cannot hit it. **A full row is reported first**: an `open` that
+  meets both limits answers `EMFILE`, the descriptor being found before a filp is taken.
+- **`open(O_CREAT)` on a missing file asks for room before it creates.** `do_open` calls `fd::room`
+  — a free descriptor and a free filp — ahead of `FS_CREATE`, so an open that is going to fail with
+  `EMFILE` or `ENFILE` leaves no empty file behind, and answers ahead of whatever `FS_CREATE` would
+  have said. It is a check, not a reservation: a reservation would need an inode that does not exist
+  yet, and the check holds because VFS serves nobody else while it waits on MFS.
 - A descriptor is `Option<{ filp index, cloexec }>`. Close-on-exec belongs to the **descriptor**,
   not the filp — two descriptors on one filp may differ, as POSIX has it.
 - `NR_FDS` goes 8 → **16** (J1). A full row is still `EMFILE`.
@@ -93,8 +102,9 @@ getty is where a console gets opened by name).
 ### X3 — the access mode is kept, and enforced
 
 The filp records `O_RDONLY` / `O_WRONLY` / `O_RDWR`. A `read` through a write-only descriptor and a
-`write` through a read-only one are `EBADF`, checked before the length and the buffer. `F_GETFL`
-(X6) reports the mode. The three default console descriptors are `O_RDWR`.
+`write` through a read-only one are `EBADF`, checked before the length and the buffer (`rw::admit`)
+— so a **zero-length** transfer the wrong way is `EBADF` too, not 0, which X11's judge leans on.
+`F_GETFL` (X6) reports the mode. The three default console descriptors are `O_RDWR`.
 
 There is still no permission check at `open` — that is 7.11's. This is only the descriptor honouring
 what its opener asked for, which a redirection (`> file` opens write-only) will lean on.
@@ -142,9 +152,10 @@ Commands, in `fcntl.rs` with musl's values: `F_DUPFD` (0) and `F_DUPFD_CLOEXEC` 
 reference at the lowest free descriptor **at or above** the argument, `EINVAL` for an argument
 outside `0..NR_FDS`, `EMFILE` when none is free; `F_GETFD` (1) and `F_SETFD` (2) — the descriptor's
 `FD_CLOEXEC` (1): the get answers it or 0, the set answers `OK`, and any other bit in a set is
-`EINVAL`; `F_GETFL` (3) — the filp's access mode. Every other command is `EINVAL`, `F_SETFL`
-included: there is no status flag yet that it could change. `EBADF` for a closed descriptor comes
-before the command is judged.
+`EINVAL`; `F_GETFL` (3) — the filp's access mode. `F_GETFD` and `F_GETFL` ignore their argument, as
+Linux does. Every other command is `EINVAL`, `F_SETFL` included: there is no status flag yet that it
+could change. `EBADF` for a closed descriptor comes before the command is judged. The floor of
+`F_DUPFD` is judged on the whole 64-bit argument, so `1 << 32` is `EINVAL` and not floor 0.
 
 **Allocation is lowest-free from 0 everywhere.** `alloc_in` skips 0–2 today ("nothing ever closes
 them"). `dup2` and `close(0)` make that false, and a shell redirects by exactly `close(1); open(…)`.
@@ -158,13 +169,22 @@ PM-only (`EPERM` otherwise, off `m_source`, as `VFS_PM_EXIT` is). Payload: the p
 VFS closes whatever the child's row holds (the boot default, or a previous occupant's leftovers if
 an exit never arrived), then copies the parent's row — filp indices and close-on-exec flags — and
 adds one reference per copied descriptor. It also frees any parked read recorded for the child's
-slot. `EINVAL` if either proc number has no row or they are the same; nothing changes on a refusal.
+slot — after the request has been judged, in one pure function (`fd::pm_fork_in`), which is why
+`fd.rs` knows the park table. `EINVAL` if either proc number has no row or they are the same;
+nothing changes on a refusal, the park table included. Each endpoint is used for its proc number
+alone and its generation ignored, as `VFS_PM_EXIT`'s is: VFS keeps no process table to check one
+against. A fork into a row that still held something prints nothing.
 
 In PM, `handle_fork` sends it **after `SCHEDULING_START` and before the `SYS_PRIVCTL` release**: the
 child is still frozen, so it cannot issue a request against a row not yet filled, and a refusal
-rolls back exactly as a failed `SCHEDULING_START` does today (`sched_stop`, `sys_exit`, `cleanup`,
-the errno to the parent). The parent is blocked in its `PM_FORK`, so its row cannot change under the
+rolls back as a failed step after `SCHEDULING_START` must (`sched_stop`, `sys_exit`, `cleanup`, the
+errno to the parent). The parent is blocked in its `PM_FORK`, so its row cannot change under the
 copy.
+
+**The step after it gains a rollback of its own.** If the `SYS_PRIVCTL` release is refused, VFS has
+already filled the child's row, so that rollback also sends `VFS_PM_EXIT` for the child — after the
+`SYS_EXIT`, its answer read and traced as X9's is — or the dead child's row would hold the parent's
+files open until the slot's next fork.
 
 ### X8 — `VFS_PM_EXEC` (`VFS_RQ_BASE + 10`), and the kernel holds the new image until PM is done
 
@@ -186,8 +206,14 @@ PM's clients; no server or driver execs), so `SET_USER` gives it back what it ha
 
 A refused `VFS_PM_EXEC` or `VM_EXEC` is traced and does not stop the release — the process is past
 the point of no return. **A refused release ends the process** through `terminate`, with a `SIGKILL`
-status: a process nobody can ever run must not hold its slot and its descriptors for the rest of the
-boot.
+status, after `[diag pm] exec.release FAIL e=… rc=…` (forbidden): a process nobody can ever run must
+not hold its slot and its descriptors for the rest of the boot.
+
+Two things the release brings with it. `SYS_PRIVCTL`'s trace head is now spent by fork *and* exec
+releases, one count, and no marker names a line of it. And the release writes the USER privilege
+unconditionally, while **PM does not check who sends `PM_EXEC`**: a process on a dedicated privilege
+slot that sent one would come out on the USER one, where exec used to preserve it. No server, driver
+or stub sends the request; the check is one line when one does. An exec's sweep prints nothing.
 
 No new kernel call, selector or payload field; `SYS_EXEC`'s reply is unchanged.
 
@@ -211,10 +237,12 @@ Additive: four request numbers (`NR_VFS_MSGS` 7 → 11), their payload offsets, 
 
 - **Emitted to `callnr.h`:** all four numbers (the band's member-count test demands a row each) and
   the offsets C fills in by hand — `VFS_DUP_NEWFD_OFF`, `VFS_DUP_FLAGS_OFF`, `VFS_FCNTL_CMD_OFF`,
-  `VFS_FCNTL_ARG_OFF`. `VFS_PM_FORK`'s and `VFS_PM_EXEC`'s offsets follow whatever
-  `VFS_PM_EXIT_PROC_OFF` does today (the plan's first task reads which).
-- **Not emitted:** `O_CLOEXEC`, `F_*`, `FD_CLOEXEC` — musl's `<fcntl.h>` owns them, as it owns the
-  other open flags; `fcntl.rs` pins each by literal and the fork's shim `_Static_assert`s them.
+  `VFS_FCNTL_ARG_OFF`.
+- **Not emitted:** `VFS_PM_FORK`'s and `VFS_PM_EXEC`'s payload offsets, as `VFS_PM_EXIT_PROC_OFF`
+  never was — PM is Rust. And `O_CLOEXEC`, `F_*`, `FD_CLOEXEC` — musl's `<fcntl.h>` owns them, as it
+  owns the other open flags; `fcntl.rs` pins each by literal and the fork's shim `_Static_assert`s
+  them. `O_KNOWN`'s own value changes with the new bit: a derived mask no header emits, which "no
+  existing value moves" is read as not covering.
 - **The fork** gets a hand-off plan (`docs/superpowers/plans/2026-12-26-descriptor-model-musl.md`):
   cases for `SYS_dup`, `SYS_dup3` and `SYS_fcntl`; nothing for `openat`, whose flags already pass
   through. Executed by a separate session; the submodule bump lands in this PR.
@@ -231,22 +259,40 @@ Additive: four request numbers (`NR_VFS_MSGS` 7 → 11), their payload offsets, 
    ok off=5`: **the phase file's proof for the slice**.
 2. `fd.dup` — `dup`, read 4 bytes through the copy, `lseek` on the original says 4; close the
    original and the copy still reads; `dup2` onto an open descriptor replaces it; `F_DUPFD` with a
-   floor lands at or above it. Marker `fd.dup ok`.
-3. `fd.mode` — a read through `O_WRONLY` and a write through `O_RDONLY` are both `EBADF`; `F_GETFL`
+   floor lands **exactly on** it. The copy is likewise required at exactly the original + 1 — both
+   stricter than "at or above", so that a VFS allocating from the wrong end fails. Marker `fd.dup
+   ok`.
+3. `fd.mode` — a read through `O_WRONLY` and a write through `O_RDONLY` are both `EBADF`, a
+   zero-length one of each too, with a successful transfer the right way as the control; `F_GETFL`
    reports each mode. Marker `fd.mode ok`.
-4. `fd.deny` — the refusals of X5 and X6, counted: marker `fd.deny ok n=<N>`, `N` computed from the
-   probe table.
+4. `fd.deny` — the refusals of X5 and X6, counted: marker **`fd.deny ok n=19`**, the number
+   formatted from the two probe tables — three sent with the row full, sixteen with exactly one hole
+   in it. The row's size is found by filling it; `NR_FDS` is not imported.
 5. `fd.cloexec` — fork; the child opens one descriptor plain and one `O_CLOEXEC`, sets `FD_CLOEXEC`
-   on a third with `F_SETFD`, and execs `/bin/fds check <kept> <gone> <gone>`. Marker `fd.cloexec
-   ok` for exit 0.
-6. `vfs.pm ok` — `VFS_PM_FORK` and `VFS_PM_EXEC` sent by the battery are `EPERM`.
+   on a third with `F_SETFD`, and execs `/bin/fds check +<kept> -<gone> -<gone>`. All three are
+   opened read-write, for the judge's reason below. Marker `fd.cloexec ok` for exit 0.
+6. `vfs.pm ok` — `VFS_PM_FORK` and `VFS_PM_EXEC` sent by the battery are `EPERM`. The endpoints they
+   carry are nobody's, so a missing gate answers `EINVAL` and touches no row.
 
 **From C — `/bin/fds`** (`userland/fds/`), run once by the battery as `spawn` is, and the `check`
-mode step 5 execs. Without arguments it does through musl what steps 1, 2 and 5 do through raw IPC —
-`fork` and a shared offset, `dup` / `dup2` / `dup3` / `fcntl`, `open(O_CLOEXEC)` then `execve` of
-itself in `check` mode — one line per step, each a single `write(2)` from a stack buffer, exiting
-with the number of the first failed step. Marker `minix.rs battery: fds ok`. Built against the
-unbumped fork it fails at its first `dup` with `ENOSYS`, as a line and a status.
+mode step 5 execs. Without arguments it does through musl what steps 1 to 3 and 5 do through raw
+IPC, in **eight** steps — `inherit` (`fork` and a shared offset), `dup`, `dup2`, `dup3`, `dupfd`,
+`setfd`, `getfl`, and `cloexec` (`open(O_CLOEXEC)` then `execve` of itself in `check` mode) — one
+line per step, each a single `write(2)` from a stack buffer, exiting with the number of the first
+failed step. Marker `minix.rs battery: fds ok`. Built against the unbumped fork it prints `inherit
+ok off=5`, fails at its first `dup` with `ENOSYS`, and exits 2 — a line and a status.
+
+**The judge, `fds check <+N|-N>…`.** Each argument carries its own sign: `+N` must be an open
+descriptor in the new image, `-N` a closed one, so which is which does not hang on the order. It
+asks with **a write of no bytes**, not with `fcntl`, so that the verdict does not depend on what the
+C library implements and `fd.cloexec` passes against the unbumped fork: VFS judges the descriptor
+before the length (X3), so the answer is 0 for a descriptor open for writing and `EBADF` for one
+that is not open. The consequence is that a `+N` descriptor must be open **for writing**. Its exit
+status is the verdict — 0, or a code naming the first argument that was wrong.
+
+**In the worker-fallback flavour** `/bin/fds` is the `worker` ELF, which accepts an argument block
+under that one name. `fd.cloexec ok` and `fds ok` then print having proved only an exec and a wait,
+as `spawn ok` does there.
 
 **The kernel's hold** has no line of its own that a healthy boot could print. Its proof is the
 mutation in §3.
@@ -255,9 +301,10 @@ mutation in §3.
 
 `callnr.rs`'s VFS tripwires (band count, ordered/disjoint offset asserts, the `VFS_OPEN` payload
 field count is untouched); `gen-c-headers`' `bands()` row list and
-`every_band_member_list_matches_its_count`; `fcntl.rs`'s `every_honoured_bit_is_in_the_known_mask`;
-the battery's `VFS_WRITE`-band `ENOSYS` probe, if it aims at `VFS_RQ_BASE + 7` (the plan's first
-task reads which number it sends and moves it to the band's last, as `pm.enosys` was).
+`every_band_member_list_matches_its_count`; `fcntl.rs`'s `every_honoured_bit_is_in_the_known_mask`.
+The battery's VFS `ENOSYS` probe needed nothing: it is band-relative (`VFS_RQ_BASE + NR_VFS_MSGS`)
+and moved by itself. The DS and SEF range tests, left at four VFS requests since 5.8, now loop over
+all eleven.
 
 ## 3. Verification
 
@@ -275,16 +322,31 @@ task reads which number it sends and moves it to the band's last, as `pm.enosys`
 | PM reads VFS's answers                             | reading; no healthy boot produces a refusal (an honest "nothing moves") |
 | The ABI names                                      | `callnr.rs` tripwires, `cargo test -p minixrs-gen-c-headers`            |
 
-Mutations, each observed to move its marker or recorded as "nothing moves": the reference increment
-in the fork copy removed (a child's exit frees the parent's filp — `fd.inherit` fails at the
-`lseek`); `pos` kept per descriptor instead of per filp (`fd.inherit`, `fd.dup`); the close-on-exec
-sweep removed (`fd.cloexec`); the sweep closing every descriptor (the exec'd `fds check` has no
-stderr; `fd.cloexec`); the access-mode check removed (`fd.mode`); `dup2`'s close of an open target
-removed (a host test; the filp leaks — and `pm-exit freed=` at the battery's exit, if anything); the
-PM-only guards removed (`vfs.pm`); **the kernel's hold removed with `VFS_PM_EXEC` still sent** —
-expected to move nothing on a healthy boot, since the race needs a preemption in a window of a few
-hundred instructions; recorded as such, with the hold then proved the other way round: **the release
-removed**, which must hang the first exec of the boot (no `init` line after its fork).
+Mutations, each observed to move its marker or recorded as "nothing moves" (the observations are in
+the plan's ledger and above each marker in `tests/qemu-boot.expected`):
+
+- the reference increment in the fork copy removed — a child's exit frees the parent's filp:
+  `fd.inherit FAIL lseek rc=-9`, and `fd.mode FAIL` behind it on a freed filp reused; 11 host tests;
+- the close-on-exec sweep removed — `fd.cloexec FAIL judge status=0x6700`;
+- **the sweep closing every descriptor of a row that holds a marked one** — `fd.cloexec FAIL judge
+  status=0x6600`, the descriptor that should have survived. (As first written, "the sweep closing
+  every descriptor", of every row: not observable. The battery is itself exec'd, loses its console
+  at its own exec, and the boot is mute from there — no result about the probe.)
+- the access-mode check removed — `fd.mode FAIL read-wronly`; 1 host test;
+- `dup`'s close of an open target removed — **no boot marker moves**; four host tests hold it. The
+  leaked reference is to a file nothing later counts;
+- the PM-only guards removed — `vfs.pm FAIL fork rc=-22`, and `exec rc=-22` with the second alone;
+  **no host test**, the checks sitting in the dispatch arms;
+- **the release removed** — the proof of the kernel's hold, the other way round: the log stops after
+  the first `SYS_EXEC` (`target=20 name=battery`), with no `SYS_PRIVCTL` line and 72 markers
+  missing.
+
+Two the list first held have no recorded run. `pos` kept per descriptor instead of per filp is no
+longer a one-line change once X1 is built — the descriptor has no `pos` to keep — and what it would
+have shown is what the first bullet shows. **The kernel's hold removed with `VFS_PM_EXEC` still
+sent** was expected to move nothing on a healthy boot, since the race needs a preemption in a window
+of a few hundred instructions; it was not run, and the release-removed row above is what proves the
+hold exists.
 
 The four boots and both screen checks; the stubs-on full boot (PM's fork and exec paths change, and
 the stubs' exits are the case 6.6 debt 13 describes); the three-row flavour matrix, row 1 recorded
@@ -314,7 +376,7 @@ that adds `VFS_PM_FORK`.
 | X7  | VFS is told of a fork before the child is released, and a refusal fails the fork                | The send moves after the release and its result becomes a trace                 |
 | X8  | **The kernel freezes an exec'd process until PM releases it**, reusing `RTS_NO_PRIV`/`SET_USER` | A kernel revert and the after-the-fact notification, with its race written down |
 | X8  | A refused release kills the process                                                             | It stays frozen for the boot, holding a slot                                    |
-| X10 | The PM-only offsets follow `VFS_PM_EXIT_PROC_OFF`'s emission, whichever that is                 | A header row                                                                    |
+| X10 | The PM-only offsets are not emitted, as `VFS_PM_EXIT_PROC_OFF` is not                           | A header row                                                                    |
 | X11 | The proofs run once after the rotation; the C proof is a new program, `/bin/fds`                | Steps move into `spawn`; the image holds one program fewer                      |
 
 ## 6. Out of scope
@@ -323,3 +385,58 @@ Pipes and `pipe2` (7.6); `O_APPEND`, `O_NONBLOCK`, `O_EXCL`, `F_SETFL`; file loc
 `posix_spawn` and `__clone` (7.6); the working directory, which is also inherited at `fork` and is
 7.4's; a second reader of the console (7.8); permission checks at `open` (7.11); 7.2's capacity
 raise — `NR_FILPS` is re-read there.
+
+## 7. Corrections found in implementation
+
+Each is also written into the paragraph it corrects. "Ruling N" is a row of
+[the plan's rulings table](../plans/2026-12-26-descriptor-model.md#rulings), which has what each
+costs if it was wrong.
+
+1. **One static, not two** (X1; ruling 9). `filp.rs` has no static and no `unsafe`; `fd.rs` holds
+   one `Table { filps, rows }`. The spec gave `filp.rs` a static of its own.
+2. **`EMFILE` before `ENFILE`** (X1; ruling 6): the descriptor is found before a filp is taken. The
+   spec did not order the two.
+3. **`open(O_CREAT)` checks for room before it creates** (X1; rulings 11 and 15) — found in review
+   of the filp layer. Without it a refused open left the file created; `EMFILE` did so before the
+   slice, `ENFILE` is new with it. A check, not a reservation.
+4. **The mode is judged before the length, so a zero-length transfer the wrong way is `EBADF`** (X3;
+   ruling 7). The spec's words allowed it; the build made it a property a proof depends on.
+5. **`F_GETFD` and `F_GETFL` ignore their argument** (X6; ruling 14), and `F_DUPFD`'s floor is
+   judged on the whole 64-bit argument, which the spec did not say and `fd.deny` probes.
+6. **A fork whose release fails tells VFS the child is gone** (X7; ruling 18) — found in review. The
+   spec's rollback stopped at "as a failed `SCHEDULING_START` does", which is right for a refused
+   `VFS_PM_FORK` and one step short for the release after it.
+7. **`VFS_PM_FORK` and `VFS_PM_EXEC` ignore the endpoint's generation**, and `fd.rs` imports the
+   park table so the parked-read order is one tested function (X7; rulings 12 and 13).
+8. **The line is `[diag pm] exec.release FAIL`** (X8; ruling 16); the spec named no line for a
+   refused release. `SYS_PRIVCTL`'s trace head is shared by fork and exec releases.
+9. **PM does not check who sends `PM_EXEC`** (X8; ruling 17). The spec's "gives it back what it had"
+   is true of every caller there is, and is not enforced.
+10. **The PM-only offsets are not emitted**, and `O_KNOWN`'s value moves (X10; ruling 2). The spec
+    left the first to be read from `VFS_PM_EXIT_PROC_OFF`.
+11. **`fd.deny` is `n=19`** — three probes with the row full and sixteen with one hole — and finds
+    the row's size by filling it (X11). The spec said `n=<N>`.
+12. **`fd.dup` requires exact answers** — the copy at the original + 1, `F_DUPFD` on its floor (X11;
+    ruling 20).
+13. **`fds check` takes `+N` and `-N`, and judges with a zero-length write** (X11; ruling 19), not
+    positional arguments and `fcntl`. A kept descriptor must therefore be writable, and `fd.cloexec`
+    is green against the unbumped fork.
+14. **`fds` has eight steps**, not the three the spec sketched (X11): `dup3`, `dupfd`, `setfd` and
+    `getfl` each have a line, and `dup` and `dup2` are separate.
+15. **In the worker-fallback flavour `fd.cloexec ok` and `fds ok` prove only exec and wait** (X11;
+    ruling 21); `worker` learned to accept an argument block under the name `fds`.
+16. **The "sweep closes every descriptor" mutation is unobservable as worded** (§3): the battery is
+    itself exec'd and goes mute. A row-scoped form replaced it.
+17. **`dup`'s close of an open target moves no boot marker** (§3); the spec guessed at `pm-exit
+    freed=`. Four host tests hold it.
+18. **Two of §3's mutations were not run**: `pos` per descriptor, which the built types no longer
+    allow as a small change, and the hold removed with `VFS_PM_EXEC` still sent, which was expected
+    to move nothing. Neither is recorded as a result.
+19. **The battery's VFS `ENOSYS` probe needed no edit** (X12): it was already band-relative. The DS
+    and SEF range tests grew instead (ruling 4).
+20. **The plan's task order needed a bridge** (X2; ruling 5): "exit empties the row" landed two
+    tasks before PM's fork notification, and a recycled slot then had no console. A temporary
+    `fd::restore_default` carried the gap and was deleted by the task that added `VFS_PM_FORK`.
+21. **The C proof is red until the fork commit is pinned**, by the hand-off rule: `fds` was built
+    and booted against the unbumped musl, where it stops at its first `dup` with `ENOSYS` — a line
+    and an exit status — and the bump is the slice's last code step.

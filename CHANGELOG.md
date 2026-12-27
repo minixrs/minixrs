@@ -22,7 +22,13 @@ additive names off the frozen surface:
   `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_DUPFD_CLOEXEC`, and `FD_CLOEXEC` — musl's
   aarch64 values. Emitted into `callnr.h`: the four numbers and the `VFS_DUP` and `VFS_FCNTL`
   offsets. Not emitted: the PM-only offsets, and every `fcntl` value, which musl's `<fcntl.h>` owns.
-  No existing value moved. Design:
+  No existing value moved. **What existing numbers now mean, as their doc comments say:** `VFS_OPEN`
+  records the access mode, so a `VFS_READ` or `VFS_WRITE` against it is `EBADF`, and a full
+  open-file table is `ENFILE`; `VFS_PM_EXIT` empties a descriptor row where it reset it, and a
+  forked process starts with its parent's descriptors; and a successful `SYS_EXEC` leaves its target
+  frozen until its caller releases it with `SYS_PRIVCTL(PRIVCTL_SET_USER)`, where it used to make it
+  runnable. `rootfs` gains `ROOTFS_FDS_PATH`, the C proof `/bin/fds`. The C library's half — `dup`,
+  `dup3` and `fcntl` in the musl fork — is a separate commit this change is released with. Design:
   [the spec](docs/superpowers/specs/2026-12-26-descriptor-model-design.md).
 
 - **`minixrs-kernel-shared`: the ramdisk root's names are removed (pre-Phase-7 chunk 9), not

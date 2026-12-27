@@ -245,7 +245,10 @@ re-runs the mutation (remove the guard, expect `cdev.short FAIL rc=4096`).
 
 - `SYS_PRIVCTL`'s `PRIVCTL_SET_USER` **requires the target frozen on `RTS_NO_PRIV`** — the freeze
   *is* the authorization gate, and a live target gets `EPERM`. It then points the target at the
-  shared `table::USER_PRIV_ID`
+  shared `table::USER_PRIV_ID`. Two things are frozen that way: a forked child (`do_fork`) and,
+  since slice 7.1, a process `SYS_EXEC` has just given a new image
+  ([the hold](#exec--the-kernel-call)). For the first the release leaves a blocked receiver that
+  PM's reply wakes; for the second it is what makes the new image runnable
 - `init_boot_image` special-cases **`entry.nr == INIT_PROC_NR`** to point init's proc slot at the
   shared `USER_PRIV_ID` instead of populating a dedicated server-grade slot — so init has exactly
   the forked-child profile (SENDRECs its servers, makes no kernel calls) and its would-be dedicated
@@ -700,8 +703,36 @@ follows is the engine and the policy.
 - `do_exec` gates the target exactly like `do_fork`'s parent: a clean `RTS_RECEIVING` receiver. It
   then builds the new AS, resets the frame (`ArchRegisterFrame::EMPTY` + `elr_el1` / `sp_el0` /
   `spsr_el1 = STUB_SPSR_EL0`), swaps `(ttbr0_pa, asid)`, tears down the **old** image via
-  `do_exit::teardown_addrspace` (safe, because target ≠ caller), then `sched::rts_unset`s
-  `RTS_RECEIVING` to resume it at `_start`
+  `do_exit::teardown_addrspace` (safe, because target ≠ caller), and — since slice 7.1 — leaves it
+  **held**, not resumed (next bullet)
+- **A successful `SYS_EXEC` leaves its target frozen on `RTS_NO_PRIV`; the caller releases it**
+  (slice 7.1, X8 — see [the design](../superpowers/specs/2026-12-26-descriptor-model-design.md)).
+  `do_exec` ends with `sched::rts_set(RTS_NO_PRIV)` and **then** `sched::rts_unset(RTS_RECEIVING)`,
+  and the order is the whole mechanism: `rts_unset` enqueues when the *last* block bit clears, so
+  with the freeze already on the target stays off the run queue. The other way round it would be
+  enqueued and then frozen — on the queue with a block bit. `rts_set` has nothing to dequeue,
+  because the gate above established the target is a blocked receiver. The release is the call a
+  forked child already gets, `SYS_PRIVCTL(PRIVCTL_SET_USER)`, and once the boot loader is done
+  nothing else clears the bit. Rules that go with it:
+  - **Why it exists: a race, not tidiness.** PM has two things to do between "the exec can no longer
+    fail" and "the new image runs" — `VFS_PM_EXEC` (close-on-exec) and `VM_EXEC` (the old regions).
+    Every refusal is made inside `SYS_EXEC`, so neither can go before it; and while the same call
+    also made the target runnable, a forked process — which runs in the servers' own priority band —
+    could run its new image before a preempted PM reached its next send, holding descriptors it was
+    never meant to have. **A kernel call that hands a server a process to finish building must not
+    also make that process runnable.**
+  - **A target that is never released never runs, and keeps its slot.** Removing PM's release stops
+    a boot at its first exec: the log ends after `SYS_EXEC target=20 name=battery` and seventy-two
+    markers go missing (7.1's mutation). PM therefore ends a process whose release is refused
+    ([`servers-and-drivers.md`](./servers-and-drivers.md#handle_exec-nothing-is-told-before-sys_exec-and-nothing-runs-before-the-release)).
+  - **The release is unconditional about privilege**: `do_privctl` writes `USER_PRIV_ID` over
+    whatever `priv_id` the target had. For every process that execs today that changes nothing —
+    they are `init` and its descendants, already on the shared slot. A process on a *dedicated* slot
+    that exec'd through PM would come out demoted to USER with its old slot still populated; whoever
+    first execs a server or a driver owns a subcode that gives it a privilege of its own.
+  - **The `[ksys SYS_PRIVCTL]` trace head is shared by fork and exec releases** (one count,
+    `PRIVCTL_TRACE_HEAD`), and no marker names a line of it. A marker that did would have to be
+    recomputed like the fork-cycle lines.
 - **The per-process frame carries more than the integer registers.** `ArchRegisterFrame` (816 B)
   holds x0–x30, `SP_EL0`, `ELR_EL1`, `SPSR_EL1`, the user thread pointer `TPIDR_EL0` (musl's
   `__set_thread_area` writes it directly) and the FP/SIMD state — `q0`–`q31`, `FPCR`, `FPSR`. Both
@@ -714,9 +745,9 @@ follows is the engine and the policy.
   531 KiB (~543 KB). Eager save is the cheap fix; lazy FP switching is deferred (see
   [`phase-6-prep.md`](../plans/phase-6-prep.md)). `do_exec` resets the frame to `EMPTY`, so a fresh
   image starts with a zero thread pointer and zeroed vectors; `do_fork` copies the whole frame.
-- **exec preserves pid, priv and scheduler.** The target gets **no reply on success** — the kernel
-  resumes it at the new entry — and an errno reply on failure, which is why PM's `handle_exec`
-  replies only on `rc != OK`
+- **exec preserves pid, priv slot and scheduler.** The target gets **no reply on success** — it
+  starts at the new entry once released — and an errno reply on failure, which is why PM's
+  `handle_exec` replies only on `rc != OK`
 - `userland::load_exec_image` is factored out of `load_boot_server` (`AddrSpace::new` +
   `elf::load_into` + `USER_STACK_PAGES` RW stack pages at `uspace::USER_STACK_BASE` + `alloc_asid`,
   `mem::forget` the tree) and **cleans up on OOM** via `destroy_addrspace_with_leaves` — the
@@ -835,8 +866,9 @@ pre-Phase-7 chunk 8 — see [the spec](../superpowers/specs/2026-12-23-processes
   `argv` travels in the argument block, never in the name field. With no block the basename is
   `argv[0]` too, which is what `worker`'s `ARGV0_NAMES` set checks. That set is `worker` and the
   basename of every C program the sysroot-absent fallback packs `worker` under — one per row of
-  `kernel/build.rs`'s `C_PROGRAMS` (`args` joined it in pre-Phase-7 chunk 7, `spawn` in chunk 8),
-  and a row added without its name there makes the fallback boot print the forbidden `stack FAIL`
+  `kernel/build.rs`'s `C_PROGRAMS` (`args` joined it in pre-Phase-7 chunk 7, `spawn` in chunk 8,
+  `fds` in slice 7.1 — six names), and a row added without its name there makes the fallback boot
+  print the forbidden `stack FAIL`
 - **`server-rt::rd_name` cannot express a NUL-padded field's rules**: it reports "no NUL anywhere"
   and "a full-width name" identically, and those are `ENAMETOOLONG` and `EINVAL`. Take the payload's
   whole fixed-width field as **raw bytes** instead (PM's `path::parse` is the precedent), for every

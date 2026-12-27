@@ -90,8 +90,8 @@ virtio-blk,virtio-console,virtio-input,virtio-net,virtio-gpu}` and `fs/mfs`,
 `userland/{init,battery,worker,bigprog}`, the umbrella crate `minixrs`, and the four host tools
 `tools/{gen-c-headers,mkfs-mfs,mkimage,fbcheck}`. Three more members are still empty stubs:
 `fs/pfs`, `userland/sh` and `userland/coreutils`. The C programs `userland/hello`,
-`userland/fileio`, `userland/args` and `userland/spawn` are not Cargo members; `kernel/build.rs`
-builds them, one per row of its `C_PROGRAMS` table
+`userland/fileio`, `userland/args`, `userland/spawn` and `userland/fds` are not Cargo members;
+`kernel/build.rs` builds them, one per row of its `C_PROGRAMS` table
 ([Adding a C program](./libc/overview.md#adding-a-c-program)).
 
 The kernel builds against the **builtin `aarch64-unknown-none` target** — not a custom JSON spec.
