@@ -14,6 +14,13 @@
 //! [`do_write`]. Slice 5.8 gives it something to read — a real filesystem behind
 //! [`do_open`] / [`do_read`] / [`do_close`], served by MFS.
 //!
+//! Slice 7.1 makes a descriptor a **reference** to an open file that its
+//! holders share (`fd.rs`, `filp.rs`), and adds the four requests that hand
+//! references out and take them back: [`do_dup`] and [`do_fcntl`] for a
+//! process's own row, [`do_pm_fork`] and [`do_pm_exec`] for PM alone. All four
+//! are bookkeeping in VFS's own tables — none sends anything to MFS or to a
+//! driver.
+//!
 //! ## The write path, and its one copy
 //!
 //! ```text
@@ -162,6 +169,7 @@
 
 minixrs_abi_note::brand!();
 
+mod desc;
 mod dev;
 mod fd;
 mod filp;
@@ -181,9 +189,10 @@ use minixrs_kernel_shared::callnr::{
     FS_GRANT_OFF, FS_INO_OFF, FS_LEN_OFF, FS_LOOKUP, FS_MAX_IO, FS_MODE_OFF, FS_PATH_MAX,
     FS_PATH_OFF, FS_POS_OFF, FS_READ, FS_READSUPER, FS_RQ_BASE, FS_SIZE_OFF,
     FS_SUPER_BLOCK_SIZE_OFF, FS_SUPER_BLOCKS_OFF, FS_SUPER_MINOR_OFF, FS_SUPER_ROOT_OFF, FS_TRUNC,
-    FS_WRITE, NR_FS_MSGS, PM_GRANT_TEST, SYS_GETINFO_NAME_LEN, VFS_CLOSE, VFS_EXEC_GRANT_OFF,
-    VFS_EXEC_MAX, VFS_EXEC_STAGE, VFS_FD_OFF, VFS_LSEEK, VFS_OFFSET_OFF, VFS_OPEN, VFS_PM_EXIT,
-    VFS_PM_EXIT_PROC_OFF, VFS_POS_OFF, VFS_READ, VFS_WHENCE_OFF, VFS_WRITE,
+    FS_WRITE, NR_FS_MSGS, PM_GRANT_TEST, SYS_GETINFO_NAME_LEN, VFS_CLOSE, VFS_DUP,
+    VFS_EXEC_GRANT_OFF, VFS_EXEC_MAX, VFS_EXEC_STAGE, VFS_FCNTL, VFS_FD_OFF, VFS_LSEEK,
+    VFS_OFFSET_OFF, VFS_OPEN, VFS_PM_EXEC, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_PM_FORK,
+    VFS_POS_OFF, VFS_READ, VFS_WHENCE_OFF, VFS_WRITE,
 };
 use minixrs_kernel_shared::com::{
     MEM_PROC_NR, MFS_PROC_NR, PM_PROC_NR, TTY_PROC_NR, VCON_PROC_NR, VINPUT_PROC_NR, boot_endpoint,
@@ -572,6 +581,12 @@ fn main() -> ! {
             VFS_CLOSE => do_close(caller_e, &msg),
             VFS_LSEEK => do_lseek(caller_e, &mut msg),
             VFS_PM_EXIT => do_pm_exit(caller_e, &msg, &mut parking),
+            // Slice 7.1: the descriptor requests. The first two act on the
+            // caller's own row; the last two are PM's alone.
+            VFS_DUP => do_dup(caller_e, &msg),
+            VFS_FCNTL => do_fcntl(caller_e, &msg),
+            VFS_PM_FORK => do_pm_fork(caller_e, &msg, &mut parking),
+            VFS_PM_EXEC => do_pm_exec(caller_e, &msg),
             VFS_EXEC_STAGE => do_exec_stage(
                 caller_e,
                 &mut msg,
@@ -874,7 +889,7 @@ fn mount_root(mount: &mut Option<Mount>, mfs: Endpoint) {
 ///
 /// **What the open file and the descriptor remember** (slice 7.1): the access
 /// mode goes into the filp, where `read` and `write` enforce it and `F_GETFL`
-/// will report it; `O_CLOEXEC` goes onto the descriptor. Both on a device node
+/// reports it; `O_CLOEXEC` goes onto the descriptor. Both on a device node
 /// exactly as on a file. `O_CREAT` and `O_TRUNC` are consumed here at open time
 /// by definition, and every other bit is refused by [`open::validate_flags`].
 #[cfg_attr(test, allow(dead_code))]
@@ -1456,6 +1471,112 @@ fn do_pm_exit(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
     // Temporary — see the doc comment above and `fd.rs`'s module note.
     fd::restore_default(proc_nr);
     OK
+}
+
+/// Serve one `VFS_DUP` — `dup`, `dup2` and `dup3` (slice 7.1, X5). Returns the
+/// reply `m_type`: the new descriptor (`>= 0`), or a negative errno.
+///
+/// The new descriptor is another reference to **the same open file** — one
+/// offset, one access mode — whose close-on-exec flag is the request's.
+///
+/// The row is the caller's own, named by the kernel-stamped `m_source`; the
+/// request has no field for it. Every refusal and their order — `EINVAL` for a
+/// flag bit other than `O_CLOEXEC`, `EBADF` for a source that is not open,
+/// `EBADF` for a target outside the row, `EINVAL` for a target that is the
+/// source, `EMFILE` — is [`fd::dup_in`]'s, where it is tested with two faults
+/// at once. This function adds no check of its own in front of it, on purpose:
+/// one would be a second place for the order to be wrong.
+///
+/// Pure bookkeeping: nothing is sent to MFS or to a driver, neither of which
+/// knows a descriptor exists.
+#[cfg_attr(test, allow(dead_code))]
+fn do_dup(caller_e: Endpoint, msg: &Message) -> i32 {
+    let req = desc::parse_dup(msg);
+    match fd::dup(endpoint_proc(caller_e).get(), req.fd, req.newfd, req.flags) {
+        Ok(newfd) => newfd,
+        Err(e) => e,
+    }
+}
+
+/// Serve one `VFS_FCNTL` (slice 7.1, X6). Returns the reply `m_type`: the
+/// command's result (`>= 0`), or a negative errno.
+///
+/// `F_DUPFD` and `F_DUPFD_CLOEXEC` answer the new descriptor, `F_GETFD` the
+/// descriptor's `FD_CLOEXEC` or 0, `F_SETFD` `OK`, `F_GETFL` the open file's
+/// access mode. **Every other command is `EINVAL`** — `F_SETFL` included —
+/// and not `ENOSYS`: that is the answer for a request VFS does not know, and
+/// it knows this one.
+///
+/// **`EBADF` for a descriptor that is not open comes before the command is
+/// judged**, so an unknown command on a closed descriptor is `EBADF`.
+/// [`fd::fcntl_in`] holds that order and the tests for it; the argument
+/// reaches it at its full 64 bits, so a floor of `1 << 32` is out of range
+/// rather than zero.
+///
+/// The row is the caller's own, by `m_source`, as in [`do_dup`].
+#[cfg_attr(test, allow(dead_code))]
+fn do_fcntl(caller_e: Endpoint, msg: &Message) -> i32 {
+    let req = desc::parse_fcntl(msg);
+    match fd::fcntl(endpoint_proc(caller_e).get(), req.fd, req.cmd, req.arg) {
+        Ok(result) => result,
+        Err(e) => e,
+    }
+}
+
+/// Serve one `VFS_PM_FORK`: PM reports a fork, so the child's row becomes a
+/// copy of its parent's — the same open files, one more reference each, the
+/// close-on-exec flags as they were (slice 7.1, X7). `OK`, `EINVAL` if either
+/// endpoint names a process with no row or the two are one process, and
+/// `EPERM` unless the kernel-stamped sender is PM (the [`do_pm_exit`] check,
+/// made before the payload is read at all).
+///
+/// These two endpoints are the one place a descriptor request takes a process
+/// from its payload, and the `EPERM` above is what makes that safe: anybody
+/// else naming a row would be copying a stranger's open files into it.
+///
+/// **A read parked in the child's slot is dropped first, and nothing at all
+/// changes on a refusal** — neither the rows nor the park table. Both halves
+/// are one call, [`fd::pm_fork`], whose pure body judges the request before it
+/// frees anything; the order is tested there rather than being the order of
+/// two statements here. `parking` is borrowed for that call only.
+///
+/// What the child's row held before — the boot default, or a previous
+/// occupant's leftovers if its exit never arrived — is closed by the copy.
+/// The number of open files that freed is not reported: PM has no use for it
+/// and no boot marker counts it.
+#[cfg_attr(test, allow(dead_code))]
+fn do_pm_fork(caller_e: Endpoint, msg: &Message, parking: &mut Parking) -> i32 {
+    if caller_e != boot_endpoint(PM_PROC_NR) {
+        return EPERM;
+    }
+    let req = desc::parse_pm_fork(msg);
+    let parent = endpoint_proc(req.parent).get();
+    let child = endpoint_proc(req.child).get();
+    match fd::pm_fork(&mut parking.table, parent, child) {
+        Ok(_freed) => OK,
+        Err(e) => e,
+    }
+}
+
+/// Serve one `VFS_PM_EXEC`: PM reports a process has a new image, so every
+/// descriptor in its row marked close-on-exec is closed and the rest are left
+/// exactly as they were (slice 7.1, X8). `OK`, `EINVAL` for an endpoint that
+/// names a process with no row, and `EPERM` unless the kernel-stamped sender
+/// is PM.
+///
+/// A parked read is **not** touched, unlike in [`do_pm_exit`] and
+/// [`do_pm_fork`]: a process that execs is running, not blocked in a `read`,
+/// and the slot's occupant does not change.
+#[cfg_attr(test, allow(dead_code))]
+fn do_pm_exec(caller_e: Endpoint, msg: &Message) -> i32 {
+    if caller_e != boot_endpoint(PM_PROC_NR) {
+        return EPERM;
+    }
+    let target = desc::parse_pm_exec(msg);
+    match fd::exec(endpoint_proc(target).get()) {
+        Ok(_closed) => OK,
+        Err(e) => e,
+    }
 }
 
 /// Issue one `FS_READSUPER` and decode the geometry it reports.

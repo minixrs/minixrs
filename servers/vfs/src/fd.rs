@@ -77,7 +77,7 @@
 //! which exists to cover the `unsafe` wrappers); everything else runs against
 //! a local [`Table`], `servers/vm/src/region.rs`'s arrangement.
 //!
-//! ## Exit is handled; fork and exec are built and not yet served
+//! ## Exit, fork and exec are all served; PM sends only the first
 //!
 //! **Exit.** Proc numbers are recycled, so a descriptor would outlive the
 //! process that opened it. PM therefore sends [`VFS_PM_EXIT`] on every exit path
@@ -86,10 +86,12 @@
 //! reports how many filps lost their last reference.
 //!
 //! **Fork.** [`fork_in`] replaces a child's row with a copy of its parent's,
-//! one more reference per descriptor, and is host-tested here. **Nothing calls
-//! it yet**: VFS still answers [`VFS_PM_FORK`] `ENOSYS`, and PM does not send
-//! it. Until both are true a forked child has whatever row its proc number
-//! starts with, not its parent's descriptors.
+//! one more reference per descriptor. VFS serves it: [`VFS_PM_FORK`] reaches
+//! [`pm_fork`], which also drops a read parked in the child's slot — after
+//! the request has been judged, so a refusal changes nothing
+//! ([`pm_fork_in`]). **PM does not send the request yet.** Until it does, a
+//! forked child has whatever row its proc number starts with, not its
+//! parent's descriptors.
 //!
 //! That gap is why [`restore_default`] exists, and it is **temporary**. With
 //! exits emptying rows and no fork filling them, the second process to occupy a
@@ -99,11 +101,18 @@
 //! sending `VFS_PM_FORK`: from then on a forked child's row is its parent's,
 //! and an emptied row stays empty until the fork that fills it.
 //!
-//! **Exec.** [`exec_in`] closes a row's close-on-exec descriptors. Nothing
-//! calls it yet either: [`VFS_PM_EXEC`] is `ENOSYS` and unsent, so a descriptor
-//! marked close-on-exec — by `O_CLOEXEC` at open, which *is* recorded from this
-//! commit on — is still open in the new image. `VFS_EXEC_STAGE` resolves a
-//! binary by path, not through a descriptor.
+//! **Exec.** [`exec_in`] closes a row's close-on-exec descriptors, and VFS
+//! serves it as [`VFS_PM_EXEC`]. **PM does not send that yet either**, so a
+//! descriptor marked close-on-exec — by `O_CLOEXEC` at open, by `VFS_DUP`'s
+//! flags or by `F_SETFD` — is still open in the new image for now.
+//! `VFS_EXEC_STAGE` resolves a binary by path, not through a descriptor.
+//!
+//! ## A process's own row: `dup` and `fcntl`
+//!
+//! [`dup_in`] is `VFS_DUP` whole and [`fcntl_in`] is `VFS_FCNTL` whole: each
+//! holds every refusal of its request and the order they come in, so the
+//! handler in `main.rs` is a parse, one call and a reply, and the precedence
+//! is tested here against a borrowed table with two faults at once.
 //!
 //! [`VFS_PM_EXIT`]: minixrs_kernel_shared::callnr::VFS_PM_EXIT
 //! [`VFS_PM_FORK`]: minixrs_kernel_shared::callnr::VFS_PM_FORK
@@ -111,12 +120,15 @@
 
 use minixrs_kernel_shared::callnr::CDEV_MINOR_CONSOLE;
 use minixrs_kernel_shared::com::NR_SERVED_PROCS;
-use minixrs_kernel_shared::error::{EBADF, EINVAL, EMFILE};
-use minixrs_kernel_shared::fcntl::{FD_CLOEXEC, O_CLOEXEC, O_RDWR};
+use minixrs_kernel_shared::error::{EBADF, EINVAL, EMFILE, OK};
+use minixrs_kernel_shared::fcntl::{
+    F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_GETFL, F_SETFD, FD_CLOEXEC, O_CLOEXEC, O_RDWR,
+};
 
 use core::cell::UnsafeCell;
 
 use crate::filp::{self, CharDriver, Filp, NR_FILPS, Object};
+use crate::park::ParkTable;
 
 /// Descriptors per process.
 ///
@@ -402,7 +414,6 @@ pub fn seek_in(t: &mut Table, proc_nr: i32, fd: i32, whence: i32, offset: i64) -
 /// 5. `EMFILE` — no target was named and the row is full.
 ///
 /// Nothing changes on a refusal.
-#[cfg_attr(not(test), allow(dead_code))] // called by `do_dup`, the next commit's
 pub fn dup_in(t: &mut Table, proc_nr: i32, fd: i32, newfd: i32, flags: i32) -> Result<i32, i32> {
     if flags & !O_CLOEXEC != 0 {
         return Err(EINVAL);
@@ -447,7 +458,6 @@ pub fn dup_in(t: &mut Table, proc_nr: i32, fd: i32, newfd: i32, flags: i32) -> R
 /// `EBADF` — `fd` is not open; `EINVAL` — `floor` is outside `0..NR_FDS`;
 /// `EMFILE` — nothing at or above `floor` is free, whatever is free below it.
 /// Nothing changes on a refusal.
-#[cfg_attr(not(test), allow(dead_code))] // called by `do_fcntl`, the next commit's
 pub fn dup_from_in(
     t: &mut Table,
     proc_nr: i32,
@@ -477,7 +487,6 @@ pub fn dup_from_in(
 
 /// The descriptor's flags, as `F_GETFD` reports them: `FD_CLOEXEC` or 0.
 /// `EBADF` for a descriptor that is not open.
-#[cfg_attr(not(test), allow(dead_code))] // called by `do_fcntl`, the next commit's
 pub fn get_cloexec_in(t: &Table, proc_nr: i32, fd: i32) -> Result<i32, i32> {
     let (_, _, desc) = desc_in(t, proc_nr, fd)?;
     Ok(if desc.cloexec { FD_CLOEXEC } else { 0 })
@@ -488,7 +497,6 @@ pub fn get_cloexec_in(t: &Table, proc_nr: i32, fd: i32) -> Result<i32, i32> {
 /// any other bit in `arg` — the descriptor is judged before the argument.
 /// Nothing changes on a refusal, and no count moves either way: the flag is the
 /// descriptor's, not the filp's.
-#[cfg_attr(not(test), allow(dead_code))] // called by `do_fcntl`, the next commit's
 pub fn set_cloexec_in(t: &mut Table, proc_nr: i32, fd: i32, arg: u64) -> Result<(), i32> {
     let (slot, idx, desc) = desc_in(t, proc_nr, fd)?;
     // `FD_CLOEXEC` is 1, so the widening cast is exact.
@@ -510,9 +518,57 @@ pub fn set_cloexec_in(t: &mut Table, proc_nr: i32, fd: i32, arg: u64) -> Result<
 
 /// The access mode of the open file behind the descriptor, as `F_GETFL`
 /// reports it. `EBADF` for a descriptor that is not open.
-#[cfg_attr(not(test), allow(dead_code))] // called by `do_fcntl`, the next commit's
 pub fn get_mode_in(t: &Table, proc_nr: i32, fd: i32) -> Result<i32, i32> {
     resolve_in(t, proc_nr, fd).map(|open| open.flags)
+}
+
+/// Serve one `fcntl(fd, cmd, arg)` (`VFS_FCNTL`, decision X6). Returns the
+/// command's result, which is never negative:
+///
+/// * `F_DUPFD`, `F_DUPFD_CLOEXEC` — [`dup_from_in`]: the new descriptor;
+/// * `F_GETFD` — [`get_cloexec_in`]: `FD_CLOEXEC` or 0;
+/// * `F_SETFD` — [`set_cloexec_in`]: `OK`;
+/// * `F_GETFL` — [`get_mode_in`]: the access mode.
+///
+/// Every other command is `EINVAL`, `F_SETFL` included — there is no status
+/// flag yet that it could change. `EINVAL` and not `ENOSYS`: VFS knows the
+/// request, and it is the command it declines.
+///
+/// **The descriptor is judged before the command.** `EBADF` for one that is
+/// not open comes first, so an unknown command on a closed descriptor is
+/// `EBADF` — which is why the lookup below stands in front of the `match`
+/// instead of being left to each arm's helper: the arm for an unknown command
+/// has no helper to leave it to. Each helper looks the descriptor up again
+/// for itself; that second answer cannot differ from the first, and keeping
+/// it is what lets each stay a complete function on its own.
+///
+/// Nothing changes on a refusal.
+pub fn fcntl_in(t: &mut Table, proc_nr: i32, fd: i32, cmd: i32, arg: u64) -> Result<i32, i32> {
+    desc_in(t, proc_nr, fd)?;
+    match cmd {
+        F_DUPFD => dup_from_in(t, proc_nr, fd, arg, false),
+        F_DUPFD_CLOEXEC => dup_from_in(t, proc_nr, fd, arg, true),
+        F_GETFD => get_cloexec_in(t, proc_nr, fd),
+        F_SETFD => set_cloexec_in(t, proc_nr, fd, arg).map(|()| OK),
+        F_GETFL => get_mode_in(t, proc_nr, fd),
+        _ => Err(EINVAL),
+    }
+}
+
+/// The rows a fork copies between, as `(parent's, child's)` — or `EINVAL` if
+/// either proc number has no row, or if they are the same process.
+///
+/// **The whole of what can refuse a fork**, and it reads no table: the answer
+/// depends on the two numbers alone. [`fork_in`] and [`pm_fork_in`] both ask
+/// here, so "is this fork refused" has one answer however it is reached.
+fn fork_slots(parent: i32, child: i32) -> Result<(usize, usize), i32> {
+    let (Some(from), Some(to)) = (slot_of(parent), slot_of(child)) else {
+        return Err(EINVAL);
+    };
+    if from == to {
+        return Err(EINVAL);
+    }
+    Ok((from, to))
 }
 
 /// Give `child` its `parent`'s descriptors (`VFS_PM_FORK`, decision X7).
@@ -527,16 +583,10 @@ pub fn get_mode_in(t: &Table, proc_nr: i32, fd: i32) -> Result<i32, i32> {
 ///
 /// `EINVAL` if either proc number has no row, or if they are the same —
 /// **and nothing changes on a refusal**.
-#[cfg_attr(not(test), allow(dead_code))] // called by `do_pm_fork`, the next commit's
 pub fn fork_in(t: &mut Table, parent: i32, child: i32) -> Result<usize, i32> {
     // Both rows are established, and told apart, before anything is touched:
     // a refusal must leave the child's row as it found it.
-    let (Some(from), Some(to)) = (slot_of(parent), slot_of(child)) else {
-        return Err(EINVAL);
-    };
-    if from == to {
-        return Err(EINVAL);
-    }
+    let (from, to) = fork_slots(parent, child)?;
     let Some(parent_row) = t.rows.get(from).copied() else {
         return Err(EINVAL);
     };
@@ -554,12 +604,41 @@ pub fn fork_in(t: &mut Table, parent: i32, child: i32) -> Result<usize, i32> {
     Ok(freed)
 }
 
+/// The whole of `VFS_PM_FORK` (decision X7): drop any read parked in the
+/// child's slot, then [`fork_in`]. Returns what `fork_in` returns.
+///
+/// **The parked read goes first**, for `do_pm_exit`'s reason. An entry in the
+/// child's slot belongs to a previous occupant whose exit never reached VFS;
+/// left there, the next retry walk would resolve its descriptor against the
+/// row this fork is about to fill — a dead process's read, served from the new
+/// child's descriptors. Freed before the row is replaced, so there is no
+/// moment at which a parked entry points at a row that is already somebody
+/// else's.
+///
+/// **But not before the refusal.** "Nothing changes on a refusal" covers the
+/// park table as much as the rows, so [`fork_slots`] is asked first: a request
+/// `fork_in` would refuse returns its `EINVAL` here with the entry still
+/// parked. Nothing can refuse after that — `fork_in` asks the same function
+/// the same question — so the free is never followed by a failure.
+///
+/// The park table is a `main`-frame value, not part of [`Table`], which is why
+/// it arrives as a second borrow; see `park.rs` for why it is not a static.
+pub fn pm_fork_in(
+    t: &mut Table,
+    parked: &mut ParkTable,
+    parent: i32,
+    child: i32,
+) -> Result<usize, i32> {
+    fork_slots(parent, child)?;
+    parked.free(child);
+    fork_in(t, parent, child)
+}
+
 /// Close every close-on-exec descriptor in `proc_nr`'s row (`VFS_PM_EXEC`,
 /// decision X8), and leave every other descriptor exactly as it was. Returns
 /// how many descriptors were closed.
 ///
 /// `EINVAL` for a proc number with no row.
-#[cfg_attr(not(test), allow(dead_code))] // called by `do_pm_exec`, the next commit's
 pub fn exec_in(t: &mut Table, proc_nr: i32) -> Result<usize, i32> {
     let slot = slot_of(proc_nr).ok_or(EINVAL)?;
     let row = t.rows.get(slot).copied().ok_or(EINVAL)?;
@@ -667,6 +746,33 @@ pub fn seek(proc_nr: i32, fd: i32, whence: i32, offset: i64) -> Result<u64, i32>
     seek_in(unsafe { &mut *TABLE.0.get() }, proc_nr, fd, whence, offset)
 }
 
+/// Duplicate a descriptor in the live table (`VFS_DUP`).
+pub fn dup(proc_nr: i32, fd: i32, newfd: i32, flags: i32) -> Result<i32, i32> {
+    // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
+    dup_in(unsafe { &mut *TABLE.0.get() }, proc_nr, fd, newfd, flags)
+}
+
+/// Serve one `fcntl` against the live table (`VFS_FCNTL`).
+pub fn fcntl(proc_nr: i32, fd: i32, cmd: i32, arg: u64) -> Result<i32, i32> {
+    // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
+    fcntl_in(unsafe { &mut *TABLE.0.get() }, proc_nr, fd, cmd, arg)
+}
+
+/// Fork in the live table, unparking the child's slot first (`VFS_PM_FORK`).
+///
+/// `parked` is the receive loop's own table, borrowed for this call beside
+/// the static: two different objects, so the two borrows cannot alias.
+pub fn pm_fork(parked: &mut ParkTable, parent: i32, child: i32) -> Result<usize, i32> {
+    // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
+    pm_fork_in(unsafe { &mut *TABLE.0.get() }, parked, parent, child)
+}
+
+/// Close a row's close-on-exec descriptors in the live table (`VFS_PM_EXEC`).
+pub fn exec(proc_nr: i32) -> Result<usize, i32> {
+    // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
+    exec_in(unsafe { &mut *TABLE.0.get() }, proc_nr)
+}
+
 /// Empty a process's row in the live table.
 pub fn exit(proc_nr: i32) -> usize {
     // SAFETY: as `resolve` — one mutator, and the borrow does not escape.
@@ -683,6 +789,8 @@ pub fn restore_default(proc_nr: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::park::Parked;
+    use minixrs_kernel_shared::endpoint::{Endpoint, ProcNr, make_endpoint};
     use minixrs_kernel_shared::error::{ENFILE, ESPIPE};
     use minixrs_kernel_shared::fcntl::{O_RDONLY, O_WRONLY, SEEK_CUR, SEEK_END, SEEK_SET};
 
@@ -1555,6 +1663,157 @@ mod tests {
         check(&t);
     }
 
+    // ----- fcntl (X6) ------------------------------------------------------------
+
+    /// The five commands `VFS_FCNTL` serves.
+    const FCNTL_COMMANDS: [i32; 5] = [F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_DUPFD_CLOEXEC];
+
+    #[test]
+    fn fcntl_answers_each_of_its_five_commands() {
+        let mut t = table();
+        let a = open_in(&mut t, 0, file(5), O_WRONLY, false).unwrap();
+        assert_eq!(a, 3);
+        // `F_DUPFD`: at or above the floor, same filp, flag clear.
+        assert_eq!(fcntl_in(&mut t, 0, a, F_DUPFD, 6), Ok(6));
+        check(&t);
+        assert_eq!(filp_of(&t, 0, 6), filp_of(&t, 0, a));
+        assert_eq!(count_of(&t, 0, a), 2);
+        assert_eq!(fcntl_in(&mut t, 0, 6, F_GETFD, 0), Ok(0));
+        // `F_DUPFD_CLOEXEC`: the same, flag set. The floor is taken, so the
+        // next one up.
+        assert_eq!(fcntl_in(&mut t, 0, a, F_DUPFD_CLOEXEC, 6), Ok(7));
+        check(&t);
+        assert_eq!(count_of(&t, 0, a), 3);
+        assert_eq!(fcntl_in(&mut t, 0, 7, F_GETFD, 0), Ok(FD_CLOEXEC));
+        // `F_SETFD` answers `OK`, and `F_GETFD` then reports what was set.
+        assert_eq!(fcntl_in(&mut t, 0, a, F_SETFD, FD_CLOEXEC as u64), Ok(OK));
+        assert_eq!(fcntl_in(&mut t, 0, a, F_GETFD, 0), Ok(FD_CLOEXEC));
+        assert_eq!(fcntl_in(&mut t, 0, 7, F_SETFD, 0), Ok(OK));
+        assert_eq!(fcntl_in(&mut t, 0, 7, F_GETFD, 0), Ok(0));
+        // The flag is the descriptor's: the others kept theirs.
+        assert_eq!(fcntl_in(&mut t, 0, 6, F_GETFD, 0), Ok(0));
+        // `F_GETFL`: the access mode, the filp's, through every reference.
+        for fd in [a, 6, 7] {
+            assert_eq!(fcntl_in(&mut t, 0, fd, F_GETFL, 0), Ok(O_WRONLY));
+        }
+        assert_eq!(fcntl_in(&mut t, 0, 1, F_GETFL, 0), Ok(O_RDWR));
+        // The get commands ignore their argument.
+        assert_eq!(fcntl_in(&mut t, 0, a, F_GETFD, u64::MAX), Ok(FD_CLOEXEC));
+        assert_eq!(fcntl_in(&mut t, 0, a, F_GETFL, u64::MAX), Ok(O_WRONLY));
+        check(&t);
+    }
+
+    #[test]
+    fn fcntl_refuses_every_command_but_its_five() {
+        // `F_SETFL` (4) included: there is no status flag it could change
+        // (decision X6). `EINVAL`, never `ENOSYS` — VFS knows the request.
+        const F_SETFL: i32 = 4;
+        let mut t = table();
+        let a = open_file(&mut t, 0, 5);
+        let before = t.clone();
+        let mut refused = 0;
+        let wide = [i32::MIN, i32::MAX, -1, 1024, 1029, 1031, 1 << 16];
+        for cmd in (-8..2048).chain(wide) {
+            if FCNTL_COMMANDS.contains(&cmd) {
+                continue;
+            }
+            for arg in [0, 3, FD_CLOEXEC as u64, u64::MAX] {
+                assert_eq!(
+                    fcntl_in(&mut t, 0, a, cmd, arg),
+                    Err(EINVAL),
+                    "cmd {cmd} arg {arg:#x}"
+                );
+            }
+            refused += 1;
+        }
+        assert!(refused > 2000, "the loop skipped what it meant to refuse");
+        assert_eq!(fcntl_in(&mut t, 0, a, F_SETFL, 0), Err(EINVAL));
+        assert_eq!(t, before, "a refused command changed the table");
+    }
+
+    #[test]
+    fn fcntl_judges_the_descriptor_before_the_command() {
+        // X6's precedence, two faults at once: the descriptor is not open AND
+        // the command is unknown, or known with an argument it would refuse.
+        // `EBADF` must win every time. A dispatch that matched the command
+        // first would answer `EINVAL` for the unknown ones.
+        let mut t = table();
+        let a = open_file(&mut t, 0, 5);
+        let before = t.clone();
+        let closed = [
+            a + 1,
+            NR_FDS as i32 - 1,
+            NR_FDS as i32,
+            -1,
+            i32::MIN,
+            i32::MAX,
+        ];
+        let unknown = [4, 5, -1, 999, 1031, i32::MIN, i32::MAX];
+        for fd in closed {
+            for cmd in unknown {
+                assert_eq!(
+                    fcntl_in(&mut t, 0, fd, cmd, 0),
+                    Err(EBADF),
+                    "fd {fd} cmd {cmd}"
+                );
+            }
+            for cmd in FCNTL_COMMANDS {
+                // A good argument, and one the command would call `EINVAL`.
+                for arg in [0, u64::MAX] {
+                    assert_eq!(
+                        fcntl_in(&mut t, 0, fd, cmd, arg),
+                        Err(EBADF),
+                        "fd {fd} cmd {cmd} arg {arg:#x}"
+                    );
+                }
+            }
+        }
+        // A process with no row has no open descriptors at all.
+        for proc_nr in NO_ROW {
+            for cmd in unknown.into_iter().chain(FCNTL_COMMANDS) {
+                assert_eq!(
+                    fcntl_in(&mut t, proc_nr, 1, cmd, 0),
+                    Err(EBADF),
+                    "proc {proc_nr} cmd {cmd}"
+                );
+            }
+        }
+        // The same commands on a descriptor that IS open: the command's own
+        // answer, so the loop above was not `EBADF` for some other reason.
+        for cmd in unknown {
+            assert_eq!(fcntl_in(&mut t, 0, a, cmd, 0), Err(EINVAL), "cmd {cmd}");
+        }
+        assert_eq!(fcntl_in(&mut t, 0, a, F_DUPFD, u64::MAX), Err(EINVAL));
+        assert_eq!(fcntl_in(&mut t, 0, a, F_SETFD, u64::MAX), Err(EINVAL));
+        assert_eq!(t, before, "a refused fcntl changed the table");
+    }
+
+    #[test]
+    fn fcntl_dup_refusals_are_dup_froms() {
+        // The floor outside the row is `EINVAL`; a row with nothing free at or
+        // above the floor is `EMFILE`, whatever is free below it.
+        let mut t = table();
+        let a = open_file(&mut t, 0, 5);
+        for cmd in [F_DUPFD, F_DUPFD_CLOEXEC] {
+            for floor in [NR_FDS as u64, NR_FDS as u64 + 1, 1 << 31, 1 << 32, u64::MAX] {
+                let before = t.clone();
+                assert_eq!(
+                    fcntl_in(&mut t, 0, a, cmd, floor),
+                    Err(EINVAL),
+                    "cmd {cmd} floor {floor:#x}"
+                );
+                assert_eq!(t, before);
+            }
+        }
+        let last = NR_FDS as u64 - 1;
+        assert_eq!(fcntl_in(&mut t, 0, a, F_DUPFD, last), Ok(last as i32));
+        let before = t.clone();
+        assert_eq!(fcntl_in(&mut t, 0, a, F_DUPFD, last), Err(EMFILE));
+        assert_eq!(fcntl_in(&mut t, 0, a, F_DUPFD_CLOEXEC, last), Err(EMFILE));
+        assert_eq!(t, before);
+        check(&t);
+    }
+
     // ----- fork (X7) -------------------------------------------------------------
 
     #[test]
@@ -1709,6 +1968,122 @@ mod tests {
             assert_eq!(fork_in(&mut t, bad, bad), Err(EINVAL), "both {bad}");
         }
         assert_eq!(t, before, "a refused fork changed the table");
+    }
+
+    // ----- fork with the park table (X7) ----------------------------------------
+
+    /// Every parked read, oldest first — the whole observable state of a
+    /// [`ParkTable`], which has no `PartialEq` of its own.
+    fn parked_all(p: &ParkTable) -> Vec<Parked> {
+        let mut all = Vec::new();
+        let mut after = None;
+        while let Some(entry) = p.oldest_after(after) {
+            after = Some(entry.seq);
+            all.push(entry);
+        }
+        all
+    }
+
+    /// `proc_nr`'s endpoint at generation `g`.
+    fn ep(g: i32, proc_nr: i32) -> Endpoint {
+        make_endpoint(g, ProcNr::new(proc_nr))
+    }
+
+    #[test]
+    fn a_refused_pm_fork_changes_nothing_the_parked_read_included() {
+        // X7: "nothing changes on a refusal" covers the park table too. Every
+        // row here is a refusal in which the CHILD named is a perfectly good
+        // slot with a read parked in it — the entry a handler that freed
+        // first and judged second would have dropped on the way to `EINVAL`.
+        let mut t = table();
+        open_file(&mut t, 20, 5);
+        open_file(&mut t, 21, 6);
+        let mut parked = ParkTable::new();
+        assert!(parked.park(ep(1, 20), 0, 0x1000, 8));
+        assert!(parked.park(ep(1, 21), 0, 0x2000, 8));
+        let before = t.clone();
+        let parked_before = parked_all(&parked);
+        assert_eq!(parked_before.len(), 2);
+
+        // Parent and child the same process: the child's slot IS parked.
+        assert_eq!(pm_fork_in(&mut t, &mut parked, 20, 20), Err(EINVAL));
+        assert_eq!(pm_fork_in(&mut t, &mut parked, 21, 21), Err(EINVAL));
+        for bad in NO_ROW {
+            // A parent with no row, and a child with a row and a parked read.
+            assert_eq!(
+                pm_fork_in(&mut t, &mut parked, bad, 21),
+                Err(EINVAL),
+                "parent {bad}"
+            );
+            assert_eq!(
+                pm_fork_in(&mut t, &mut parked, 20, bad),
+                Err(EINVAL),
+                "child {bad}"
+            );
+            assert_eq!(
+                pm_fork_in(&mut t, &mut parked, bad, bad),
+                Err(EINVAL),
+                "both {bad}"
+            );
+        }
+        assert_eq!(t, before, "a refused fork changed the table");
+        assert_eq!(
+            parked_all(&parked),
+            parked_before,
+            "a refused fork dropped or reordered a parked read"
+        );
+    }
+
+    #[test]
+    fn pm_fork_agrees_with_fork_on_every_pair_of_proc_numbers() {
+        // The refusal is judged once, by the function both share. If the two
+        // ever disagreed, `pm_fork_in` would either drop a parked read for a
+        // fork that is then refused, or refuse one `fork_in` would have done.
+        let mut procs = NO_ROW.to_vec();
+        procs.extend([0, 1, 20, 21, NR_SERVED_PROCS as i32 - 1]);
+        for &parent in &procs {
+            for &child in &procs {
+                let mut plain = table();
+                open_file(&mut plain, 20, 5);
+                let mut with_park = plain.clone();
+                let mut parked = ParkTable::new();
+                assert_eq!(
+                    pm_fork_in(&mut with_park, &mut parked, parent, child),
+                    fork_in(&mut plain, parent, child),
+                    "{parent} -> {child}"
+                );
+                assert_eq!(with_park, plain, "{parent} -> {child}");
+                check(&with_park);
+            }
+        }
+    }
+
+    #[test]
+    fn pm_fork_drops_the_read_parked_in_the_childs_slot_and_nobody_elses() {
+        // The entry is a previous occupant's, whose exit never reached VFS:
+        // left in place it would be retried against the row the fork is about
+        // to fill — the new child's descriptors, a dead process's request.
+        let mut t = table();
+        let fd = open_file(&mut t, 20, 5);
+        let mut parked = ParkTable::new();
+        let stale = ep(1, 21);
+        let bystander = ep(1, 22);
+        assert!(parked.park(bystander, 0, 0x3000, 4));
+        assert!(parked.park(stale, 0, 0x2000, 8));
+        assert_eq!(pm_fork_in(&mut t, &mut parked, 20, 21), Ok(0));
+        check(&t);
+        let left = parked_all(&parked);
+        assert_eq!(left.len(), 1, "the child's slot was not unparked");
+        assert_eq!(left[0].endpoint, bystander);
+        // And the fork happened: the child shares the parent's open file.
+        assert_eq!(filp_of(&t, 21, fd), filp_of(&t, 20, fd));
+        assert_eq!(count_of(&t, 20, fd), 2);
+        // A fork with nothing parked anywhere is just the fork.
+        let mut none = ParkTable::new();
+        assert_eq!(pm_fork_in(&mut t, &mut none, 20, 23), Ok(0));
+        assert_eq!(count_of(&t, 20, fd), 3);
+        assert!(!none.any_parked());
+        check(&t);
     }
 
     // ----- exec (X8) -------------------------------------------------------------
@@ -2036,6 +2411,36 @@ mod tests {
         assert_eq!(seek(p, fd, SEEK_CUR, 1), Ok(8));
         assert_eq!(close(p, fd), Ok(()));
         assert_eq!(resolve(p, fd), Err(EBADF));
+
+        // Slice 7.1's four: `dup`, `fcntl`, `exec`, and `pm_fork` into the
+        // row below this one.
+        let kept = open(p, file(9), O_RDWR, false).expect("a free descriptor");
+        assert_eq!(kept, 3);
+        assert_eq!(dup(p, kept, 5, O_CLOEXEC), Ok(5));
+        assert_eq!(fcntl(p, 5, F_GETFD, 0), Ok(FD_CLOEXEC));
+        assert_eq!(fcntl(p, kept, F_DUPFD, 7), Ok(7));
+        assert_eq!(fcntl(p, 9, 999, 0), Err(EBADF), "the descriptor first");
+        let child = p - 1;
+        let mut parked = ParkTable::new();
+        assert!(parked.park(ep(1, child), 0, 0x1000, 8));
+        assert_eq!(pm_fork(&mut parked, p, p), Err(EINVAL));
+        assert!(parked.any_parked(), "a refused fork unparked the child");
+        assert_eq!(pm_fork(&mut parked, p, child), Ok(0));
+        assert!(!parked.any_parked());
+        assert_eq!(
+            resolve(child, 7).map(|o| o.filp),
+            resolve(p, kept).map(|o| o.filp),
+            "the child shares the parent's open file"
+        );
+        assert_eq!(fcntl(child, 5, F_GETFD, 0), Ok(FD_CLOEXEC), "flag copied");
+        assert_eq!(exec(child), Ok(1), "exactly the close-on-exec one");
+        assert_eq!(resolve(child, 5), Err(EBADF));
+        assert!(resolve(child, 7).is_ok());
+        assert_eq!(exit(child), 0, "the parent still holds the file");
+        assert_eq!(exec(p), Ok(1));
+        assert_eq!(close(p, 7), Ok(()));
+        assert_eq!(close(p, kept), Ok(()));
+        assert_eq!(resolve(p, kept), Err(EBADF));
 
         let leaked = open(p, file(9), O_RDWR, true).expect("a free descriptor");
         assert_eq!(leaked, 3);
