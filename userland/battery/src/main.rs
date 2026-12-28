@@ -1076,9 +1076,9 @@ fn fd_proofs(pm: Endpoint, vfs: Endpoint) -> bool {
 }
 
 /// Leave `/etc/scratch` as the image ships it and as [`trunc_demo`] left it:
-/// empty. `fd.inherit` and `fd.mode` both write to it — it is the one file
-/// here that is the battery's to scribble on — and nothing later may find
-/// their bytes: an `O_TRUNC` open and a close.
+/// empty. `fd.inherit`, `fd.mode` and `orphan` all write to it — it is the
+/// one file here that is the battery's to scribble on — and nothing later may
+/// find their bytes: an `O_TRUNC` open and a close.
 #[cfg_attr(test, allow(dead_code))]
 fn scratch_restore(vfs: Endpoint) -> Result<(), FdFail> {
     let fd = vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR | O_TRUNC);
@@ -2251,8 +2251,9 @@ fn identity_proofs(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> b
 /// `orphan` (spec Y7, probe 1; Y1 and Y2): a process whose parent dies
 /// becomes `init`'s child, and `init` reaps it.
 ///
-/// Three processes. The battery forks a **middle** process; the middle
-/// process forks a **grandchild** and exits at once, with
+/// Three processes. The battery opens `/etc/scratch` and forks a **middle**
+/// process; the middle process forks a **grandchild**, writes the
+/// grandchild's pid through the descriptor it inherited and exits, with
 /// [`ORPHAN_PARENT_EXIT`]; the battery reaps the middle process by pid. The
 /// grandchild asks `PM_GETPID` for its parent's pid until the answer is
 /// [`INIT_PID`] — it may get to ask before the middle process has reached PM
@@ -2260,21 +2261,35 @@ fn identity_proofs(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> b
 /// prints the pass line and exits with [`ORPHAN_PASS`].
 ///
 /// **The pass line is the grandchild's, and so is the second proof.** It is
-/// no child of the battery's, which can neither wait for it nor learn its
-/// pid; what collects it is `init`, blocked in `PM_WAIT` for any child since
-/// before the battery's first line, which prints `minix.rs init: reaped
-/// status=0xa500` — a required line of the boot, and the only place that
-/// status can come from. The two lines are printed by different processes
-/// and nothing orders either against the battery's next lines.
+/// no child of the battery's, which cannot wait for it; what collects it is
+/// `init`, blocked in `PM_WAIT` for any child since before the battery's
+/// first line, which prints `minix.rs init: reaped status=0xa500` — a
+/// required line of the boot, and the only place that status can come from.
 ///
-/// **The grandchild holds a slot until it has exited, and nothing here waits
-/// for it** — the battery cannot. It needs a handful of requests, and two
-/// more probes that fork and then a chain of some forty forks stand between
-/// it and [`proc_cap_probe`]'s count; but that is the scheduler's doing and
-/// no rule, so a count that finds the pool one short is taken again
-/// ([`cap_retry`]). A grandchild that never goes — on a PM that does not
-/// reparent it exits into a zombie nobody can reap — is short every time:
-/// `proc.cap FAIL slots=…`.
+/// **The battery does not go on until the grandchild is no longer live.**
+/// It reads the pid back through its own descriptor — one open file, shared
+/// with the middle process, as `fd.inherit` proves — and asks
+/// `PM_KILL(pid, 0)` until the answer is `ESRCH` ([`orphan_wait_gone`]),
+/// because the grandchild holds a fork slot and [`proc_cap_probe`] counts
+/// the pool to the last one. `ESRCH` is PM saying no live process has the
+/// pid: the grandchild's exit has been served, whole. On a PM that
+/// reparents, that same step also reaped it — `init` was blocked in its
+/// `wait`, and PM marks the zombie, settles the orphans and answers the
+/// waiting parent without serving anything in between — so the slot is free
+/// when the battery reads the answer. **One window is left**: an `init` that
+/// is between two waits, printing another stray child's line, is not blocked,
+/// and the grandchild then stays a zombie, in its slot, until `init` asks
+/// again. Nothing here can see that; [`cap_retry`] is what covers it. On a PM
+/// that does not reparent the grandchild exits into a zombie nobody can
+/// reap: `ESRCH` all the same, and a slot `proc.cap` finds missing on every
+/// count.
+///
+/// **The grandchild closes the descriptor before anything else.** It
+/// inherited it, and it can outlive the battery's copy: an exit that drops
+/// the last reference to an open file prints `[diag vfs] pm-exit freed=1`,
+/// which is `fileio`'s line to earn. A close prints nothing. The middle
+/// process exits with its copy open, as `fd.inherit`'s child does — the
+/// battery, which is waiting for it, still holds the file.
 ///
 /// - `minix.rs battery: orphan ok ppid=1` (fd 1, from the grandchild) — the
 ///   number is what PM answered;
@@ -2282,42 +2297,157 @@ fn identity_proofs(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> b
 ///   after [`IDENTITY_POLL_TRIES`] answers its parent was still `<n>`: the
 ///   dead middle process's pid, on a PM that does not reparent;
 /// - `minix.rs battery: orphan FAIL <step> …` (fd 2) — from the grandchild
-///   `getpid rc=`; from the middle process `fork2 rc=`; from the battery
-///   `fork rc=`, `wait` (`rc=`, or `got=` another child's pid) and `parent
-///   status=0x<hex>`, the middle process reaped with anything but its code
-///   (`0xab00` is one whose own fork was refused, which it has also said).
+///   `drop rc=` (the close of the inherited descriptor) and `getpid rc=`;
+///   from the middle process `fork2 rc=` and `pid-write rc=`; from the
+///   battery `open rc=`, `fork rc=`, `wait` (`rc=`, or `got=` another
+///   child's pid), `parent status=0x<hex>` (the middle process reaped with
+///   anything but its code: `0xab00` is one whose own step failed, which it
+///   has also said), `pid-seek`, `pid-read rc=` (the read did not answer
+///   four bytes), `pid got=<n>` (four bytes that are no forked process's pid,
+///   or are the middle process's own), `close rc=`, `gone rc=<n>` (`rc=0`:
+///   the grandchild was still live after [`ORPHAN_GONE_TRIES`] questions;
+///   anything else is PM's answer that was neither `OK` nor `ESRCH`) and
+///   `restore`.
 ///
 /// Returns whether the middle process was forked and not reaped.
 #[cfg_attr(test, allow(dead_code))]
 fn orphan_probe(pm: Endpoint, vfs: Endpoint) -> bool {
+    let mut held = Held::new();
     let mut unreaped = false;
-    if let Err(fail) = orphan_steps(pm, vfs, &mut unreaped) {
+    let verdict = orphan_steps(pm, vfs, &mut held, &mut unreaped);
+    held.close_all(vfs);
+    // Whichever way the steps ended: the pid's four bytes are not left for
+    // a later probe to find ([`scratch_restore`]).
+    let restored = scratch_restore(vfs);
+    if let Err(fail) = verdict.and(restored) {
         report_fd_fail(vfs, b"orphan", fail);
     }
     unreaped
 }
 
-/// [`orphan_probe`]'s steps in the battery. `Ok` says only that the middle
-/// process did its part; the pass line is the grandchild's to print.
+/// [`orphan_probe`]'s steps in the battery. `Ok` says that the middle
+/// process did its part and that the grandchild is no longer live; the pass
+/// line is the grandchild's to print.
 #[cfg_attr(test, allow(dead_code))]
-fn orphan_steps(pm: Endpoint, vfs: Endpoint, unreaped: &mut bool) -> Result<(), FdFail> {
-    let pid = match fork(pm) {
-        0 => orphan_parent(pm, vfs),
+fn orphan_steps(
+    pm: Endpoint,
+    vfs: Endpoint,
+    held: &mut Held,
+    unreaped: &mut bool,
+) -> Result<(), FdFail> {
+    let fd = held.keep(vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR | O_TRUNC));
+    if fd < 0 {
+        return Err((b"open", FdWhy::Rc(fd)));
+    }
+    let middle = match fork(pm) {
+        0 => orphan_parent(pm, vfs, fd),
         pid if pid > 0 => pid,
         rc => return Err((b"fork", FdWhy::Rc(rc))),
     };
-    match reap(pm, pid, unreaped)? {
-        status if status == wexit(ORPHAN_PARENT_EXIT) => Ok(()),
-        status => Err((b"parent", FdWhy::Status(status))),
+    match reap(pm, middle, unreaped)? {
+        status if status == wexit(ORPHAN_PARENT_EXIT) => {}
+        status => return Err((b"parent", FdWhy::Status(status))),
+    }
+    // The middle process wrote through the open file this descriptor names,
+    // so the offset is past the pid.
+    match vfs_lseek(vfs, fd, SEEK_SET, 0) {
+        Ok(0) => {}
+        Ok(pos) => return Err((b"pid-seek", FdWhy::Got(pos))),
+        Err(rc) => return Err((b"pid-seek", FdWhy::Rc(rc))),
+    }
+    let mut bytes = [0u8; 4];
+    let n = vfs_read(vfs, fd, &mut bytes);
+    let grandchild = orphan_pid_read(n, bytes, middle)?;
+    match held.close(vfs, fd) {
+        OK => {}
+        rc => return Err((b"close", FdWhy::Rc(rc))),
+    }
+    orphan_wait_gone(pm, grandchild)
+}
+
+/// The grandchild's pid as [`orphan_parent`] writes it to the scratch file.
+fn orphan_pid_bytes(pid: i32) -> [u8; 4] {
+    pid.to_ne_bytes()
+}
+
+/// The grandchild's pid as the battery reads it back: `n` is what the read
+/// answered, `bytes` what it filled, `middle` the middle process's pid.
+///
+/// Refused by name, because `PM_KILL(pid, 0)` would answer each of these
+/// without the grandchild having anything to do with it: a pid of 0 or below
+/// is `ESRCH` at once, `init`'s is `EPERM`, and the middle process's own is
+/// `ESRCH` at once too — it has been reaped.
+fn orphan_pid_read(n: i32, bytes: [u8; 4], middle: i32) -> Result<i32, FdFail> {
+    if n != bytes.len() as i32 {
+        return Err((b"pid-read", FdWhy::Rc(n)));
+    }
+    let pid = i32::from_ne_bytes(bytes);
+    if pid <= INIT_PID || pid == middle {
+        return Err((b"pid", FdWhy::Got(u64::from(pid.unsigned_abs()))));
+    }
+    Ok(pid)
+}
+
+/// What one answer to `PM_KILL(grandchild, 0)` says ([`orphan_gone`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Gone {
+    /// `ESRCH`: no live process has the pid.
+    Yes,
+    /// `OK`: the grandchild is still live. Ask again.
+    NotYet,
+    /// Anything else, which is no answer to this question.
+    Refused(i32),
+}
+
+/// Read PM's, or the trap's, answer to `PM_KILL(grandchild, 0)`.
+fn orphan_gone(rc: i32) -> Gone {
+    match rc {
+        ESRCH => Gone::Yes,
+        OK => Gone::NotYet,
+        rc => Gone::Refused(rc),
     }
 }
 
-/// [`orphan_probe`]'s middle process: fork, and die with the child alive.
+/// How often the battery asks PM whether `orphan`'s grandchild is still
+/// live before it gives up. Above [`IDENTITY_POLL_TRIES`], the grandchild's
+/// own bound, several times over: on a PM that never reparents the
+/// grandchild asks that many questions before it exits, each of the
+/// battery's is a `SENDREC` that lets it ask one, and the battery has to be
+/// the one still asking when it goes.
+const ORPHAN_GONE_TRIES: usize = 4 * IDENTITY_POLL_TRIES;
+
+/// Ask `PM_KILL(pid, 0)` until no live process has `pid`
+/// ([`orphan_probe`] has what that does and does not say about its slot).
+/// Every question is a `SENDREC`, which blocks the battery and puts it at
+/// the back of its run queue when PM answers, so the process asked about
+/// runs between any two.
 #[cfg_attr(test, allow(dead_code))]
-fn orphan_parent(pm: Endpoint, vfs: Endpoint) -> ! {
+fn orphan_wait_gone(pm: Endpoint, pid: i32) -> Result<(), FdFail> {
+    for _ in 0..ORPHAN_GONE_TRIES {
+        match orphan_gone(kill(pm, pid, 0)) {
+            Gone::Yes => return Ok(()),
+            Gone::NotYet => {}
+            Gone::Refused(rc) => return Err((b"gone", FdWhy::Rc(rc))),
+        }
+    }
+    Err((b"gone", FdWhy::Rc(OK)))
+}
+
+/// [`orphan_probe`]'s middle process: fork, say who the child is through
+/// `fd`, and die with the child alive.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_parent(pm: Endpoint, vfs: Endpoint, fd: i32) -> ! {
     match fork(pm) {
-        0 => orphan_child(pm, vfs),
-        pid if pid > 0 => exit_request(pm, ORPHAN_PARENT_EXIT),
+        0 => orphan_child(pm, vfs, fd),
+        pid if pid > 0 => {
+            let bytes = orphan_pid_bytes(pid);
+            let n = vfs_write(vfs, fd, &bytes);
+            if n != bytes.len() as i32 {
+                report_fd_fail(vfs, b"orphan", (b"pid-write", FdWhy::Rc(n)));
+                exit_request(pm, IDENTITY_CHILD_FAIL)
+            }
+            exit_request(pm, ORPHAN_PARENT_EXIT)
+        }
         rc => {
             report_fd_fail(vfs, b"orphan", (b"fork2", FdWhy::Rc(rc)));
             exit_request(pm, IDENTITY_CHILD_FAIL)
@@ -2325,10 +2455,15 @@ fn orphan_parent(pm: Endpoint, vfs: Endpoint) -> ! {
     }
 }
 
-/// [`orphan_probe`]'s grandchild: wait to be `init`'s, say so, and exit with
-/// the status `init` prints.
+/// [`orphan_probe`]'s grandchild: drop the descriptor it was born with, wait
+/// to be `init`'s, say so, and exit with the status `init` prints.
 #[cfg_attr(test, allow(dead_code))]
-fn orphan_child(pm: Endpoint, vfs: Endpoint) -> ! {
+fn orphan_child(pm: Endpoint, vfs: Endpoint, fd: i32) -> ! {
+    let rc = vfs_close(vfs, fd);
+    if rc != OK {
+        report_fd_fail(vfs, b"orphan", (b"drop", FdWhy::Rc(rc)));
+        exit_request(pm, IDENTITY_CHILD_FAIL)
+    }
     let mut last = 0;
     for _ in 0..IDENTITY_POLL_TRIES {
         match getpid(pm) {
@@ -2691,21 +2826,20 @@ fn cap_verdict(proofs: usize, status: i32) -> CapVerdict {
 /// count taken before the chain is still right.
 ///
 /// **A count that comes out short is taken again**, up to [`CAP_ATTEMPTS`]
-/// times in all, the poll included; [`cap_retry`] has the rule. The reason
-/// is one process this program cannot wait for: `orphan`'s grandchild
-/// ([`orphan_probe`]), which is `init`'s by then. Until it has exited it
-/// holds a slot, and nothing but the scheduler says it has exited by the
-/// time the chain is full — on a slow host, or beside processes that never
-/// block, it may not have. A slot it holds comes back (PM frees it in the
-/// same step that ends it, `init` being blocked in its `wait`); a slot that
+/// times in all, the poll included; [`cap_retry`] has the rule. It is a
+/// backstop for one state. `orphan`'s grandchild is `init`'s to reap, and
+/// [`orphan_probe`] goes on only once PM holds no live process for it; its
+/// slot is free by then whenever `init` was blocked in its `wait` when it
+/// died, which is where `init` is but for the moments it spends printing a
+/// stray child's line. Died in one of those, the grandchild is a zombie in
+/// its slot until `init` waits again — a slot that comes back. A slot that
 /// was *leaked* never does, so a leak is short on every attempt and the last
 /// attempt's count is what the `FAIL` line says. No attempt can spin: each
 /// is some forty forks, as many waits and as many exits, every one a
 /// `SENDREC` that blocks its sender and puts it at the back of its run queue
-/// when it is answered, so a process that is merely slow gets the processor
-/// more than a hundred times per attempt. Only a short count is taken again:
-/// a count **over** the pool, a link's failure and a refused step are final
-/// at once.
+/// when it is answered, so `init` gets the processor more than a hundred
+/// times per attempt. Only a short count is taken again: a count **over**
+/// the pool, a link's failure and a refused step are final at once.
 ///
 /// **Every path reaps.** A link always waits for the child it forked before
 /// it exits, pass or fail, and the battery always waits for the first link.
@@ -2757,10 +2891,11 @@ fn proc_cap_probe(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bo
 }
 
 /// How many times [`proc_cap_probe`] counts the pool before a count that is
-/// short of it is believed. Small: a slot that is coming back comes back
-/// within the first attempt or two (a slow process is scheduled over a
-/// hundred times per attempt), and a slot that is not costs every attempt —
-/// five chains of forty forks, a fraction of a second.
+/// short of it is believed. Small: the one slot that can be coming back is a
+/// zombie `init` has yet to wait for ([`proc_cap_probe`]), `init` is
+/// scheduled over a hundred times per attempt, and a slot that is not coming
+/// back costs every attempt — five chains of forty forks, a fraction of a
+/// second.
 const CAP_ATTEMPTS: usize = 5;
 
 const _: () = assert!(CAP_ATTEMPTS >= 1);
@@ -2769,10 +2904,10 @@ const _: () = assert!(CAP_ATTEMPTS >= 1);
 /// came to `verdict`.
 ///
 /// **Only a count short of the pool, and only while attempts are left.** A
-/// short count is the one answer a process that has not finished exiting can
-/// cause, and it stops being the answer once that process is gone; a leaked
-/// slot gives it every time, so the last attempt's stands. Everything else
-/// is final where it happens: a full pool is the pass; a count *over* the
+/// short count is the one answer a process that is dead and not yet reaped
+/// can cause, and it stops being the answer once its parent has waited; a
+/// leaked slot gives it every time, so the last attempt's stands. Everything
+/// else is final where it happens: a full pool is the pass; a count *over* the
 /// pool is a table one too big or a miscount, which no waiting mends; and a
 /// link that failed has already said why.
 fn cap_retry(verdict: &CapVerdict, attempt: usize) -> bool {
@@ -6955,6 +7090,49 @@ mod tests {
             vm_brk_verdict(brk, Err(ENOMEM), Err(EINVAL)),
             Err((&b"requery"[..], FdWhy::Rc(EINVAL)))
         );
+    }
+
+    /// `orphan`'s hand-over of the grandchild's pid, and the battery's wait
+    /// for that process to be gone: four bytes there and back; a short read,
+    /// a pid that cannot be a forked process's and the middle process's own
+    /// are each refused by name; and of PM's answers to signal 0 only
+    /// `ESRCH` is "gone" and only `OK` is "ask again".
+    #[test]
+    fn the_orphans_pid_is_handed_over_and_its_going_is_seen() {
+        let middle = 40;
+        for pid in [2, 41, 30_000, i32::MAX] {
+            assert_eq!(orphan_pid_read(4, orphan_pid_bytes(pid), middle), Ok(pid));
+        }
+        // A read that did not move four bytes: what it answered.
+        for n in [0, 3, 5, EINVAL] {
+            assert_eq!(
+                orphan_pid_read(n, orphan_pid_bytes(41), middle),
+                Err((&b"pid-read"[..], FdWhy::Rc(n)))
+            );
+        }
+        // Nobody's pid, PM's, `init`'s — `PM_KILL` would answer `ESRCH` or
+        // `EPERM` for these whatever the grandchild is doing.
+        for pid in [0, INIT_PID, -1, i32::MIN] {
+            assert_eq!(
+                orphan_pid_read(4, orphan_pid_bytes(pid), middle),
+                Err((&b"pid"[..], FdWhy::Got(u64::from(pid.unsigned_abs()))))
+            );
+        }
+        // The middle process's own: reaped by now, so `ESRCH` at once.
+        assert_eq!(
+            orphan_pid_read(4, orphan_pid_bytes(middle), middle),
+            Err((&b"pid"[..], FdWhy::Got(40)))
+        );
+
+        assert_eq!(orphan_gone(ESRCH), Gone::Yes);
+        assert_eq!(orphan_gone(OK), Gone::NotYet);
+        for rc in [EPERM, EINVAL, ECHILD, 1, i32::MIN] {
+            assert_eq!(orphan_gone(rc), Gone::Refused(rc));
+        }
+        // A grandchild still live at the bound.
+        let mut line = [0u8; FD_LINE_LEN];
+        let n = fd_fail_line(&mut line, b"orphan", (b"gone", FdWhy::Rc(OK)));
+        assert_eq!(&line[..n], b"minix.rs battery: orphan FAIL gone rc=0\n");
     }
 
     /// [`Held`]: an errno is not a descriptor, a descriptor is recorded once,
