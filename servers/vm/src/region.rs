@@ -221,9 +221,10 @@ impl ClientRegions {
             .checked_add(PAGE_SIZE - 1)
             .map(|v| v & !(PAGE_SIZE - 1))
             .ok_or(EINVAL)?;
-        // Same cap the mmap arena carries, and for the same reason: a heap grows to
-        // whatever the client asks for, so a const assert on the origin bounds only
-        // where it starts. Checked *after* the page-align, since rounding up can
+        // Same cap the mmap arena carries, and for the same reason: nothing but
+        // the first live mapping above it (below) stops a heap short of what the
+        // client asks for, so a const assert on the origin bounds only where it
+        // starts. Checked *after* the page-align, since rounding up can
         // carry a break that was just under the bound over it, and *before* any
         // region is mutated, so a refused brk changes nothing.
         if end > REGION_LIMIT {
@@ -776,9 +777,9 @@ mod tests {
         assert_eq!(c.mmap(0x1000), Err(ENOMEM));
     }
 
-    /// A heap grows to whatever the client asks for, so — exactly like the mmap
-    /// arena — the `HEAP_BASE < REGION_LIMIT` const assert bounds only where it
-    /// starts. Check both sides of the boundary, and that a refused brk is inert.
+    /// With no live mapping above it a heap grows to whatever the client asks
+    /// for, so — exactly like the mmap arena — the `HEAP_BASE < REGION_LIMIT`
+    /// const assert bounds only where it starts. Check both sides of the boundary, and that a refused brk is inert.
     #[test]
     fn set_brk_stops_at_the_region_ceiling() {
         let mut c = ClientRegions::EMPTY;

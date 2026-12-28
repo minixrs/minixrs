@@ -2516,14 +2516,20 @@ minix.rs battery: fds ok
 # refuses, and there a fork takes a slot no line near the top of this file
 # names, far past FORK_TRACE_HEAD, EXEC_TRACE_HEAD and EXIT_TRACE_HEAD. No
 # fork-slot line and no trace-head constant moved for them. Past the heads
-# every hundredth call is traced, and the probes add some fifty forks and
-# exits to a boot that had about twenty-five of each: still under a hundred,
-# so no new `[ksys SYS_FORK]` or `[ksys SYS_EXIT]` line was printed in the
-# boots read for this file (2026-12-27; six and seven of them, as before).
-# SYS_PRIVCTL is called once per fork and once per successful exec, which by
-# the same count is about ninety-five calls a boot now: a boot that prints a
-# seventh `[ksys SYS_PRIVCTL]` line has reached the hundredth, and no list
-# asks for such a line or forbids one.
+# every hundredth call is traced. Counted from the sources, not measured (the
+# log holds the sampled lines and no total): a boot whose `proc.cap` counts
+# ONCE, 41 deep, makes 73 forks -- 26 before this slice, six for the first
+# three forking probes and 41 for the chain -- and as many exits less the
+# processes still alive, so under a hundred of each and no new `[ksys
+# SYS_FORK]` or `[ksys SYS_EXIT]` line: six and seven of them, as before, in
+# the boots read for this file (2026-12-27, `attempt=1` in each). SYS_PRIVCTL
+# is called once per fork and once per successful exec, 94 by the same count,
+# and those boots printed its six head lines and no seventh.
+#
+# EVERY RECOUNT ADDS ABOUT 41 OF EACH (`proc.cap`'s own commentary below has
+# when the chain is counted again), so a boot with `attempt=2` passes the
+# hundredth fork, exit and SYS_PRIVCTL, and prints one sampled line more of
+# each. No list asks for such a line or forbids one.
 #
 # All six hold on both machines and need no host's help: a boot that is fed
 # and not typed at prints them, and so would an unfed one. They come BEFORE
@@ -2560,9 +2566,14 @@ minix.rs battery: orphan ok ppid=1
 
 # init reaps the orphan (spec Y4), and this is init's line, not the battery's:
 # the grandchild above exited with the code 0xa5, which no other process of
-# the boot uses (a const assertion in the battery pins the set), and PM woke
-# an init that had been blocked in PM_WAIT -- for any child -- since before
-# the battery's first line. init prints every child it reaps that is not the
+# the boot exits with, and PM woke an init that had been blocked in PM_WAIT
+# -- for any child -- since before the battery's first line. (How far that
+# "no other" is pinned: a const assertion in the battery holds the battery's
+# OWN exit codes pairwise distinct, and a host test there holds every code of
+# fds.c and spawn.c below 0xa4. The rest is by reading: `hello`, `fileio` and
+# `bigprog` exit 0, `worker` 0x5a or 1 to 8, and `args` with its argc -- the
+# one program that COULD exit 0xa5, given 165 arguments; the boot execs it
+# with none and with four.) init prints every child it reaps that is not the
 # battery as `reaped status=0x<hex>`, the status whole and no pid. So this
 # line is the orphan's whole path: reparented, a zombie of init's at its
 # death, the wake, the reap.
@@ -2802,16 +2813,25 @@ minix.rs battery: rotation ok rounds=3 n=15
 minix.rs battery: kbd wait
 
 # init's verdict, and the last line of a full boot (spec B4). init printed its
-# hello, forked, the child exec'd the battery, and init has been blocked in
-# wait() ever since -- keyed on the battery's pid. The battery exits only after
+# hello, forked, the child exec'd the battery, and init has waited in PM_WAIT
+# since -- for ANY child, not for the battery's pid: it was woken once on the
+# way, for the orphan of slice 7.2's block (`reaped status=0xa500`), and went
+# back to waiting. Only the verdict is keyed on the battery's pid: the child
+# that comes back with it is the one judged. The battery exits only after
 # its last child, the read(0) one, has printed `kbd ok` and been reaped, and it
 # exits with the positive sentinel BATTERY_PASS (0x42) -- unless its rotation
 # abandoned a round, whose children it never reaped: then 1, never the
 # sentinel; init prints this for
 # that status, `minix.rs init: battery FAIL killed sig=<n>` (forbidden) for a
 # battery a signal ended, and `minix.rs init: battery FAIL status=0x<hex>`
-# (forbidden) for any other exit, 0 included. After it init parks in read(0)
-# and nothing is runnable: the boot is at rest.
+# (forbidden) for any other exit, 0 included.
+#
+# WHERE init RESTS AFTER IT depends on the build. On a boot without the demo
+# stubs init asks PM_WAIT once more, PM answers ECHILD -- no child is left --
+# and init parks in read(0): nothing is runnable, and the boot is at rest. On
+# a `--features boot-stubs` boot stubs A, B and C are init's children and
+# never exit, so that last PM_WAIT never answers: init stays blocked in it,
+# never reaches read(0), and nothing reads what is typed from then on.
 #
 # It proves the chain a shell will lean on -- a forked child that itself
 # forked, waited and exited is reaped by PID 1, with its status intact -- and

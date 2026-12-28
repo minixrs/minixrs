@@ -260,7 +260,10 @@
 #
 #          minix.rs init: battery ok
 #
-#      and parks in read(0). After that line no PROCESS writes to the
+#      and, once one more PM_WAIT has answered that it has no child left,
+#      parks in read(0) -- on a boot with the demo stubs that wait never
+#      answers (three of them are init's children and never exit) and init
+#      stays blocked in it. Either way, after that line no PROCESS writes to the
 #      console: the battery exits with the status init calls `ok` only when
 #      every child it forked has been reaped (a rotation that abandoned a
 #      round ends in `battery FAIL` instead), and the demo stubs, when a boot

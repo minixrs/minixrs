@@ -2057,25 +2057,46 @@ const EXIT_CODES: [i32; 20] = [
 /// How many of [`EXIT_CODES`] are older than slice 7.2.
 const OLD_EXIT_CODES: usize = 8;
 
-/// The highest exit code a C program of the boot uses: `/bin/fds check`'s
-/// `CHECK_BASE + i` with `i < CHECK_ARGC_MAX` (100 + 63, `userland/fds/fds.c`);
-/// `spawn`'s are 1 to 16, 101 and 102, and `args` exits with its `argc`, 4.
-/// Prose, because a C `#define` is not a constant this file can import.
+/// The highest exit code `/bin/fds` or `/bin/spawn` can end with: `fds
+/// check`'s `CHECK_BASE + i` with `i < CHECK_ARGC_MAX` (100 + 63,
+/// `userland/fds/fds.c`); `spawn`'s are 1 to 16, 101 and 102. Prose, because a
+/// C `#define` is not a constant this file can import; the host test
+/// `no_two_children_exit_alike` reads both sources and holds it to them.
 const C_EXIT_CODE_MAX: i32 = 0xa3;
 
-// No two processes of the boot exit with the same code unless they are the
-// same kind of process, so a status in a `FAIL` line — or in `init`'s `reaped
-// status=0x<hex>` — names one thing:
+// What is pinned here, and it is this program's own constants only:
 //
 // - the codes above are pairwise distinct;
-// - slice 7.2's lie above every C program's, and outside the depth band;
-// - every one of them is at least 0x10 and at most 0xff, so its status
-//   (`code << 8`) prints as exactly four hex digits. Markers are substring
-//   matches, and two different four-digit numbers are never one another's
-//   prefix, so `reaped status=0xa500` cannot be satisfied by another child's
-//   line, nor the forbidden `0xa600` fired by one;
-// - none begins with the hex digit `b`: the stubs-on boot's `init` prints
-//   `reaped status=0xb` for stub D (SIGSEGV), and `0xb…` would contain it.
+// - each is 1 to 0xff, so it survives PM's one status byte;
+// - slice 7.2's lie above `C_EXIT_CODE_MAX` and outside the depth band, so
+//   each is at least 0xa4 and its status (`code << 8`) prints as exactly four
+//   hex digits. Markers are substring matches, and two different four-digit
+//   numbers are never one another's prefix, so `reaped status=0xa500` cannot
+//   be satisfied by a line for another of these codes, nor the forbidden
+//   `0xa600` fired by one. (The older codes are not all so: `ENDED_EARLY` is
+//   1, status `0x100`.)
+// - none of slice 7.2's begins with the hex digit `b`: the stubs-on boot's
+//   `init` prints `reaped status=0xb` for stub D (SIGSEGV), and `0xb…` would
+//   contain it.
+//
+// What is NOT pinned here is what the other programs of the boot exit with;
+// that is held by the host test for `fds.c` and `spawn.c` and by reading for
+// the rest. No child of the boot but the two orphan probes' grandchildren can
+// exit with 0xa5 or 0xa6:
+//
+// - `fds` and `spawn` stop at `C_EXIT_CODE_MAX` (the host test);
+// - `hello`, `fileio` and `bigprog` exit 0 and nothing else;
+// - `worker` exits `EXEC_STACK_PROBE_PASS` (0x5a, in the list above) or the
+//   number of a failed check, 1 to 8;
+// - `args` is the one program with no such bound: it exits with its `argc`
+//   (or 1, when its output failed), up to 255 (`EXIT_ARGC_MAX`,
+//   `userland/args/main.c`), so exec'd with 165
+//   or 166 arguments it WOULD exit 0xa5 or 0xa6. Nothing does that: the
+//   rotation execs it with none (exit 0) and `spawn` with `PROOF_ARGC`, 4,
+//   which the host test reads too. And either time it is reaped by the
+//   process that forked it, not by `init`;
+// - a process a signal ends has the signal's number in the status's low
+//   byte and no exit code.
 const _: () = {
     let mut i = 0;
     while i < EXIT_CODES.len() {
@@ -6680,8 +6701,10 @@ mod tests {
 
     /// The exit codes (slice 7.2's review row): what the `const` assertion
     /// pins, seen from the lines the codes end up in — and the one number it
-    /// takes on trust, the C programs' highest code, read out of their
-    /// sources.
+    /// takes on trust, the highest code of `fds.c` and `spawn.c`, read out of
+    /// their sources, with the `argc` the boot gives `args`, which exits with
+    /// it. `worker`'s, `hello`'s, `fileio`'s and `bigprog`'s codes are not
+    /// read here.
     #[test]
     fn no_two_children_exit_alike() {
         // `init` prints a stray child's status whole. No such line for one
@@ -6741,6 +6764,16 @@ mod tests {
             }
         }
         assert!(seen >= 20, "the C programs' exit codes were not found");
+
+        // `args` exits with its `argc`, whatever it is up to 255: the one
+        // program that could end with one of slice 7.2's codes. The boot
+        // execs it with no argument (the rotation) and with `spawn`'s
+        // `PROOF_ARGC`.
+        let args = include_str!("../../args/main.c");
+        assert_eq!(define(args, "EXIT_ARGC_MAX"), 0xff);
+        let proof_argc = define(spawn, "PROOF_ARGC");
+        assert!(proof_argc > 1 && proof_argc <= C_EXIT_CODE_MAX);
+        assert!(EXIT_CODES[OLD_EXIT_CODES..].iter().all(|c| *c > proof_argc));
     }
 
     /// `proc.cap`'s arithmetic: the battery, its unreaped proof children and

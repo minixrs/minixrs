@@ -70,7 +70,8 @@ use minixrs_kernel_shared::signal::{
 /// `boot-stubs` feature is on, and it is off by default. The pool above that
 /// ([`FORK_POOL_BASE`]`..NR_MPROCS`) is where 4.6's fork allocates children.
 /// Sized from the shared [`NR_SERVED_PROCS`] ceiling so PM's mproc table, VM's
-/// `ClientRegions` table, and SCHED's policy table cannot silently disagree.
+/// `ClientRegions` table, SCHED's policy table, and VFS's descriptor rows and
+/// park slots cannot silently disagree.
 pub const NR_MPROCS: usize = NR_SERVED_PROCS;
 
 /// First slot fork may allocate. Boot servers + reserved stub slots own
@@ -92,9 +93,11 @@ pub const MF_IN_USE: u8 = 1 << 0;
 pub const MF_PRIV_PROC: u8 = 1 << 1;
 /// Terminated (a zombie): the process is gone at the kernel level (`SYS_EXIT`
 /// ran) but its `mproc` slot is retained — holding the encoded status — until
-/// its parent `wait()`s and reaps it. Set by [`set_zombie_in`], which every
-/// termination reaches *after* its `SYS_EXIT` succeeded, with the status of an
-/// exit ([`status_exited`]) or of a death by signal ([`status_signaled`]).
+/// its parent `wait()`s and reaps it, or dies without doing so: [`orphan_in`]
+/// frees a dead parent's zombie children on the spot. Set by
+/// [`set_zombie_in`], which every termination reaches *after* its `SYS_EXIT`
+/// succeeded, with the status of an exit ([`status_exited`]) or of a death by
+/// signal ([`status_signaled`]).
 pub const MF_DEAD: u8 = 1 << 2;
 /// This process is a parent blocked in `wait()` with no reapable child yet
 /// ([`wait_in`] answered [`WaitAction::Block`]); [`MProc::wait_pid`] says which
@@ -2334,9 +2337,9 @@ mod tests {
     }
 
     /// A process killed while blocked in `wait`, with a live child and a
-    /// zombie one: it keeps no wait state, its zombie child's slot is free,
-    /// its live child is `init`'s, and that child's later death is answered to
-    /// nobody but an `init` that waits for it.
+    /// zombie one: its zombie keeps no wait state, its zombie child's slot is
+    /// free, its live child is `init`'s, and that child's later death is
+    /// answered to nobody but an `init` that waits for it.
     #[test]
     fn a_process_killed_in_wait_leaves_its_children_settled() {
         let mut t = seeded_stub_free();
@@ -2349,8 +2352,16 @@ mod tests {
         assert_eq!(wait_in(&mut t, p, pid_a, 0), WaitAction::Block);
         assert_eq!(wait_in(&mut t, g, -1, 0), WaitAction::Block);
 
-        let (counts, wake) = die_in(&mut t, p, status_signaled(SIGKILL));
+        // `die_in`'s three steps, taken apart: the wake below reaps P's entry
+        // to `EMPTY`, so what the zombie itself holds can only be read here,
+        // between the two.
+        assert!(is_waiting_in(&t, p));
+        assert!(set_zombie_in(&mut t, p, status_signaled(SIGKILL)));
+        assert!(!is_waiting_in(&t, p), "a zombie waits for nobody");
+        assert_eq!(t[p].wait_pid, WAIT_NONE);
+        let counts = orphan_in(&mut t, pid_p);
         assert_eq!(counts, (1, 1), "B freed, A moved");
+        let wake = wake_parent_in(&mut t, p);
         let w = wake.expect("its own parent, waiting for any child, is woken");
         assert_eq!((w.parent_slot, w.child_pid, w.status), (g, pid_p, 9));
 
