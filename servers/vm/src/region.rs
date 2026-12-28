@@ -22,10 +22,9 @@
 //! (`VM_FORK` records a child's inherited regions keyed by its proc number). A
 //! full `NR_PROCS`-slot table would burn hundreds of KiB of initialised data
 //! the ELF loader must map at boot (an empty entry is not all zeroes, so the
-//! table is `.data`, not `.bss`); the shared ceiling keeps it right-sized — 408
-//! bytes an entry, 26 112 bytes at the ceiling of 64 — and in lockstep with
-//! PM's mproc table. `tests::the_table_is_seven_pages_at_the_ceiling` pins the
-//! figure.
+//! table is `.data`, not `.bss`); the shared ceiling keeps it right-sized —
+//! one [`ClientRegions`] for each proc number the servers track — and in
+//! lockstep with PM's mproc table.
 
 use core::cell::UnsafeCell;
 
@@ -550,21 +549,6 @@ mod tests {
 
     /// First proc number PM's fork pool hands out (VM keeps no copy of PM's constant).
     const FORK_POOL_BASE: i32 = (NR_BOOT_PROCS + NR_STUB_PROCS) as i32;
-
-    #[test]
-    fn the_table_is_seven_pages_at_the_ceiling() {
-        // What following `NR_SERVED_PROCS` costs VM's image (slice 7.2, Y5):
-        // an empty entry carries `HEAP_BASE` and `MMAP_BASE`, so the table is
-        // initialised data the boot loader copies, not `.bss`. 408 bytes an
-        // entry; 13 056 bytes at the old ceiling of 32, 26 112 at 64.
-        assert_eq!(core::mem::size_of::<Region>(), 24);
-        assert_eq!(core::mem::size_of::<ClientRegions>(), MAX_REGIONS * 24 + 24);
-        assert_eq!(core::mem::size_of::<ClientRegions>(), 408);
-        let table = core::mem::size_of::<[ClientRegions; MAX_CLIENTS]>();
-        assert_eq!(table, 408 * NR_SERVED_PROCS);
-        assert_eq!(table, 26_112);
-        assert_eq!(table.div_ceil(PAGE_SIZE as usize), 7);
-    }
 
     #[test]
     fn set_brk_creates_heap_region() {

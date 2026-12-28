@@ -178,15 +178,15 @@ IPC/s); reaping only what arrives before the battery ends (the defect).
 marker that names a slot does. What follows the constant, each checked by the build or a host test
 in the same commit:
 
-| Table                               | Was        | Becomes                                         |
-| ----------------------------------- | ---------- | ----------------------------------------------- |
-| PM `mproc`                          | 32 entries | 64                                              |
-| VM `ClientRegions`                  | 32         | 64, each 16 regions                             |
-| SCHED policy `CAP`                  | 32         | 64                                              |
-| VFS descriptor rows, park slots     | 32         | 64                                              |
-| VFS console filp's starting count   | 96         | 192 (`3 × NR_SERVED_PROCS`, a `u32`)            |
-| `com.rs`'s pool-size `const` assert | `== 12`    | `== 44`                                         |
-| Eager user stacks at the ceiling    | 2 MiB      | 4 MiB (`uspace.rs`'s comment; QEMU has 256 MiB) |
+| Table                             | Was        | Becomes                                                                                                          |
+| --------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| PM `mproc`                        | 32 entries | 64                                                                                                               |
+| VM `ClientRegions`                | 32         | 64, each 16 regions                                                                                              |
+| SCHED policy `CAP`                | 32         | 64                                                                                                               |
+| VFS descriptor rows, park slots   | 32         | 64                                                                                                               |
+| VFS console filp's starting count | 96         | 192 (`3 × NR_SERVED_PROCS`, a `u32`)                                                                             |
+| The pool-size `const` assert      | `== 12`    | `== 44` — the battery's `FORK_POOL`, not `com.rs`'s test ([§7](#7-corrections-found-in-implementation), item 23) |
+| Eager user stacks at the ceiling  | 2 MiB      | 4 MiB (64 × `USER_STACK_BYTES`; QEMU has 256 MiB)                                                                |
 
 `NR_FILPS` stays 128: a fork takes no filp. `MAX_REGIONS`, `VFS_EXEC_MAX` and the eager-copy `fork`
 stay (J3). No table needed an edit of its own — each follows the constant behind its guard — and the
@@ -285,7 +285,8 @@ s, where 7.1's did in 25.2 s. The fallback is not used: the chain forks from the
 
 ### Y9 — tests that must grow in the commit that adds the thing
 
-- the commit that changes `NR_SERVED_PROCS` changes `com.rs`'s `== 12` and every host test that
+- the commit that changes `NR_SERVED_PROCS` changes the pool-size assertion — the battery's `const
+  _: () = assert!(FORK_POOL == 44)`, the one place the size is pinned — and every host test that
   spells a pool size;
 - the commit that adds `next_pid` grows `seed_in`'s tests to pin its starting value in both arms;
 - the commit that adds `init`'s `reaped` line adds it to the dumper's rest-line test if the screen
@@ -423,3 +424,11 @@ costs if it was wrong.
     reading alone was taken; run at the definition of done, a childless `init` that asks `PM_WAIT`
     again passes every marker and both screen verdicts at 87 900 IPC/s, against 18.7 at rest. One
     host test and the hand-read rate are all that hold it.
+23. **The pool's size is pinned once, in the battery, and three figure-only tests are gone** (Y5,
+    Y9; ruling 33) — the trail fix round of 2026-12-28. `com.rs`'s test of `== 44` (main's `== 12`,
+    grown by task 4), `uspace.rs`'s of the 4 MiB of eager stacks and `region.rs`'s of VM's
+    seven-page table re-checked numbers their own doc comments quoted, and proved no behaviour. The
+    doc comments now derive from the constants. What still fails when the ceiling moves is the
+    battery's `const _: () = assert!(FORK_POOL == 44)`, which is what ties `NR_SERVED_PROCS` to the
+    marker `proc.cap ok slots=44`: with the constant set to 65 the battery does not build. The base
+    of the pool, 20, is still held by `com.rs`'s `the_stubs_and_the_fork_pool_moved_up_by_one`.

@@ -235,15 +235,16 @@ proc number. `MAX_CLIENTS = NR_SERVED_PROCS` (64 —
 [`abi.md`](./abi.md#nr_served_procs-the-one-capacity-ceiling)), so the table covers PM's whole fork
 pool; each client holds up to `MAX_REGIONS = 16` regions — the two are not the same number. **The
 table is `.data`, not `.bss`** — an empty entry is not all zeroes — so the ceiling is paid in the
-image: 408 bytes an entry, seven pages at 64, pinned by a host test in `region.rs`. VM owns no heap
-allocator (the kernel owns frames). Each region is a half-open `[start, end)` tagged `Kind::{Heap,
-Mmap, Stack, Unused}`; `Stack` is the kernel-mapped initial stack, recorded and never faulted
-against. A page fault is satisfied only when its address lies inside a region; an out-of-region
-fault is a SIGSEGV that kills: VM raises `SYS_KILL(faulter, SIGSEGV)`, the faulter stays blocked on
-`RTS_PAGEFAULT` until PM's `drain_ksigs` terminates it, and its parent's `wait` reports signal 11.
-VM prints nothing for it ([the book](../../book/src/memory/overview.md#vm-server-region-tracking)
-has the path). `VM_BRK`/`VM_MMAP`/`VM_MUNMAP` all ride the single D→VM SENDREC edge, so adding an
-mmap client needs no new priv wiring beyond the brk one.
+image: 408 bytes an entry and seven pages at 64, as slice 7.2 measured it (no test holds the
+figure). VM owns no heap allocator (the kernel owns frames). Each region is a half-open `[start,
+end)` tagged `Kind::{Heap, Mmap, Stack, Unused}`; `Stack` is the kernel-mapped initial stack,
+recorded and never faulted against. A page fault is satisfied only when its address lies inside a
+region; an out-of-region fault is a SIGSEGV that kills: VM raises `SYS_KILL(faulter, SIGSEGV)`, the
+faulter stays blocked on `RTS_PAGEFAULT` until PM's `drain_ksigs` terminates it, and its parent's
+`wait` reports signal 11. VM prints nothing for it
+([the book](../../book/src/memory/overview.md#vm-server-region-tracking) has the path).
+`VM_BRK`/`VM_MMAP`/`VM_MUNMAP` all ride the single D→VM SENDREC edge, so adding an mmap client needs
+no new priv wiring beyond the brk one.
 
 `SYS_VMCTL(VMCTL_PT_UNMAP)` returns `EINVAL` (no panic, no frame freed) when nothing is mapped at
 the target VA — so VM's `munmap` can sweep a region page-by-page with `VMCTL_PT_UNMAP` and ignore

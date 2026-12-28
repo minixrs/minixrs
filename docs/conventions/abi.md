@@ -38,9 +38,11 @@ proc number and no marker that names a slot.
 **A raise is paid in images and in proofs, and the guards see neither.** A table whose empty entry
 is not all zeroes is `.data` (VM's doubled to seven pages), and the eager user stacks at the ceiling
 are 4 MiB. And a proof that leaned on the old capacity can stop proving anything without failing
-([`testing-and-markers.md`](./testing-and-markers.md#mutation-testing) has the case). A `const`
-assertion in `com.rs`'s tests pins the value and the pool size together; the battery's `proc.cap ok
-slots=44` is the boot's check that every table really reaches the last slot.
+([`testing-and-markers.md`](./testing-and-markers.md#mutation-testing) has the case). The pool's
+size is pinned in one place, beside the marker that spells it: the battery's `const _: () =
+assert!(FORK_POOL == 44)` (`userland/battery/src/main.rs`), which stops the build when the ceiling
+moves; its `proc.cap ok slots=44` is the boot's check that every table really reaches the last slot.
+No test holds the image and stack figures above — they are what slice 7.2 measured at 64.
 
 ## Errno bands (D7)
 
