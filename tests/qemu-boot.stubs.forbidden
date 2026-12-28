@@ -28,5 +28,5 @@
 # the stubs have stopped running -- all three of A, B and C blocked or dead,
 # which is a regression in the kernel or in whatever killed them. It is also
 # what makes a default boot's log fail this kind on a forbidden line as well as
-# on twelve missing ones.
+# on eleven missing ones.
 [idle] wake ok

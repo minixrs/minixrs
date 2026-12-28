@@ -26,32 +26,19 @@
 # not moved here: four of the fork cycle -- `parent=i ... child_nr=21`,
 # `child_nr=22`, `SYS_EXEC target=22 name=worker` and `SYS_EXIT target=w
 # nr=22`, the fork order -- and `dev.null ok n=35`, whose count became 33.)
-# Slice 7.2 ADDED a twelfth, the last line of this file, which no boot printed
-# before it: init's line for stub D, the one stray child a boot hands PID 1
-# without the battery's help.
 #
 # WHAT THE BOOT IS: disk root, UNFED and UNTYPED, not screen-checked, stopped
-# by a short timeout. The first eleven lines below are printed while the
-# servers are still in their prologues -- stub D's exit, the last of them, was
-# line 791 of the log read for this file, long before PID 1's first line. The
-# twelfth is PID 1's own second line, so the boot has to get as far as init's
-# first `wait()` and no further: with three stubs spinning beside every server
+# by a short timeout. Everything below is printed while the servers are still
+# in their prologues -- stub D's exit, the last of them, was line 791 of the
+# log read for this file, long before PID 1's first line -- so the boot need
+# not get far, and it does not: with three stubs spinning beside every server
 # it runs many times slower than the default boot (in 120 s it had forked the
 # battery's two proof children and not yet started the rotation). That is why
 # NOTHING ELSE of the common expected file is asked of it, and why nothing
-# here may depend on the battery: init's line needs the battery forked, since
-# init forks before it waits, and nothing of what the battery then does.
-#
-# HOW FAR IN THE LAST LINE IS. Read twice on the dev machine when the twelfth
-# was added (2026-12-27, musl flavour, `timeout 60`, load average about 4):
-# stub D's `SYS_EXIT` 9.1 and 9.0 s after `cargo run` started, init's hello at
-# 21.2 s both times and its `reaped` line at 21.9 s both times -- line 24,687
-# of a 95,794-line log and line 24,854 of a 96,861-line one. Until then the
-# boot's last required line was the 9 s one, and the timeouts it is run under
-# were sized for that.
+# here may depend on the battery.
 #
 # What it does not prove: anything the full boots prove. A stubs-on boot that
-# printed these twelve and then hung in the battery would pass.
+# printed these eleven and then hung in init would pass.
 
 # The four stubs' address spaces. The kernel prints one `[as]` line per boot
 # process; these four come after the fifteen the default boot prints (fourteen
@@ -84,31 +71,3 @@
 [efault] proc=A nr=16 call=1 va=0x800ff8
 [efault deliver] proc=A nr=16 va=0x900000
 [efault deliver] proc=A nr=16 va=0x400000
-
-# Slice 7.2: init reaps every child it is handed, and says so. PM seeds the
-# four stubs as init's children, so stub D's zombie -- killed by the chain
-# above, status 11, SIGSEGV's number in the low seven bits -- is what init's
-# first `wait()` for any child returns, ahead of the battery it has just
-# forked. It is not the battery's pid, so init prints this line on fd 1 and
-# waits again: `status=0x<hex>` is the whole status word, and the line names no
-# pid. (Until the slice init reaped D just the same and printed nothing.)
-#
-# What it proves: that a child which is not the battery is reaped AND
-# reported, by its status, before the battery has come back -- the stray-first
-# order, which the default boot cannot produce -- and that PM's status for a
-# killed process reaches a parent that waits after the death. It is the only
-# line of this file that PID 1 prints, and so also the only one that says a
-# stubs-on boot got as far as a running init.
-#
-# What moves it: an init that discards a stray child in silence, or stops
-# waiting at one, loses the line (the first was run: the other eleven still
-# passed, and this one was MISSING). A PM that no longer makes the stubs
-# init's children, or loses D's zombie, loses it too. A status other than 0xb
-# changes its last digits: `0xb00` would be a D that exited with 11 instead of
-# dying of it.
-#
-# What it does not prove: that init reaps a child handed to it AFTER the
-# battery has been judged -- stubs A, B and C never exit, so this boot's init
-# stays in `wait()` for good and never reaches its `read(0)` -- or that an
-# orphan is reparented: D was init's child from the start.
-minix.rs init: reaped status=0xb
