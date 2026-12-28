@@ -468,10 +468,15 @@ whole-project picture.
   required line at **9.0 s**. The battery's six descriptor probes and `/bin/fds` — three more forks
   and two more execs, after the rotation — are lost in a boot that is mostly the host's clock. The
   merge base was not re-read that day; the comparison is with the 24.6–25.4 s of chunks 7 and 9. No
-  timeout moved. **The signature of a timeout that is too tight**: a full boot whose markers are
-  missing from some point to the end, with `minix.rs battery: kbd wait` present, `minix.rs init:
-  battery ok` missing, and the dumper "still running when the boot ended" — a boot stopped in the
-  middle of its typing. Suspect the budget before a regression, and raise the boot's timeout, its
+  timeout moved. **Slice 7.2 did not move it** (the same day, machine and way, the load average 2.0
+  to 4.1): `minix.rs init: battery ok` came **24.8 and 25.0 s** into two default boots and **24.9
+  s** into the ramfb boot, the screen check passing at its first look 25 s in; the reboot's `persist
+  gen=1` at **8.4 s** and the stubs boot's last required line at **8.8 s**. The battery's five
+  identity probes — forty-seven more forks, forty-one of them one chain — take 0.04 s. No timeout
+  moved. **The signature of a timeout that is too tight**: a full boot whose markers are missing
+  from some point to the end, with `minix.rs battery: kbd wait` present, `minix.rs init: battery ok`
+  missing, and the dumper "still running when the boot ended" — a boot stopped in the middle of its
+  typing. Suspect the budget before a regression, and raise the boot's timeout, its
   `FEED_CONSOLE_CEILING` (the timeout plus 100) and `timeout-minutes` together. A stubs-on *full*
   boot is no CI boot and keeps the old shape: it is the slow one, and the figures before this
   paragraph are still what to compare it with. Two mechanical notes: `git stash` does **not** give
@@ -665,6 +670,19 @@ The mitigation is local. Run the **three-boot matrix** when touching `build_c_*`
     [the tooling hand-off](../superpowers/plans/2026-12-26-descriptor-model-tooling.md) rebuilds the
     SDK's sysroot against the new fork commit, whatever `external/musl` pins; a sysroot rebuilt only
     as far as chunk 8's commit would show the ten-check `dup FAIL` shape of row 2 before the bump.
+- **Slice 7.2 changed no row's shape, and all three were run with it complete on 2026-12-27**, each
+  a fed and typed default-machine boot on the dev machine, `external/musl` at `1d83e6ab`. The slice
+  added twelve checks — six expected lines, six forbidden — and no C, so each row is 7.1's with
+  twelve more passes: the six new lines (`orphan ok ppid=1`, `init: reaped status=0xa500`,
+  `orphan.zombie ok`, `pid.fresh ok`, `vm.brk ok`, `proc.cap ok slots=44`) are raw IPC from Rust and
+  print on every flavour.
+  - *Row 2*, the musl flavour: **337 of 337**, `typed=yes scrolled=yes` at look 1, `len=128536` on
+    `hello`'s line.
+  - *Row 3*, the fallback: **305 of 337 — the same thirty-two `MISSING` and no `FORBIDDEN` line**,
+    both screen verdicts at look 1, `len=14992` on `hello`'s `src=grant` line.
+  - *Row 1*, the SDK flavour (`musl=ff8769aa…`, neither tooling hand-off executed): **316 of 337 —
+    the same seventeen `MISSING` and four `FORBIDDEN`**, both screen verdicts at look 1, `len=34048`
+    on `hello`'s line.
 
 Identify the flavour from the **build-script warnings**, never from the boot log: the C markers are
 byte-identical across the SDK and musl flavours, so the log physically cannot tell them apart.

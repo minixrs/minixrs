@@ -533,23 +533,42 @@ last a chain of waiting processes that fills the pool and requires the count to 
 8's three debts — slot-keyed children, pid reuse, no reparenting — and `set_brk` ignoring `mmap`
 regions are paid.
 
-**Verification** — the definition-of-done boots. Each row is **pending**: the readings recorded
-during the build are in the plan's ledger (default boot 337 of 337, `typed=yes scrolled=yes`, 24.7
-to 25.5 s; short stubs boot 163 of 163), and this table is filled from the final tree.
+**Verification, 2026-12-27** (dev machine, QEMU 11.0.3, musl flavour unless said, `external/musl` at
+`1d83e6ab`, the tree as committed at `3bbefe89`, the boots run one at a time, load average 1.8 to
+4.5, each log read whole):
 
-| Boot                                            | Checker                            | Screen                             | To the last required line          |
-| ----------------------------------------------- | ---------------------------------- | ---------------------------------- | ---------------------------------- |
-| default, fed and typed                          | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
-| reboot of its image                             | pending — definition-of-done boots | —                                  | pending — definition-of-done boots |
-| `MINIXRS_FB=ramfb`, fed and typed               | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
-| `--features boot-stubs`, short                  | pending — definition-of-done boots | —                                  | pending — definition-of-done boots |
-| `--features boot-stubs`, fed and typed, full    | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
-| worker fallback (no C toolchain), fed and typed | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
-| SDK flavour, fed and typed                      | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
+| Boot                                            | Checker                                      | Screen                   | To the last required line  |
+| ----------------------------------------------- | -------------------------------------------- | ------------------------ | -------------------------- |
+| default, fed and typed                          | `gpu` 337 of 337; fails `ramfb` on 3 + 6     | `typed=yes scrolled=yes` | 24.8 s (25.0 s on a rerun) |
+| reboot of its image                             | `reboot` 7 of 7                              | —                        | 8.4 s                      |
+| `MINIXRS_FB=ramfb`, fed and typed               | `ramfb` 338 of 338; fails `gpu` on 7 + 2     | `typed=yes scrolled=yes` | 24.9 s                     |
+| `--features boot-stubs`, short                  | `stubs` 163 of 163                           | —                        | 8.8 s                      |
+| `--features boot-stubs`, fed and typed, 720 s   | `gpu` but for `[idle] wake ok`; `stubs` 163  | `typed=yes scrolled=yes` | 519.0 s                    |
+| worker fallback (no C toolchain), fed and typed | `gpu` 305 of 337: 32 missing, none forbidden | `typed=yes scrolled=yes` | 24.3 s                     |
+| SDK flavour (`musl=ff8769aa`), fed and typed    | `gpu` 316 of 337: 17 missing, 4 forbidden    | `typed=yes scrolled=yes` | 22.3 s                     |
 
-The marker totals the checker counts are 337 for a `gpu` boot, 338 for a `ramfb` one (computed from
-the files; not yet observed), 7 for the reboot and 163 for the stubs kind. The stubs-on full boot is
-owed although no prologue moved: `init` rests in a different place on that boot (debt 5).
+Every screen check passed at its first look. All four marker totals are now observed: 337, 338, 7
+and 163. The two red rows are by design and are 7.1's, line for line — the same thirty-two and the
+same seventeen and four ([`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage)); the
+six lines this slice added print in both, all of them being Rust.
+
+**The stubs-on full boot** is owed although no prologue moved: `init` rests in a different place on
+that boot (debt 5). It printed `minix.rs init: reaped status=0xb` for stub D 22.2 s in and `reaped
+status=0xa500` for the orphan 492.0 s in; all five probes passed beside the stubs, and `proc.cap`
+counted once — `proc.cap top depth=42 attempt=1`, so `p` was 1 there (the `/dev/hvc0` child long
+reaped by the time the rotation ends), where every other boot of the table printed `depth=41
+attempt=1`. The five probes took 20.4 s of that boot (`fds ok` at 490.9 s, `proc.cap ok` at 511.3 s)
+against 0.04 s of the default one, and the boot reached its last line 25 s later than 7.1's 493.8 s.
+No forbidden line, no `rx overflow`, and six `SYS_FORK`, seven `SYS_EXIT` and six `SYS_PRIVCTL`
+lines, as on a default boot: no recount, so no further sampled line. **What it did not show is the
+undrained console**: the dumper types nothing after the battery ends, so nothing was left in TTY's
+ring for `init` not to read.
+
+**At rest.** After `minix.rs init: battery ok` the default boot went from `[ipc 32500]` to `[ipc
+33000]` in 26.8 s — **18.7 IPC/s** (18.5 on the rerun; 17.8 on the ramfb boot) — where the boots
+before the probes existed went from `[ipc 30900]` to `[ipc 31500]` in about 34 s, 17.6 IPC/s: the
+same rate, on a counter the probes moved up by some 1,500. The stubs-on full boot is never at rest,
+by design: 80,100 IPC/s after its `battery ok`, the stubs' own.
 
 **Mutations** — the full list, with what each moved, is in the spec's §3 and above each marker in
 `tests/qemu-boot.expected` and `.forbidden`. Three did not move what the spec predicted: a PM that
@@ -557,6 +576,13 @@ skips `orphan` is **two** slots short (`proc.cap FAIL slots=42`), not one; a zom
 prints the forbidden `reaped status=0xa600` only on a typed boot, and `proc.cap FAIL slots=43`
 otherwise; and VM's bound left at 32 is a refused fork (`proc.cap FAIL fork rc=-22 depth=9`, `FAIL
 link status=0xf100`), not a slot count. `MAX_CLIENTS = 32` does not build.
+
+One was run last, at the definition of done, and typed as well as fed — `init` is childless only
+once the battery has exited: **`init` asking `PM_WAIT` again after `ECHILD`** (`Step::Park` no
+longer ending the waiting). **No marker moved** — 337 of 337, both screen verdicts, `battery ok` at
+25.0 s — and the rate after `battery ok` went from 18.7 IPC/s to **87,900** (3,077,200 IPC in 35.0
+s). One host test fails under it, `no_child_left_ends_the_waiting`. The file was restored from its
+snapshot, byte-identical, and the restored tree booted again: 337 of 337, 18.5 IPC/s.
 
 **Open debts.**
 
@@ -576,7 +602,8 @@ link status=0xf100`), not a slot count. `MAX_CLIENTS = 32` does not build.
    and not the line.
 5. **A `boot-stubs` boot's `init` rests in `PM_WAIT` and does not drain the console.** Stubs A to C
    are its children and never exit. What is typed after the battery ends backs up in TTY; a drain
-   there needs a second process.
+   there needs a second process. **Not provoked by any boot**: the stubs-on full boot of the
+   definition of done found `init` there and nothing typed after the battery, so the ring was empty.
 6. **The short stubs boot does not require `init: reaped status=0xb`** (ruling 12), though it prints
    it: the line came 21.9 s into a boot CI gives 90 s on a runner last read at four times local.
    Held by one mutation run on that boot, the stubs-on full boot and the default boot's `reaped
@@ -589,13 +616,27 @@ link status=0xf100`), not a slot count. `MAX_CLIENTS = 32` does not build.
    here grows a heap 16 MiB; moving the arena is the user-VA map's own design.
 9. **`terminate`'s zombie–orphan–wake order has no host test** (ruling 4). `terminate` is IPC; a
    test helper mirrors its three calls, and the function is held by reading and by `orphan ok`.
-10. **`init`'s at-rest row had no mutation.** The spec named "loop on `ECHILD`"; what was done is
-    the reading — `[ipc 30900]` to `[ipc 31500]` over about 34 s, unchanged across the tasks — and
-    host tests that every non-pid answer ends the waiting.
+10. **Nothing but a host test and a hand-read rate holds `init` at rest.** The mutation the spec
+    named — ask `PM_WAIT` again after `ECHILD` — was run at the definition of done: every marker and
+    both screen verdicts pass, with PID 1 and PM turning 87,900 IPC/s for the rest of the boot. All
+    four CI boots would pass it; `no_child_left_ends_the_waiting` would not.
 11. **The SDK flavour stays red, as in 7.1** (that record's debt 1): its sysroot predates `fork`.
     This slice adds no C and no hand-off, so it changes nothing there; all five new probes are Rust.
 12. **`fork`'s `EAGAIN` for an exhausted pid space is unreachable and held by reading** (ruling 6):
     64 entries cannot hold 29 999 pids. The scan is host-tested through a stubbed predicate.
+13. **A `brk` that lowers the break unmaps nothing** — older than the slice, found by its review.
+    `set_brk` moves the heap region's end and frees no frame, so the pages above a lowered break
+    stay mapped. With this slice's rule that `mmap` bumps from the higher of its cursor and the
+    heap's end, a heap that had passed the cursor and then shrank puts the next mapping on those
+    pages, and `mmap` hands back memory that is not zero. musl never lowers the break and no program
+    here does. Owner: the slice that next touches VM.
+14. **`proc.cap`'s recount has not been seen on an unedited boot.** Every boot of the definition of
+    done counted once, the stubs-on full boot included; the retry path was observed only with the
+    orphan made slow on purpose (the plan's ledger, task 6b).
+15. **The exit codes of `worker`, `hello`, `fileio` and `bigprog` are held apart from the probes' by
+    reading.** The battery's `const` assertion pins its own codes; a host test reads `fds.c`,
+    `spawn.c` and the `argc` the boot gives `args`. `args` exits with its `argc`, so with 165
+    arguments it would exit `0xa5`, the orphan's code; nothing execs it so.
 
 ## Debt assignment
 

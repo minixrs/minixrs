@@ -75,7 +75,9 @@ cargo kernel-aarch64
 # check's first look, which follows the typing at `kbd wait`, passed 495 s
 # in; on 2026-12-27, with slice 7.1's descriptor proofs after `spawn`, again
 # under `timeout 720`, it reached the line 493.8 s in and the first look
-# passed at 493 s), and
+# passed at 493 s; the same day, with slice 7.2's five identity probes after
+# those, again under `timeout 720`, 519.0 s in, the first look passing at
+# 519 s -- the probes' forty-seven forks take 20 s beside the stubs), and
 # what moved a boot's length before chunk 6 moves that one still -- the C
 # programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
 # in-tree musl, all of it read through MFS and VFS) and the root backend (a

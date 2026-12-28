@@ -477,9 +477,9 @@ A few properties of the checker matter when you're reading its output rather tha
   forbidden ones — the five probes' `FAIL` families and `init: reaped status=0xa600` — so **337**
   for a `gpu` boot, **338** for a `ramfb` one, still 7, and **163** for the stubs kind — counted
   from the files as committed on 2026-12-27: 179 + 149 common, 7 + 2 `gpu`, 4 + 6 `ramfb`, 3 + 4 for
-  the reboot, 11 + 1 for the stubs. The `gpu` and stubs totals were observed as passes that day; the
-  `ramfb` one is computed, until the slice's definition-of-done boots); count the marker files
-  rather than quoting a number from a plan.
+  the reboot, 11 + 1 for the stubs. All four were observed as passes that day, at the slice's
+  definition of done — 337, 338, 7 and 163); count the marker files rather than quoting a number
+  from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
