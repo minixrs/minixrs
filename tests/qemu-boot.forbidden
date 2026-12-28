@@ -763,8 +763,9 @@ minix.rs fds: check FAIL
 # Mutation-tested (2026-12-27), ON A FED AND TYPED BOOT: with `orphan_in`
 # reparenting the zombie where it frees it, this line printed straight after
 # `minix.rs init: battery ok`, beside `proc.cap FAIL slots=43 proofs=2
-# depth=40`. The same build fed and NOT typed prints only the `proc.cap`
-# line: the battery never exits there, so init never waits again.
+# depth=40` (run before that line had its `attempts=`). The same build fed
+# and NOT typed prints only the `proc.cap` line: the battery never exits
+# there, so init never waits again.
 minix.rs init: reaped status=0xa600
 
 # The five probes' failures. Each prints one line: its `ok`, or `<probe> FAIL
@@ -788,9 +789,13 @@ minix.rs init: reaped status=0xa600
 #   vm.brk FAIL         query | mmap | `brk rc=<n>` (`rc=0`: VM moved the
 #                       break over the mapping) | requery | `moved
 #                       got=<break>` (a refusal that was not inert) | munmap.
-#   proc.cap FAIL       `slots=<n> proofs=<p> depth=<d>` -- the battery, its p
-#                       unreaped proof children and a chain d deep are n, not
-#                       the pool's 44: `slots=43` is one leaked slot. `link
+#   proc.cap FAIL       `slots=<n> proofs=<p> depth=<d> attempts=<a>` -- the
+#                       battery, its p unreaped proof children and a chain d
+#                       deep are n, not the pool's 44. A short count is taken
+#                       again and printed only when the fifth is short too
+#                       (`attempts=5`, the last count's figures): `slots=43`
+#                       is one leaked slot. A count over 44 is printed at
+#                       once, with the attempt it was. `link
 #                       status=0x<hex>` -- the chain's first link was reaped
 #                       with something that is no depth (depths are the exit
 #                       codes 0xc1 to 0xec): 0xf100 a fork refused with
@@ -803,9 +808,10 @@ minix.rs init: reaped status=0xa600
 #
 # Seen on mutated boots (2026-12-27; tests/qemu-boot.expected has each):
 # `orphan FAIL ppid=42`, `pid.fresh FAIL reused got=19`, `vm.brk FAIL brk
-# rc=0`, `proc.cap FAIL slots=43 proofs=2 depth=40`, `proc.cap FAIL slots=42
-# proofs=2 depth=39`, `proc.cap FAIL fork rc=-22 depth=9` and `proc.cap FAIL
-# link status=0xf100`. `orphan.zombie FAIL` HAS NOT BEEN SEEN: none of the
+# rc=0`, `proc.cap FAIL slots=43 proofs=2 depth=40 attempts=5`, `proc.cap
+# FAIL slots=42 proofs=2 depth=39 attempts=5`, `proc.cap FAIL fork rc=-22
+# depth=9` and `proc.cap FAIL link status=0xf100`. A count over 44 has not
+# been seen, and `orphan.zombie FAIL` HAS NOT BEEN SEEN either: none of the
 # mutations run makes a zombie answer signal 0 or refuses that probe's forks.
 minix.rs battery: orphan FAIL
 minix.rs battery: orphan.zombie FAIL

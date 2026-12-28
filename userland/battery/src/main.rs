@@ -2246,13 +2246,14 @@ fn identity_proofs(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> b
 /// status can come from. The two lines are printed by different processes
 /// and nothing orders either against the battery's next lines.
 ///
-/// **The grandchild must be gone before [`proc_cap_probe`] counts**, and
-/// nothing here waits for it — the battery cannot. It needs a handful of
-/// requests, and two more probes that fork and then a chain of some forty
-/// forks stand between it and the count; a grandchild still alive then is
-/// one slot short there,
-/// `proc.cap FAIL slots=43`, which is also what a PM that never reparents
-/// gives (the grandchild exits into a zombie nobody can reap).
+/// **The grandchild holds a slot until it has exited, and nothing here waits
+/// for it** — the battery cannot. It needs a handful of requests, and two
+/// more probes that fork and then a chain of some forty forks stand between
+/// it and [`proc_cap_probe`]'s count; but that is the scheduler's doing and
+/// no rule, so a count that finds the pool one short is taken again
+/// ([`cap_retry`]). A grandchild that never goes — on a PM that does not
+/// reparent it exits into a zombie nobody can reap — is short every time:
+/// `proc.cap FAIL slots=…`.
 ///
 /// - `minix.rs battery: orphan ok ppid=1` (fd 1, from the grandchild) — the
 ///   number is what PM answered;
@@ -2668,6 +2669,23 @@ fn cap_verdict(proofs: usize, status: i32) -> CapVerdict {
 /// battery is waiting for one pid — so it stays a zombie in its slot and the
 /// count taken before the chain is still right.
 ///
+/// **A count that comes out short is taken again**, up to [`CAP_ATTEMPTS`]
+/// times in all, the poll included; [`cap_retry`] has the rule. The reason
+/// is one process this program cannot wait for: `orphan`'s grandchild
+/// ([`orphan_probe`]), which is `init`'s by then. Until it has exited it
+/// holds a slot, and nothing but the scheduler says it has exited by the
+/// time the chain is full — on a slow host, or beside processes that never
+/// block, it may not have. A slot it holds comes back (PM frees it in the
+/// same step that ends it, `init` being blocked in its `wait`); a slot that
+/// was *leaked* never does, so a leak is short on every attempt and the last
+/// attempt's count is what the `FAIL` line says. No attempt can spin: each
+/// is some forty forks, as many waits and as many exits, every one a
+/// `SENDREC` that blocks its sender and puts it at the back of its run queue
+/// when it is answered, so a process that is merely slow gets the processor
+/// more than a hundred times per attempt. Only a short count is taken again:
+/// a count **over** the pool, a link's failure and a refused step are final
+/// at once.
+///
 /// **Every path reaps.** A link always waits for the child it forked before
 /// it exits, pass or fail, and the battery always waits for the first link.
 /// A link that could not do its part says so itself (`proc.cap FAIL <step>
@@ -2676,8 +2694,10 @@ fn cap_verdict(proofs: usize, status: i32) -> CapVerdict {
 ///
 /// - `minix.rs battery: proc.cap ok slots=44` (fd 1) — the number is
 ///   [`FORK_POOL`], formatted;
-/// - `minix.rs battery: proc.cap FAIL slots=<n> proofs=<p> depth=<d>` (fd 2)
-///   — the slots accounted for are not the pool;
+/// - `minix.rs battery: proc.cap FAIL slots=<n> proofs=<p> depth=<d>
+///   attempts=<a>` (fd 2) — the slots accounted for are not the pool: short
+///   of it on every one of `a` = [`CAP_ATTEMPTS`] attempts, the figures being
+///   the last attempt's, or over it on attempt `a`;
 /// - `minix.rs battery: proc.cap FAIL link status=0x<hex>` (fd 2) — the
 ///   first link was reaped with something that is no depth: `0xf100` a fork
 ///   refused with another errno than `EAGAIN` (the link's own line has it),
@@ -2692,19 +2712,22 @@ fn cap_verdict(proofs: usize, status: i32) -> CapVerdict {
 fn proc_cap_probe(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bool {
     let mut unreaped = false;
     match proc_cap_steps(pm, vfs, proofs, &mut unreaped) {
-        Ok(CapVerdict::Full) => {
+        Ok((CapVerdict::Full, _)) => {
             report_fd_ok(vfs, b"proc.cap", Some((b"slots", FORK_POOL as u64)));
         }
-        Ok(CapVerdict::Wrong {
-            slots,
-            proofs,
-            depth,
-        }) => {
+        Ok((
+            CapVerdict::Wrong {
+                slots,
+                proofs,
+                depth,
+            },
+            attempts,
+        )) => {
             let mut line = [0u8; FD_LINE_LEN];
-            let n = cap_slots_fail_line(&mut line, slots, proofs, depth);
+            let n = cap_slots_fail_line(&mut line, slots, proofs, depth, attempts);
             let _ = vfs_write(vfs, STDERR, &line[..n]);
         }
-        Ok(CapVerdict::Link(status)) => {
+        Ok((CapVerdict::Link(status), _)) => {
             report_fd_fail(vfs, b"proc.cap", (b"link", FdWhy::Status(status)));
         }
         Err(fail) => report_fd_fail(vfs, b"proc.cap", fail),
@@ -2712,14 +2735,63 @@ fn proc_cap_probe(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bo
     unreaped
 }
 
-/// [`proc_cap_probe`]'s steps in the battery: the poll, the chain's first
-/// fork, and the reap of the first link.
+/// How many times [`proc_cap_probe`] counts the pool before a count that is
+/// short of it is believed. Small: a slot that is coming back comes back
+/// within the first attempt or two (a slow process is scheduled over a
+/// hundred times per attempt), and a slot that is not costs every attempt —
+/// five chains of forty forks, a fraction of a second.
+const CAP_ATTEMPTS: usize = 5;
+
+const _: () = assert!(CAP_ATTEMPTS >= 1);
+
+/// Whether [`proc_cap_probe`] counts again after attempt `attempt` (from 1)
+/// came to `verdict`.
+///
+/// **Only a count short of the pool, and only while attempts are left.** A
+/// short count is the one answer a process that has not finished exiting can
+/// cause, and it stops being the answer once that process is gone; a leaked
+/// slot gives it every time, so the last attempt's stands. Everything else
+/// is final where it happens: a full pool is the pass; a count *over* the
+/// pool is a table one too big or a miscount, which no waiting mends; and a
+/// link that failed has already said why.
+fn cap_retry(verdict: &CapVerdict, attempt: usize) -> bool {
+    match verdict {
+        CapVerdict::Wrong { slots, .. } => *slots < FORK_POOL && attempt < CAP_ATTEMPTS,
+        CapVerdict::Full | CapVerdict::Link(_) => false,
+    }
+}
+
+/// [`proc_cap_probe`]'s steps in the battery: [`proc_cap_attempt`], again
+/// while [`cap_retry`] says so. `Ok` with the verdict that stands and the
+/// number of the attempt that gave it.
 #[cfg_attr(test, allow(dead_code))]
 fn proc_cap_steps(
     pm: Endpoint,
     vfs: Endpoint,
     proofs: &mut ProofChildren,
     unreaped: &mut bool,
+) -> Result<(CapVerdict, usize), FdFail> {
+    let mut attempt = 1;
+    loop {
+        let verdict = proc_cap_attempt(pm, vfs, proofs, unreaped, attempt)?;
+        if !cap_retry(&verdict, attempt) {
+            return Ok((verdict, attempt));
+        }
+        attempt += 1;
+    }
+}
+
+/// One count of the pool: the poll of the proof children, the chain's first
+/// fork, and the reap of the first link. The poll is taken afresh each time
+/// — a proof child that exited during the attempt before is reaped here and
+/// no longer counted, and its slot is the chain's.
+#[cfg_attr(test, allow(dead_code))]
+fn proc_cap_attempt(
+    pm: Endpoint,
+    vfs: Endpoint,
+    proofs: &mut ProofChildren,
+    unreaped: &mut bool,
+    attempt: usize,
 ) -> Result<CapVerdict, FdFail> {
     loop {
         match wait_nohang(pm) {
@@ -2738,7 +2810,7 @@ fn proc_cap_steps(
     let live = proofs.live();
 
     let first = match fork(pm) {
-        0 => cap_link(pm, vfs),
+        0 => cap_link(pm, vfs, attempt),
         pid if pid > 0 => pid,
         rc => return Err((b"fork", FdWhy::Rc(rc))),
     };
@@ -2748,9 +2820,10 @@ fn proc_cap_steps(
 
 /// A link of [`proc_cap_probe`]'s chain, from the first: fork the next link
 /// and wait for it, or — refused — be the deepest. Never returns; each pass
-/// of the loop is one link deeper, in a new process.
+/// of the loop is one link deeper, in a new process. `attempt` is which count
+/// of the battery's this chain is, for the deepest link's line.
 #[cfg_attr(test, allow(dead_code))]
-fn cap_link(pm: Endpoint, vfs: Endpoint) -> ! {
+fn cap_link(pm: Endpoint, vfs: Endpoint, attempt: usize) -> ! {
     let mut depth = 1usize;
     loop {
         match fork(pm) {
@@ -2785,7 +2858,7 @@ fn cap_link(pm: Endpoint, vfs: Endpoint) -> ! {
             // The pool is full: this is the deepest link.
             EAGAIN => {
                 let mut line = [0u8; FD_LINE_LEN];
-                let n = cap_top_line(&mut line, depth);
+                let n = cap_top_line(&mut line, depth, attempt);
                 let wrote = vfs_write(vfs, STDOUT, &line[..n]);
                 if wrote != n as i32 {
                     report_cap_link_fail(vfs, b"write", wrote, depth);
@@ -2802,8 +2875,9 @@ fn cap_link(pm: Endpoint, vfs: Endpoint) -> ! {
 }
 
 /// Write the deepest link's line, `minix.rs battery: proc.cap top
-/// depth=<depth>` and a newline, to the front of `line`, and return the
-/// length.
+/// depth=<depth> attempt=<attempt>` and a newline, to the front of `line`,
+/// and return the length. One per attempt, so a boot that counted twice
+/// shows two, and the last one's `attempt=` is how many it took.
 ///
 /// **Not a marker, and it must stay unlike one.** The depth is the pool less
 /// the battery and however many proof children are parked at that moment —
@@ -2812,22 +2886,33 @@ fn cap_link(pm: Endpoint, vfs: Endpoint) -> ! {
 /// deep the chain went. It is a whole line because it is written while every
 /// other process of the pool is blocked, between two lines of the battery's:
 /// a lone byte would be glued to the front of the next one.
-fn cap_top_line(line: &mut [u8], depth: usize) -> usize {
+fn cap_top_line(line: &mut [u8], depth: usize, attempt: usize) -> usize {
     let mut n = append(line, 0, b"minix.rs battery: proc.cap top depth=");
     n = append_dec(line, n, depth as u64);
+    n = append(line, n, b" attempt=");
+    n = append_dec(line, n, attempt as u64);
     append(line, n, b"\n")
 }
 
 /// Write `minix.rs battery: proc.cap FAIL slots=<slots> proofs=<proofs>
-/// depth=<depth>` and a newline to the front of `line`, and return the
-/// length: the count that was not the pool, and its two variable terms.
-fn cap_slots_fail_line(line: &mut [u8], slots: usize, proofs: usize, depth: usize) -> usize {
+/// depth=<depth> attempts=<attempts>` and a newline to the front of `line`,
+/// and return the length: the count that was not the pool, its two variable
+/// terms, and how many times the pool was counted before this was believed.
+fn cap_slots_fail_line(
+    line: &mut [u8],
+    slots: usize,
+    proofs: usize,
+    depth: usize,
+    attempts: usize,
+) -> usize {
     let mut n = append(line, 0, b"minix.rs battery: proc.cap FAIL slots=");
     n = append_dec(line, n, slots as u64);
     n = append(line, n, b" proofs=");
     n = append_dec(line, n, proofs as u64);
     n = append(line, n, b" depth=");
     n = append_dec(line, n, depth as u64);
+    n = append(line, n, b" attempts=");
+    n = append_dec(line, n, attempts as u64);
     append(line, n, b"\n")
 }
 
@@ -6501,16 +6586,21 @@ mod tests {
         // The deepest link's line: whole, and no marker's text — it varies
         // with how many proof children are parked.
         for depth in [1, 41, 42, FORK_POOL] {
-            let n = cap_top_line(&mut line, depth);
-            let text = core::str::from_utf8(&line[..n]).unwrap();
-            assert!(text.starts_with("minix.rs battery: proc.cap top depth="));
-            assert!(text.ends_with('\n'));
-            for marker in markers() {
-                assert!(!text.contains(marker), "{marker}");
+            for attempt in 1..=CAP_ATTEMPTS {
+                let n = cap_top_line(&mut line, depth, attempt);
+                let text = core::str::from_utf8(&line[..n]).unwrap();
+                assert!(text.starts_with("minix.rs battery: proc.cap top depth="));
+                assert!(text.ends_with('\n'));
+                for marker in markers() {
+                    assert!(!text.contains(marker), "{marker}");
+                }
             }
         }
-        let n = cap_top_line(&mut line, 42);
-        assert_eq!(&line[..n], b"minix.rs battery: proc.cap top depth=42\n");
+        let n = cap_top_line(&mut line, 42, 1);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: proc.cap top depth=42 attempt=1\n"
+        );
 
         // The `FAIL` spellings that have builders of their own.
         let n = orphan_ppid_fail_line(&mut line, 37);
@@ -6520,11 +6610,15 @@ mod tests {
             &line[..n],
             b"minix.rs battery: orphan FAIL ppid=-2147483648\n"
         );
-        let n = cap_slots_fail_line(&mut line, 43, 1, 41);
+        let n = cap_slots_fail_line(&mut line, 43, 1, 41, CAP_ATTEMPTS);
         assert_eq!(
             &line[..n],
-            b"minix.rs battery: proc.cap FAIL slots=43 proofs=1 depth=41\n"
+            b"minix.rs battery: proc.cap FAIL slots=43 proofs=1 depth=41 attempts=5\n"
         );
+        // The widest the figures can be: no depth is past the pool.
+        let n = cap_slots_fail_line(&mut line, 1 + 2 + FORK_POOL, 2, FORK_POOL, CAP_ATTEMPTS);
+        assert!(n < FD_LINE_LEN);
+        assert_eq!(line[n - 1], b'\n');
         let n = cap_link_fail_line(&mut line, b"fork", EINVAL, 12);
         assert_eq!(
             &line[..n],
@@ -6741,6 +6835,47 @@ mod tests {
         assert_eq!(proofs.live(), 0);
         // One whose fork was refused was never on them.
         assert_eq!(ProofChildren { stdin: 0, hvc0: 9 }.live(), 1);
+    }
+
+    /// `proc.cap` counts again only when the count was short of the pool and
+    /// attempts are left: a short count on the last attempt, a full pool, a
+    /// count over it and a link's failure all stand where they are.
+    #[test]
+    fn only_a_short_count_is_taken_again() {
+        let wrong = |slots: usize| CapVerdict::Wrong {
+            slots,
+            proofs: 2,
+            depth: slots - 3,
+        };
+        assert_eq!(CAP_ATTEMPTS, 5);
+        // Short: again, on every attempt but the last.
+        for short in [FORK_POOL - 1, FORK_POOL - 2, 4] {
+            for attempt in 1..CAP_ATTEMPTS {
+                assert!(cap_retry(&wrong(short), attempt), "{short} at {attempt}");
+            }
+            assert!(!cap_retry(&wrong(short), CAP_ATTEMPTS));
+            // And never past the bound, whatever the caller counts to.
+            assert!(!cap_retry(&wrong(short), CAP_ATTEMPTS + 1));
+            assert!(!cap_retry(&wrong(short), usize::MAX));
+        }
+        // The pass, a count over the pool, and a link's failure: at once.
+        for attempt in 1..=CAP_ATTEMPTS {
+            assert!(!cap_retry(&CapVerdict::Full, attempt));
+            assert!(!cap_retry(&wrong(FORK_POOL + 1), attempt));
+            assert!(!cap_retry(&wrong(usize::MAX), attempt));
+            for code in [CAP_LINK_FORK, CAP_LINK_WAIT, CAP_LINK_DEEP, 0] {
+                assert!(!cap_retry(&CapVerdict::Link(wexit(code)), attempt));
+            }
+            assert!(!cap_retry(&CapVerdict::Link(SIGKILL), attempt));
+        }
+        // The verdicts a boot gives, end to end: one short with two proof
+        // children parked is taken again, and the same chain one deeper is
+        // the pass.
+        let short = cap_verdict(2, wexit(CAP_DEPTH_BASE + 40));
+        assert!(cap_retry(&short, 1));
+        let full = cap_verdict(2, wexit(CAP_DEPTH_BASE + 41));
+        assert_eq!(full, CapVerdict::Full);
+        assert!(!cap_retry(&full, 2));
     }
 
     /// `pid.fresh` and `vm.brk` judge two answers each; the judging is pure.

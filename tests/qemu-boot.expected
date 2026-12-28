@@ -2551,7 +2551,8 @@ minix.rs battery: fds ok
 # (servers/pm/src/main.rs) the boot printed `orphan FAIL ppid=42` -- the dead
 # middle process's pid, still, after 10 000 answers -- with this line and
 # init's `reaped status=0xa500` MISSING, and `proc.cap FAIL slots=42 proofs=2
-# depth=39`: TWO slots short, not the one spec section 3 predicted, because
+# depth=39 attempts=5` after five chains each 39 deep: TWO slots short, not
+# the one spec section 3 predicted, because
 # that PM frees no zombie orphan either -- this probe's grandchild and
 # `orphan.zombie`'s each hold a slot for good. `orphan.zombie ok`, `pid.fresh
 # ok` and `vm.brk ok` printed.
@@ -2598,8 +2599,9 @@ minix.rs init: reaped status=0xa500
 # Mutation-tested (2026-12-27): with `orphan_in` reparenting a zombie child
 # to init where it frees it (servers/pm/src/mproc.rs) THIS LINE STILL
 # PRINTED, as said above. What moved, on the fed boot that is not typed at:
-# `proc.cap FAIL slots=43 proofs=2 depth=40` and nothing else -- the forbidden
-# `reaped` line was NOT printed, because init was already blocked in a wait
+# `proc.cap FAIL slots=43 proofs=2 depth=40 attempts=5` and nothing else --
+# the forbidden `reaped` line was NOT printed, because init was already
+# blocked in a wait
 # when it was handed the zombie and PM wakes nobody for that. A typed boot of
 # the same build printed it too: `minix.rs init: reaped status=0xa600`,
 # straight after `init: battery ok`, init's next wait.
@@ -2641,13 +2643,32 @@ minix.rs battery: vm.brk ok
 # WNOHANG and counted the ones still unreaped, p. It then forked a child that
 # forked a child, and so on, each link blocked in PM_WAIT for the one it made:
 # a chain with every link alive and none runnable. The link PM refused with
-# EAGAIN wrote one line to fd 1 (`minix.rs battery: proc.cap top depth=<d>`
-# -- NOT A MARKER: d is 42 with the read(0) child alone parked and 41 with the
-# /dev/hvc0 child parked beside it, by the feeder's clock; 41 on every local
-# boot read) and exited with its depth; each link reaped its child and exited
-# with the same code. The battery reaped the first link and required
+# EAGAIN wrote one line to fd 1 (`minix.rs battery: proc.cap top depth=<d>
+# attempt=<a>` -- NOT A MARKER: d is 42 with the read(0) child alone parked
+# and 41 with the /dev/hvc0 child parked beside it, by the feeder's clock; 41
+# on every local boot read) and exited with its depth; each link reaped its
+# child and exited with the same code. The battery reaped the first link and
+# required
 #
 #     1 (the battery) + p + depth == 44
+#
+# A COUNT THAT COMES OUT SHORT IS TAKEN AGAIN, the poll included, up to five
+# times in all (CAP_ATTEMPTS), and this line is printed by the first count
+# that is 44. One process the battery cannot wait for may still hold a slot
+# when the chain is full: `orphan`'s grandchild, init's child by then, which
+# has to be scheduled a few times more before it has exited. Locally it is
+# long gone (`attempt=1` in every boot read); on a slower host, or beside the
+# demo stubs, which never block, nothing but the scheduler said so. A slot
+# held that way comes back and a leaked one does not, so a leak is short on
+# all five counts and only then reported, with the last count's figures. A
+# count OVER 44, a link that failed and a refused step are not taken again.
+# Each count is some forty forks, waits and exits, every one a SENDREC that
+# blocks its sender, so the retry cannot starve the process it waits for.
+#
+# Observed (2026-12-27) with the grandchild made to send 300 more PM_GETPIDs
+# before it exits: `proc.cap top depth=40` for attempts 1, 2 and 3, then
+# init's `reaped status=0xa500`, then `proc.cap top depth=41 attempt=4` and
+# this line.
 #
 # 44 is formatted from NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS), the
 # kernel-shared constants, and a const assertion pins it. The stubs' slots,
@@ -2658,7 +2679,8 @@ minix.rs battery: vm.brk ok
 # EXACT TO THE SLOT, so three things ride on it:
 #
 #   * NOTHING BEFORE IT LEAKED A SLOT -- `orphan.zombie`'s zombie above all.
-#     One short is `proc.cap FAIL slots=43 proofs=<p> depth=<d>` (forbidden).
+#     One short on every count is `proc.cap FAIL slots=43 proofs=<p>
+#     depth=<d> attempts=5` (forbidden).
 #   * A FORK SLOT COMES BACK. By now the boot has forked and reaped some
 #     thirty processes, in a pool of 44; a chain that finds every slot but the
 #     battery's and the proof children's free is each of those slots returned
@@ -2687,9 +2709,13 @@ minix.rs battery: vm.brk ok
 #     `FAIL slots=...` here. A refusal that is not EAGAIN is not a full pool,
 #     and is reported as what it is.)
 #   * `orphan_in` handing a zombie to init where it frees it: `proc.cap FAIL
-#     slots=43 proofs=2 depth=40`.
+#     slots=43 proofs=2 depth=40 attempts=5`, under five `top depth=40` lines.
 #   * PM's `terminate` not calling `orphan` at all: `proc.cap FAIL slots=42
-#     proofs=2 depth=39`.
+#     proofs=2 depth=39 attempts=5`, under five `top depth=39` lines.
+#
+# (The first was run before the probe counted more than once, and fails at
+# its first count either way; the other two were run again with the retry
+# in, and are short on all five.)
 #
 # And one arrangement that is no mutation: with the battery made to wait
 # until the /dev/hvc0 child was a zombie, the poll reaped it and the boot
