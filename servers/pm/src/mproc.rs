@@ -884,22 +884,6 @@ mod tests {
         t.get(slot).is_some_and(|e| e.flags & MF_IN_USE != 0)
     }
 
-    // In the tests a `Table` reads as its entries — `t[slot]`, `t.iter()`, and
-    // `&t` wherever a helper takes the entries alone — so a test names the
-    // counter only where the counter is what it is about. `assert_eq!` of two
-    // tables still compares the counter too.
-    impl core::ops::Deref for Table {
-        type Target = [MProc; NR_MPROCS];
-        fn deref(&self) -> &Self::Target {
-            &self.procs
-        }
-    }
-    impl core::ops::DerefMut for Table {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.procs
-        }
-    }
-
     /// A table seeded as a `boot-stubs` PM seeds it, whatever this crate was
     /// built with: the stubs are the only seeded *user* processes, so the kill,
     /// fork and wait tests below borrow them as their ordinary parent or victim.
@@ -921,7 +905,7 @@ mod tests {
     /// chosen by the test. Hands back the pid.
     fn set_child_at(t: &mut Table, slot: usize, parent: i32, endpoint: Endpoint) -> i32 {
         let pid = alloc_pid_in(t).expect("a pid is free");
-        set_child_in(t, slot, pid, parent, endpoint);
+        set_child_in(&mut t.procs, slot, pid, parent, endpoint);
         pid
     }
 
@@ -929,13 +913,13 @@ mod tests {
     fn seed_assigns_boot_pids() {
         let t = seeded();
         // PM pid 0, INIT pid 1, then slot order: VFS(1)=2, RS(2)=3 … SCHED(9)=10.
-        assert_eq!(t[PM_PROC_NR.get() as usize].pid, 0);
-        assert_eq!(t[INIT_PROC_NR.get() as usize].pid, 1);
-        assert_eq!(t[VFS_PROC_NR.get() as usize].pid, 2);
-        assert_eq!(t[RS_PROC_NR.get() as usize].pid, 3);
-        assert_eq!(t[VM_PROC_NR.get() as usize].pid, 8);
-        assert_eq!(t[SCHED_PROC_NR.get() as usize].pid, 10);
-        for (slot, e) in t.iter().enumerate().take(NR_BOOT_PROCS) {
+        assert_eq!(t.procs[PM_PROC_NR.get() as usize].pid, 0);
+        assert_eq!(t.procs[INIT_PROC_NR.get() as usize].pid, 1);
+        assert_eq!(t.procs[VFS_PROC_NR.get() as usize].pid, 2);
+        assert_eq!(t.procs[RS_PROC_NR.get() as usize].pid, 3);
+        assert_eq!(t.procs[VM_PROC_NR.get() as usize].pid, 8);
+        assert_eq!(t.procs[SCHED_PROC_NR.get() as usize].pid, 10);
+        for (slot, e) in t.procs.iter().enumerate().take(NR_BOOT_PROCS) {
             assert_eq!(e.flags, MF_IN_USE | MF_PRIV_PROC, "slot {slot}");
         }
     }
@@ -944,9 +928,9 @@ mod tests {
     fn seed_stub_pids_continue() {
         let t = seeded();
         for (i, slot) in (NR_BOOT_PROCS..NR_BOOT_PROCS + NR_STUB_PROCS).enumerate() {
-            assert_eq!(t[slot].pid, NR_BOOT_PROCS as i32 + i as i32);
-            assert_eq!(t[slot].flags, MF_IN_USE, "stubs are not PRIV_PROC");
-            assert_eq!(t[slot].parent, INIT_PID);
+            assert_eq!(t.procs[slot].pid, NR_BOOT_PROCS as i32 + i as i32);
+            assert_eq!(t.procs[slot].flags, MF_IN_USE, "stubs are not PRIV_PROC");
+            assert_eq!(t.procs[slot].parent, INIT_PID);
         }
     }
 
@@ -961,20 +945,24 @@ mod tests {
             INIT_PROC_NR.get() as usize,
         );
         for (stubs, t) in [(false, seeded_stub_free()), (true, seeded())] {
-            assert_eq!((t[pm].pid, t[pm].parent), (0, 0), "stubs={stubs}");
-            let rs_pid = t[rs].pid;
+            assert_eq!(
+                (t.procs[pm].pid, t.procs[pm].parent),
+                (0, 0),
+                "stubs={stubs}"
+            );
+            let rs_pid = t.procs[rs].pid;
             assert_eq!(rs_pid, 3, "stubs={stubs}");
             assert_ne!(rs_pid, rs as i32, "RS's pid is not its slot");
-            assert_eq!(t[rs].parent, 0, "stubs={stubs}: RS's parent is PM");
+            assert_eq!(t.procs[rs].parent, 0, "stubs={stubs}: RS's parent is PM");
             assert_eq!(INIT_PID, 1);
-            assert_eq!(t[init].pid, INIT_PID, "stubs={stubs}");
-            for (slot, e) in t.iter().enumerate().take(NR_BOOT_PROCS) {
+            assert_eq!(t.procs[init].pid, INIT_PID, "stubs={stubs}");
+            for (slot, e) in t.procs.iter().enumerate().take(NR_BOOT_PROCS) {
                 if slot != pm && slot != rs {
                     assert_eq!(e.parent, rs_pid, "stubs={stubs} slot {slot}");
                 }
             }
-            assert_eq!(getpid_in(&t, init), Some((INIT_PID, rs_pid)));
-            for e in t.iter().skip(NR_BOOT_PROCS).filter(|e| e.flags != 0) {
+            assert_eq!(getpid_in(&t.procs, init), Some((INIT_PID, rs_pid)));
+            for e in t.procs.iter().skip(NR_BOOT_PROCS).filter(|e| e.flags != 0) {
                 assert_eq!(e.parent, INIT_PID, "stubs={stubs} pid {}", e.pid);
             }
         }
@@ -986,19 +974,22 @@ mod tests {
         let with = seeded();
         // The boot servers are seeded exactly as they are with the stubs on.
         for slot in 0..NR_BOOT_PROCS {
-            assert_eq!(t[slot].pid, with[slot].pid, "slot {slot}");
-            assert_eq!(t[slot].parent, with[slot].parent, "slot {slot}");
-            assert_eq!(t[slot].endpoint, with[slot].endpoint, "slot {slot}");
-            assert_eq!(t[slot].flags, MF_IN_USE | MF_PRIV_PROC, "slot {slot}");
+            assert_eq!(t.procs[slot].pid, with.procs[slot].pid, "slot {slot}");
+            assert_eq!(t.procs[slot].parent, with.procs[slot].parent, "slot {slot}");
+            assert_eq!(
+                t.procs[slot].endpoint, with.procs[slot].endpoint,
+                "slot {slot}"
+            );
+            assert_eq!(t.procs[slot].flags, MF_IN_USE | MF_PRIV_PROC, "slot {slot}");
         }
         // 16..=19 are reserved and empty; nothing above the boot image is seeded.
         for slot in NR_BOOT_PROCS..NR_MPROCS {
-            assert!(!in_use_in(&t, slot), "slot {slot}");
-            assert_eq!(getpid_in(&t, slot), None, "slot {slot}");
+            assert!(!in_use_in(&t.procs, slot), "slot {slot}");
+            assert_eq!(getpid_in(&t.procs, slot), None, "slot {slot}");
         }
         // The pool does not move, and the first child's pid follows the last
         // boot server's (15) instead of stub D's (19).
-        assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
+        assert_eq!(alloc_slot_in(&t.procs), Some(FORK_POOL_BASE));
         let mut t = t;
         assert_eq!(
             set_child_at(&mut t, FORK_POOL_BASE, INIT_PID, 0x1234),
@@ -1017,14 +1008,14 @@ mod tests {
             let mut t = Table::EMPTY;
             seed_in(&mut t, stubs);
             let mut seen = [false; NR_MPROCS];
-            for e in t.iter().filter(|e| e.flags & MF_IN_USE != 0) {
+            for e in t.procs.iter().filter(|e| e.flags & MF_IN_USE != 0) {
                 let pid = e.pid as usize;
                 assert!(!seen[pid], "stubs={stubs}: duplicate pid {pid}");
                 seen[pid] = true;
             }
             for (pid, &held) in seen.iter().enumerate() {
                 assert_eq!(held, pid < n, "stubs={stubs} pid {pid}");
-                assert_eq!(pid_in_use_in(&t, pid as i32), pid < n);
+                assert_eq!(pid_in_use_in(&t.procs, pid as i32), pid < n);
             }
         }
     }
@@ -1039,10 +1030,10 @@ mod tests {
             let mut t = Table::EMPTY;
             assert_eq!(t.next_pid, 2, "unseeded");
             seed_in(&mut t, stubs);
-            let highest = t.iter().map(|e| e.pid).max().unwrap();
+            let highest = t.procs.iter().map(|e| e.pid).max().unwrap();
             assert_eq!(highest, first - 1, "stubs={stubs}");
             assert_eq!(t.next_pid, first, "stubs={stubs}");
-            assert!(!pid_in_use_in(&t, first), "stubs={stubs}");
+            assert!(!pid_in_use_in(&t.procs, first), "stubs={stubs}");
             // The first fork of the boot takes it, and the counter moves on.
             assert_eq!(alloc_pid_in(&mut t), Some(first), "stubs={stubs}");
             assert_eq!(t.next_pid, first + 1, "stubs={stubs}");
@@ -1053,27 +1044,33 @@ mod tests {
     fn getpid_returns_pid_and_ppid() {
         let t = seeded();
         // PM is its own parent: (0, 0).
-        assert_eq!(getpid_in(&t, PM_PROC_NR.get() as usize), Some((0, 0)));
+        assert_eq!(getpid_in(&t.procs, PM_PROC_NR.get() as usize), Some((0, 0)));
         // VM's parent is RS (pid 3).
-        assert_eq!(getpid_in(&t, VM_PROC_NR.get() as usize), Some((8, 3)));
+        assert_eq!(getpid_in(&t.procs, VM_PROC_NR.get() as usize), Some((8, 3)));
         // Stubs are parented to INIT (pid 1).
-        assert_eq!(getpid_in(&t, STUB_A_PROC_NR.get() as usize), Some((16, 1)));
-        assert_eq!(getpid_in(&t, STUB_D_PROC_NR.get() as usize), Some((19, 1)));
+        assert_eq!(
+            getpid_in(&t.procs, STUB_A_PROC_NR.get() as usize),
+            Some((16, 1))
+        );
+        assert_eq!(
+            getpid_in(&t.procs, STUB_D_PROC_NR.get() as usize),
+            Some((19, 1))
+        );
     }
 
     #[test]
     fn getpid_unknown_slot_is_none() {
         let t = seeded();
-        assert_eq!(getpid_in(&t, FORK_POOL_BASE), None, "unseeded slot");
-        assert_eq!(getpid_in(&t, NR_MPROCS), None, "out of range");
+        assert_eq!(getpid_in(&t.procs, FORK_POOL_BASE), None, "unseeded slot");
+        assert_eq!(getpid_in(&t.procs, NR_MPROCS), None, "out of range");
     }
 
     #[test]
     fn getpid_dead_slot_is_none() {
         let mut t = seeded();
         let d = STUB_D_PROC_NR.get() as usize;
-        assert!(set_zombie_in(&mut t, d, status_signaled(SIGSEGV)));
-        assert_eq!(getpid_in(&t, d), None, "terminated proc has no pid");
+        assert!(set_zombie_in(&mut t.procs, d, status_signaled(SIGSEGV)));
+        assert_eq!(getpid_in(&t.procs, d), None, "terminated proc has no pid");
     }
 
     // --- Fork / exit / wait helpers (slice 4.6b) ---------------------------
@@ -1083,18 +1080,18 @@ mod tests {
         let t = seeded();
         // Seeded procs are generation 0, so endpoint == boot_endpoint(slot).
         let e = STUB_D_PROC_NR.get() as usize;
-        assert_eq!(t[e].endpoint, boot_endpoint(ProcNr::new(e as i32)));
+        assert_eq!(t.procs[e].endpoint, boot_endpoint(ProcNr::new(e as i32)));
     }
 
     #[test]
     fn alloc_slot_returns_first_free_fork_pool_slot() {
         let mut t = seeded();
         // Seeded slots stop at FORK_POOL_BASE (20); the first free slot is it.
-        assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
+        assert_eq!(alloc_slot_in(&t.procs), Some(FORK_POOL_BASE));
         // Occupy it, and the next free slot moves up by one.
-        let stub_d = t[STUB_D_PROC_NR.get() as usize].pid;
+        let stub_d = t.procs[STUB_D_PROC_NR.get() as usize].pid;
         set_child_at(&mut t, FORK_POOL_BASE, stub_d, 0x1234);
-        assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE + 1));
+        assert_eq!(alloc_slot_in(&t.procs), Some(FORK_POOL_BASE + 1));
     }
 
     #[test]
@@ -1103,37 +1100,37 @@ mod tests {
         for slot in FORK_POOL_BASE..NR_MPROCS {
             set_child_at(&mut t, slot, 0, 0x1000 + slot as i32);
         }
-        assert_eq!(alloc_slot_in(&t), None);
+        assert_eq!(alloc_slot_in(&t.procs), None);
     }
 
     #[test]
     fn set_child_records_the_pid_it_is_given_and_the_other_fields() {
         let mut t = seeded();
-        let parent = t[STUB_D_PROC_NR.get() as usize].pid; // 19 — a childless seeded proc
-        let slot = alloc_slot_in(&t).unwrap();
+        let parent = t.procs[STUB_D_PROC_NR.get() as usize].pid; // 19 — a childless seeded proc
+        let slot = alloc_slot_in(&t.procs).unwrap();
         // The counter starts past stub D's 19 → the child gets 20.
         let pid = alloc_pid_in(&mut t).unwrap();
         assert_eq!(pid, 20);
         let counter = t.next_pid;
-        set_child_in(&mut t, slot, pid, parent, 0xABCD);
+        set_child_in(&mut t.procs, slot, pid, parent, 0xABCD);
         assert_eq!(t.next_pid, counter, "filling the slot takes no pid");
-        assert_eq!(t[slot].pid, 20);
-        assert_eq!(t[slot].flags, MF_IN_USE);
-        assert!(in_use_in(&t, slot));
-        assert_eq!(t[slot].parent, 19);
-        assert_eq!(t[slot].endpoint, 0xABCD);
+        assert_eq!(t.procs[slot].pid, 20);
+        assert_eq!(t.procs[slot].flags, MF_IN_USE);
+        assert!(in_use_in(&t.procs, slot));
+        assert_eq!(t.procs[slot].parent, 19);
+        assert_eq!(t.procs[slot].endpoint, 0xABCD);
         // A live child is getpid-visible: (child pid, parent pid).
-        assert_eq!(getpid_in(&t, slot), Some((20, 19)));
+        assert_eq!(getpid_in(&t.procs, slot), Some((20, 19)));
     }
 
     #[test]
     fn out_of_range_slots_are_inert() {
         let mut t = seeded();
         let before = t;
-        assert!(!in_use_in(&t, NR_MPROCS));
+        assert!(!in_use_in(&t.procs, NR_MPROCS));
         // Mutators on an out-of-range slot are no-ops, not panics.
-        assert!(!set_zombie_in(&mut t, NR_MPROCS, 0));
-        cleanup_in(&mut t, NR_MPROCS);
+        assert!(!set_zombie_in(&mut t.procs, NR_MPROCS, 0));
+        cleanup_in(&mut t.procs, NR_MPROCS);
         assert_eq!(t, before);
     }
 
@@ -1176,8 +1173,8 @@ mod tests {
     /// as `handle_fork` does — the caller's slot in, its pid stored;
     /// `(slot, pid)`.
     fn fork_in(t: &mut Table, parent: usize) -> (usize, i32) {
-        let slot = alloc_slot_in(t).unwrap();
-        let parent_pid = t[parent].pid;
+        let slot = alloc_slot_in(&t.procs).unwrap();
+        let parent_pid = t.procs[parent].pid;
         let pid = set_child_at(t, slot, parent_pid, 0x1000 + slot as i32);
         (slot, pid)
     }
@@ -1186,7 +1183,7 @@ mod tests {
     /// `wait` does.
     fn reap_in(t: &mut Table, parent: usize, pid: i32) {
         assert!(
-            matches!(wait_in(t, parent, pid, 0), WaitAction::Reap { pid: got, .. } if got == pid)
+            matches!(wait_in(&mut t.procs, parent, pid, 0), WaitAction::Reap { pid: got, .. } if got == pid)
         );
     }
 
@@ -1194,7 +1191,7 @@ mod tests {
     /// pid.
     fn fork_and_reap_in(t: &mut Table, parent: usize) -> i32 {
         let (slot, pid) = fork_in(t, parent);
-        assert!(set_zombie_in(t, slot, status_exited(0)));
+        assert!(set_zombie_in(&mut t.procs, slot, status_exited(0)));
         reap_in(t, parent, pid);
         pid
     }
@@ -1367,9 +1364,9 @@ mod tests {
             let mut t = seeded();
             let p = user();
             let (c, pid) = fork_in(&mut t, p);
-            assert!(set_zombie_in(&mut t, c, status_exited(4)));
+            assert!(set_zombie_in(&mut t.procs, c, status_exited(4)));
             assert_eq!(
-                wait_in(&mut t, p, any, 0),
+                wait_in(&mut t.procs, p, any, 0),
                 WaitAction::Reap {
                     slot: c,
                     pid,
@@ -1379,11 +1376,11 @@ mod tests {
             );
             // The reap is part of the decision: the slot is free again and
             // the parent was never marked waiting.
-            assert_eq!(t[c], MProc::EMPTY);
-            assert_eq!(alloc_slot_in(&t), Some(c));
-            assert!(!is_waiting_in(&t, p));
+            assert_eq!(t.procs[c], MProc::EMPTY);
+            assert_eq!(alloc_slot_in(&t.procs), Some(c));
+            assert!(!is_waiting_in(&t.procs, p));
             // Nothing left to wait for.
-            assert_eq!(wait_in(&mut t, p, any, 0), WaitAction::Err(ECHILD));
+            assert_eq!(wait_in(&mut t.procs, p, any, 0), WaitAction::Err(ECHILD));
         }
     }
 
@@ -1393,10 +1390,10 @@ mod tests {
             let mut t = seeded();
             let p = user();
             let (c, _) = fork_in(&mut t, p);
-            assert_eq!(wait_in(&mut t, p, any, 0), WaitAction::Block);
-            assert!(is_waiting_in(&t, p));
-            assert_eq!(t[p].wait_pid, WAIT_ANY, "0 and -1 are both 'any'");
-            assert!(in_use_in(&t, c), "the live child is untouched");
+            assert_eq!(wait_in(&mut t.procs, p, any, 0), WaitAction::Block);
+            assert!(is_waiting_in(&t.procs, p));
+            assert_eq!(t.procs[p].wait_pid, WAIT_ANY, "0 and -1 are both 'any'");
+            assert!(in_use_in(&t.procs, c), "the live child is untouched");
         }
     }
 
@@ -1406,9 +1403,9 @@ mod tests {
         let p = user();
         let before = t;
         for pid in [-1, 0, 1, 20, 999] {
-            assert_eq!(wait_in(&mut t, p, pid, 0), WaitAction::Err(ECHILD));
+            assert_eq!(wait_in(&mut t.procs, p, pid, 0), WaitAction::Err(ECHILD));
             assert_eq!(
-                wait_in(&mut t, p, pid, PM_WAIT_WNOHANG),
+                wait_in(&mut t.procs, p, pid, PM_WAIT_WNOHANG),
                 WaitAction::Err(ECHILD)
             );
         }
@@ -1421,31 +1418,35 @@ mod tests {
         let p = user();
         let (a, pid_a) = fork_in(&mut t, p);
         let (b, pid_b) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, b, status_exited(7));
+        set_zombie_in(&mut t.procs, b, status_exited(7));
 
         // B is reapable, but the caller asked for A: it blocks, on A.
-        assert_eq!(wait_in(&mut t, p, pid_a, 0), WaitAction::Block);
-        assert!(is_waiting_in(&t, p));
-        assert_eq!(t[p].wait_pid, pid_a);
-        assert_ne!(t[b].flags & MF_DEAD, 0, "B is still a zombie");
-        assert!(in_use_in(&t, a));
+        assert_eq!(wait_in(&mut t.procs, p, pid_a, 0), WaitAction::Block);
+        assert!(is_waiting_in(&t.procs, p));
+        assert_eq!(t.procs[p].wait_pid, pid_a);
+        assert_ne!(t.procs[b].flags & MF_DEAD, 0, "B is still a zombie");
+        assert!(in_use_in(&t.procs, a));
 
         // Asking for B gets B and leaves A alone.
         let mut t2 = seeded();
         let (a2, _) = fork_in(&mut t2, p);
         let (b2, pid_b2) = fork_in(&mut t2, p);
         assert_eq!(pid_b2, pid_b);
-        set_zombie_in(&mut t2, a2, status_exited(1));
-        set_zombie_in(&mut t2, b2, status_exited(7));
+        set_zombie_in(&mut t2.procs, a2, status_exited(1));
+        set_zombie_in(&mut t2.procs, b2, status_exited(7));
         assert_eq!(
-            wait_in(&mut t2, p, pid_b2, 0),
+            wait_in(&mut t2.procs, p, pid_b2, 0),
             WaitAction::Reap {
                 slot: b2,
                 pid: pid_b2,
                 status: 0x0700
             }
         );
-        assert_ne!(t2[a2].flags & MF_DEAD, 0, "A was not reaped in B's place");
+        assert_ne!(
+            t2.procs[a2].flags & MF_DEAD,
+            0,
+            "A was not reaped in B's place"
+        );
     }
 
     #[test]
@@ -1454,10 +1455,10 @@ mod tests {
         let p = user();
         let (a, pid_a) = fork_in(&mut t, p);
         let (b, pid_b) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, b, status_exited(2));
-        set_zombie_in(&mut t, a, status_exited(1));
+        set_zombie_in(&mut t.procs, b, status_exited(2));
+        set_zombie_in(&mut t.procs, a, status_exited(1));
         assert_eq!(
-            wait_in(&mut t, p, -1, 0),
+            wait_in(&mut t.procs, p, -1, 0),
             WaitAction::Reap {
                 slot: a,
                 pid: pid_a,
@@ -1465,7 +1466,7 @@ mod tests {
             }
         );
         assert_eq!(
-            wait_in(&mut t, p, -1, 0),
+            wait_in(&mut t.procs, p, -1, 0),
             WaitAction::Reap {
                 slot: b,
                 pid: pid_b,
@@ -1481,17 +1482,26 @@ mod tests {
         let other = STUB_A_PROC_NR.get() as usize;
         let (_mine, _) = fork_in(&mut t, p);
         let (theirs, their_pid) = fork_in(&mut t, other);
-        set_zombie_in(&mut t, theirs, status_exited(3));
+        set_zombie_in(&mut t.procs, theirs, status_exited(3));
         let before = t;
 
         // A stranger's child — even a reapable one.
-        assert_eq!(wait_in(&mut t, p, their_pid, 0), WaitAction::Err(ECHILD));
+        assert_eq!(
+            wait_in(&mut t.procs, p, their_pid, 0),
+            WaitAction::Err(ECHILD)
+        );
         // The caller itself, its own parent (init, pid 1), a pid nobody has.
-        let own_pid = t[p].pid;
-        assert_eq!(wait_in(&mut t, p, own_pid, 0), WaitAction::Err(ECHILD));
-        assert_eq!(wait_in(&mut t, p, 1, 0), WaitAction::Err(ECHILD));
-        assert_eq!(wait_in(&mut t, p, 999, 0), WaitAction::Err(ECHILD));
-        assert_eq!(wait_in(&mut t, p, i32::MAX, 0), WaitAction::Err(ECHILD));
+        let own_pid = t.procs[p].pid;
+        assert_eq!(
+            wait_in(&mut t.procs, p, own_pid, 0),
+            WaitAction::Err(ECHILD)
+        );
+        assert_eq!(wait_in(&mut t.procs, p, 1, 0), WaitAction::Err(ECHILD));
+        assert_eq!(wait_in(&mut t.procs, p, 999, 0), WaitAction::Err(ECHILD));
+        assert_eq!(
+            wait_in(&mut t.procs, p, i32::MAX, 0),
+            WaitAction::Err(ECHILD)
+        );
         assert_eq!(t, before, "a refused wait changes nothing");
     }
 
@@ -1500,13 +1510,13 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, _) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, c, status_exited(0));
+        set_zombie_in(&mut t.procs, c, status_exited(0));
         let before = t;
         // Children exist, one reapable — a group still does not.
         for pid in [-2, -20, i32::MIN] {
-            assert_eq!(wait_in(&mut t, p, pid, 0), WaitAction::Err(ECHILD));
+            assert_eq!(wait_in(&mut t.procs, p, pid, 0), WaitAction::Err(ECHILD));
             assert_eq!(
-                wait_in(&mut t, p, pid, PM_WAIT_WNOHANG),
+                wait_in(&mut t.procs, p, pid, PM_WAIT_WNOHANG),
                 WaitAction::Err(ECHILD)
             );
         }
@@ -1521,7 +1531,7 @@ mod tests {
         let before = t;
         for pid in [-1, 0, pid_a] {
             assert_eq!(
-                wait_in(&mut t, p, pid, PM_WAIT_WNOHANG),
+                wait_in(&mut t.procs, p, pid, PM_WAIT_WNOHANG),
                 WaitAction::NoHang,
                 "pid {pid}"
             );
@@ -1529,9 +1539,9 @@ mod tests {
         assert_eq!(t, before, "no waiting flag, no awaited pid");
 
         // A zombie that matches is still reaped under WNOHANG.
-        set_zombie_in(&mut t, a, status_signaled(SIGTERM));
+        set_zombie_in(&mut t.procs, a, status_signaled(SIGTERM));
         assert_eq!(
-            wait_in(&mut t, p, pid_a, PM_WAIT_WNOHANG),
+            wait_in(&mut t.procs, p, pid_a, PM_WAIT_WNOHANG),
             WaitAction::Reap {
                 slot: a,
                 pid: pid_a,
@@ -1546,10 +1556,10 @@ mod tests {
         let p = user();
         let (_a, pid_a) = fork_in(&mut t, p);
         let (b, _) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, b, status_exited(9));
+        set_zombie_in(&mut t.procs, b, status_exited(9));
         let before = t;
         assert_eq!(
-            wait_in(&mut t, p, pid_a, PM_WAIT_WNOHANG),
+            wait_in(&mut t.procs, p, pid_a, PM_WAIT_WNOHANG),
             WaitAction::NoHang
         );
         assert_eq!(t, before, "B stays a zombie for a later wait");
@@ -1562,20 +1572,20 @@ mod tests {
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
         assert_eq!(
-            wait_in(&mut t, p, pid, noops | PM_WAIT_WNOHANG),
+            wait_in(&mut t.procs, p, pid, noops | PM_WAIT_WNOHANG),
             WaitAction::NoHang
         );
-        assert_eq!(wait_in(&mut t, p, pid, noops), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, p, pid, noops), WaitAction::Block);
         // A fresh table, so the reaps below start from a parent that is not
         // waiting.
         let mut t = seeded();
         let (c2, pid2) = fork_in(&mut t, p);
         assert_eq!((c2, pid2), (c, pid));
-        set_zombie_in(&mut t, c, status_exited(4));
+        set_zombie_in(&mut t.procs, c, status_exited(4));
         for opts in [PM_WAIT_WUNTRACED, PM_WAIT_WCONTINUED] {
             let mut t = t;
             assert_eq!(
-                wait_in(&mut t, p, pid, opts),
+                wait_in(&mut t.procs, p, pid, opts),
                 WaitAction::Reap {
                     slot: c,
                     pid,
@@ -1590,18 +1600,21 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, c, status_exited(4));
+        set_zombie_in(&mut t.procs, c, status_exited(4));
         let before = t;
         // 4 is WEXITED, 0x100_0000 WNOWAIT: waitid's, not waitpid's.
         for bad in [4, 0x10, 0x0100_0000, i32::MIN, -1, 4 | PM_WAIT_WNOHANG] {
             // …with a reapable child,
-            assert_eq!(wait_in(&mut t, p, pid, bad), WaitAction::Err(EINVAL));
-            assert_eq!(wait_in(&mut t, p, -1, bad), WaitAction::Err(EINVAL));
+            assert_eq!(wait_in(&mut t.procs, p, pid, bad), WaitAction::Err(EINVAL));
+            assert_eq!(wait_in(&mut t.procs, p, -1, bad), WaitAction::Err(EINVAL));
             // …and ahead of every ECHILD: a group, a stranger, no children.
-            assert_eq!(wait_in(&mut t, p, -2, bad), WaitAction::Err(EINVAL));
-            assert_eq!(wait_in(&mut t, p, 999, bad), WaitAction::Err(EINVAL));
+            assert_eq!(wait_in(&mut t.procs, p, -2, bad), WaitAction::Err(EINVAL));
+            assert_eq!(wait_in(&mut t.procs, p, 999, bad), WaitAction::Err(EINVAL));
             let childless = STUB_A_PROC_NR.get() as usize;
-            assert_eq!(wait_in(&mut t, childless, -1, bad), WaitAction::Err(EINVAL));
+            assert_eq!(
+                wait_in(&mut t.procs, childless, -1, bad),
+                WaitAction::Err(EINVAL)
+            );
         }
         assert_eq!(t, before, "the zombie is still there");
     }
@@ -1612,17 +1625,23 @@ mod tests {
         let p = user();
         let (c, _) = fork_in(&mut t, p);
         let (g, _) = fork_in(&mut t, c);
-        set_zombie_in(&mut t, g, status_exited(1));
+        set_zombie_in(&mut t.procs, g, status_exited(1));
         // A zombie has no business waiting, whatever its children are.
-        set_zombie_in(&mut t, c, status_exited(0));
-        assert_eq!(wait_in(&mut t, c, -1, 0), WaitAction::Err(ECHILD));
+        set_zombie_in(&mut t.procs, c, status_exited(0));
+        assert_eq!(wait_in(&mut t.procs, c, -1, 0), WaitAction::Err(ECHILD));
         // An empty slot — one whose last occupant's pid a zombie still names —
         // and an out-of-range one.
-        cleanup_in(&mut t, c);
+        cleanup_in(&mut t.procs, c);
         let before = t;
-        assert_eq!(wait_in(&mut t, c, -1, 0), WaitAction::Err(ECHILD));
-        assert_eq!(wait_in(&mut t, NR_MPROCS, -1, 0), WaitAction::Err(ECHILD));
-        assert_eq!(wait_in(&mut t, usize::MAX, -1, 0), WaitAction::Err(ECHILD));
+        assert_eq!(wait_in(&mut t.procs, c, -1, 0), WaitAction::Err(ECHILD));
+        assert_eq!(
+            wait_in(&mut t.procs, NR_MPROCS, -1, 0),
+            WaitAction::Err(ECHILD)
+        );
+        assert_eq!(
+            wait_in(&mut t.procs, usize::MAX, -1, 0),
+            WaitAction::Err(ECHILD)
+        );
         assert_eq!(t, before, "nobody reaped the zombie");
     }
 
@@ -1632,7 +1651,7 @@ mod tests {
         // itself for ever.
         let pm = PM_PROC_NR.get() as usize;
         let mut t = [MProc::EMPTY; NR_MPROCS];
-        t[pm] = seeded_stub_free()[pm];
+        t[pm] = seeded_stub_free().procs[pm];
         assert_eq!(t[pm].parent, t[pm].pid);
         for pid in [-1, 0] {
             assert_eq!(wait_in(&mut t, pm, pid, 0), WaitAction::Err(ECHILD));
@@ -1640,7 +1659,10 @@ mod tests {
         assert!(!is_waiting_in(&t, pm));
         // With the boot image seeded, PM's one real child is RS.
         let mut t = seeded_stub_free();
-        assert_eq!(wait_in(&mut t, pm, 0, PM_WAIT_WNOHANG), WaitAction::NoHang);
+        assert_eq!(
+            wait_in(&mut t.procs, pm, 0, PM_WAIT_WNOHANG),
+            WaitAction::NoHang
+        );
     }
 
     // --- The wake ---------------------------------------------------------
@@ -1650,23 +1672,23 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, p, -1, 0), WaitAction::Block);
-        assert!(set_zombie_in(&mut t, c, status_signaled(SIGTERM)));
+        assert_eq!(wait_in(&mut t.procs, p, -1, 0), WaitAction::Block);
+        assert!(set_zombie_in(&mut t.procs, c, status_signaled(SIGTERM)));
         assert_eq!(
-            wake_parent_in(&mut t, c),
+            wake_parent_in(&mut t.procs, c),
             Some(Wake {
                 parent_slot: p,
-                parent_endpoint: t[p].endpoint,
+                parent_endpoint: t.procs[p].endpoint,
                 child_pid: pid,
                 status: 15,
             })
         );
         // The bookkeeping is done: the parent runs again, the child is gone.
-        assert!(!is_waiting_in(&t, p));
-        assert_eq!(t[p].wait_pid, WAIT_NONE);
-        assert_eq!(t[c], MProc::EMPTY);
+        assert!(!is_waiting_in(&t.procs, p));
+        assert_eq!(t.procs[p].wait_pid, WAIT_NONE);
+        assert_eq!(t.procs[c], MProc::EMPTY);
         // Once only.
-        assert_eq!(wake_parent_in(&mut t, c), None);
+        assert_eq!(wake_parent_in(&mut t.procs, c), None);
     }
 
     #[test]
@@ -1674,13 +1696,13 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, p, pid, 0), WaitAction::Block);
-        set_zombie_in(&mut t, c, status_exited(4));
-        let w = wake_parent_in(&mut t, c).expect("the awaited child wakes its parent");
+        assert_eq!(wait_in(&mut t.procs, p, pid, 0), WaitAction::Block);
+        set_zombie_in(&mut t.procs, c, status_exited(4));
+        let w = wake_parent_in(&mut t.procs, c).expect("the awaited child wakes its parent");
         assert_eq!((w.parent_slot, w.child_pid, w.status), (p, pid, 0x0400));
         assert_eq!(w.parent_endpoint, boot_endpoint(ProcNr::new(p as i32)));
-        assert!(!is_waiting_in(&t, p));
-        assert_eq!(t[c], MProc::EMPTY);
+        assert!(!is_waiting_in(&t.procs, p));
+        assert_eq!(t.procs[c], MProc::EMPTY);
     }
 
     #[test]
@@ -1689,30 +1711,30 @@ mod tests {
         let p = user();
         let (a, pid_a) = fork_in(&mut t, p);
         let (b, pid_b) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, p, pid_a, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, p, pid_a, 0), WaitAction::Block);
 
         // B dies. The parent asked for A.
-        set_zombie_in(&mut t, b, status_exited(2));
+        set_zombie_in(&mut t.procs, b, status_exited(2));
         let before = t;
-        assert_eq!(wake_parent_in(&mut t, b), None);
+        assert_eq!(wake_parent_in(&mut t.procs, b), None);
         assert_eq!(t, before, "no wake: nothing moves");
-        assert!(is_waiting_in(&t, p));
-        assert_eq!(t[p].wait_pid, pid_a);
+        assert!(is_waiting_in(&t.procs, p));
+        assert_eq!(t.procs[p].wait_pid, pid_a);
         assert_ne!(
-            t[b].flags & MF_DEAD,
+            t.procs[b].flags & MF_DEAD,
             0,
             "B waits, a zombie, for a later wait"
         );
 
         // A dies: that is the wake.
-        set_zombie_in(&mut t, a, status_exited(1));
-        let w = wake_parent_in(&mut t, a).expect("A wakes the parent waiting for A");
+        set_zombie_in(&mut t.procs, a, status_exited(1));
+        let w = wake_parent_in(&mut t.procs, a).expect("A wakes the parent waiting for A");
         assert_eq!((w.child_pid, w.status), (pid_a, 0x0100));
-        assert!(!is_waiting_in(&t, p));
+        assert!(!is_waiting_in(&t.procs, p));
 
         // And B is still there for the next wait.
         assert_eq!(
-            wait_in(&mut t, p, -1, 0),
+            wait_in(&mut t.procs, p, -1, 0),
             WaitAction::Reap {
                 slot: b,
                 pid: pid_b,
@@ -1727,12 +1749,12 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, c, status_signaled(SIGTERM));
+        set_zombie_in(&mut t.procs, c, status_signaled(SIGTERM));
         let before = t;
-        assert_eq!(wake_parent_in(&mut t, c), None);
+        assert_eq!(wake_parent_in(&mut t.procs, c), None);
         assert_eq!(t, before);
         assert_eq!(
-            wait_in(&mut t, p, pid, 0),
+            wait_in(&mut t.procs, p, pid, 0),
             WaitAction::Reap {
                 slot: c,
                 pid,
@@ -1746,14 +1768,14 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, _) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, p, -1, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, p, -1, 0), WaitAction::Block);
         let before = t;
         // Still alive (say, its `SYS_EXIT` was refused): no wake, no reap.
-        assert_eq!(wake_parent_in(&mut t, c), None);
+        assert_eq!(wake_parent_in(&mut t.procs, c), None);
         // An empty slot and an out-of-range one.
-        assert_eq!(wake_parent_in(&mut t, c + 1), None);
-        assert_eq!(wake_parent_in(&mut t, NR_MPROCS), None);
-        assert_eq!(wake_parent_in(&mut t, usize::MAX), None);
+        assert_eq!(wake_parent_in(&mut t.procs, c + 1), None);
+        assert_eq!(wake_parent_in(&mut t.procs, NR_MPROCS), None);
+        assert_eq!(wake_parent_in(&mut t.procs, usize::MAX), None);
         assert_eq!(t, before);
     }
 
@@ -1765,21 +1787,21 @@ mod tests {
         let (g, _) = fork_in(&mut t, c);
         // Force the shape a careless zombie-marking would leave: a dead parent
         // still flagged as waiting.
-        t[c].flags |= MF_DEAD | MF_WAITING;
-        t[c].wait_pid = WAIT_ANY;
-        set_zombie_in(&mut t, g, status_exited(0));
+        t.procs[c].flags |= MF_DEAD | MF_WAITING;
+        t.procs[c].wait_pid = WAIT_ANY;
+        set_zombie_in(&mut t.procs, g, status_exited(0));
         let before = t;
         assert_eq!(
-            wake_parent_in(&mut t, g),
+            wake_parent_in(&mut t.procs, g),
             None,
             "a zombie cannot be replied to"
         );
         assert_eq!(t, before);
 
         // The parent reaped: its pid names nobody.
-        cleanup_in(&mut t, c);
+        cleanup_in(&mut t.procs, c);
         let before = t;
-        assert_eq!(wake_parent_in(&mut t, g), None);
+        assert_eq!(wake_parent_in(&mut t.procs, g), None);
         assert_eq!(t, before);
     }
 
@@ -1789,9 +1811,9 @@ mod tests {
         // wake must not hand back PM as its own reaped child.
         let mut t = seeded_stub_free();
         let pm = PM_PROC_NR.get() as usize;
-        t[pm].flags |= MF_DEAD | MF_WAITING;
-        t[pm].wait_pid = WAIT_ANY;
-        assert_eq!(wake_parent_in(&mut t, pm), None);
+        t.procs[pm].flags |= MF_DEAD | MF_WAITING;
+        t.procs[pm].wait_pid = WAIT_ANY;
+        assert_eq!(wake_parent_in(&mut t.procs, pm), None);
     }
 
     // --- Marking the zombie ----------------------------------------------
@@ -1803,22 +1825,22 @@ mod tests {
         let g = user();
         let (p, pid_p) = fork_in(&mut t, g);
         let (c, pid_c) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, p, pid_c, 0), WaitAction::Block);
-        assert_eq!(wait_in(&mut t, g, -1, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, p, pid_c, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, g, -1, 0), WaitAction::Block);
 
-        assert!(set_zombie_in(&mut t, p, status_signaled(SIGKILL)));
-        assert_eq!(t[p].flags, MF_IN_USE | MF_DEAD, "MF_WAITING is gone");
-        assert_eq!(t[p].wait_pid, WAIT_NONE);
-        assert!(!is_waiting_in(&t, p));
+        assert!(set_zombie_in(&mut t.procs, p, status_signaled(SIGKILL)));
+        assert_eq!(t.procs[p].flags, MF_IN_USE | MF_DEAD, "MF_WAITING is gone");
+        assert_eq!(t.procs[p].wait_pid, WAIT_NONE);
+        assert!(!is_waiting_in(&t.procs, p));
 
         // Its own parent, waiting for anyone, hears of the death.
-        let w = wake_parent_in(&mut t, p).expect("the grandparent is woken");
+        let w = wake_parent_in(&mut t.procs, p).expect("the grandparent is woken");
         assert_eq!((w.parent_slot, w.child_pid, w.status), (g, pid_p, 9));
 
         // Its child dies later: there is no one to wake, and no reply is
         // aimed at the dead (now reaped) parent.
-        set_zombie_in(&mut t, c, status_exited(0));
-        assert_eq!(wake_parent_in(&mut t, c), None);
+        set_zombie_in(&mut t.procs, c, status_exited(0));
+        assert_eq!(wake_parent_in(&mut t.procs, c), None);
     }
 
     #[test]
@@ -1826,16 +1848,16 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, _) = fork_in(&mut t, p);
-        assert!(set_zombie_in(&mut t, c, status_exited(1)));
+        assert!(set_zombie_in(&mut t.procs, c, status_exited(1)));
         // A second death does not rewrite the first one's status.
-        assert!(!set_zombie_in(&mut t, c, status_signaled(SIGKILL)));
-        assert_eq!(t[c].exit_status, 0x0100);
+        assert!(!set_zombie_in(&mut t.procs, c, status_signaled(SIGKILL)));
+        assert_eq!(t.procs[c].exit_status, 0x0100);
         // An empty slot stays empty — and allocatable.
         let free = c + 1;
-        assert!(!set_zombie_in(&mut t, free, status_exited(1)));
-        assert_eq!(t[free], MProc::EMPTY);
-        assert_eq!(alloc_slot_in(&t), Some(free));
-        assert!(!set_zombie_in(&mut t, NR_MPROCS, 0));
+        assert!(!set_zombie_in(&mut t.procs, free, status_exited(1)));
+        assert_eq!(t.procs[free], MProc::EMPTY);
+        assert_eq!(alloc_slot_in(&t.procs), Some(free));
+        assert!(!set_zombie_in(&mut t.procs, NR_MPROCS, 0));
     }
 
     // --- PM_KILL ----------------------------------------------------------
@@ -1845,18 +1867,21 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
-        assert_eq!(slot_of_pid_in(&t, pid), Some(c));
-        assert_eq!(slot_of_pid_in(&t, 1), Some(INIT_PROC_NR.get() as usize));
-        assert_eq!(slot_of_pid_in(&t, 0), Some(PM_PROC_NR.get() as usize));
-        set_zombie_in(&mut t, c, 0);
-        assert_eq!(slot_of_pid_in(&t, pid), None, "a zombie");
-        cleanup_in(&mut t, c);
-        assert_eq!(slot_of_pid_in(&t, pid), None, "reaped");
-        assert_eq!(slot_of_pid_in(&t, 999), None);
-        assert_eq!(slot_of_pid_in(&t, -1), None);
+        assert_eq!(slot_of_pid_in(&t.procs, pid), Some(c));
+        assert_eq!(
+            slot_of_pid_in(&t.procs, 1),
+            Some(INIT_PROC_NR.get() as usize)
+        );
+        assert_eq!(slot_of_pid_in(&t.procs, 0), Some(PM_PROC_NR.get() as usize));
+        set_zombie_in(&mut t.procs, c, 0);
+        assert_eq!(slot_of_pid_in(&t.procs, pid), None, "a zombie");
+        cleanup_in(&mut t.procs, c);
+        assert_eq!(slot_of_pid_in(&t.procs, pid), None, "reaped");
+        assert_eq!(slot_of_pid_in(&t.procs, 999), None);
+        assert_eq!(slot_of_pid_in(&t.procs, -1), None);
         // Empty slots hold pid 0 too; they are not PM.
         assert_eq!(
-            slot_of_pid_in(&seeded_stub_free(), 0),
+            slot_of_pid_in(&seeded_stub_free().procs, 0),
             Some(PM_PROC_NR.get() as usize)
         );
     }
@@ -1868,7 +1893,7 @@ mod tests {
         let (c, pid) = fork_in(&mut t, p);
         let before = t;
         assert_eq!(
-            kill_decide_in(&t, pid, SIGTERM),
+            kill_decide_in(&t.procs, pid, SIGTERM),
             KillDecision::Terminate {
                 slot: c,
                 endpoint: 0x1000 + c as i32,
@@ -1876,7 +1901,7 @@ mod tests {
             }
         );
         assert_eq!(
-            kill_decide_in(&t, pid, SIGKILL),
+            kill_decide_in(&t.procs, pid, SIGKILL),
             KillDecision::Terminate {
                 slot: c,
                 endpoint: 0x1000 + c as i32,
@@ -1885,7 +1910,7 @@ mod tests {
         );
         // Deciding is not doing: a refused `SYS_EXIT` leaves a live process.
         assert_eq!(t, before);
-        assert_eq!(getpid_in(&t, c), Some((pid, t[p].pid)));
+        assert_eq!(getpid_in(&t.procs, c), Some((pid, t.procs[p].pid)));
     }
 
     #[test]
@@ -1895,18 +1920,22 @@ mod tests {
         let mut t = seeded();
         let p = user();
         let (_, pid) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, p, pid, 0), WaitAction::Block);
-        let KillDecision::Terminate { slot, status, .. } = kill_decide_in(&t, pid, SIGTERM) else {
+        assert_eq!(wait_in(&mut t.procs, p, pid, 0), WaitAction::Block);
+        let KillDecision::Terminate { slot, status, .. } = kill_decide_in(&t.procs, pid, SIGTERM)
+        else {
             panic!("a user process is killable");
         };
-        assert!(set_zombie_in(&mut t, slot, status));
-        assert_eq!(orphan_in(&mut t, pid), (0, 0), "it had no children");
-        let w = wake_parent_in(&mut t, slot).expect("the waiting parent is woken");
+        assert!(set_zombie_in(&mut t.procs, slot, status));
+        assert_eq!(orphan_in(&mut t.procs, pid), (0, 0), "it had no children");
+        let w = wake_parent_in(&mut t.procs, slot).expect("the waiting parent is woken");
         assert_eq!((w.parent_slot, w.child_pid, w.status), (p, pid, 15));
         assert!(wifsignaled(w.status));
         assert_eq!(wtermsig(w.status), SIGTERM);
         // Reaped: the pid is gone.
-        assert_eq!(kill_decide_in(&t, pid, SIGTERM), KillDecision::Err(ESRCH));
+        assert_eq!(
+            kill_decide_in(&t.procs, pid, SIGTERM),
+            KillDecision::Err(ESRCH)
+        );
     }
 
     #[test]
@@ -1915,11 +1944,14 @@ mod tests {
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
         let before = t;
-        assert_eq!(kill_decide_in(&t, pid, 0), KillDecision::Probe);
-        assert_eq!(kill_decide_in(&t, t[p].pid, 0), KillDecision::Probe);
+        assert_eq!(kill_decide_in(&t.procs, pid, 0), KillDecision::Probe);
+        assert_eq!(
+            kill_decide_in(&t.procs, t.procs[p].pid, 0),
+            KillDecision::Probe
+        );
         assert_eq!(t, before);
-        set_zombie_in(&mut t, c, 0);
-        assert_eq!(kill_decide_in(&t, pid, 0), KillDecision::Err(ESRCH));
+        set_zombie_in(&mut t.procs, c, 0);
+        assert_eq!(kill_decide_in(&t.procs, pid, 0), KillDecision::Err(ESRCH));
     }
 
     #[test]
@@ -1929,7 +1961,7 @@ mod tests {
         let before = t;
         for sig in IGNORED {
             assert_eq!(
-                kill_decide_in(&t, pid, sig),
+                kill_decide_in(&t.procs, pid, sig),
                 KillDecision::Ignore,
                 "sig {sig}"
             );
@@ -1946,11 +1978,11 @@ mod tests {
                 Disposition::Ignore => KillDecision::Ignore,
                 Disposition::Terminate => KillDecision::Terminate {
                     slot: c,
-                    endpoint: t[c].endpoint,
+                    endpoint: t.procs[c].endpoint,
                     status: sig,
                 },
             };
-            assert_eq!(kill_decide_in(&t, pid, sig), want, "sig {sig}");
+            assert_eq!(kill_decide_in(&t.procs, pid, sig), want, "sig {sig}");
         }
     }
 
@@ -1963,17 +1995,23 @@ mod tests {
             // A live target, a privileged one, and every flavour of ESRCH.
             for target in [pid, 1, 0, -1, 999, i32::MIN] {
                 assert_eq!(
-                    kill_decide_in(&t, target, sig),
+                    kill_decide_in(&t.procs, target, sig),
                     KillDecision::Err(EINVAL),
                     "pid {target} sig {sig}"
                 );
             }
         }
-        set_zombie_in(&mut t, c, 0);
-        assert_eq!(kill_decide_in(&t, pid, nsig), KillDecision::Err(EINVAL));
+        set_zombie_in(&mut t.procs, c, 0);
+        assert_eq!(
+            kill_decide_in(&t.procs, pid, nsig),
+            KillDecision::Err(EINVAL)
+        );
         // The edges that are valid.
-        assert_eq!(kill_decide_in(&t, 999, 0), KillDecision::Err(ESRCH));
-        assert_eq!(kill_decide_in(&t, 999, nsig - 1), KillDecision::Err(ESRCH));
+        assert_eq!(kill_decide_in(&t.procs, 999, 0), KillDecision::Err(ESRCH));
+        assert_eq!(
+            kill_decide_in(&t.procs, 999, nsig - 1),
+            KillDecision::Err(ESRCH)
+        );
     }
 
     #[test]
@@ -1986,25 +2024,31 @@ mod tests {
         for target in [0, -1, -pid, i32::MIN] {
             for sig in [0, SIGTERM, SIGCHLD] {
                 assert_eq!(
-                    kill_decide_in(&t, target, sig),
+                    kill_decide_in(&t.procs, target, sig),
                     KillDecision::Err(ESRCH),
                     "pid {target} sig {sig}"
                 );
             }
         }
         // Unknown.
-        assert_eq!(kill_decide_in(&t, 999, SIGTERM), KillDecision::Err(ESRCH));
         assert_eq!(
-            kill_decide_in(&t, i32::MAX, SIGTERM),
+            kill_decide_in(&t.procs, 999, SIGTERM),
+            KillDecision::Err(ESRCH)
+        );
+        assert_eq!(
+            kill_decide_in(&t.procs, i32::MAX, SIGTERM),
             KillDecision::Err(ESRCH)
         );
         // A zombie, then a reaped pid — whatever the signal.
-        set_zombie_in(&mut t, c, status_exited(0));
+        set_zombie_in(&mut t.procs, c, status_exited(0));
         for sig in [0, SIGTERM, SIGCHLD] {
-            assert_eq!(kill_decide_in(&t, pid, sig), KillDecision::Err(ESRCH));
+            assert_eq!(kill_decide_in(&t.procs, pid, sig), KillDecision::Err(ESRCH));
         }
-        cleanup_in(&mut t, c);
-        assert_eq!(kill_decide_in(&t, pid, SIGTERM), KillDecision::Err(ESRCH));
+        cleanup_in(&mut t.procs, c);
+        assert_eq!(
+            kill_decide_in(&t.procs, pid, SIGTERM),
+            KillDecision::Err(ESRCH)
+        );
     }
 
     #[test]
@@ -2013,7 +2057,7 @@ mod tests {
         let before = t;
         // Every seeded boot process but PM (pid 0 is unreachable: ESRCH).
         for slot in 0..NR_BOOT_PROCS {
-            let pid = t[slot].pid;
+            let pid = t.procs[slot].pid;
             if pid == 0 {
                 continue;
             }
@@ -2021,14 +2065,14 @@ mod tests {
             // refusal does not depend on what the signal would have done.
             for sig in [SIGTERM, SIGKILL, SIGCHLD, SIGSTOP, 0] {
                 assert_eq!(
-                    kill_decide_in(&t, pid, sig),
+                    kill_decide_in(&t.procs, pid, sig),
                     KillDecision::Err(EPERM),
                     "slot {slot} pid {pid} sig {sig}"
                 );
             }
         }
         assert_eq!(
-            kill_decide_in(&t, 1, SIGKILL),
+            kill_decide_in(&t.procs, 1, SIGKILL),
             KillDecision::Err(EPERM),
             "init"
         );
@@ -2043,16 +2087,16 @@ mod tests {
         let (c, _) = fork_in(&mut t, user());
         let before = t;
         assert_eq!(
-            ksig_decide_in(&t, c, bit(SIGSEGV)),
+            ksig_decide_in(&t.procs, c, bit(SIGSEGV)),
             KsigDecision::Terminate { status: 11 }
         );
         // Mixed with ignored signals, and several terminating ones.
         assert_eq!(
-            ksig_decide_in(&t, c, bit(SIGCHLD) | bit(SIGSEGV) | bit(SIGTERM)),
+            ksig_decide_in(&t.procs, c, bit(SIGCHLD) | bit(SIGSEGV) | bit(SIGTERM)),
             KsigDecision::Terminate { status: 11 }
         );
         assert_eq!(
-            ksig_decide_in(&t, user(), bit(SIGSEGV)),
+            ksig_decide_in(&t.procs, user(), bit(SIGSEGV)),
             KsigDecision::Terminate { status: 11 },
             "stub D's deliberate fault"
         );
@@ -2066,33 +2110,33 @@ mod tests {
         let all_ignored = IGNORED.iter().fold(0u32, |m, &s| m | bit(s));
         // Only ignored signals pending: the process lives.
         assert_eq!(
-            ksig_decide_in(&t, c, all_ignored),
+            ksig_decide_in(&t.procs, c, all_ignored),
             KsigDecision::Acknowledge
         );
-        assert_eq!(ksig_decide_in(&t, c, 0), KsigDecision::Acknowledge);
+        assert_eq!(ksig_decide_in(&t.procs, c, 0), KsigDecision::Acknowledge);
         // A boot server is never terminated.
         let vm = VM_PROC_NR.get() as usize;
         assert_eq!(
-            ksig_decide_in(&t, vm, bit(SIGSEGV)),
+            ksig_decide_in(&t.procs, vm, bit(SIGSEGV)),
             KsigDecision::Acknowledge
         );
         let init = INIT_PROC_NR.get() as usize;
         assert_eq!(
-            ksig_decide_in(&t, init, bit(SIGKILL)),
+            ksig_decide_in(&t.procs, init, bit(SIGKILL)),
             KsigDecision::Acknowledge
         );
         // Empty, out of range, already a zombie.
         assert_eq!(
-            ksig_decide_in(&t, c + 1, bit(SIGSEGV)),
+            ksig_decide_in(&t.procs, c + 1, bit(SIGSEGV)),
             KsigDecision::Acknowledge
         );
         assert_eq!(
-            ksig_decide_in(&t, NR_MPROCS, bit(SIGSEGV)),
+            ksig_decide_in(&t.procs, NR_MPROCS, bit(SIGSEGV)),
             KsigDecision::Acknowledge
         );
-        set_zombie_in(&mut t, c, status_exited(0));
+        set_zombie_in(&mut t.procs, c, status_exited(0));
         assert_eq!(
-            ksig_decide_in(&t, c, bit(SIGSEGV)),
+            ksig_decide_in(&t.procs, c, bit(SIGSEGV)),
             KsigDecision::Acknowledge
         );
     }
@@ -2123,28 +2167,31 @@ mod tests {
         let (with_pid_20, pid_20) = kids[4];
         assert_eq!((in_slot_20, pid_20), (20, 20));
         let (x, x_pid) = fork_in(&mut t, with_pid_20);
-        assert_eq!(t[x].parent, 20);
-        assert_eq!(getpid_in(&t, x), Some((x_pid, 20)));
+        assert_eq!(t.procs[x].parent, 20);
+        assert_eq!(getpid_in(&t.procs, x), Some((x_pid, 20)));
 
         // The occupant of slot 20 (pid 16) has no children at all.
         for pid in [-1, x_pid] {
-            assert_eq!(wait_in(&mut t, in_slot_20, pid, 0), WaitAction::Err(ECHILD));
             assert_eq!(
-                wait_in(&mut t, with_pid_20, pid, PM_WAIT_WNOHANG),
+                wait_in(&mut t.procs, in_slot_20, pid, 0),
+                WaitAction::Err(ECHILD)
+            );
+            assert_eq!(
+                wait_in(&mut t.procs, with_pid_20, pid, PM_WAIT_WNOHANG),
                 WaitAction::NoHang
             );
         }
         // `init` waits for one of its own; the child's death wakes its parent
         // by pid and nobody else.
-        assert_eq!(wait_in(&mut t, with_pid_20, -1, 0), WaitAction::Block);
-        let (counts, wake) = die_in(&mut t, x, status_exited(6));
+        assert_eq!(wait_in(&mut t.procs, with_pid_20, -1, 0), WaitAction::Block);
+        let (counts, wake) = die_in(&mut t.procs, x, status_exited(6));
         assert_eq!(counts, (0, 0));
         let w = wake.expect("the parent, pid 20, is woken");
         assert_eq!(
             (w.parent_slot, w.parent_endpoint, w.child_pid, w.status),
-            (with_pid_20, t[with_pid_20].endpoint, x_pid, 0x0600)
+            (with_pid_20, t.procs[with_pid_20].endpoint, x_pid, 0x0600)
         );
-        assert!(!is_waiting_in(&t, in_slot_20));
+        assert!(!is_waiting_in(&t.procs, in_slot_20));
     }
 
     /// A process forked into a dead parent's slot is a stranger to that
@@ -2158,28 +2205,37 @@ mod tests {
         let g = user();
         let (p, pid_p) = fork_in(&mut t, g);
         let (orphan, orphan_pid) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, p, status_exited(0));
-        assert!(matches!(wait_in(&mut t, g, -1, 0), WaitAction::Reap { .. }));
+        set_zombie_in(&mut t.procs, p, status_exited(0));
+        assert!(matches!(
+            wait_in(&mut t.procs, g, -1, 0),
+            WaitAction::Reap { .. }
+        ));
 
         // A stranger forks into the freed slot, under another pid.
-        assert_eq!(alloc_slot_in(&t), Some(p));
+        assert_eq!(alloc_slot_in(&t.procs), Some(p));
         let stranger = p;
-        let pid_g = t[g].pid;
+        let pid_g = t.procs[g].pid;
         let stranger_pid = set_child_at(&mut t, stranger, pid_g, 0x7777);
         assert_ne!(stranger_pid, pid_p);
-        assert_eq!(t[orphan].parent, pid_p, "the child names the dead pid");
+        assert_eq!(
+            t.procs[orphan].parent, pid_p,
+            "the child names the dead pid"
+        );
 
         let before = t;
         for pid in [-1, 0, orphan_pid] {
-            assert_eq!(wait_in(&mut t, stranger, pid, 0), WaitAction::Err(ECHILD));
+            assert_eq!(
+                wait_in(&mut t.procs, stranger, pid, 0),
+                WaitAction::Err(ECHILD)
+            );
         }
         assert_eq!(t, before);
         // Even a stranger that is blocked in a wait of its own is not woken.
         let (_own, _) = fork_in(&mut t, stranger);
-        assert_eq!(wait_in(&mut t, stranger, -1, 0), WaitAction::Block);
-        set_zombie_in(&mut t, orphan, status_exited(3));
-        assert_eq!(wake_parent_in(&mut t, orphan), None);
-        assert!(is_waiting_in(&t, stranger));
+        assert_eq!(wait_in(&mut t.procs, stranger, -1, 0), WaitAction::Block);
+        set_zombie_in(&mut t.procs, orphan, status_exited(3));
+        assert_eq!(wake_parent_in(&mut t.procs, orphan), None);
+        assert!(is_waiting_in(&t.procs, stranger));
     }
 
     // --- A death reparents ------------------------------------------------
@@ -2197,28 +2253,32 @@ mod tests {
         let (live, live_pid) = fork_in(&mut t, p);
         let (grand, _) = fork_in(&mut t, live);
         let (theirs, _) = fork_in(&mut t, q);
-        assert!(set_zombie_in(&mut t, z, status_exited(9)));
-        assert!(set_zombie_in(&mut t, p, status_signaled(SIGKILL)));
+        assert!(set_zombie_in(&mut t.procs, z, status_exited(9)));
+        assert!(set_zombie_in(&mut t.procs, p, status_signaled(SIGKILL)));
 
         let mut want = t;
-        want[z] = MProc::EMPTY;
-        want[live].parent = INIT_PID;
-        assert_eq!(orphan_in(&mut t, pid_p), (1, 1), "(freed, moved)");
+        want.procs[z] = MProc::EMPTY;
+        want.procs[live].parent = INIT_PID;
+        assert_eq!(orphan_in(&mut t.procs, pid_p), (1, 1), "(freed, moved)");
         assert_eq!(t, want);
 
         assert_eq!(
-            t[p].flags,
+            t.procs[p].flags,
             MF_IN_USE | MF_DEAD,
             "the dead process waits for init"
         );
-        assert_eq!(t[grand].parent, live_pid);
-        assert_eq!(t[theirs].parent, pid_q);
-        assert_eq!(alloc_slot_in(&t), Some(z), "the zombie's slot is free");
+        assert_eq!(t.procs[grand].parent, live_pid);
+        assert_eq!(t.procs[theirs].parent, pid_q);
+        assert_eq!(
+            alloc_slot_in(&t.procs),
+            Some(z),
+            "the zombie's slot is free"
+        );
         let (again, _) = fork_in(&mut t, q);
         assert_eq!(again, z);
         // A second pass finds nothing left under that pid.
         let before = t;
-        assert_eq!(orphan_in(&mut t, pid_p), (0, 0));
+        assert_eq!(orphan_in(&mut t.procs, pid_p), (0, 0));
         assert_eq!(t, before);
     }
 
@@ -2228,18 +2288,21 @@ mod tests {
         let mut t = seeded_stub_free();
         let (p, pid_p) = fork_in(&mut t, init());
         let (c, pid_c) = fork_in(&mut t, p);
-        assert_eq!(getpid_in(&t, c), Some((pid_c, pid_p)));
-        assert_eq!(die_in(&mut t, p, status_exited(0)), ((0, 1), None));
-        assert_eq!(getpid_in(&t, c), Some((pid_c, 1)));
+        assert_eq!(getpid_in(&t.procs, c), Some((pid_c, pid_p)));
+        assert_eq!(die_in(&mut t.procs, p, status_exited(0)), ((0, 1), None));
+        assert_eq!(getpid_in(&t.procs, c), Some((pid_c, 1)));
         // And it stays 1 once the dead parent is reaped and its slot refilled.
         assert!(matches!(
-            wait_in(&mut t, init(), pid_p, 0),
+            wait_in(&mut t.procs, init(), pid_p, 0),
             WaitAction::Reap { .. }
         ));
         let (newcomer, _) = fork_in(&mut t, init());
         assert_eq!(newcomer, p);
-        assert_eq!(getpid_in(&t, c), Some((pid_c, 1)));
-        assert_eq!(wait_in(&mut t, newcomer, -1, 0), WaitAction::Err(ECHILD));
+        assert_eq!(getpid_in(&t.procs, c), Some((pid_c, 1)));
+        assert_eq!(
+            wait_in(&mut t.procs, newcomer, -1, 0),
+            WaitAction::Err(ECHILD)
+        );
     }
 
     /// Handing `init` an orphan answers nobody: an `init` blocked in a wait for
@@ -2251,29 +2314,29 @@ mod tests {
         let (p, pid_p) = fork_in(&mut t, init());
         let (_q, pid_q) = fork_in(&mut t, init());
         let (c, _) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, init(), pid_q, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, init(), pid_q, 0), WaitAction::Block);
 
-        assert!(set_zombie_in(&mut t, p, status_exited(0)));
+        assert!(set_zombie_in(&mut t.procs, p, status_exited(0)));
         let mut want = t;
-        want[c].parent = INIT_PID;
-        assert_eq!(orphan_in(&mut t, pid_p), (0, 1));
+        want.procs[c].parent = INIT_PID;
+        assert_eq!(orphan_in(&mut t.procs, pid_p), (0, 1));
         assert_eq!(t, want, "only the orphan's parent moved");
         // The dead parent is not the child `init` asked for either.
-        assert_eq!(wake_parent_in(&mut t, p), None);
-        assert!(is_waiting_in(&t, init()));
-        assert_eq!(t[init()].wait_pid, pid_q);
+        assert_eq!(wake_parent_in(&mut t.procs, p), None);
+        assert!(is_waiting_in(&t.procs, init()));
+        assert_eq!(t.procs[init()].wait_pid, pid_q);
 
         // The same with `init` waiting for any child: the reparent itself is
         // silent, and the one wake is for the dead parent, by its own pid.
         let mut t = seeded_stub_free();
         let (p, pid_p) = fork_in(&mut t, init());
         let (c, _) = fork_in(&mut t, p);
-        assert_eq!(wait_in(&mut t, init(), -1, 0), WaitAction::Block);
-        assert!(set_zombie_in(&mut t, p, status_exited(5)));
-        assert_eq!(orphan_in(&mut t, pid_p), (0, 1));
-        assert!(is_waiting_in(&t, init()), "no wake at the reparent");
-        assert!(is_live(&t[c]));
-        let w = wake_parent_in(&mut t, p).expect("init hears of its child's death");
+        assert_eq!(wait_in(&mut t.procs, init(), -1, 0), WaitAction::Block);
+        assert!(set_zombie_in(&mut t.procs, p, status_exited(5)));
+        assert_eq!(orphan_in(&mut t.procs, pid_p), (0, 1));
+        assert!(is_waiting_in(&t.procs, init()), "no wake at the reparent");
+        assert!(is_live(&t.procs[c]));
+        let w = wake_parent_in(&mut t.procs, p).expect("init hears of its child's death");
         assert_eq!((w.child_pid, w.status), (pid_p, 0x0500));
     }
 
@@ -2286,9 +2349,9 @@ mod tests {
         let (p, pid_p) = fork_in(&mut t, init());
         let (c, pid_c) = fork_in(&mut t, p);
         // The parent dies before `init` waits: nobody to wake.
-        assert_eq!(die_in(&mut t, p, status_exited(0)), ((0, 1), None));
+        assert_eq!(die_in(&mut t.procs, p, status_exited(0)), ((0, 1), None));
         assert_eq!(
-            wait_in(&mut t, init(), -1, 0),
+            wait_in(&mut t.procs, init(), -1, 0),
             WaitAction::Reap {
                 slot: p,
                 pid: pid_p,
@@ -2296,8 +2359,8 @@ mod tests {
             }
         );
         // The orphan is alive and `init`'s, so `init` blocks on it.
-        assert_eq!(wait_in(&mut t, init(), -1, 0), WaitAction::Block);
-        let (counts, wake) = die_in(&mut t, c, status_exited(0x2a));
+        assert_eq!(wait_in(&mut t.procs, init(), -1, 0), WaitAction::Block);
+        let (counts, wake) = die_in(&mut t.procs, c, status_exited(0x2a));
         assert_eq!(counts, (0, 0));
         assert_eq!(
             wake,
@@ -2308,9 +2371,12 @@ mod tests {
                 status: 0x2a00,
             })
         );
-        assert_eq!(t[c], MProc::EMPTY);
-        assert!(!is_waiting_in(&t, init()));
-        assert_eq!(wait_in(&mut t, init(), -1, 0), WaitAction::Err(ECHILD));
+        assert_eq!(t.procs[c], MProc::EMPTY);
+        assert!(!is_waiting_in(&t.procs, init()));
+        assert_eq!(
+            wait_in(&mut t.procs, init(), -1, 0),
+            WaitAction::Err(ECHILD)
+        );
     }
 
     /// A reparented child that dies while `init` is not waiting keeps as a
@@ -2320,14 +2386,17 @@ mod tests {
         let mut t = seeded_stub_free();
         let (p, pid_p) = fork_in(&mut t, init());
         let (c, pid_c) = fork_in(&mut t, p);
-        assert_eq!(die_in(&mut t, p, status_exited(0)), ((0, 1), None));
-        assert_eq!(die_in(&mut t, c, status_signaled(SIGTERM)), ((0, 0), None));
+        assert_eq!(die_in(&mut t.procs, p, status_exited(0)), ((0, 1), None));
+        assert_eq!(
+            die_in(&mut t.procs, c, status_signaled(SIGTERM)),
+            ((0, 0), None)
+        );
         assert!(matches!(
-            wait_in(&mut t, init(), pid_p, 0),
+            wait_in(&mut t.procs, init(), pid_p, 0),
             WaitAction::Reap { .. }
         ));
         assert_eq!(
-            wait_in(&mut t, init(), pid_c, 0),
+            wait_in(&mut t.procs, init(), pid_c, 0),
             WaitAction::Reap {
                 slot: c,
                 pid: pid_c,
@@ -2347,37 +2416,37 @@ mod tests {
         let (p, pid_p) = fork_in(&mut t, g);
         let (a, pid_a) = fork_in(&mut t, p);
         let (b, _) = fork_in(&mut t, p);
-        set_zombie_in(&mut t, b, status_exited(2));
+        set_zombie_in(&mut t.procs, b, status_exited(2));
         // Blocked on A although B is reapable: it asked for A.
-        assert_eq!(wait_in(&mut t, p, pid_a, 0), WaitAction::Block);
-        assert_eq!(wait_in(&mut t, g, -1, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, p, pid_a, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t.procs, g, -1, 0), WaitAction::Block);
 
         // `die_in`'s three steps, taken apart: the wake below reaps P's entry
         // to `EMPTY`, so what the zombie itself holds can only be read here,
         // between the two.
-        assert!(is_waiting_in(&t, p));
-        assert!(set_zombie_in(&mut t, p, status_signaled(SIGKILL)));
-        assert!(!is_waiting_in(&t, p), "a zombie waits for nobody");
-        assert_eq!(t[p].wait_pid, WAIT_NONE);
-        let counts = orphan_in(&mut t, pid_p);
+        assert!(is_waiting_in(&t.procs, p));
+        assert!(set_zombie_in(&mut t.procs, p, status_signaled(SIGKILL)));
+        assert!(!is_waiting_in(&t.procs, p), "a zombie waits for nobody");
+        assert_eq!(t.procs[p].wait_pid, WAIT_NONE);
+        let counts = orphan_in(&mut t.procs, pid_p);
         assert_eq!(counts, (1, 1), "B freed, A moved");
-        let wake = wake_parent_in(&mut t, p);
+        let wake = wake_parent_in(&mut t.procs, p);
         let w = wake.expect("its own parent, waiting for any child, is woken");
         assert_eq!((w.parent_slot, w.child_pid, w.status), (g, pid_p, 9));
 
         // Nothing of the dead process is left: no entry, no wait state, and no
         // entry naming its pid.
-        assert_eq!(t[p], MProc::EMPTY);
-        assert_eq!(t[b], MProc::EMPTY);
-        assert!(t.iter().all(|e| e.flags & MF_WAITING == 0));
-        assert!(t.iter().all(|e| e.flags == 0 || e.parent != pid_p));
-        assert_eq!(getpid_in(&t, a), Some((pid_a, 1)));
+        assert_eq!(t.procs[p], MProc::EMPTY);
+        assert_eq!(t.procs[b], MProc::EMPTY);
+        assert!(t.procs.iter().all(|e| e.flags & MF_WAITING == 0));
+        assert!(t.procs.iter().all(|e| e.flags == 0 || e.parent != pid_p));
+        assert_eq!(getpid_in(&t.procs, a), Some((pid_a, 1)));
 
         // A's death: `init` is not waiting, so no reply is sent anywhere…
-        assert_eq!(die_in(&mut t, a, status_exited(1)), ((0, 0), None));
+        assert_eq!(die_in(&mut t.procs, a, status_exited(1)), ((0, 0), None));
         // …and `init` collects it when it asks.
         assert_eq!(
-            wait_in(&mut t, init(), -1, 0),
+            wait_in(&mut t.procs, init(), -1, 0),
             WaitAction::Reap {
                 slot: a,
                 pid: pid_a,
@@ -2395,11 +2464,15 @@ mod tests {
     fn orphaning_over_the_seeded_table_spares_pm_and_rs() {
         let (pm, rs) = (PM_PROC_NR.get() as usize, RS_PROC_NR.get() as usize);
         for (stubs, seeded) in [(false, seeded_stub_free()), (true, seeded())] {
-            let children_of = |pid: i32| seeded.iter().filter(|e| is_child_of(e, pid)).count();
+            let children_of =
+                |pid: i32| seeded.procs.iter().filter(|e| is_child_of(e, pid)).count();
             assert_eq!(children_of(0), 1, "stubs={stubs}: PM's one child is RS");
-            assert!(is_child_of(&seeded[rs], 0));
-            assert!(!is_child_of(&seeded[pm], 0), "PM is not its own child");
-            for e in seeded.iter().filter(|e| e.flags != 0) {
+            assert!(is_child_of(&seeded.procs[rs], 0));
+            assert!(
+                !is_child_of(&seeded.procs[pm], 0),
+                "PM is not its own child"
+            );
+            for e in seeded.procs.iter().filter(|e| e.flags != 0) {
                 assert!(!is_child_of(e, e.pid), "stubs={stubs} pid {}", e.pid);
                 assert_eq!(e.parent == e.pid, e.pid == 0, "only PM is its own parent");
             }
@@ -2407,14 +2480,18 @@ mod tests {
             let mut t = seeded;
             // Childless in either arm: the last boot server, and pids nobody
             // holds — an empty slot's stored 0 among them.
-            let childless = t[NR_BOOT_PROCS - 1].pid;
+            let childless = t.procs[NR_BOOT_PROCS - 1].pid;
             assert_eq!(children_of(childless), 0);
             for pid in [childless, 999, i32::MAX, 0, -1, WAIT_ANY, i32::MIN] {
-                assert_eq!(orphan_in(&mut t, pid), (0, 0), "stubs={stubs} pid {pid}");
+                assert_eq!(
+                    orphan_in(&mut t.procs, pid),
+                    (0, 0),
+                    "stubs={stubs} pid {pid}"
+                );
                 assert_eq!(t, seeded, "stubs={stubs} pid {pid}");
             }
-            assert_eq!(t[rs].parent, 0);
-            assert_eq!(getpid_in(&t, pm), Some((0, 0)));
+            assert_eq!(t.procs[rs].parent, 0);
+            assert_eq!(getpid_in(&t.procs, pm), Some((0, 0)));
         }
     }
 
@@ -2444,21 +2521,21 @@ mod tests {
         let p = user();
         let (c, pid) = fork_in(&mut t, p);
         assert_eq!(pid, 20);
-        assert!(pid_in_use_in(&t, 20), "live");
-        assert!(!pid_in_use_in(&t, 21), "nobody's yet");
-        assert!(set_zombie_in(&mut t, c, status_exited(0)));
-        assert!(pid_in_use_in(&t, 20), "a zombie still holds its pid");
+        assert!(pid_in_use_in(&t.procs, 20), "live");
+        assert!(!pid_in_use_in(&t.procs, 21), "nobody's yet");
+        assert!(set_zombie_in(&mut t.procs, c, status_exited(0)));
+        assert!(pid_in_use_in(&t.procs, 20), "a zombie still holds its pid");
         reap_in(&mut t, p, 20);
-        assert!(!pid_in_use_in(&t, 20), "reaped");
+        assert!(!pid_in_use_in(&t.procs, 20), "reaped");
         // The seeded pids, PM's 0 included, are held; nothing else is.
         for pid in 0..=19 {
-            assert!(pid_in_use_in(&t, pid), "pid {pid}");
+            assert!(pid_in_use_in(&t.procs, pid), "pid {pid}");
         }
         for pid in [-1, 20, 999, PID_MAX, i32::MAX, i32::MIN] {
-            assert!(!pid_in_use_in(&t, pid), "pid {pid}");
+            assert!(!pid_in_use_in(&t.procs, pid), "pid {pid}");
         }
         // With no entry in use, the 0 every empty slot stores is not a pid.
-        assert!(!pid_in_use_in(&Table::EMPTY, 0));
+        assert!(!pid_in_use_in(&Table::EMPTY.procs, 0));
     }
 
     /// Each fork takes the counter's pid and leaves the counter one further
@@ -2496,7 +2573,7 @@ mod tests {
         let p = user();
         let c = fork_and_reap_in(&mut t, p);
         assert_eq!(c, 20);
-        assert!(!pid_in_use_in(&t, c), "C is gone, and its pid free");
+        assert!(!pid_in_use_in(&t.procs, c), "C is gone, and its pid free");
         let d = fork_and_reap_in(&mut t, p);
         assert_eq!(d, 21);
         assert_ne!(d, c);
@@ -2511,18 +2588,21 @@ mod tests {
         let p = user();
         let reaped = fork_and_reap_in(&mut t, p);
         assert_eq!(reaped, 20);
-        assert_eq!(kill_decide_in(&t, reaped, 0), KillDecision::Err(ESRCH));
+        assert_eq!(
+            kill_decide_in(&t.procs, reaped, 0),
+            KillDecision::Err(ESRCH)
+        );
         for (i, want) in (21..=25).enumerate() {
             let (slot, pid) = fork_in(&mut t, p);
             assert_eq!((slot, pid), (FORK_POOL_BASE + i, want));
             for sig in [0, SIGTERM] {
                 assert_eq!(
-                    kill_decide_in(&t, reaped, sig),
+                    kill_decide_in(&t.procs, reaped, sig),
                     KillDecision::Err(ESRCH),
                     "after the fork of pid {pid}, sig {sig}"
                 );
             }
-            assert_eq!(slot_of_pid_in(&t, reaped), None);
+            assert_eq!(slot_of_pid_in(&t.procs, reaped), None);
         }
     }
 
@@ -2534,7 +2614,7 @@ mod tests {
         let mut t = seeded();
         let (a, pid_a) = fork_in(&mut t, user());
         assert_eq!((pid_a, t.next_pid), (20, 21));
-        assert!(is_live(&t[a]));
+        assert!(is_live(&t.procs[a]));
         t.next_pid = 20;
         assert_eq!(alloc_pid_in(&mut t), Some(21));
         assert_eq!(t.next_pid, 22);
@@ -2550,8 +2630,8 @@ mod tests {
         let p = user();
         let (z, pid_z) = fork_in(&mut t, p);
         assert_eq!((pid_z, t.next_pid), (20, 21));
-        assert!(set_zombie_in(&mut t, z, status_exited(3)));
-        assert!(!is_live(&t[z]));
+        assert!(set_zombie_in(&mut t.procs, z, status_exited(3)));
+        assert!(!is_live(&t.procs[z]));
         t.next_pid = 20;
         assert_eq!(alloc_pid_in(&mut t), Some(21));
         assert_eq!(t.next_pid, 22);
@@ -2573,7 +2653,7 @@ mod tests {
         let (z, pid_z) = fork_in(&mut t, p);
         let (_, pid_b) = fork_in(&mut t, p);
         assert_eq!((pid_a, pid_z, pid_b), (20, 21, 22));
-        assert!(set_zombie_in(&mut t, z, status_exited(0)));
+        assert!(set_zombie_in(&mut t.procs, z, status_exited(0)));
         t.next_pid = 20;
         assert_eq!(alloc_pid_in(&mut t), Some(23));
         assert_eq!(t.next_pid, 24);
@@ -2618,7 +2698,7 @@ mod tests {
         t.next_pid = PID_MAX;
         let (top_slot, top) = fork_in(&mut t, init());
         assert_eq!(top, 30_000);
-        assert!(is_live(&t[top_slot]));
+        assert!(is_live(&t.procs[top_slot]));
         t.next_pid = PID_MAX;
         assert_eq!(alloc_pid_in(&mut t), Some(16));
         assert_eq!(t.next_pid, 17);
@@ -2701,13 +2781,14 @@ mod tests {
         let (_, live_pid) = fork_in(&mut t, i);
         let (z, zombie_pid) = fork_in(&mut t, i);
         assert_eq!((live_pid, zombie_pid, t.next_pid), (16, 17, 18));
-        assert!(set_zombie_in(&mut t, z, status_exited(0)));
+        assert!(set_zombie_in(&mut t.procs, z, status_exited(0)));
 
         let mut alive = std::collections::VecDeque::new();
         for n in 0..TURN + 50 {
             let (slot, pid) = fork_in(&mut t, i);
             assert_eq!(pid, 18 + n % TURN, "round {n}");
             let holders = t
+                .procs
                 .iter()
                 .filter(|e| e.flags & MF_IN_USE != 0 && e.pid == pid)
                 .count();
@@ -2715,13 +2796,22 @@ mod tests {
             alive.push_back((slot, pid));
             if alive.len() > 5 {
                 let (old_slot, old_pid) = alive.pop_front().unwrap();
-                assert!(set_zombie_in(&mut t, old_slot, status_exited(0)));
+                assert!(set_zombie_in(&mut t.procs, old_slot, status_exited(0)));
                 reap_in(&mut t, i, old_pid);
-                assert_eq!(kill_decide_in(&t, old_pid, 0), KillDecision::Err(ESRCH));
+                assert_eq!(
+                    kill_decide_in(&t.procs, old_pid, 0),
+                    KillDecision::Err(ESRCH)
+                );
             }
         }
         // The two that were there throughout still are, under their own pids.
-        assert_eq!(slot_of_pid_in(&t, 16).map(|s| t[s].parent), Some(INIT_PID));
-        assert_eq!((t[z].pid, t[z].flags), (17, MF_IN_USE | MF_DEAD));
+        assert_eq!(
+            slot_of_pid_in(&t.procs, 16).map(|s| t.procs[s].parent),
+            Some(INIT_PID)
+        );
+        assert_eq!(
+            (t.procs[z].pid, t.procs[z].flags),
+            (17, MF_IN_USE | MF_DEAD)
+        );
     }
 }
