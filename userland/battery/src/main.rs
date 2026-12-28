@@ -686,7 +686,8 @@ const SPAWN_OK_LINE: &[u8] = b"minix.rs battery: spawn ok\n";
 /// **Fork slots.** The rotation's children have all been reaped (or, after an
 /// abandoned round, already reported), so `spawn` and the one child it has
 /// alive at a time take two slots on top of the battery's and its proof
-/// children's three: five of the pool's twelve, under the rotation's eight.
+/// children's three: five of the pool's 44 (`NR_SERVED_PROCS` less the boot
+/// and stub slots), under the rotation's eight.
 /// The slots are whichever are free, and no marker names them.
 ///
 /// One line:
@@ -1943,9 +1944,18 @@ fn desc_request(vfs: Endpoint, m_type: i32, first: i32, second: i32, third: u64)
 /// shared thread pointer faults one of them) — and each round's children are
 /// gone before the next round's are forked, which recycles the same fork
 /// slots with an advancing endpoint generation. The boot trace does not show
-/// that: its fork and exec heads are full by the end of the first round. The
-/// `ok` line does — fifteen forks cannot succeed in a pool of twelve slots,
-/// one of them the battery's own, unless slots come back.
+/// that: its fork and exec heads are full by the end of the first round.
+/// **Neither does the `ok` line, since slice 7.2.** Until then it did: fifteen
+/// forks could not succeed in a pool of twelve slots, one of them the
+/// battery's own, unless slots came back. The pool is 44 now
+/// (`NR_SERVED_PROCS` less the boot and stub slots), and the battery, its two
+/// proof children and fifteen children that were never reaped are eighteen —
+/// so a PM that freed no slot at all would still print it. What the line
+/// still proves is that every one of the fifteen was forked, ran and was
+/// reaped with the right status. That a reaped child's slot is allocatable
+/// again is, for PM's table, a host test's claim (`servers/pm/src/mproc.rs`);
+/// for the kernel's slot, and VM's, SCHED's and VFS's rows, no boot marker
+/// claims it until a probe fills the pool.
 ///
 /// **The reaps are counted by pid.** A `wait()` returns whichever child
 /// exited, and that can be a proof child ([`ProofChildren`]): it is absorbed —
@@ -2366,9 +2376,9 @@ const _: () = assert!(PROOF_CHILD_PASS != PROOF_CHILD_FAIL);
 /// the whole boot when unfed, or when fed and never typed at. Slice 6.6's
 /// [`fork_hvc0_probe`] costs a second, on the same terms; the battery itself
 /// holds a third, and a round of the rotation five more while it runs — eight
-/// of the fork pool's twelve at the widest point. ([`spawn_proof`], after the
+/// of the fork pool's 44 at the widest point. ([`spawn_proof`], after the
 /// rotation, takes two — `spawn` and its one live child — where the round's
-/// five were: five of the twelve.)
+/// five were: five of the 44.)
 #[cfg_attr(test, allow(dead_code))]
 fn fork_stdin_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
     fork_proof_child(pm, vfs, STDIN_MARKER, stdin_probe_child)

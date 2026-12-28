@@ -127,15 +127,23 @@ const _: () = assert!(STUB_D_PROC_NR.get() as usize == NR_BOOT_PROCS + NR_STUB_P
 const _: () = assert!((STUB_D_PROC_NR.get() as usize) < NR_PROCS);
 
 /// Exclusive upper bound on the kernel proc numbers that the user-space servers
-/// (PM, VM, SCHED) keep per-process state for. All three server tables are keyed
-/// by proc number over the same range `[0, NR_SERVED_PROCS)` — the boot procs
+/// (PM, VM, SCHED, VFS) keep per-process state for. Every one of their tables
+/// covers the same range `[0, NR_SERVED_PROCS)` — the boot procs
 /// `[0, NR_BOOT_PROCS)`, the demo-stub slots, and the fork pool
 /// `[NR_BOOT_PROCS + NR_STUB_PROCS, NR_SERVED_PROCS)`. Sizing PM's `mproc` table,
-/// VM's `ClientRegions` table, and SCHED's policy table from this one constant
-/// (rather than three independent numbers that merely happen to agree) keeps
-/// them from silently skewing. Bounded above by the kernel's user-proc range
-/// (`NR_PROCS`); the fork pool must be non-empty above the boot + stub slots.
-pub const NR_SERVED_PROCS: usize = 32;
+/// VM's `ClientRegions` table, SCHED's policy table, and VFS's descriptor rows
+/// and park slots from this one constant (rather than independent numbers that
+/// merely happen to agree) keeps them from silently skewing. Bounded above by
+/// the kernel's user-proc range (`NR_PROCS`); the fork pool must be non-empty
+/// above the boot + stub slots.
+///
+/// 64 since slice 7.2 (it was 32): a fork pool of 44 slots, 20 to 63, where
+/// there were twelve. The pool's base did not move — it is the sum of the two
+/// constants above, not a function of this one — so no forked child's proc
+/// number did either. Nothing in the kernel is sized by it (the kernel's table
+/// is `NR_PROCS`), and it is deliberately not in the generated C headers, so
+/// raising it is not an ABI change.
+pub const NR_SERVED_PROCS: usize = 64;
 
 const _: () = assert!(NR_SERVED_PROCS <= NR_PROCS);
 const _: () = assert!(NR_SERVED_PROCS > NR_BOOT_PROCS + NR_STUB_PROCS);
@@ -239,7 +247,12 @@ mod tests {
     }
 
     #[test]
-    fn fork_pool_keeps_twelve_slots() {
-        const { assert!(NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS) == 12) };
+    fn the_fork_pool_is_forty_four_slots_from_twenty() {
+        // Slice 7.2 (Y5): the ceiling went from 32 to 64 and the pool from
+        // twelve slots to 44. Its base is pinned beside it, because a marker
+        // names the slots from 20 up and a base that moved would move them.
+        const { assert!(NR_SERVED_PROCS == 64) };
+        const { assert!(NR_BOOT_PROCS + NR_STUB_PROCS == 20) };
+        const { assert!(NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS) == 44) };
     }
 }

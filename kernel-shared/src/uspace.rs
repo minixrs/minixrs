@@ -191,7 +191,10 @@ pub const USER_STACK_TOP: u64 = USER_DEVICE_WINDOW_BASE;
 ///
 /// Every page is **eagerly mapped** at image load — there is no lazy stack
 /// fault path, and guard-page *growth* is deliberately out of scope — so this
-/// is real RAM per process, at most 2 MiB across the `NR_SERVED_PROCS` ceiling.
+/// is real RAM per process: 64 KiB each, so at most 4 MiB across the
+/// `NR_SERVED_PROCS` ceiling of 64 (it was 2 MiB under the ceiling of 32, until
+/// slice 7.2). `tests::the_eager_stacks_at_the_ceiling_cost_four_mib` computes
+/// the figure.
 ///
 /// Why 16 and not 1: musl's `%Lf` VLAs are ~7.4 KiB, which was a landmine under
 /// the old single page, and `fs/mfs` carried two 4 KiB `.bss` buffers purely
@@ -590,6 +593,15 @@ mod tests {
         // `sp` starts at the top, and AArch64 requires a 16-byte-aligned SP.
         assert_eq!(USER_STACK_TOP % 16, 0);
         assert_eq!(USER_STACK_BASE % USER_PAGE_SIZE, 0);
+    }
+
+    #[test]
+    fn the_eager_stacks_at_the_ceiling_cost_four_mib() {
+        // The figure `USER_STACK_BYTES`'s doc comment quotes: every tracked
+        // process alive at once, each with its whole stack mapped. It follows
+        // the ceiling, so the comment owes a change whenever this one fails.
+        let procs = crate::com::NR_SERVED_PROCS as u64;
+        assert_eq!(procs * USER_STACK_BYTES, 4 * 1024 * 1024);
     }
 
     #[test]
