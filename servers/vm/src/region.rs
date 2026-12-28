@@ -52,7 +52,9 @@ pub const HEAP_BASE: u64 = 0x0100_0000;
 /// (`[0x0100_0000, 0x0100_8000)` today). `0x0200_0000` sits a clean [`MMAP_GAP`]
 /// above `HEAP_BASE`, leaving the heap room to grow before it could reach the
 /// arena — and an exec'd process gets that same gap above its own
-/// image-relative origin.
+/// image-relative origin. The gap is room, not a wall: what stops the heap is
+/// the first live mapping (`set_brk` answers `ENOMEM` rather than grow over
+/// one), wherever in the arena that is.
 ///
 /// The arena is bump-only — munmap never returns addresses to it (reuse waits for
 /// a real per-process VM layout). Since slice 5.3 it is **capped** at
@@ -74,8 +76,9 @@ pub const MMAP_BASE: u64 = 0x0200_0000;
 ///
 /// A `const _` on the region *bases* would not be enough — it proves only where
 /// each region starts, and both grow on request: the mmap arena's bump cursor
-/// advances, and `set_brk` raises the heap's `end` to whatever the client asks
-/// for. So both carry a runtime check against this bound, returning `ENOMEM`.
+/// advances, and `set_brk` raises the heap's `end` as far as the client asks,
+/// short of its first live mapping. So both carry a runtime check against this
+/// bound, returning `ENOMEM`.
 pub const REGION_LIMIT: u64 = USER_REGION_LIMIT;
 
 /// Distance from a process's heap origin to its mmap arena origin.
@@ -192,7 +195,13 @@ impl ClientRegions {
     /// last set or else the heap origin. Errors: `EINVAL` if `new_break` is
     /// below this process's heap origin, the page-aligned break would overflow
     /// `u64`, or no region slot is free for a new heap; `ENOMEM` if the break
-    /// would carry the heap past [`REGION_LIMIT`] into the stack's guard page.
+    /// would carry the heap past [`REGION_LIMIT`] into the stack's guard page,
+    /// or would grow it over a live `Mmap` region (slice 7.2, Y6). A refused
+    /// request changes nothing.
+    ///
+    /// Only *growth* is tested against the mappings. A break that leaves the
+    /// heap's page-aligned end where it is, or lowers it, is always answered:
+    /// it cannot put the heap over anything it was not over already.
     fn set_brk(&mut self, new_break: u64) -> Result<u64, i32> {
         // The origin is read once, up front: the free-slot loop below borrows
         // `self.regions` mutably, so `self.heap_origin` cannot be read inside it.
@@ -215,6 +224,44 @@ impl ClientRegions {
         // carry a break that was just under the bound over it, and *before* any
         // region is mutated, so a refused brk changes nothing.
         if end > REGION_LIMIT {
+            return Err(ENOMEM);
+        }
+        // The heap stops at a live mapping (Y6). Without this the heap grew
+        // over the process's own mapping, both regions answered for the same
+        // pages, and a later `munmap` swept frames the heap was still using.
+        // `ENOMEM` is what `brk` means by failure and what the bound above
+        // answers: the argument is well-formed, there is no room.
+        //
+        // The test is the half-open overlap of the asked-for heap
+        // `[origin, end)` with each mapping `[r.start, r.end)`: strict on both
+        // sides, so a heap ending exactly where a mapping starts touches it and
+        // is allowed. It uses `end`, not `new_break` — the heap is whole pages,
+        // and a break one byte into a page claims all of it. Every `Mmap` slot
+        // is looked at: slots are reused out of address order, so the first one
+        // found is not the lowest. `munmap` drops a region whole (it never
+        // splits or shrinks one), so an unmapped range has no slot left here
+        // and a later break may pass over it.
+        //
+        // `Kind::Stack` needs no test of its own: the stack lies above
+        // `REGION_LIMIT` (a `const _` at the top of the file), and `end` has
+        // just been held to that.
+        //
+        // A request that does not raise the heap's end is let through even if
+        // the heap already lies over a mapping. `mmap` can still produce that
+        // state (see the note there), and refusing the shrink would leave the
+        // process unable to give the range back. Still before any region is
+        // mutated, so this refusal changes nothing either.
+        let heap_end = self
+            .regions
+            .iter()
+            .find(|r| r.kind == Kind::Heap)
+            .map_or(origin, |r| r.end);
+        if end > heap_end
+            && self
+                .regions
+                .iter()
+                .any(|r| r.kind == Kind::Mmap && r.start < end && origin < r.end)
+        {
             return Err(ENOMEM);
         }
 
@@ -265,6 +312,17 @@ impl ClientRegions {
         if end > REGION_LIMIT {
             return Err(ENOMEM);
         }
+        // No mirror of `set_brk`'s overlap test here (Y6): the base is never
+        // the caller's to choose — it is bumped from `MMAP_GAP` above the heap
+        // origin — so a mapping cannot be put into a heap that `set_brk` has
+        // kept below the first mapping. An arena placed by address
+        // (`MAP_FIXED`) would need the mirror.
+        //
+        // What that argument does not cover: with *no* live mapping, `set_brk`
+        // has nothing to stop at, so a heap may grow past `mmap_next`, and the
+        // mapping made next is placed inside it. `set_brk` then refuses to
+        // grow such a heap further and still lets it shrink
+        // (`tests::a_shrink_is_never_refused_even_from_inside_a_mapping`).
 
         for r in self.regions.iter_mut() {
             if r.kind == Kind::Unused {
@@ -418,7 +476,9 @@ pub fn contains(nr: i32, addr: u64) -> bool {
 /// heap origin — the legacy [`HEAP_BASE`] until a `VM_EXEC` records an
 /// image-relative one — the aligned break would overflow, or no region slot is
 /// free for a new heap; `ENOMEM` if the heap would grow past [`REGION_LIMIT`]
-/// into the stack's guard page. A refused request changes nothing.
+/// into the stack's guard page, or over one of the process's live `mmap`
+/// regions — a heap ending exactly where a mapping starts is allowed. A refused
+/// request changes nothing.
 ///
 /// No frames are mapped here — pages fault in lazily on first touch and are
 /// resolved through [`contains`] in the fault path.
@@ -960,5 +1020,341 @@ mod tests {
         // `assertions_on_constants`.
         let guard = USER_STACK_BASE - REGION_LIMIT;
         assert_eq!(guard, PAGE_SIZE, "the guard page is not one page wide");
+    }
+
+    // --- `brk` stops at a live mapping (slice 7.2, Y6) ---------------------
+    //
+    // Every case places its mappings with the real `mmap`, so the addresses are
+    // the ones a process sees: for a fresh client the heap origin is `HEAP_BASE`
+    // = 0x0100_0000 and the arena starts `MMAP_GAP` above it, at `MMAP_BASE` =
+    // 0x0200_0000. The rule under test is the half-open overlap of the asked-for
+    // heap `[origin, end)` with a mapping `[start, m_end)`:
+    // `start < end && origin < m_end`, where `end` is the break rounded up to a
+    // page.
+
+    /// How many slots hold a region of `kind`.
+    fn count(c: &ClientRegions, kind: Kind) -> usize {
+        c.regions.iter().filter(|r| r.kind == kind).count()
+    }
+
+    #[test]
+    fn a_break_exactly_at_a_mappings_start_touches_and_is_allowed() {
+        let mut c = ClientRegions::EMPTY;
+        // Mapping: [0x0200_0000, 0x0200_2000).
+        let a = c.mmap(0x2000).unwrap();
+        assert_eq!(a, 0x0200_0000);
+        // Break 0x0200_0000 is already page-aligned, so end = 0x0200_0000 and
+        // the heap is [0x0100_0000, 0x0200_0000). start < end is
+        // 0x0200_0000 < 0x0200_0000: false. Touching, not overlapping.
+        assert_eq!(c.set_brk(a), Ok(a));
+        assert_eq!(c.set_brk(0), Ok(a));
+        assert!(c.contains(a - 1), "the heap's last byte");
+        assert!(
+            c.contains(a),
+            "the mapping's first byte, still the mapping's"
+        );
+        assert_eq!(count(&c, Kind::Heap), 1);
+        assert_eq!(count(&c, Kind::Mmap), 1);
+    }
+
+    #[test]
+    fn a_break_one_byte_into_a_mapping_is_enomem() {
+        let mut c = ClientRegions::EMPTY;
+        // Mapping: [0x0200_0000, 0x0200_2000).
+        let a = c.mmap(0x2000).unwrap();
+        // Break 0x0200_0001 rounds up to end = 0x0200_1000: the heap would be
+        // [0x0100_0000, 0x0200_1000). start < end is 0x0200_0000 < 0x0200_1000:
+        // true; origin < m_end is 0x0100_0000 < 0x0200_2000: true. Overlap.
+        assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
+        // The same with a heap that already exists, right up against it.
+        assert_eq!(c.set_brk(a), Ok(a));
+        assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
+    }
+
+    #[test]
+    fn an_unaligned_break_is_judged_by_its_page_aligned_end() {
+        let mut c = ClientRegions::EMPTY;
+        // Mapping: [0x0200_0000, 0x0200_1000).
+        let a = c.mmap(0x1000).unwrap();
+        assert_eq!(a, 0x0200_0000);
+        // The lowest break in the last page below the mapping:
+        // 0x01FF_F001 + 0xFFF = 0x0200_0000, masked = 0x0200_0000. The end
+        // lands exactly on the mapping's start: touching, allowed.
+        assert_eq!(c.set_brk(0x01FF_F001), Ok(0x01FF_F001));
+        // The highest: 0x01FF_FFFF + 0xFFF = 0x0200_0FFE, masked = 0x0200_0000.
+        // Still exactly the mapping's start.
+        assert_eq!(c.set_brk(0x01FF_FFFF), Ok(0x01FF_FFFF));
+        assert!(c.contains(0x01FF_FFFF));
+        // One byte on: 0x0200_0001 + 0xFFF = 0x0200_1000, masked = 0x0200_1000,
+        // which is past the mapping's start (and is in fact its end).
+        assert_eq!(c.set_brk(0x0200_0001), Err(ENOMEM));
+        // The last break of that same page: 0x0200_0FFF + 0xFFF = 0x0200_1FFE,
+        // masked = 0x0200_1000. The same end, the same answer.
+        assert_eq!(c.set_brk(0x0200_0FFF), Err(ENOMEM));
+        assert_eq!(c.set_brk(0), Ok(0x01FF_FFFF));
+    }
+
+    #[test]
+    fn the_page_a_break_claims_is_what_is_tested_not_the_break() {
+        // For a page-aligned mapping start the two are the same test: a break
+        // is past the start exactly when its rounded-up end is. They part only
+        // when the start is not on a page boundary, which takes an unaligned
+        // image end — the loader never reports one, but `VM_EXEC` does not
+        // refuse one either, so it is a state a message can produce.
+        let mut c = ClientRegions::EMPTY;
+        c.exec(0x0030_2800);
+        // Arena origin 0x0030_2800 + 0x0100_0000 = 0x0130_2800; the mapping is
+        // [0x0130_2800, 0x0130_3800).
+        let a = c.mmap(0x1000).unwrap();
+        assert_eq!(a, 0x0130_2800);
+        // Break 0x0130_2400 is *below* the mapping's start, but
+        // 0x0130_2400 + 0xFFF = 0x0130_33FF, masked = 0x0130_3000: the heap's
+        // last page [0x0130_2000, 0x0130_3000) holds the mapping's first
+        // 0x800 bytes. 0x0130_2800 < 0x0130_3000: overlap.
+        assert_eq!(c.set_brk(0x0130_2400), Err(ENOMEM));
+        // The page below is clear: end = 0x0130_2000, and
+        // 0x0130_2800 < 0x0130_2000 is false.
+        assert_eq!(c.set_brk(0x0130_2000), Ok(0x0130_2000));
+    }
+
+    #[test]
+    fn a_break_far_past_a_mapping_is_enomem() {
+        let mut c = ClientRegions::EMPTY;
+        // Mapping: [0x0200_0000, 0x0200_1000).
+        let a = c.mmap(0x1000).unwrap();
+        // end = 0x0210_0000: the heap [0x0100_0000, 0x0210_0000) would swallow
+        // the mapping whole. 0x0200_0000 < 0x0210_0000 and
+        // 0x0100_0000 < 0x0200_1000: overlap, although the break itself is in
+        // no mapping.
+        assert_eq!(c.set_brk(a + 0x0010_0000), Err(ENOMEM));
+        // Exactly at the mapping's end (0x0200_1000) covers all of it too.
+        assert_eq!(c.set_brk(a + 0x1000), Err(ENOMEM));
+        // And the largest break `REGION_LIMIT` would otherwise allow.
+        assert_eq!(c.set_brk(REGION_LIMIT), Err(ENOMEM));
+    }
+
+    #[test]
+    fn a_break_refused_at_a_mapping_changes_nothing() {
+        let mut c = ClientRegions::EMPTY;
+        let b = HEAP_BASE + 0x1234; // heap [0x0100_0000, 0x0100_2000)
+        c.set_brk(b).unwrap();
+        // Mapping: [0x0200_0000, 0x0200_2000).
+        let a = c.mmap(0x2000).unwrap();
+        let before = c.regions.map(|r| (r.start, r.end, r.kind == Kind::Unused));
+        let cursor = c.mmap_next;
+
+        assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
+
+        // The query still answers the old, exact break...
+        assert_eq!(c.set_brk(0), Ok(b));
+        // ...the heap still ends where it did: 0x0100_1FFF in, 0x0100_2000 out...
+        assert!(c.contains(HEAP_BASE + 0x1FFF));
+        assert!(!c.contains(HEAP_BASE + 0x2000));
+        // ...nothing between the heap and the mapping became touchable...
+        assert!(!c.contains(a - 1));
+        // ...the mapping is whole, and still unmappable at its own length...
+        assert!(c.contains(a));
+        assert!(c.contains(a + 0x1FFF));
+        assert!(!c.contains(a + 0x2000));
+        // ...and no slot or cursor moved.
+        let after = c.regions.map(|r| (r.start, r.end, r.kind == Kind::Unused));
+        assert_eq!(before, after);
+        assert_eq!(c.mmap_next, cursor);
+        assert_eq!(c.munmap(a, 0x2000), Ok((a, a + 0x2000)));
+    }
+
+    #[test]
+    fn the_same_break_succeeds_once_the_mapping_is_unmapped() {
+        let mut c = ClientRegions::EMPTY;
+        // Mapping: [0x0200_0000, 0x0200_2000).
+        let a = c.mmap(0x2000).unwrap();
+        let wanted = a + 0x3000; // end = 0x0200_3000, past the whole mapping
+        assert_eq!(c.set_brk(wanted), Err(ENOMEM));
+        // `munmap` drops the region whole (it never splits or shrinks one), so
+        // nothing of kind `Mmap` is left to overlap.
+        c.munmap(a, 0x2000).unwrap();
+        assert_eq!(count(&c, Kind::Mmap), 0);
+        assert_eq!(c.set_brk(wanted), Ok(wanted));
+        // The heap now covers where the mapping used to be.
+        assert!(c.contains(a));
+        assert!(c.contains(a + 0x2FFF));
+        assert!(!c.contains(a + 0x3000));
+    }
+
+    #[test]
+    fn an_understated_munmap_still_frees_the_whole_range_for_brk() {
+        // `munmap` keys on the region's base and drops the whole record even
+        // when `len` covers only part of it; there is no such thing as a
+        // partly-unmapped region for the overlap test to miss.
+        let mut c = ClientRegions::EMPTY;
+        let a = c.mmap(0x4000).unwrap(); // [0x0200_0000, 0x0200_4000)
+        assert_eq!(c.set_brk(a + 0x3001), Err(ENOMEM));
+        assert_eq!(c.munmap(a, 0x1000), Ok((a, a + 0x1000)));
+        assert_eq!(count(&c, Kind::Mmap), 0);
+        assert_eq!(c.set_brk(a + 0x3001), Ok(a + 0x3001));
+    }
+
+    #[test]
+    fn growth_below_the_first_of_two_mappings_still_works() {
+        let mut c = ClientRegions::EMPTY;
+        let a = c.mmap(0x1000).unwrap(); // [0x0200_0000, 0x0200_1000)
+        let b = c.mmap(0x1000).unwrap(); // [0x0200_1000, 0x0200_2000)
+        assert_eq!((a, b), (0x0200_0000, 0x0200_1000));
+        // Three growths and a shrink, all with end <= 0x0200_0000.
+        assert_eq!(c.set_brk(HEAP_BASE + 0x4000), Ok(HEAP_BASE + 0x4000));
+        assert_eq!(c.set_brk(HEAP_BASE + 0x0080_0000), Ok(0x0180_0000));
+        assert_eq!(c.set_brk(HEAP_BASE + 0x1000), Ok(HEAP_BASE + 0x1000));
+        assert_eq!(c.set_brk(a), Ok(a));
+        // A break that covers the first mapping and stops at the second's
+        // start: end = 0x0200_1000. Against the second mapping
+        // 0x0200_1000 < 0x0200_1000 is false (touching); against the first
+        // 0x0200_0000 < 0x0200_1000 is true. The first refuses it.
+        assert_eq!(c.set_brk(b), Err(ENOMEM));
+        assert_eq!(c.set_brk(0), Ok(a));
+    }
+
+    #[test]
+    fn a_break_between_two_mappings_that_covers_the_first_is_enomem() {
+        let mut c = ClientRegions::EMPTY;
+        let a = c.mmap(0x1000).unwrap(); // [0x0200_0000, 0x0200_1000)
+        let gap = c.mmap(0x2000).unwrap(); // [0x0200_1000, 0x0200_3000)
+        let b = c.mmap(0x1000).unwrap(); // [0x0200_3000, 0x0200_4000)
+        assert_eq!((a, gap, b), (0x0200_0000, 0x0200_1000, 0x0200_3000));
+        // Open a real hole between the two that stay.
+        c.munmap(gap, 0x2000).unwrap();
+        // 0x0200_2000 is in no mapping, but the heap reaching it would be
+        // [0x0100_0000, 0x0200_2000), which contains all of the first one.
+        assert!(!c.contains(0x0200_2000));
+        assert_eq!(c.set_brk(0x0200_2000), Err(ENOMEM));
+        // Unmapping the *second* does not help: the first is still in the way.
+        c.munmap(b, 0x1000).unwrap();
+        assert_eq!(c.set_brk(0x0200_2000), Err(ENOMEM));
+        c.munmap(a, 0x1000).unwrap();
+        assert_eq!(c.set_brk(0x0200_2000), Ok(0x0200_2000));
+    }
+
+    #[test]
+    fn every_mapping_is_checked_not_only_the_first_slot() {
+        let mut c = ClientRegions::EMPTY;
+        let a = c.mmap(0x1000).unwrap(); // slot 0: [0x0200_0000, 0x0200_1000)
+        let b = c.mmap(0x1000).unwrap(); // slot 1: [0x0200_1000, 0x0200_2000)
+        c.munmap(a, 0x1000).unwrap(); // slot 0 free again
+        // The arena is bump-only, so the reused slot 0 holds the *higher*
+        // mapping: [0x0200_2000, 0x0200_3000).
+        let hi = c.mmap(0x1000).unwrap();
+        assert_eq!((b, hi), (0x0200_1000, 0x0200_2000));
+        assert!(c.regions[0].start == hi && c.regions[1].start == b);
+        // end = 0x0200_2000: touches the slot-0 mapping (0x0200_2000 <
+        // 0x0200_2000 is false) and covers the slot-1 one (0x0200_1000 <
+        // 0x0200_2000 is true).
+        assert_eq!(c.set_brk(0x0200_2000), Err(ENOMEM));
+        // Up to the lower mapping's start is still fine.
+        assert_eq!(c.set_brk(b), Ok(b));
+    }
+
+    #[test]
+    fn a_first_break_past_a_mapping_is_enomem_and_creates_no_heap() {
+        let mut c = ClientRegions::EMPTY;
+        // Mapping: [0x0200_0000, 0x0200_1000). No heap region exists yet.
+        let a = c.mmap(0x1000).unwrap();
+        assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
+        assert_eq!(c.set_brk(a + 0x1000), Err(ENOMEM));
+        // No heap was created and no slot was consumed: one mapping, the rest
+        // free.
+        assert_eq!(count(&c, Kind::Heap), 0);
+        assert_eq!(count(&c, Kind::Mmap), 1);
+        assert_eq!(count(&c, Kind::Unused), MAX_REGIONS - 1);
+        assert!(!c.contains(HEAP_BASE));
+        // The break is still the origin.
+        assert_eq!(c.set_brk(0), Ok(HEAP_BASE));
+    }
+
+    #[test]
+    fn after_exec_the_rule_holds_with_the_new_origin() {
+        let mut c = ClientRegions::EMPTY;
+        // The old image: a mapping at the legacy arena, [0x0200_0000,
+        // 0x0200_1000).
+        let old = c.mmap(0x1000).unwrap();
+        let image_end = 0x0030_2000;
+        c.exec(image_end);
+        // The new arena starts at 0x0030_2000 + 0x0100_0000 = 0x0130_2000.
+        let a = c.mmap(0x1000).unwrap(); // [0x0130_2000, 0x0130_3000)
+        assert_eq!(a, 0x0130_2000);
+        // Touching: end = 0x0130_2000.
+        assert_eq!(c.set_brk(a), Ok(a));
+        // One byte in: end = 0x0130_3000; 0x0130_2000 < 0x0130_3000 and
+        // 0x0030_2000 < 0x0130_3000.
+        assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
+        assert_eq!(c.set_brk(0), Ok(a));
+        // The old image's mapping went with the old image: once the new one is
+        // unmapped, a break over where the old one was (0x0200_0000) is fine.
+        c.munmap(a, 0x1000).unwrap();
+        assert_eq!(c.set_brk(old + 0x1000), Ok(old + 0x1000));
+    }
+
+    #[test]
+    fn a_forked_child_inherits_the_rule() {
+        // The global-table `fork`; proc numbers 40 and 41 are this test's own.
+        let b = HEAP_BASE + 0x1234;
+        set_brk(40, b).unwrap();
+        let a = mmap(40, 0x1000).unwrap(); // [0x0200_0000, 0x0200_1000)
+        fork(40, 41).unwrap();
+
+        // The child has the parent's mapping, so its heap stops there too.
+        assert_eq!(set_brk(41, a + 1), Err(ENOMEM));
+        assert_eq!(set_brk(41, 0), Ok(b));
+        assert_eq!(set_brk(41, a), Ok(a));
+        // The child unmapping its copy frees the child only.
+        munmap(41, a, 0x1000).unwrap();
+        assert_eq!(set_brk(41, a + 1), Ok(a + 1));
+        assert_eq!(set_brk(40, a + 1), Err(ENOMEM));
+        assert_eq!(set_brk(40, 0), Ok(b));
+    }
+
+    #[test]
+    fn a_mapping_wholly_below_the_origin_does_not_stop_the_heap() {
+        // Not a state the real calls produce — the arena is always `MMAP_GAP`
+        // above the origin — so the origin is moved by hand, to pin the lower
+        // edge of the interval test rather than leave it to chance.
+        let mut c = ClientRegions::EMPTY;
+        let a = c.mmap(0x1000).unwrap(); // [0x0200_0000, 0x0200_1000)
+        c.heap_origin = a + 0x1000; // the heap starts where the mapping ends
+        // Heap [0x0200_1000, 0x0200_3000): start < end is 0x0200_0000 <
+        // 0x0200_3000, true; origin < m_end is 0x0200_1000 < 0x0200_1000,
+        // false. Touching from above, not overlapping.
+        assert_eq!(c.set_brk(a + 0x3000), Ok(a + 0x3000));
+        // With the origin one page lower, at the mapping's own start, the
+        // second half is 0x0200_0000 < 0x0200_1000: true, overlap.
+        let mut c = ClientRegions::EMPTY;
+        let a = c.mmap(0x1000).unwrap();
+        c.heap_origin = a;
+        assert_eq!(c.set_brk(a + 0x3000), Err(ENOMEM));
+    }
+
+    #[test]
+    fn a_shrink_is_never_refused_even_from_inside_a_mapping() {
+        // The one way a heap and a mapping come to overlap, which this rule
+        // does not close (see `mmap`): the heap grows past the arena's origin
+        // while the process has no mapping, and the next `mmap` is then placed
+        // inside it. From there a shrink must still be answered, or the
+        // process could never give the range back.
+        let mut c = ClientRegions::EMPTY;
+        // Heap [0x0100_0000, 0x0200_4000): nothing is mapped, so it is allowed.
+        assert_eq!(c.set_brk(MMAP_BASE + 0x4000), Ok(MMAP_BASE + 0x4000));
+        // Mapping [0x0200_0000, 0x0200_1000), inside the heap.
+        let a = c.mmap(0x1000).unwrap();
+        assert_eq!(a, MMAP_BASE);
+        // Shrink to end = 0x0200_2000: still over the mapping, but lower than
+        // the heap's end 0x0200_4000. Allowed.
+        assert_eq!(c.set_brk(a + 0x2000), Ok(a + 0x2000));
+        // A new break in the same last page, end unchanged at 0x0200_2000:
+        // 0x0200_1800 + 0xFFF = 0x0200_27FF, masked = 0x0200_2000. Allowed.
+        assert_eq!(c.set_brk(a + 0x1800), Ok(a + 0x1800));
+        // Growth by one page, end = 0x0200_3000 > 0x0200_2000: refused.
+        assert_eq!(c.set_brk(a + 0x2001), Err(ENOMEM));
+        assert_eq!(c.set_brk(0), Ok(a + 0x1800));
+        // Shrink clear of the mapping, and the ordinary rule is back.
+        assert_eq!(c.set_brk(a), Ok(a));
+        assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
     }
 }
