@@ -525,13 +525,13 @@ table — `PID_MAX` 30 000, wrapping to 2, skipping any pid a live or zombie ent
 pid is not the next fork's. `init` reaps every child it has until PM answers that there is none,
 prints `minix.rs init: reaped status=0x<hex>` for each that is not the battery, and only then parks
 in `read(0)`. `NR_SERVED_PROCS` is 64: a fork pool of 44, slots 20 to 63, with its base unmoved,
-behind PM's, VM's, SCHED's and VFS's existing guards. In VM, `brk` answers `ENOMEM` rather than grow
-the heap over a live `mmap` region, and `mmap` places a mapping at the higher of its cursor and the
-heap's end — the second rule found by the task that built the first. The battery gained five probes
-after the descriptor proofs — `orphan`, `orphan.zombie`, `pid.fresh`, `vm.brk` and `proc.cap`, the
-last a chain of waiting processes that fills the pool and requires the count to be exactly 44. Chunk
-8's three debts — slot-keyed children, pid reuse, no reparenting — and `set_brk` ignoring `mmap`
-regions are paid.
+behind VM's, SCHED's and VFS's existing guards (PM's table is the constant itself). In VM, `brk`
+answers `ENOMEM` rather than grow the heap over a live `mmap` region, and `mmap` places a mapping at
+the higher of its cursor and the heap's end — the second rule found by the task that built the
+first. The battery gained five probes after the descriptor proofs — `orphan`, `orphan.zombie`,
+`pid.fresh`, `vm.brk` and `proc.cap`, the last a chain of waiting processes that fills the pool and
+requires the count to be exactly 44. Chunk 8's three debts — slot-keyed children, pid reuse, no
+reparenting — and `set_brk` ignoring `mmap` regions are paid.
 
 **Verification, 2026-12-27** (dev machine, QEMU 11.0.3, musl flavour unless said, `external/musl` at
 `1d83e6ab`, the tree as committed at `3bbefe89`, the boots run one at a time, load average 1.8 to
@@ -573,9 +573,9 @@ by design: 80,100 IPC/s after its `battery ok`, the stubs' own.
 **Mutations** — the full list, with what each moved, is in the spec's §3 and above each marker in
 `tests/qemu-boot.expected` and `.forbidden`. Three did not move what the spec predicted: a PM that
 skips `orphan` is **two** slots short (`proc.cap FAIL slots=42`), not one; a zombie handed to `init`
-prints the forbidden `reaped status=0xa600` only on a typed boot, and `proc.cap FAIL slots=43`
-otherwise; and VM's bound left at 32 is a refused fork (`proc.cap FAIL fork rc=-22 depth=9`, `FAIL
-link status=0xf100`), not a slot count. `MAX_CLIENTS = 32` does not build.
+prints the forbidden `reaped status=0xa600` only on a typed boot, and `proc.cap FAIL slots=43` on
+either; and VM's bound left at 32 is a refused fork (`proc.cap FAIL fork rc=-22 depth=9`, `FAIL link
+status=0xf100`), not a slot count. `MAX_CLIENTS = 32` does not build.
 
 One was run last, at the definition of done, and typed as well as fed — `init` is childless only
 once the battery has exited: **`init` asking `PM_WAIT` again after `ECHILD`** (`Step::Park` no
@@ -599,7 +599,7 @@ snapshot, byte-identical, and the restored tree booted again: 337 of 337, 18.5 I
 4. **The forbidden `init: reaped status=0xa600` shows only on a typed boot** (ruling 17). `init` is
    already blocked in `PM_WAIT` when a mutated PM hands it the zombie, and reaps it at its next
    wait, after the battery exits. A fed, untyped log of that defect shows `proc.cap FAIL slots=43`
-   and not the line.
+   and not the line; a typed one shows both.
 5. **A `boot-stubs` boot's `init` rests in `PM_WAIT` and does not drain the console.** Stubs A to C
    are its children and never exit. What is typed after the battery ends backs up in TTY; a drain
    there needs a second process. **Not provoked by any boot**: the stubs-on full boot of the
@@ -637,6 +637,17 @@ snapshot, byte-identical, and the restored tree booted again: 337 of 337, 18.5 I
     reading.** The battery's `const` assertion pins its own codes; a host test reads `fds.c`,
     `spawn.c` and the `argc` the boot gives `args`. `args` exits with its `argc`, so with 165
     arguments it would exit `0xa5`, the orphan's code; nothing execs it so.
+16. **A `PM_WAIT` that fails after the verdict parks `init` with no trace** (ruling 11). Once the
+    battery has been judged, any answer that is not a pid — a failed trap or an errno other than
+    `ECHILD` as much as `ECHILD` itself — ends the waiting in silence. A PM that started refusing
+    `init`'s waits there would leave later orphans unreaped and print nothing.
+17. **The poll bounds of `orphan` and `orphan.zombie` are scheduler-dependent** (ruling 22), in the
+    way ruling 23 removed for `proc.cap`: 10,000 tries is a count of requests, not a time, and a
+    host slow enough prints a `FAIL` at the bound with nothing wrong in PM. On the stubs-on full
+    boot — beside stubs that never block — the five probes took 20.4 s and passed.
+18. **The `mmap`-above-the-heap rule has host tests and no boot marker.** `vm.brk ok` proves the
+    refusal only; a VM whose `mmap` bumps from the cursor alone fails tests in `region.rs` and moves
+    no line of any boot (the spec's §3 row).
 
 ## Debt assignment
 

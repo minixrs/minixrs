@@ -2447,8 +2447,11 @@ consequence is visible: with nobody reading, typing stops echoing once 256 bytes
 exactly `TTY_INPUT_MAX`, as measured — and starts again when a reader takes some. On a boot whose
 [battery](../servers/overview.md#the-battery) does not finish — one that was not fed and typed at —
 nothing reads the console once the proof child has stopped, so a window boot echoes the next 256
-bytes typed and then goes quiet. On one whose battery does finish, `init` parks in a console read
-that discards what arrives, and the echo carries on until there is a shell to do better.
+bytes typed and then goes quiet. On one whose battery does finish, `init` — once PM answers that it
+has no child left — parks in a console read that discards what arrives, and the echo carries on
+until there is a shell to do better. That is the boot without the demo stubs: with `boot-stubs`,
+`init` has three children that never exit, stays in `PM_WAIT`, and the echo stops at 256 unread
+bytes there too ([init: PID 1](../servers/overview.md#init-pid-1)).
 
 Echo happens when the byte *arrives*, not when it is read: the typed character is on the screen
 before any process has it. And because a `CDEV_WRITE` is written to the console whole before TTY

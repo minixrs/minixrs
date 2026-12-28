@@ -757,8 +757,11 @@ minix.rs fds: check FAIL
 # tests/qemu-boot.expected) and stub D's on a stubs-on boot (`reaped
 # status=0xb`), which reads this file. The code is the battery's
 # ORPHAN_ZOMBIE_EXIT; a host test there builds this line from it, and a const
-# assertion keeps every exit code of the boot distinct and four hex digits
-# long as a status, so no other child's line contains this one.
+# assertion keeps the battery's OWN exit codes distinct and slice 7.2's four
+# hex digits long as a status, so no other line of the battery's children
+# contains this one. The other programs' codes are held by that host test
+# (fds.c, spawn.c, the argc the boot gives `args`) and by reading: the
+# commentary beside `reaped status=0xa500` in tests/qemu-boot.expected.
 #
 # Mutation-tested (2026-12-27), ON A FED AND TYPED BOOT: with `orphan_in`
 # reparenting the zombie where it frees it, this line printed straight after

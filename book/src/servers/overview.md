@@ -275,9 +275,11 @@ could wait for them:
   collect it, and its slot is the next fork's.
 
 So no entry is left naming a pid that is gone. `orphan_in` does nothing for a pid of 0 or below — 0
-is PM's, and PM is RS's parent — and has no special case for `init` itself: nothing can end `init`
-(both kill roads refuse it and it never exits), and what would happen to its children if something
-did is not defined.
+is PM's, and PM is RS's parent — and has no special case for `init` itself. Nothing ends `init`:
+both kill roads refuse it and it never exits. But PM does not refuse a `PM_EXIT` from `init` or from
+a boot server, and what `orphan_in(1)` would then do is what it does for any pid: free `init`'s
+zombie children and leave its live ones with parent pid 1 — a zombie's pid, so nothing could ever
+wait for them. Nothing sends that request.
 
 **A fork's pid comes from a counter that only steps forward** (`Table::next_pid`, in the same static
 as the entries). It starts one past the highest pid the boot table seeds — so a boot's first fork is
@@ -1498,10 +1500,15 @@ reported, with ` attempts=5`. A count *over* the pool, a link's failure and a re
 at once.
 
 A failed probe does not change the battery's exit status, as no proof's failure does: its `FAIL`
-line is what fails the boot. The exit codes are pinned by a `const` assertion in the battery: every
-code of the boot is distinct from every other, and these probes' codes lie above every C program's,
+line is what fails the boot. The battery's **own** exit codes are pinned by a `const` assertion
+there: they are pairwise distinct, and these probes' codes lie above every C program's (`0xa3`),
 print as exactly four hex digits as a status, and never begin with the digit `b` — so no `reaped
-status=` line of theirs can contain stub D's `0xb` or another child's.
+status=` line of theirs can contain stub D's `0xb` or another of the battery's. What the other
+programs of the boot exit with is not in that assertion: a host test in the battery reads `fds.c`,
+`spawn.c` and the `argc` the boot gives `args`, and the rest is held by reading. No child of the
+boot but the two orphan probes' grandchildren exits `0xa5` or `0xa6`; `args`, which exits with its
+`argc`, could only with an `argc` of 165 or 166, and the boot execs it with 1 and with 4 and its
+forker reaps it.
 
 ### The end, and the keyboard's gate
 

@@ -728,10 +728,12 @@ working and CI runs the driver a window boot uses.
   bytes**: TTY echoes only what its input ring accepted, the ring holds 256, and once the proof
   child has exited nothing reads the console — `init` reads it (and throws away what it reads) only
   after it has reaped the battery, and an unfed boot's battery never exits, because its `/dev/hvc0`
-  child is never answered. On a fed and typed boot the battery finishes, `init` parks in `read(0)`,
-  and echo carries on for as long as the boot runs. And the layout is US QWERTY with no auto-repeat,
-  arrows or function keys. The window boot is proved by hand only — `send-key` enters at the same
-  input layer a window's key events do, and that is as far as CI reaches.
+  child is never answered. On a fed and typed boot the battery finishes, `init` parks in `read(0)`
+  once PM answers that no child is left, and echo carries on for as long as the boot runs — without
+  the demo stubs; a `boot-stubs` boot's `init` stays in `PM_WAIT` and echo stops at 256 there too
+  ([init: PID 1](./servers-and-drivers.md#init-pid-1)). And the layout is US QWERTY with no
+  auto-repeat, arrows or function keys. The window boot is proved by hand only — `send-key` enters
+  at the same input layer a window's key events do, and that is as far as CI reaches.
 
 ## The network card
 

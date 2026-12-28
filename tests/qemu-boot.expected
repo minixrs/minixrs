@@ -2684,8 +2684,9 @@ minix.rs battery: vm.brk ok
 # 44 is formatted from NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS), the
 # kernel-shared constants, and a const assertion pins it. The stubs' slots,
 # 16-19, lie below the pool and are reserved whether or not the stubs are
-# built, so the figure is due on a stubs-on full boot too (by construction;
-# that boot was not run for this file).
+# built, so the figure is due on a stubs-on full boot too, and that boot
+# printed it (2026-12-27: `proc.cap top depth=42 attempt=1`, then this line
+# -- one proof child unreaped there, where the default boot has two).
 #
 # EXACT TO THE SLOT, so three things ride on it:
 #

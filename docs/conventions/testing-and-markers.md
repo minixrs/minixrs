@@ -508,14 +508,16 @@ A few properties of the checker matter when you're reading its output rather tha
   rotation and not a `ROTATION` entry. **The descriptor proofs' forks (slice 7.1) come after `spawn`
   and name nothing either**: `fd.inherit`'s child, `fd.cloexec`'s, and `fds` with the one child it
   has alive at a time. **So do the identity proofs' (slice 7.2), which come last** and fork some
-  fifty times, `proc.cap`'s chain holding every slot of the pool at once: past the heads every
-  hundredth call is traced, and a boot's forks and exits are still under a hundred each, so no new
-  `SYS_FORK` or `SYS_EXIT` line appears. `SYS_PRIVCTL` is called once a fork and once a successful
-  exec, about ninety-five times a boot now; a boot that prints one more `[ksys SYS_PRIVCTL]` line
-  has reached the hundredth, and no file asks for that line or forbids it. **Each of the eleven has
-  to be inside its trace's head** (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and
-  `EXIT_TRACE_HEAD`, 7 since chunk 7, in `kernel/src/system/do_{fork,exec,exit}.rs`; past the head
-  only every 100th call is traced), and the margins differ:
+  fifty times, `proc.cap`'s chain holding every slot of the pool at once. Past the heads every
+  hundredth call is traced, and — counted from the sources, not measured — a boot whose `proc.cap`
+  counts **once** makes 73 forks, fewer exits, and 94 `SYS_PRIVCTL` calls (one a fork and one a
+  successful exec): under a hundred of each, so no new `SYS_FORK`, `SYS_EXIT` or `SYS_PRIVCTL` line
+  appears. **Every recount adds about 41 of each** (the retry is under Markers, below), so a boot
+  with `attempt=2` passes the hundredth of all three and prints one sampled line more of each; no
+  file asks for such a line or forbids one. **Each of the eleven has to be inside its trace's head**
+  (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and `EXIT_TRACE_HEAD`, 7 since chunk 7, in
+  `kernel/src/system/do_{fork,exec,exit}.rs`; past the head only every 100th call is traced), and
+  the margins differ:
   - **Forks: none.** Eight forks happen before the first round is reaped and the six asserted are
     the first six — the whole head. `fileio`'s and `args`'s are the seventh and eighth and untraced,
     which is why each one's slot is asserted by its exec. **A fork added before the first round** —
@@ -582,7 +584,7 @@ A few properties of the checker matter when you're reading its output rather tha
   | `battery: orphan ok ppid=1`            | PM names a parent by pid and rewrites it at the parent's death          | `terminate` skips `orphan` → `orphan FAIL ppid=42`; `reaped status=0xa500` missing; `proc.cap FAIL slots=42 …` |
   | `init: reaped status=0xa500`           | the orphan's whole path: reparented, a zombie of init's, the wake, reap | init's `Reaped` arm prints nothing → this line missing, nothing else                                           |
   | `battery: orphan.zombie ok`            | only the arrangement: a process died with a zombie child                | none moves it; the two lines below judge what PM did                                                           |
-  | `init: reaped status=0xa600` forbidden | PM did not hand the zombie to init                                      | `orphan_in` reparents the zombie → printed **on a typed boot only**; untyped, `proc.cap FAIL slots=43 …`       |
+  | `init: reaped status=0xa600` forbidden | PM did not hand the zombie to init                                      | `orphan_in` reparents the zombie → printed **on a typed boot only**; `proc.cap FAIL slots=43 …` on either      |
   | `battery: pid.fresh ok`                | a reaped pid is not the next fork's                                     | highest-plus-one restored → `pid.fresh FAIL reused got=19`                                                     |
   | `battery: vm.brk ok`                   | `brk` over a live mapping is `ENOMEM`, and inert                        | overlap test dropped → `vm.brk FAIL brk rc=0`                                                                  |
   | `battery: proc.cap ok slots=44`        | the pool is 44; no slot leaked; slots come back; every table reaches 63 | VM's `client_idx` bound at 32 → `proc.cap FAIL fork rc=-22 depth=9` and `FAIL link status=0xf100`              |
@@ -590,12 +592,17 @@ A few properties of the checker matter when you're reading its output rather tha
   Four rules ride on them. **`proc.cap top depth=<d> attempt=<n>` is not a marker and must stay
   unlike one**: `d` is 41 or 42 by the feeder's clock. **`init: reaped` is never asserted or
   forbidden without its status**: the bare prefix would forbid the required orphan and stub D's
-  `reaped status=0xb`. **The exit codes behind those statuses are pinned by a `const` assertion in
-  the battery**: every code of the boot pairwise distinct; slice 7.2's above every C program's
+  `reaped status=0xb`. **The battery's own exit codes are pinned by a `const` assertion there, and
+  no other program's are**: the battery's pairwise distinct; slice 7.2's above every C program's
   (`0xa3`), so each of their statuses prints as exactly four hex digits and none is another's
-  prefix; and none of them beginning with `b`, so none contains stub D's line. A new child whose
-  status `init` may print joins that set. **`orphan.zombie FAIL` has never been observed**: no
-  mutation run makes a zombie answer signal 0 or refuses that probe's forks.
+  prefix; and none of them beginning with `b`, so none contains stub D's line. The C programs' side
+  of that is a host test (`no_two_children_exit_alike` reads `fds.c`, `spawn.c`, and `args`'s
+  `EXIT_ARGC_MAX` beside `spawn`'s `PROOF_ARGC`) and, for `hello`, `fileio`, `bigprog` and `worker`,
+  reading. No child of the boot but the two orphan probes' grandchildren exits `0xa5` or `0xa6`:
+  `args` could only with an `argc` of 165 or 166, and the boot execs it with 1 and with 4 and its
+  forker reaps it. A new child whose status `init` may print joins the battery's set; a new exit
+  code in a C program is checked against it by hand. **`orphan.zombie FAIL` has never been
+  observed**: no mutation run makes a zombie answer signal 0 or refuses that probe's forks.
 - **`proc.cap` takes a short count again, and that weakens nothing.** The count is `1 + p + depth`,
   and one process the battery cannot wait for may still hold a slot when the chain is full:
   `orphan`'s grandchild, `init`'s child by then. Locally it is long gone; on a slower runner, or

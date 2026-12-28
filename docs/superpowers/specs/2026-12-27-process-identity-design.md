@@ -34,10 +34,11 @@ the battery's pid comes back, discarding every other child in silence, and `main
 `read(0)` for good. A child `init` is handed after that is never reaped.
 
 **Capacity.** `kernel-shared::com::NR_SERVED_PROCS` is 32 and sizes PM's `mproc`, VM's
-`ClientRegions`, SCHED's policy table and VFS's descriptor rows and park slots, each behind a `const
-_` guard. The fork pool is slots 20 to 31: twelve. The constant is deliberately not in the generated
-C headers (`tools/gen-c-headers/src/com_h.rs`). Nothing in `kernel/` is sized by it; the kernel's
-table is `NR_PROCS` 1024.
+`ClientRegions`, SCHED's policy table and VFS's descriptor rows and park slots — VM's, SCHED's and
+VFS's each behind a `const _` guard, PM's `NR_MPROCS` being the constant itself. The fork pool is
+slots 20 to 31: twelve. The constant is deliberately not in the generated C headers
+(`tools/gen-c-headers/src/com_h.rs`). Nothing in `kernel/` is sized by it; the kernel's table is
+`NR_PROCS` 1024.
 
 **`set_brk` looks at nothing but the heap.** `servers/vm/src/region.rs` bounds the page-aligned
 break by `REGION_LIMIT` and then moves the heap region's end, whatever lies in between. The `mmap`
@@ -260,9 +261,10 @@ and after them, so no fork lands ahead of a trace head and no named slot moves. 
 
    A proof child that exits mid-chain stays a zombie until the battery waits again, so its slot is
    counted either way. Depths 1 to 44 are the exit codes `0xc1` to `0xec`, a band no other code of
-   the boot is in; a `const` assertion in the battery pins the set — every code of the boot pairwise
-   distinct, and this slice's above every C program's, four hex digits as a status, none beginning
-   with `b` (stub D's `0xb`).
+   the boot is in. A `const` assertion in the battery pins the battery's own codes — pairwise
+   distinct, and this slice's above every C program's (`0xa3`), four hex digits as a status, none
+   beginning with `b` (stub D's `0xb`). The other programs' codes are not in it: a host test reads
+   `fds.c`, `spawn.c` and the `argc` the boot gives `args`, and the rest is held by reading.
 
 **A failed probe does not change the battery's exit status** — the rule every earlier proof follows.
 It prints its `FAIL` line, which is forbidden, and the battery goes on to its end; only a forked

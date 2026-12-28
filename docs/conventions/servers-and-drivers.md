@@ -238,10 +238,12 @@ table is `.data`, not `.bss`** — an empty entry is not all zeroes — so the c
 image: 408 bytes an entry, seven pages at 64, pinned by a host test in `region.rs`. VM owns no heap
 allocator (the kernel owns frames). Each region is a half-open `[start, end)` tagged `Kind::{Heap,
 Mmap, Stack, Unused}`; `Stack` is the kernel-mapped initial stack, recorded and never faulted
-against. A page fault is satisfied only when its address lies inside a region; out-of-region faults
-are a silent SIGSEGV (faulter left blocked on `RTS_PAGEFAULT` — real signals are Phase 4).
-`VM_BRK`/`VM_MMAP`/`VM_MUNMAP` all ride the single D→VM SENDREC edge, so adding an mmap client needs
-no new priv wiring beyond the brk one.
+against. A page fault is satisfied only when its address lies inside a region; an out-of-region
+fault is a SIGSEGV that kills: VM raises `SYS_KILL(faulter, SIGSEGV)`, the faulter stays blocked on
+`RTS_PAGEFAULT` until PM's `drain_ksigs` terminates it, and its parent's `wait` reports signal 11.
+VM prints nothing for it ([the book](../../book/src/memory/overview.md#vm-server-region-tracking)
+has the path). `VM_BRK`/`VM_MMAP`/`VM_MUNMAP` all ride the single D→VM SENDREC edge, so adding an
+mmap client needs no new priv wiring beyond the brk one.
 
 `SYS_VMCTL(VMCTL_PT_UNMAP)` returns `EINVAL` (no panic, no frame freed) when nothing is mapped at
 the target VA — so VM's `munmap` can sweep a region page-by-page with `VMCTL_PT_UNMAP` and ignore
@@ -255,7 +257,9 @@ stack's guard page; the kernel-owned windows all lie above the stack, which is w
 no VM edit — see [kernel.md](./kernel.md).
 
 **No two regions of a process may overlap, and two rules hold that** (slice 7.2; the mechanics are
-in [the book](../../book/src/memory/overview.md#brk)). Keep both, and keep them paired:
+in the book, under [`brk`](../../book/src/memory/overview.md#brk) for the first and
+[`mmap` / `munmap`](../../book/src/memory/overview.md#mmap--munmap) for the second). Keep both, and
+keep them paired:
 
 - **`set_brk` refuses a heap that would overlap a live `Mmap` region** — `ENOMEM`, tested on the
   page-aligned end, half-open so that touching is allowed, against *every* mapping slot (slots are
@@ -531,9 +535,10 @@ and enters the same loop, so a stubs boot's children are still reaped.
 
 **A `reaped` line carries no pid, and its status is its only identity.** It is a boot marker, and a
 pid is a number any later fork moves. So a program that means its orphan to be recognised exits with
-a code nothing else in the boot uses, and the battery pins the whole set with a `const` assertion
-([Markers](./testing-and-markers.md#markers) has the three properties it holds). The line contains
-neither `battery` nor `FAIL`, so nothing that reads the log for a verdict takes it for one.
+a code nothing else in the boot uses. The battery pins its own codes with a `const` assertion, and
+no other program's: what that assertion holds, and what holds the rest, is under
+[Markers](./testing-and-markers.md#markers). The line contains neither `battery` nor `FAIL`, so
+nothing that reads the log for a verdict takes it for one.
 
 **`battery ok` means the battery ran to its end, not that every proof passed.** A failed proof
 prints its own forbidden line and the battery carries on to the same exit, so read the line with the
@@ -712,13 +717,14 @@ line is under [Markers](./testing-and-markers.md#markers); the rules they were w
   the boot; console readers collide on VFS's one waiter; zombies hold PM's slot and exercise no
   other server's row.
 - **An exact count needs every other holder accounted for or waited out.** The battery polls its
-  proof children with `WNOHANG` and counts the unreaped ones, and **takes a short count again**, up
-  to `CAP_ATTEMPTS` (5) times, because the orphan's grandchild may still hold a slot
-  ([why, and why that weakens nothing](./testing-and-markers.md#markers)). A count over the pool, a
-  link's failure and a refused step are final at once.
+  proof children with `WNOHANG` and counts the unreaped ones. The one holder it cannot wait for is
+  the orphan's grandchild, and that is what `proc.cap`'s retry is for: the rule — which outcome is
+  taken again, how often, and why that weakens nothing — is under
+  [Markers](./testing-and-markers.md#markers).
 - **A line written while the whole pool is blocked is a whole line.** The deepest link writes
-  `proc.cap top depth=<d> attempt=<n>` — not a byte, which would be glued to the battery's next line
-  — and it is **not a marker**: `d` is 41 or 42 by the feeder's clock.
+  `proc.cap top depth=<d> attempt=<n>` — not a byte, which would be glued to the battery's next
+  line. That line is not a marker; [Markers](./testing-and-markers.md#markers) has the rule and the
+  reason.
 - **A failed probe does not change the battery's exit status**, as for every proof; only a forked
   child the battery could not reap does, as an abandoned round.
 - **All five are Rust on raw IPC**, so the worker-fallback flavour owes every one of their lines.
@@ -757,12 +763,12 @@ Three things follow, each by construction:
 - **At most one `fileio` is alive**, which matters because it truncates and rewrites the one
   `/etc/seekhole` ([Writing probes and denial batteries](#writing-probes-and-denial-batteries)).
 - **Each round reuses the fork slots of the one before** under an advanced endpoint generation — by
-  construction, and **no longer proved by the `ok` line**: fifteen forks fit the pool of 44 with no
-  slot ever freed (they did not fit twelve). `proc.cap ok slots=44` is the boot's proof that a slot
-  comes back. The first round is every program's first exec, which their own markers need; the
-  second is the exec-teardown proof one pass cannot give; the third reuses a slot that has already
-  been reused once, so the second round's own teardown is exercised too — a probe proves as many
-  events as it causes.
+  construction, and **no longer proved by the `ok` line**: the rule that says why, and which line
+  proves it now, is "Raising a capacity can void a proof" under
+  [Mutation testing](./testing-and-markers.md#mutation-testing). The first round is every program's
+  first exec, which their own markers need; the second is the exec-teardown proof one pass cannot
+  give; the third reuses a slot that has already been reused once, so the second round's own
+  teardown is exercised too — a probe proves as many events as it causes.
 
 **`worker` must stay first in `ROTATION`**: slice 5.5's `exec stack ok` is keyed on the pid of the
 first child forked from slot 0, so reordering the array silently retires that marker. **And a new

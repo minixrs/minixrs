@@ -22,10 +22,12 @@ consume these bands over IPC see [servers-and-drivers.md](./servers-and-drivers.
 `kernel-shared::com::NR_SERVED_PROCS` is the exclusive proc-nr ceiling the user-space servers track:
 **64** since slice 7.2 (32 before it), which makes the fork pool slots 20 to 63 — 44 of them. Four
 servers derive per-process tables from it — PM's `mproc`, VM's `ClientRegions`, SCHED's `policy`,
-and VFS's descriptor rows (`fd.rs`) and park slots (`park.rs`) — and each carries a `const _: () =
-assert!(… >= NR_SERVED_PROCS)` guard so an under-sized local edit fails at compile time. Never
-reintroduce an independent capacity literal, and derive anything that scales with it (VFS's console
-filp starts with `3 × NR_SERVED_PROCS` references) from the constant.
+and VFS's descriptor rows (`fd.rs`) and park slots (`park.rs`). VM's, SCHED's and VFS's two each
+carry a `const _: () = assert!(… >= NR_SERVED_PROCS)` guard, so an under-sized local edit fails at
+compile time; PM's needs none, because `NR_MPROCS` *is* the constant (`pub const NR_MPROCS: usize =
+NR_SERVED_PROCS`, with `assert!(FORK_POOL_BASE < NR_MPROCS)` beside it). Never reintroduce an
+independent capacity literal, and derive anything that scales with it (VFS's console filp starts
+with `3 × NR_SERVED_PROCS` references) from the constant.
 
 **It is not ABI, and raising it is not an ABI change.** The constant is deliberately absent from the
 generated C headers (`tools/gen-c-headers/src/com_h.rs`) — 7.2's raise left them byte-identical —

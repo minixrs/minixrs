@@ -2222,9 +2222,9 @@ fn vm_request(vm: Endpoint, m_type: i32, first: u64, second: u64) -> Result<u64,
 }
 
 /// The process proofs of slice 7.2 (spec Y7), **once, after the rotation and
-/// after [`fd_proofs`]** — every one of them forks, and here a fork takes a
-/// slot no marker names, long past every trace head. Raw IPC, like everything
-/// here.
+/// after [`fd_proofs`]** — four of the five fork (`vm.brk` does not), and
+/// here a fork takes a slot no marker names, long past every trace head. Raw
+/// IPC, like everything here.
 ///
 /// Five probes, in the spec's order, one line each: `orphan`,
 /// `orphan.zombie`, `pid.fresh`, `vm.brk` and `proc.cap`. **`proc.cap` is

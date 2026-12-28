@@ -537,11 +537,13 @@ battery's console reader is still waiting for the serial probe, so the first fif
 in a `stdin FAIL` line and nothing reads after that — `init` reads the console only once the battery
 has exited, and an unfed battery never does. The echo carries on regardless until 256 bytes are
 waiting unread — TTY shows only input its ring accepted — and then stops for the rest of the boot.
-(On a fed and typed boot the battery finishes, `init` parks in a console read that discards what
-arrives, and the echo never stops.) US layout, Shift, Ctrl and Caps Lock; no arrow or function keys,
-no auto-repeat, and Backspace shows nothing. A reader that does something with the bytes is Phase
-7's shell. This window boot is checked by hand; what CI proves is the same path driven over QMP,
-below. `MINIXRS_DISPLAY` and the QMP socket's `MINIXRS_QMP` are described with the runner, under
+(On a fed and typed boot the battery finishes, `init` finds it has no child left and parks in a
+console read that discards what arrives, and the echo never stops — on this default boot; a
+`boot-stubs` boot's `init` never gets there, as [init: PID 1](servers/overview.md#init-pid-1)
+describes.) US layout, Shift, Ctrl and Caps Lock; no arrow or function keys, no auto-repeat, and
+Backspace shows nothing. A reader that does something with the bytes is Phase 7's shell. This window
+boot is checked by hand; what CI proves is the same path driven over QMP, below. `MINIXRS_DISPLAY`
+and the QMP socket's `MINIXRS_QMP` are described with the runner, under
 [The display](boot/overview.md#the-display).
 
 ### The screen check
