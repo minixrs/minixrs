@@ -15,18 +15,29 @@
 //! 2. **Starts the proof battery**: forks, and the child `PM_EXEC`s the boot
 //!    module [`BATTERY`]. Every proof of the boot lives in that program
 //!    (`userland/battery`), not here.
-//! 3. **Reaps it**: `PM_WAIT` until the pid that comes back is the battery's
-//!    ([`reap`]), then prints one verdict line ([`verdict_line`]) —
-//!    `minix.rs init: battery ok` when the battery exited with
-//!    [`BATTERY_PASS`], `minix.rs init: battery FAIL …` otherwise: `killed
-//!    sig=<n>` for a battery a signal ended, `status=0x<hex>` for any other
-//!    exit.
-//! 4. **Parks** in `read(0)` for the rest of the boot ([`park`]).
+//! 3. **Reaps every child it has, until it has none**: one loop on `PM_WAIT`
+//!    for any child ([`step`]). The battery is one of them, and its status is
+//!    the boot's verdict, printed once ([`verdict_line`]) — `minix.rs init:
+//!    battery ok` when it exited with [`BATTERY_PASS`], `minix.rs init:
+//!    battery FAIL …` otherwise: `killed sig=<n>` for a battery a signal
+//!    ended, `status=0x<hex>` for any other exit. Every other child is a
+//!    process whose own parent died before it did — PM hands such an orphan
+//!    to pid 1 — or, with the kernel's `boot-stubs` feature, a demo stub; each
+//!    gets one line, `minix.rs init: reaped status=0x<hex>`
+//!    ([`reaped_line`]).
+//! 4. **Parks** in `read(0)` for the rest of the boot ([`park`]), once PM
+//!    answers that there is no child left.
 //!
-//! The battery finishes only on a boot that is fed and typed at
-//! (`tools/feed-console.sh`, `tools/screendump.sh`): two of its children wait
-//! for console input. On any other boot it never exits, `init` stays blocked in
-//! step 3's `PM_WAIT`, and no verdict line is printed.
+//! `init` is blocked in step 3's `PM_WAIT`, and not runnable, for as long as
+//! any child lives:
+//!
+//! - The battery finishes only on a boot that is fed and typed at
+//!   (`tools/feed-console.sh`, `tools/screendump.sh`): two of its children
+//!   wait for console input. On any other boot it never exits and no verdict
+//!   line is printed.
+//! - With `boot-stubs`, stubs A, B and C are `init`'s children and never exit.
+//!   That boot's `init` prints its verdict and stays in step 3: it never
+//!   reaches step 4, and nothing reads what is typed after the battery ends.
 //!
 //! Built as a freestanding aarch64 ELF (`userland/init/user.ld`). It uses
 //! `minixrs-ipc` directly — no `server-rt`/SEF, because it is a plain user
@@ -95,8 +106,9 @@ const EXEC_REFUSED: i32 = 0x45;
 const _: () = assert!(EXEC_REFUSED > 0 && EXEC_REFUSED <= 0xff);
 const _: () = assert!(EXEC_REFUSED != BATTERY_PASS);
 
-/// Room for the longest line here: the `status=` spelling with eight hex
-/// digits is 46 bytes, and the `killed sig=` one is shorter.
+/// Room for the longest line here: the verdict's `status=` spelling with
+/// eight hex digits is 46 bytes; its `killed sig=` one and a stray child's
+/// line (40 at most) are shorter.
 const LINE_LEN: usize = 64;
 
 /// Bytes [`park`] asks for on each read. What comes back is thrown away.
@@ -130,7 +142,8 @@ fn main() -> ! {
     let trap_rc = ipc_sendrec(pm, &mut m);
     let forked = if trap_rc != OK { trap_rc } else { m.m_type };
 
-    match forked {
+    // The battery's pid, for as long as it is unreaped.
+    let mut battery = match forked {
         0 => {
             // The child. On success this never returns: the kernel resumes
             // the process at the battery's `_start`.
@@ -138,75 +151,137 @@ fn main() -> ! {
             report_rc(vfs, b"exec", rc);
             exit_request(pm, EXEC_REFUSED)
         }
-        pid if pid > 0 => {
-            let mut line = [0u8; LINE_LEN];
-            match reap(pm, pid) {
-                Ok(status) => {
-                    let n = verdict_line(&mut line, status);
-                    // The pass on fd 1, a failure on fd 2 — as the battery
-                    // reports its own.
-                    let fd = if passed(status) { STDOUT } else { STDERR };
-                    let _ = vfs_write(vfs, fd, &line[..n]);
-                }
-                Err(rc) => report_rc(vfs, b"wait", rc),
-            }
+        pid if pid > 0 => Some(pid),
+        rc => {
+            report_rc(vfs, b"fork", rc);
+            None
         }
-        rc => report_rc(vfs, b"fork", rc),
+    };
+
+    // A zeroed payload asks PM for any child. Each turn blocks until one has
+    // died, or returns at once when there is none.
+    loop {
+        let mut w = request(PM_WAIT);
+        let trap_rc = ipc_sendrec(pm, &mut w);
+        let next = step(&mut battery, trap_rc, &w);
+        let mut line = [0u8; LINE_LEN];
+        match next {
+            Step::Verdict(status) => {
+                let n = verdict_line(&mut line, status);
+                // The pass on fd 1, a failure on fd 2 — as the battery
+                // reports its own.
+                let fd = if passed(status) { STDOUT } else { STDERR };
+                let _ = vfs_write(vfs, fd, &line[..n]);
+            }
+            Step::Reaped(status) => {
+                let n = reaped_line(&mut line, status);
+                let _ = vfs_write(vfs, STDOUT, &line[..n]);
+            }
+            Step::WaitFailed(rc) => report_rc(vfs, b"wait", rc),
+            Step::Park => {}
+        }
+        // Tested here, after the match, so that no arm can leave the loop
+        // running by forgetting to: see `Step::ends_the_waiting`.
+        if next.ends_the_waiting() {
+            break;
+        }
     }
 
     park(vfs)
 }
 
-/// `PM_WAIT` until the child PM hands back is `pid`, and return its status —
-/// the word [`decode`] reads: an exit code, or the signal that ended it; or
-/// `Err` with what PM — or the trap — answered instead of a pid.
-///
-/// **Keyed on the pid, not on the first reap.** The request's payload is
-/// zeroed, which asks PM for *any* child. With the kernel's `boot-stubs`
-/// feature on, PM seeds the demo stubs as `init`'s children, and stub D is
-/// killed by its own fault early in the boot: its zombie is what the first
-/// `wait()` returns, with a status — 11, `SIGSEGV`'s — that has nothing to do
-/// with the battery. Every child that is not the battery is reaped and
-/// ignored, whatever its status says.
-///
-/// Blocks for as long as the battery runs — for the whole boot when nobody
-/// feeds the consoles. A battery that is **killed** comes back like one that
-/// exited, whether the kill lands before this `PM_WAIT` or while `init` is
-/// blocked in it: PM wakes a waiting parent for a death as for an exit, and
-/// the status names the signal (pre-Phase-7 chunk 8; until then a kill during
-/// the wait woke nobody and the boot ended in silence, and one before it read
-/// as `status=0x0`).
-///
-/// `Err` carries PM's answer where a pid was due: `ECHILD` — which cannot
-/// happen while the battery is unreaped — or 0, a pid PM never allocates,
-/// which the caller would print as `battery FAIL wait rc=-0`.
-#[cfg_attr(test, allow(dead_code))]
-fn reap(pm: Endpoint, pid: i32) -> Result<i32, i32> {
-    loop {
-        let mut w = request(PM_WAIT);
-        let trap_rc = ipc_sendrec(pm, &mut w);
-        if trap_rc != OK {
-            return Err(trap_rc);
-        }
-        if w.m_type <= 0 {
-            // `ECHILD` or a pid of 0: neither can happen (see above).
-            return Err(w.m_type);
-        }
-        if w.m_type == pid {
-            let mut b = [0u8; 4];
-            b.copy_from_slice(&w.payload[0..4]);
-            return Ok(i32::from_ne_bytes(b));
+/// What one answer to `PM_WAIT` means to `init`: what to print, and whether
+/// to ask again. [`step`] decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// The battery was reaped, with this status: print [`verdict_line`], and
+    /// wait again.
+    Verdict(i32),
+    /// Some other child was reaped, with this status: print [`reaped_line`],
+    /// and wait again.
+    Reaped(i32),
+    /// No child came back and the battery is still out: print `battery FAIL
+    /// wait rc=-N` for this answer ([`rc_line`]), and park.
+    WaitFailed(i32),
+    /// No child came back and the battery has been judged, or was never
+    /// started: park, printing nothing.
+    Park,
+}
+
+impl Step {
+    /// Whether `init` stops waiting after this step and goes to [`park`].
+    ///
+    /// True for every step that is not a reaped child. **`PM_WAIT` is never
+    /// asked again after an answer that was not a pid**: with no child left
+    /// PM answers `ECHILD` at once, every time, and a loop that asked again
+    /// would never block — PID 1 runnable for the rest of the boot, taking
+    /// PM with it.
+    fn ends_the_waiting(self) -> bool {
+        match self {
+            Step::Verdict(_) | Step::Reaped(_) => false,
+            Step::WaitFailed(_) | Step::Park => true,
         }
     }
 }
 
-/// The end of `init`: read fd 0 for ever and throw away what arrives.
+/// Decide what one `PM_WAIT` came to. `trap_rc` is what the `SENDREC`
+/// returned and `w` the message it left: on a reply, `m_type` is the reaped
+/// child's pid (`> 0`) with its status — the word [`decode`] reads: an exit
+/// code, or the signal that ended it — in the payload's first four bytes, or
+/// an errno. `battery` is the battery's pid while it is unreaped, and is
+/// cleared here when it comes back.
+///
+/// - **The battery's pid** is [`Step::Verdict`], and `battery` becomes
+///   `None`: there is one verdict. PM does not hand a pid to a second process
+///   while the first is unreaped, so until then the pid is the battery's and
+///   nobody else's; after it, any pid is a stray child's, that one included.
+/// - **Any other pid** is [`Step::Reaped`], whatever its status says and
+///   whether the battery has come back yet or not. A stray child ahead of the
+///   battery is the ordinary case on a `boot-stubs` boot: PM seeds the demo
+///   stubs as `init`'s children, stub D is killed by its own fault early in
+///   the boot, and its zombie — status 11, `SIGSEGV`'s — is what the first
+///   `PM_WAIT` returns.
+/// - **Anything else** — a trap that failed, `ECHILD`, another errno, or 0,
+///   a pid PM never allocates — ends the waiting. `ECHILD` with the battery
+///   judged is how every healthy boot's loop ends: every forked process
+///   descends from `init` and PM keeps every orphan under it, so a childless
+///   `init` means no forked process exists and none can appear. That is
+///   [`Step::Park`]. With the battery still out the answer is
+///   [`Step::WaitFailed`] instead, `ECHILD` included: PM has lost a child
+///   `init` holds the pid of, and the boot says so rather than ending in
+///   silence. A 0 is printed as `battery FAIL wait rc=-0`.
+///
+/// A battery that is **killed** comes back like one that exited, whether the
+/// kill lands before the `PM_WAIT` or while `init` is blocked in it: PM wakes
+/// a waiting parent for a death as for an exit, and the status names the
+/// signal.
+fn step(battery: &mut Option<i32>, trap_rc: i32, w: &Message) -> Step {
+    let answer = if trap_rc != OK { trap_rc } else { w.m_type };
+    if answer <= 0 {
+        return match battery {
+            Some(_) => Step::WaitFailed(answer),
+            None => Step::Park,
+        };
+    }
+    let mut b = [0u8; 4];
+    b.copy_from_slice(&w.payload[0..4]);
+    let status = i32::from_ne_bytes(b);
+    if *battery == Some(answer) {
+        *battery = None;
+        Step::Verdict(status)
+    } else {
+        Step::Reaped(status)
+    }
+}
+
+/// The end of `init`, reached when it has no child left to wait for: read
+/// fd 0 for ever and throw away what arrives.
 ///
 /// A console read with nothing typed is parked inside VFS, so `init` is not
-/// runnable and costs the boot nothing — which a loop on `PM_WAIT` would not
-/// give: with no child left PM answers `ECHILD` at once, and the loop spins.
-/// Whatever is typed after the battery has finished ends up here, discarded.
-/// A read that fails is simply issued again; nothing here expects one to.
+/// runnable and costs the boot nothing — which a further `PM_WAIT` would not
+/// give ([`Step::ends_the_waiting`]). Whatever is typed from here on ends up
+/// here, discarded. A read that fails is simply issued again; nothing here
+/// expects one to.
 #[cfg_attr(test, allow(dead_code))]
 fn park(vfs: Endpoint) -> ! {
     let mut buf = [0u8; PARK_BUF_LEN];
@@ -257,10 +332,29 @@ fn verdict_line(line: &mut [u8], status: i32) -> usize {
     append(line, n, b"\n")
 }
 
+/// Write `init`'s line for a reaped child that is not the battery to the
+/// front of `line`, and return its length: `minix.rs init: reaped
+/// status=0x<hex>`, the whole status word in hex as [`verdict_line`] spells
+/// one — `0xb` is a child `SIGSEGV` ended, `0x4f00` one that exited with
+/// `0x4f`.
+///
+/// **No pid**, and no judgement: the line is a boot marker, a pid is a number
+/// any later fork moves, and `init` knows nothing of a stray child but that
+/// it was handed it. The status is the only thing that tells two of these
+/// lines apart, so a program that means its orphan to be recognised exits
+/// with a status nothing else uses. The line holds neither `battery` nor
+/// `FAIL`, so nothing that reads the log for a verdict can take it for one.
+fn reaped_line(line: &mut [u8], status: i32) -> usize {
+    let mut n = append(line, 0, b"minix.rs init: reaped status=0x");
+    n = append_hex(line, n, status as u32);
+    append(line, n, b"\n")
+}
+
 /// Write `minix.rs init: battery FAIL <what> rc=-<N>` to the front of `line`
 /// and return its length: the battery was never started (`fork`, `exec`) or
 /// could not be reaped (`wait`). The magnitude follows a literal `-`; every
-/// `rc` that reaches here is an errno, which is negative.
+/// `rc` that reaches here is an errno, which is negative, or the 0 of a
+/// `PM_WAIT` answered with no pid and no error.
 fn rc_line(line: &mut [u8], what: &[u8], rc: i32) -> usize {
     let mut n = append(line, 0, b"minix.rs init: battery FAIL ");
     n = append(line, n, what);
@@ -386,6 +480,7 @@ fn vfs_request(vfs: Endpoint, m_type: i32, fd: i32, buf: u64, len: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minixrs_kernel_shared::error::ECHILD;
 
     fn verdict(status: i32) -> Vec<u8> {
         let mut line = [0u8; LINE_LEN];
@@ -412,6 +507,184 @@ mod tests {
         let mut pass = verdict(BATTERY_PASS << 8);
         assert_eq!(pass.pop(), Some(b'\n'));
         assert_eq!(copy.as_bytes(), pass);
+    }
+
+    fn reaped(status: i32) -> Vec<u8> {
+        let mut line = [0u8; LINE_LEN];
+        let n = reaped_line(&mut line, status);
+        line[..n].to_vec()
+    }
+
+    /// PM's reply to a `PM_WAIT`: `m_type`, and the status where PM puts it.
+    fn reply(m_type: i32, status: i32) -> Message {
+        let mut w = request(m_type);
+        w.payload[0..4].copy_from_slice(&status.to_ne_bytes());
+        w
+    }
+
+    /// The battery's pid in these tests, and two that are not it.
+    const B: i32 = 16;
+    const STRAY: i32 = 21;
+    const OTHER: i32 = 22;
+
+    #[test]
+    fn a_stray_child_is_reported_by_its_status_alone() {
+        use minixrs_kernel_shared::signal::SIGSEGV;
+        // A death: the signal's number, as PM stores it.
+        assert_eq!(reaped(SIGSEGV), b"minix.rs init: reaped status=0xb\n");
+        // An exit: the code in the second byte.
+        assert_eq!(reaped(0x4f00), b"minix.rs init: reaped status=0x4f00\n");
+        assert_eq!(reaped(0), b"minix.rs init: reaped status=0x0\n");
+        assert_eq!(reaped(-1), b"minix.rs init: reaped status=0xffffffff\n");
+        // The battery's own two statuses read no differently on a stray.
+        assert_eq!(
+            reaped(BATTERY_PASS << 8),
+            b"minix.rs init: reaped status=0x4200\n"
+        );
+        assert_eq!(
+            reaped(EXEC_REFUSED << 8),
+            b"minix.rs init: reaped status=0x4500\n"
+        );
+    }
+
+    #[test]
+    fn a_stray_childs_line_is_no_verdict() {
+        // What reads the log for a verdict looks for these: the dumper for
+        // its rest line, the marker files for `battery ok` and `battery
+        // FAIL`. No status makes the stray's line hold any of them.
+        let rested = DUMPER
+            .lines()
+            .find_map(|l| l.strip_prefix("RESTED='"))
+            .and_then(|l| l.strip_suffix('\''))
+            .expect("screendump.sh has no RESTED='...' line");
+        for status in [0, 0xb, 0x100, 0x4200, 0x4500, 0x4f00, -1, i32::MIN] {
+            let line = String::from_utf8(reaped(status)).expect("the line is ASCII");
+            assert!(!line.contains(rested), "{line:?} holds the rest line");
+            assert!(!line.contains("battery"), "{line:?} names the battery");
+            assert!(!line.contains("FAIL"), "{line:?} reads as a failure");
+            assert!(!line.contains(" ok"), "{line:?} reads as a pass");
+            assert!(line.starts_with("minix.rs init: reaped status=0x"));
+            assert!(line.ends_with('\n'));
+        }
+    }
+
+    #[test]
+    fn the_batterys_pid_is_the_verdict() {
+        let mut battery = Some(B);
+        assert_eq!(
+            step(&mut battery, OK, &reply(B, BATTERY_PASS << 8)),
+            Step::Verdict(BATTERY_PASS << 8)
+        );
+        assert_eq!(battery, None, "the battery is no longer out");
+    }
+
+    #[test]
+    fn a_stray_child_before_the_battery_does_not_end_the_wait() {
+        // The stubs boot: stub D's zombie is what the first wait returns.
+        let mut battery = Some(B);
+        assert_eq!(step(&mut battery, OK, &reply(STRAY, 11)), Step::Reaped(11));
+        assert_eq!(battery, Some(B), "the battery is still out");
+        // A stray with the status of a pass is a stray all the same.
+        assert_eq!(
+            step(&mut battery, OK, &reply(OTHER, BATTERY_PASS << 8)),
+            Step::Reaped(BATTERY_PASS << 8)
+        );
+        assert_eq!(battery, Some(B));
+        assert_eq!(
+            step(&mut battery, OK, &reply(B, BATTERY_PASS << 8)),
+            Step::Verdict(BATTERY_PASS << 8)
+        );
+    }
+
+    #[test]
+    fn the_verdict_is_given_once() {
+        let mut battery = Some(B);
+        let answers = [
+            reply(STRAY, 11),
+            reply(B, BATTERY_PASS << 8),
+            reply(OTHER, 0x4f00),
+            // The battery's pid a second time -- PM hands a pid out once, and
+            // if it ever came round again it would be some other child's.
+            reply(B, BATTERY_PASS << 8),
+            reply(ECHILD, 0),
+        ];
+        let steps: Vec<Step> = answers.iter().map(|w| step(&mut battery, OK, w)).collect();
+        assert_eq!(
+            steps,
+            [
+                Step::Reaped(11),
+                Step::Verdict(BATTERY_PASS << 8),
+                Step::Reaped(0x4f00),
+                Step::Reaped(BATTERY_PASS << 8),
+                Step::Park,
+            ]
+        );
+        let verdicts = steps
+            .iter()
+            .filter(|s| matches!(s, Step::Verdict(_)))
+            .count();
+        assert_eq!(verdicts, 1);
+    }
+
+    #[test]
+    fn no_child_left_ends_the_waiting() {
+        // After the battery: the ordinary end, and nothing is printed.
+        let mut battery = None;
+        assert_eq!(step(&mut battery, OK, &reply(ECHILD, 0)), Step::Park);
+        assert!(step(&mut battery, OK, &reply(ECHILD, 0)).ends_the_waiting());
+        // Every step that is not a reaped child ends it; a reaped child never
+        // does.
+        assert!(Step::Park.ends_the_waiting());
+        assert!(Step::WaitFailed(ECHILD).ends_the_waiting());
+        assert!(!Step::Verdict(0).ends_the_waiting());
+        assert!(!Step::Reaped(0).ends_the_waiting());
+    }
+
+    #[test]
+    fn an_answer_that_is_no_pid_ends_the_waiting_whatever_it_is() {
+        use minixrs_kernel_shared::error::{EINTR, ENOSYS};
+        // With the battery reaped: silence.
+        for m_type in [0, ECHILD, EINTR, ENOSYS, i32::MIN] {
+            let mut battery = None;
+            assert_eq!(step(&mut battery, OK, &reply(m_type, 0)), Step::Park);
+        }
+        // A trap that failed: the reply was never written, and what the
+        // message holds -- here a pid -- is not looked at.
+        let mut battery = None;
+        assert_eq!(step(&mut battery, ENOSYS, &reply(STRAY, 11)), Step::Park);
+    }
+
+    #[test]
+    fn a_wait_that_fails_with_the_battery_out_is_reported() {
+        use minixrs_kernel_shared::error::{EINTR, ENOSYS};
+        for m_type in [0, ECHILD, EINTR, i32::MIN] {
+            let mut battery = Some(B);
+            assert_eq!(
+                step(&mut battery, OK, &reply(m_type, 0)),
+                Step::WaitFailed(m_type)
+            );
+            assert_eq!(battery, Some(B));
+        }
+        // The trap's own failure, over a message that still holds the
+        // request -- or anything else, the battery's pid included.
+        let mut battery = Some(B);
+        assert_eq!(
+            step(&mut battery, ENOSYS, &reply(B, BATTERY_PASS << 8)),
+            Step::WaitFailed(ENOSYS)
+        );
+        assert_eq!(battery, Some(B));
+    }
+
+    #[test]
+    fn a_fork_that_failed_leaves_no_battery_to_judge() {
+        // `main` enters the loop with no battery out: whatever comes back is
+        // a stray, and the end is silent.
+        let mut battery = None;
+        assert_eq!(
+            step(&mut battery, OK, &reply(B, 0x100)),
+            Step::Reaped(0x100)
+        );
+        assert_eq!(step(&mut battery, OK, &reply(ECHILD, 0)), Step::Park);
     }
 
     #[test]
@@ -493,6 +766,9 @@ mod tests {
         assert_eq!(n, 46);
         assert_eq!(line[n - 1], b'\n');
         let n = rc_line(&mut line, b"exec", i32::MIN);
+        assert_eq!(line[n - 1], b'\n');
+        let n = reaped_line(&mut line, -1);
+        assert_eq!(n, 40);
         assert_eq!(line[n - 1], b'\n');
     }
 
