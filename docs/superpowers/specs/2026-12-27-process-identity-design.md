@@ -170,9 +170,11 @@ answers and what `brk` means by failure. A refused break changes nothing, as now
 query, and growth short of the first mapping are untouched; so is a break that lands past a region
 that has since been unmapped.
 
-`mmap` is not given the mirror check: its arena is bump-allocated from above the heap origin plus
-`MMAP_GAP` and never placed by the caller, so it cannot land in a heap that this rule keeps below
-the first mapping.
+**`mmap` places a mapping above the heap.** With no live mapping there is nothing for a break to
+stop at, so a heap may grow past the arena's cursor, and a bump from that cursor would land inside
+it. The bump therefore starts at the higher of the cursor and the heap region's end; the cursor
+never rewinds, as now. A refusal would be the wrong answer here — the cursor only moves forward, so
+an `mmap` refused once for the heap would be refused for good.
 
 *Rejected:* moving the arena out of the heap's way (the user-VA map is a spec of its own); `EINVAL`
 (the argument is well-formed; there is no room).
@@ -267,21 +269,21 @@ probes are Rust.
 
 ## 5. Rulings to check
 
-| Ruling                                                                              | If wrong                                                                |
-| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `PID_MAX` 30 000, wrapping to 2 (Y3)                                                | One PM-local constant and its tests                                     |
-| The first fork keeps today's pid; the counter starts past the seeded pids (Y3)      | A fixed first pid (say 100) moves no marker — none names a pid          |
-| The process-group clause of J2 is left to 7.8 as a debt row (Y3)                    | 7.8 forgets it: a group id can collide with a new pid                   |
-| `init` prints one `reaped status=` line per stray child, with no pid (Y4)           | A line in `init` and its markers                                        |
-| `init` treats `ECHILD` as final and parks in `read(0)` (Y4)                         | 7.5 rewrites the loop either way                                        |
-| A `boot-stubs` boot's `init` rests in `PM_WAIT` and stops draining the console (Y4) | That boot's typed input backs up in TTY; a drain needs a second process |
-| `brk` over a mapping is `ENOMEM` (Y6)                                               | One errno and two tests                                                 |
-| `mmap` gets no mirror check (Y6)                                                    | An arena placed by address (`MAP_FIXED`) would need one                 |
-| The capacity proof is a chain of waiters, exact to the slot (Y7)                    | A looser `≥ 13` proof is a smaller probe that cannot see a leaked slot  |
-| The pid proof is in the battery, not `spawn.c` (Y7)                                 | No C program proves it; `spawn` keeps its old order                     |
-| A 5 s local budget for `proc.cap`, else the chain forks from `/bin/worker` (Y8)     | The probe's first link changes                                          |
-| A dying `init` is not handled (Y2)                                                  | Nothing can end it today; MINIX panics                                  |
-| No ABI change and no hand-off                                                       | None found: no C-visible number moves                                   |
+| Ruling                                                                              | If wrong                                                                       |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `PID_MAX` 30 000, wrapping to 2 (Y3)                                                | One PM-local constant and its tests                                            |
+| The first fork keeps today's pid; the counter starts past the seeded pids (Y3)      | A fixed first pid (say 100) moves no marker — none names a pid                 |
+| The process-group clause of J2 is left to 7.8 as a debt row (Y3)                    | 7.8 forgets it: a group id can collide with a new pid                          |
+| `init` prints one `reaped status=` line per stray child, with no pid (Y4)           | A line in `init` and its markers                                               |
+| `init` treats `ECHILD` as final and parks in `read(0)` (Y4)                         | 7.5 rewrites the loop either way                                               |
+| A `boot-stubs` boot's `init` rests in `PM_WAIT` and stops draining the console (Y4) | That boot's typed input backs up in TTY; a drain needs a second process        |
+| `brk` over a mapping is `ENOMEM` (Y6)                                               | One errno and two tests                                                        |
+| `mmap` bumps from above the heap rather than refusing (Y6)                          | A heap that has passed the cursor can never grow again once anything is mapped |
+| The capacity proof is a chain of waiters, exact to the slot (Y7)                    | A looser `≥ 13` proof is a smaller probe that cannot see a leaked slot         |
+| The pid proof is in the battery, not `spawn.c` (Y7)                                 | No C program proves it; `spawn` keeps its old order                            |
+| A 5 s local budget for `proc.cap`, else the chain forks from `/bin/worker` (Y8)     | The probe's first link changes                                                 |
+| A dying `init` is not handled (Y2)                                                  | Nothing can end it today; MINIX panics                                         |
+| No ABI change and no hand-off                                                       | None found: no C-visible number moves                                          |
 
 ## 6. Out of scope
 
