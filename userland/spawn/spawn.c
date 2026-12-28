@@ -66,16 +66,13 @@
  *
  * ORDERING.
  *
- *   - kill(B, 0) FOLLOWS THE REAP OF B DIRECTLY, AND NO LONGER HAS TO. PM
- *     takes a fork's pid from a counter that only steps forward, so a reaped
- *     pid is not handed to the next fork: "B's pid names no process" stays
- *     true until that counter has wrapped at 30000 and come round, whatever
- *     forks in between, here or anywhere. Step 4 still follows step 3 with no
- *     fork between them, and the kill of B's pid is still the first of its
- *     five; that order is kept as it was, not required.
+ *   - kill(B, 0) MAY RUN ANYWHERE AFTER THE REAP OF B. PM takes a fork's
+ *     pid from a counter that only steps forward, so a reaped pid is not
+ *     handed to the next fork: "B's pid names no process" stays true until
+ *     that counter has wrapped at 30000 and come round, whatever forks in
+ *     between, here or anywhere.
  *   - The denials come LAST, after every fork: a refused exec that damaged
- *     this process would take only step 4's line with it. This one is a
- *     constraint.
+ *     this process would take only step 4's line with it.
  *
  * OUTPUT: ONE write(2) PER LINE, NO STDIO BUFFER. Each line is formatted
  * into a buffer on the stack and sent whole by say(), so no line is torn by
@@ -312,8 +309,7 @@ static int denied(const char *name, long rc, int want)
 	return 0;
 }
 
-/* Step 4: the five refusals. `reaped` is B's pid, reaped by step 3. Nothing
- * has forked since, though PM would not have given a fork that pid if it had. */
+/* Step 4: the five refusals. `reaped` is B's pid, reaped by step 3. */
 static int step_denials(pid_t reaped)
 {
 	static char *const argv[] = { "args", NULL };
@@ -322,8 +318,7 @@ static int step_denials(pid_t reaped)
 	int status = 0;
 	int n = 0;
 
-	/* The reaped pid first of the five. No later fork is given it -- PM's
-	 * pid counter does not step back -- so its place in the order is free. */
+	/* The reaped pid: no fork is given it again (ORDERING, above). */
 	errno = 0;
 	n += denied("kill-reaped", kill(reaped, 0), ESRCH);
 
@@ -361,8 +356,6 @@ int main(void)
 	rc = step_exec_and_wait();
 	if (rc == 0)
 		rc = step_kill_and_wait(&reaped);
-	/* Directly after the reap of B. Nothing forks in between, and nothing
-	 * depends on that. */
 	if (rc == 0)
 		rc = step_denials(reaped);
 
