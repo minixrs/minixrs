@@ -512,11 +512,11 @@ A few properties of the checker matter when you're reading its output rather tha
   hundredth call is traced, and — counted from the sources, not measured — a boot whose `proc.cap`
   counts **once** makes 73 forks, fewer exits, and 94 `SYS_PRIVCTL` calls (one a fork and one a
   successful exec): under a hundred of each, so no new `SYS_FORK`, `SYS_EXIT` or `SYS_PRIVCTL` line
-  appears. **Every recount adds about 41 of each** (the retry is under Markers, below), so a boot
-  with `attempt=2` passes the hundredth of all three and prints one sampled line more of each; no
-  file asks for such a line or forbids one. **Each of the eleven has to be inside its trace's head**
-  (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and `EXIT_TRACE_HEAD`, 7 since chunk 7, in
-  `kernel/src/system/do_{fork,exec,exit}.rs`; past the head only every 100th call is traced), and
+  appears. **Every second count adds about 41 of each** (the retry is under Markers, below), so a
+  boot with `attempt=2` passes the hundredth of all three and prints one sampled line more of each;
+  no file asks for such a line or forbids one. **Each of the eleven has to be inside its trace's
+  head** (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and `EXIT_TRACE_HEAD`, 7 since chunk 7,
+  in `kernel/src/system/do_{fork,exec,exit}.rs`; past the head only every 100th call is traced), and
   the margins differ:
   - **Forks: none.** Eight forks happen before the first round is reaped and the six asserted are
     the first six — the whole head. `fileio`'s and `args`'s are the seventh and eighth and untraced,
@@ -569,11 +569,13 @@ A few properties of the checker matter when you're reading its output rather tha
   descriptor a child inherits is not the child's to count** — its exit drops a reference the parent
   still holds, frees nothing and prints nothing, which is why `fd.inherit`'s child may exit without
   closing. What prints the line is the *last* holder going, so a new proof that forks with a file
-  open must make sure the parent outlives the child or closes first. `fd.cloexec`'s child, on its
-  failure path only, exits with what it opened still open and does print a `freed=` line — beside
-  the `FAIL` it has already printed. The general form: **a first-occurrence marker is owned by the
-  first process that can print it**, so a new process that can print an existing marker's text has
-  to be kept from doing so.
+  open must make sure the parent outlives the child or closes first. Slice 7.2's `orphan` is the
+  case where the parent cannot: its grandchild may still be running when the battery has closed its
+  own copy, so the grandchild **closes the inherited descriptor before anything else** — a close
+  prints nothing, whoever is last. `fd.cloexec`'s child, on its failure path only, exits with what
+  it opened still open and does print a `freed=` line — beside the `FAIL` it has already printed.
+  The general form: **a first-occurrence marker is owned by the first process that can print it**,
+  so a new process that can print an existing marker's text has to be kept from doing so.
 - **Slice 7.2's six lines, and what moves each.** Five from the battery's last five probes and one
   from `init`, all before `kbd wait`, none needing the feeder or the dumper. Each mutation below was
   observed on 2026-12-27, fed and not typed; the full record is above each line in
@@ -606,17 +608,28 @@ A few properties of the checker matter when you're reading its output rather tha
   print joins the battery's set; a new exit code in a C program is checked against it by hand.
   **`orphan.zombie FAIL` has never been observed**: no mutation run makes a zombie answer signal 0
   or refuses that probe's forks.
-- **`proc.cap` takes a short count again, and that weakens nothing.** The count is `1 + p + depth`,
-  and one process the battery cannot wait for may still hold a slot when the chain is full:
-  `orphan`'s grandchild, `init`'s child by then. Locally it is long gone; on a slower runner, or
-  beside the demo stubs, which never block, nothing but the scheduler said so — a flake in a
-  blocking gate. So a count *short* of the pool is taken again, the poll included, up to
-  `CAP_ATTEMPTS` (5) times. A slot a slow process holds comes back; a leaked slot never does, so a
-  leak is short on every count and is reported after the fifth, with ` attempts=5` and the last
-  count's figures. A count over the pool, a failed link and a refused step are final at once. Each
-  count is some forty forks, waits and exits, every one a `SENDREC` that blocks its sender, so the
-  retry cannot starve the process it is waiting for. The general form: **retry only the one outcome
-  a not-yet-finished process can cause, and only where the defect gives that outcome every time.**
+- **`proc.cap` waits for the one holder it can name, and takes a short count again for the window
+  that leaves.** The count is `1 + p + depth`, and one process that is not the battery's child holds
+  a slot: `orphan`'s grandchild, `init`'s child by then. The `orphan` probe does not end until
+  `PM_KILL(its pid, 0)` answers `ESRCH`, so no *live* grandchild is there when the pool is counted,
+  on any host and beside any load. `ESRCH` says dead, though, not reaped. PM reaps it in the same
+  step as its exit whenever `init` is blocked in `PM_WAIT`, which is where `init` is but for the
+  moments it spends printing another stray child's `reaped` line; died in one of those, the
+  grandchild is a zombie in its slot until `init` waits again. For that window a count *short* of
+  the pool is taken again, the poll included, up to `CAP_ATTEMPTS` (5) times. A slot a zombie of
+  `init`'s holds comes back; a leaked slot never does, so a leak is short on every count and is
+  reported after the fifth, with ` attempts=5` and the last count's figures. A count over the pool,
+  a failed link and a refused step are final at once. Each count is some forty forks, waits and
+  exits, every one a `SENDREC` that blocks its sender, so the retry cannot starve `init`. **What
+  holds the wait is a pair of edited boots, not a marker** (2026-12-28): with the grandchild made to
+  send 300 more `PM_GETPID`s before it exits, the boot counts once (`proc.cap top depth=41
+  attempt=1`); with the battery's poll removed as well, three counts come out at `depth=40` before
+  `init`'s `reaped` line and the fourth passes. On an unedited local boot the poll's removal moves
+  nothing, the grandchild being long gone, and so does a middle process that hands over a pid nobody
+  has; one that hands over its own pid is `orphan FAIL pid got=<pid>`. The window the retry is left
+  for has not been produced. The general forms: **wait on the thing itself where it can be named — a
+  retry is for what is left**; and **retry only the one outcome a not-yet-finished process can
+  cause, and only where the defect gives that outcome every time.**
 - **The short stubs boot does not require `minix.rs init: reaped status=0xb`**, though that boot
   prints it. It is PID 1's second line and came 21.9 s into a boot whose last required line comes 9
   s in, under CI's 90 s on a runner last read at four times local. It is held by a mutation run on

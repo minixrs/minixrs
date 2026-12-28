@@ -777,11 +777,18 @@ minix.rs init: reaped status=0xa600
 # battery. Re-derived with tools/derive-fail-markers.sh.
 #   orphan FAIL         from the grandchild: `ppid=<n>` -- after 10 000
 #                       answers its parent was still <n>, the dead middle
-#                       process's pid (a PM that does not reparent) -- and
-#                       `getpid rc=`; from the middle process `fork2 rc=`;
-#                       from the battery fork | wait | parent status=0x<hex>
-#                       (`0xab00`: a middle process whose own fork was
-#                       refused, which it has also said).
+#                       process's pid (a PM that does not reparent) --
+#                       `drop rc=` (the close of the descriptor it inherited)
+#                       and `getpid rc=`; from the middle process `fork2 rc=`
+#                       and `pid-write rc=`; from the battery open | fork |
+#                       wait | parent status=0x<hex> (`0xab00`: a middle
+#                       process whose own step failed, which it has also
+#                       said) | pid-seek | `pid-read rc=` (the read was not
+#                       four bytes) | `pid got=<n>` (no forked process's pid,
+#                       or the middle process's own) | close | `gone rc=<n>`
+#                       (`rc=0`: the grandchild still live after 40 000
+#                       PM_KILL(pid, 0); else PM's answer that was neither OK
+#                       nor ESRCH) | restore | restore-close.
 #   orphan.zombie FAIL  from the middle process: `fork2 rc=` and `kill rc=`
 #                       (`rc=0`: the grandchild never became a zombie); from
 #                       the battery fork | wait | parent status=0x<hex>.
@@ -809,13 +816,16 @@ minix.rs init: reaped status=0xa600
 #                       write> rc=<n> depth=<d>`, so one cause gives two
 #                       lines. From the battery also poll | fork | wait.
 #
-# Seen on mutated boots (2026-12-27; tests/qemu-boot.expected has each):
-# `orphan FAIL ppid=42`, `pid.fresh FAIL reused got=19`, `vm.brk FAIL brk
-# rc=0`, `proc.cap FAIL slots=43 proofs=2 depth=40 attempts=5`, `proc.cap
-# FAIL slots=42 proofs=2 depth=39 attempts=5`, `proc.cap FAIL fork rc=-22
-# depth=9` and `proc.cap FAIL link status=0xf100`. A count over 44 has not
+# Seen on mutated boots (2026-12-27 and -28; tests/qemu-boot.expected has
+# each): `orphan FAIL ppid=42`, `orphan FAIL pid got=42`, `pid.fresh FAIL
+# reused got=19`, `vm.brk FAIL brk rc=0`, `proc.cap FAIL slots=43 proofs=2
+# depth=40 attempts=5`, `proc.cap FAIL slots=42 proofs=2 depth=39
+# attempts=5`, `proc.cap FAIL fork rc=-22 depth=9` and `proc.cap FAIL link
+# status=0xf100`. A count over 44 has not
 # been seen, and `orphan.zombie FAIL` HAS NOT BEEN SEEN either: none of the
 # mutations run makes a zombie answer signal 0 or refuses that probe's forks.
+# Nor has `orphan FAIL gone`: a PM that does not reparent still ends the
+# grandchild, and the battery's 40 000 questions outlasted its 10 000.
 minix.rs battery: orphan FAIL
 minix.rs battery: orphan.zombie FAIL
 minix.rs battery: pid.fresh FAIL

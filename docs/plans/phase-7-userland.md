@@ -547,6 +547,23 @@ reparenting — and `set_brk` ignoring `mmap` regions are paid.
 | worker fallback (no C toolchain), fed and typed | `gpu` 305 of 337: 32 missing, none forbidden | `typed=yes scrolled=yes` | 24.3 s                     |
 | SDK flavour (`musl=ff8769aa`), fed and typed    | `gpu` 316 of 337: 17 missing, 4 forbidden    | `typed=yes scrolled=yes` | 22.3 s                     |
 
+**Run again on 2026-12-28**, after the trail fix round changed the `orphan` probe (the battery now
+waits for its grandchild; the spec's §7, item 24) — the tree as committed at `f1c6f106` with that
+round's marker commentary, the same machine and flavour, one boot at a time, load average 1.8 to 5.7
+(12 at the start of the 720 s boot, which followed the short stubs boot at once):
+
+| Boot                                          | Checker                                     | Screen                   | To the last required line  |
+| --------------------------------------------- | ------------------------------------------- | ------------------------ | -------------------------- |
+| default, fed and typed                        | `gpu` 337 of 337; fails `ramfb` on 3 + 6    | `typed=yes scrolled=yes` | 26.3 s (24.7 s on a rerun) |
+| reboot of its image                           | `reboot` 7 of 7                             | —                        | 8.3 s                      |
+| `MINIXRS_FB=ramfb`, fed and typed             | `ramfb` 338 of 338; fails `gpu` on 7 + 2    | `typed=yes scrolled=yes` | 25.1 s                     |
+| `--features boot-stubs`, short                | `stubs` 163 of 163                          | —                        | 8.8 s                      |
+| `--features boot-stubs`, fed and typed, 720 s | `gpu` but for `[idle] wake ok`; `stubs` 163 | `typed=yes scrolled=yes` | 520.2 s                    |
+
+`proc.cap top depth=41 attempt=1` on every default-machine boot of that table and `depth=42
+attempt=1` on the stubs-on full boot: one count each. The worker-fallback and SDK rows were not run
+again; the round changed no C and no line of either flavour's.
+
 Every screen check passed at its first look. All four marker totals are now observed: 337, 338, 7
 and 163. The two red rows are by design and are 7.1's, line for line — the same thirty-two and the
 same seventeen and four ([`ci.md`](../conventions/ci.md#the-sdk-flavor-has-zero-ci-coverage)); the
@@ -560,15 +577,22 @@ reaped by the time the rotation ends), where every other boot of the table print
 attempt=1`. The five probes took 20.4 s of that boot (`fds ok` at 490.9 s, `proc.cap ok` at 511.3 s)
 against 0.04 s of the default one, and the boot reached its last line 25 s later than 7.1's 493.8 s.
 No forbidden line, no `rx overflow`, and six `SYS_FORK`, seven `SYS_EXIT` and six `SYS_PRIVCTL`
-lines, as on a default boot: no recount, so no further sampled line. **What it did not show is the
-undrained console**: the dumper types nothing after the battery ends, so nothing was left in TTY's
-ring for `init` not to read.
+lines, as on a default boot: no recount, so no further sampled line. **The 2026-12-28 boot of it**,
+with the battery waiting for the orphan: `reaped status=0xb` 22.2 s in, `fds ok` at 488.2 s, `orphan
+ok ppid=1` at 491.2 s and `reaped status=0xa500` at 491.6 s, `orphan.zombie ok` — the battery past
+its wait — at 493.8 s, `proc.cap top depth=42 attempt=1` and `proc.cap ok` at 512.5 s: 24.3 s for
+the five probes, and `battery ok` at 520.2 s. The same sampled-line counts, no forbidden line, no
+`rx overflow`. **What it did not show is the undrained console**: the dumper types nothing after the
+battery ends, so nothing was left in TTY's ring for `init` not to read.
 
 **At rest.** After `minix.rs init: battery ok` the default boot went from `[ipc 32500]` to `[ipc
 33000]` in 26.8 s — **18.7 IPC/s** (18.5 on the rerun; 17.8 on the ramfb boot) — where the boots
 before the probes existed went from `[ipc 30900]` to `[ipc 31500]` in about 34 s, 17.6 IPC/s: the
 same rate, on a counter the probes moved up by some 1,500. The stubs-on full boot is never at rest,
-by design: 80,100 IPC/s after its `battery ok`, the stubs' own.
+by design: 80,100 IPC/s after its `battery ok`, the stubs' own. On 2026-12-28, with the orphan's
+wait in: `[ipc 32800]` to `[ipc 33300]` in 26.6 s, **18.8 IPC/s** (17.9 on the rerun, 18.0 on the
+ramfb boot) — the same rate, on a counter the wait moved up by some 200 — and 81,200 on the stubs-on
+full boot.
 
 **Mutations** — the full list, with what each moved, is in the spec's §3 and above each marker in
 `tests/qemu-boot.expected` and `.forbidden`. Three did not move what the spec predicted: a PM that
@@ -583,6 +607,23 @@ longer ending the waiting). **No marker moved** — 337 of 337, both screen verd
 25.0 s — and the rate after `battery ok` went from 18.7 IPC/s to **87,900** (3,077,200 IPC in 35.0
 s). One host test fails under it, `no_child_left_ends_the_waiting`. The file was restored from its
 snapshot, byte-identical, and the restored tree booted again: 337 of 337, 18.5 IPC/s.
+
+**The trail fix round's mutations, 2026-12-28**, each fed and not typed on the default boot,
+restored from a snapshot and the tree proved restored (the spec's §3 has the row):
+
+| Mutation                                                 | What moved                                                                                                         |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| PM's `terminate` skips `orphan` (re-run)                 | as before: `orphan FAIL ppid=42`, both orphan lines missing, `proc.cap FAIL slots=42 proofs=2 depth=39 attempts=5` |
+| the middle process writes its own pid                    | `orphan FAIL pid got=42`, nothing else                                                                             |
+| the middle process writes a pid nobody has               | **nothing**                                                                                                        |
+| the battery's `PM_KILL` poll removed                     | **nothing**                                                                                                        |
+| the grandchild slowed by 300 `PM_GETPID`s, poll in place | nothing: `proc.cap top depth=41 attempt=1`                                                                         |
+| the grandchild slowed, poll removed                      | no marker: `depth=40` on attempts 1 to 3, `reaped status=0xa500`, `depth=41 attempt=4`, `proc.cap ok`              |
+| the grandchild keeps its inherited descriptor            | **nothing**                                                                                                        |
+| the grandchild slowed and keeping the descriptor         | no marker; a fourth `[diag vfs] pm-exit freed=1` in the log, at its exit                                           |
+
+No host test fails under any of them. The restored tree booted fed and typed: 337 of 337, `typed=yes
+scrolled=yes`, `battery ok` at 24.7 s, `proc.cap top depth=41 attempt=1`.
 
 **Open debts.**
 
@@ -630,9 +671,13 @@ snapshot, byte-identical, and the restored tree booted again: 337 of 337, 18.5 I
     heap's end, a heap that had passed the cursor and then shrank puts the next mapping on those
     pages, and `mmap` hands back memory that is not zero. musl never lowers the break and no program
     here does. Owner: the slice that next touches VM.
-14. **`proc.cap`'s recount has not been seen on an unedited boot.** Every boot of the definition of
-    done counted once, the stubs-on full boot included; the retry path was observed only with the
-    orphan made slow on purpose (the plan's ledger, task 6b).
+14. **`proc.cap`'s recount has not been seen on an unedited boot, and the window it is kept for has
+    not been produced at all** (ruling 31). Since the trail fix round the `orphan` probe waits until
+    PM holds no live process for its grandchild, so the recount covers one state only: the
+    grandchild dead and not yet reaped, `init` having been between two waits when it died. No boot
+    here has a stray child for `init` to be printing about at that moment. The retry path itself was
+    observed only on edited builds — the grandchild made slow and the battery's wait removed (the
+    plan's ledger, task 6b and the trail fix round).
 15. **The exit codes of `worker`, `hello`, `fileio` and `bigprog` are held apart from the probes' by
     reading.** The battery's `const` assertion pins its own codes; a host test reads `fds.c`,
     `spawn.c` and the `argc` the boot gives `args`, every `#define` of them by name. `args` exits
@@ -642,13 +687,23 @@ snapshot, byte-identical, and the restored tree booted again: 337 of 337, 18.5 I
     battery has been judged, any answer that is not a pid — a failed trap or an errno other than
     `ECHILD` as much as `ECHILD` itself — ends the waiting in silence. A PM that started refusing
     `init`'s waits there would leave later orphans unreaped and print nothing.
-17. **The poll bounds of `orphan` and `orphan.zombie` are scheduler-dependent** (ruling 22), in the
-    way ruling 23 removed for `proc.cap`: 10,000 tries is a count of requests, not a time, and a
-    host slow enough prints a `FAIL` at the bound with nothing wrong in PM. On the stubs-on full
-    boot — beside stubs that never block — the five probes took 20.4 s and passed.
+17. **The poll bounds of `orphan` and `orphan.zombie` are scheduler-dependent** (rulings 22 and 34):
+    10,000 tries — and the battery's 40,000 for the orphan to be gone — is a count of requests, not
+    a time, and a host slow enough prints a `FAIL` at the bound with nothing wrong in PM. On the
+    stubs-on full boot — beside stubs that never block — the five probes took 20.4 s and passed
+    (24.3 s with the battery's wait in).
 18. **The `mmap`-above-the-heap rule has host tests and no boot marker.** `vm.brk ok` proves the
     refusal only; a VM whose `mmap` bumps from the cursor alone fails tests in `region.rs` and moves
     no line of any boot (the spec's §3 row).
+19. **Nothing on a boot holds the `orphan` probe's hand-over or its wait.** A middle process that
+    writes a pid nobody has, and a battery that does not ask at all, each pass every marker on a
+    local boot; the wait shows only with the grandchild slowed, as one count where there were four.
+    The grandchild's close of its inherited descriptor is the same: without it a slow grandchild's
+    exit prints a fourth `[diag vfs] pm-exit freed=1`, which no list counts. `orphan FAIL gone` has
+    never been observed.
+20. **No test pins the image and stack figures the docs quote for the ceiling of 64** (ruling 33):
+    VM's seven-page table and the 4 MiB of eager stacks. The trail fix round dropped the three tests
+    that re-checked them; the pool's size is pinned once, by the battery's `FORK_POOL == 44`.
 
 ## Debt assignment
 

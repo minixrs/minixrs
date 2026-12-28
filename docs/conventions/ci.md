@@ -473,26 +473,30 @@ whole-project picture.
   s** into the ramfb boot, the screen check passing at its first look 25 s in; the reboot's `persist
   gen=1` at **8.4 s** and the stubs boot's last required line at **8.8 s**. The battery's five
   identity probes — forty-seven more forks, forty-one of them one chain — take 0.04 s. No timeout
-  moved. **The signature of a timeout that is too tight**: a full boot whose markers are missing
-  from some point to the end, with `minix.rs battery: kbd wait` present, `minix.rs init: battery ok`
-  missing, and the dumper "still running when the boot ended" — a boot stopped in the middle of its
-  typing. Suspect the budget before a regression, and raise the boot's timeout, its
-  `FEED_CONSOLE_CEILING` (the timeout plus 100) and `timeout-minutes` together. A stubs-on *full*
-  boot is no CI boot and keeps the old shape: it is the slow one, and the figures before this
-  paragraph are still what to compare it with. Two mechanical notes: `git stash` does **not** give
-  you the "before" once the slice is committed on a branch — detach to the merge base, and stash
-  only the doc edits so `target/` and `target/musl-sysroot` survive and the two boots differ in
-  nothing but the code. And build (`cargo build`) before the timed `cargo run`, or the rebuild lands
-  inside the timeout and is counted in the seconds read. A third, which has already cost one
-  silently-wrong measurement: **`$MINIXRS_SDK` does not persist across separate shell invocations**,
-  so setting it in one command and booting in another measures the **SDK** flavour, not the musl one
-  the number is defined against. Confirm the flavour from the installed `hello`'s size, the `len=`
-  on the log's `name=hello` line — 128,536 musl and 34,048 SDK as read on 2026-12-22, and in the
-  fallback whatever `len=` the same log's `name=worker` line carries (14,904 that day, 14,992 on
-  2026-12-27); the installed file is the stripped one since pre-Phase-7 chunk 7, and the numbers
-  move with the toolchain — rather than trusting the build warning. A boot-time selftest that reads
-  a **configuration-dependent** file is the usual culprit: prefer `/etc/pattern` (40 KiB in every
-  config, so its count is assertable too) over `/bin/hello`, whose size is a property of the flavour
+  moved. Nor did the trail fix round of 2026-12-28, which made the battery wait for the orphan
+  probe's grandchild (load average 1.8 to 5.7): **26.3 and 24.7 s** into two default boots and
+  **25.1 s** into the ramfb boot, the reboot's line at **8.3 s**, the stubs boot's last at **8.8
+  s**, the five probes 0.05 s. **The signature of a timeout that is too tight**: a full boot whose
+  markers are missing from some point to the end, with `minix.rs battery: kbd wait` present,
+  `minix.rs init: battery ok` missing, and the dumper "still running when the boot ended" — a boot
+  stopped in the middle of its typing. Suspect the budget before a regression, and raise the boot's
+  timeout, its `FEED_CONSOLE_CEILING` (the timeout plus 100) and `timeout-minutes` together. A
+  stubs-on *full* boot is no CI boot and keeps the old shape: it is the slow one, and the figures
+  before this paragraph are still what to compare it with. Two mechanical notes: `git stash` does
+  **not** give you the "before" once the slice is committed on a branch — detach to the merge base,
+  and stash only the doc edits so `target/` and `target/musl-sysroot` survive and the two boots
+  differ in nothing but the code. And build (`cargo build`) before the timed `cargo run`, or the
+  rebuild lands inside the timeout and is counted in the seconds read. A third, which has already
+  cost one silently-wrong measurement: **`$MINIXRS_SDK` does not persist across separate shell
+  invocations**, so setting it in one command and booting in another measures the **SDK** flavour,
+  not the musl one the number is defined against. Confirm the flavour from the installed `hello`'s
+  size, the `len=` on the log's `name=hello` line — 128,536 musl and 34,048 SDK as read on
+  2026-12-22, and in the fallback whatever `len=` the same log's `name=worker` line carries (14,904
+  that day, 14,992 on 2026-12-27); the installed file is the stripped one since pre-Phase-7 chunk 7,
+  and the numbers move with the toolchain — rather than trusting the build warning. A boot-time
+  selftest that reads a **configuration-dependent** file is the usual culprit: prefer `/etc/pattern`
+  (40 KiB in every config, so its count is assertable too) over `/bin/hello`, whose size is a
+  property of the flavour
 - **Check the host before believing a budget reading.** A wall-clock reading moves with the host's
   load directly, so note the load average beside it and read each boot twice. A byte fraction — the
   method until pre-Phase-7 chunk 6, and still the one for a stubs-on full boot — is a position in a

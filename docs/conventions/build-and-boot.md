@@ -77,7 +77,9 @@ cargo kernel-aarch64
 # under `timeout 720`, it reached the line 493.8 s in and the first look
 # passed at 493 s; the same day, with slice 7.2's five identity probes after
 # those, again under `timeout 720`, 519.0 s in, the first look passing at
-# 519 s -- the probes' forty-seven forks take 20 s beside the stubs), and
+# 519 s -- the probes' forty-seven forks take 20 s beside the stubs; on
+# 2026-12-28, with the battery waiting for the orphan probe's grandchild,
+# 520.2 s in, the first look at 519 s and the probes taking 24 s), and
 # what moved a boot's length before chunk 6 moves that one still -- the C
 # programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
 # in-tree musl, all of it read through MFS and VFS) and the root backend (a

@@ -712,16 +712,22 @@ line is under [Markers](./testing-and-markers.md#markers); the rules they were w
 - **A poll for another process's progress is bounded.** The grandchild asks `PM_GETPID` until its
   parent is pid 1, and `orphan.zombie`'s middle process asks `PM_KILL(child, 0)` until `ESRCH`, each
   at most `IDENTITY_POLL_TRIES` (10 000) times: a PM that never obliges costs a `FAIL` line, not a
-  process spinning for the rest of the boot.
+  process spinning for the rest of the boot. The battery's own poll for `orphan`'s grandchild to be
+  gone is bounded at four times that (`ORPHAN_GONE_TRIES`), so that the watcher outlasts the process
+  it watches.
 - **Fill a pool with waiters, not with spinners, readers or zombies.** `proc.cap`'s chain is
   processes each blocked in `PM_WAIT` for the next: every link alive, none runnable. Spinners starve
   the boot; console readers collide on VFS's one waiter; zombies hold PM's slot and exercise no
   other server's row.
 - **An exact count needs every other holder accounted for or waited out.** The battery polls its
-  proof children with `WNOHANG` and counts the unreaped ones. The one holder it cannot wait for is
-  the orphan's grandchild, and that is what `proc.cap`'s retry is for: the rule — which outcome is
-  taken again, how often, and why that weakens nothing — is under
-  [Markers](./testing-and-markers.md#markers).
+  proof children with `WNOHANG` and counts the unreaped ones. The one holder that is not its child,
+  the orphan's grandchild, it waits out by pid: the middle process, which got the pid from its
+  `fork`, writes it through a descriptor it inherited from the battery, and the battery reads it
+  back and asks `PM_KILL(pid, 0)` until `ESRCH`. **A pid crosses a fork upwards through a shared
+  open file**, there being no pipe yet; the grandchild closes its inherited copy first, by the
+  descriptor rule under [Markers](./testing-and-markers.md#markers). `ESRCH` says dead, not reaped,
+  and `proc.cap`'s retry is for the difference: the rule — which outcome is taken again, how often,
+  and why that weakens nothing — is under [Markers](./testing-and-markers.md#markers).
 - **A line written while the whole pool is blocked is a whole line.** The deepest link writes
   `proc.cap top depth=<d> attempt=<n>` — not a byte, which would be glued to the battery's next
   line. That line is not a marker; [Markers](./testing-and-markers.md#markers) has the rule and the

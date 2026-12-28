@@ -2540,14 +2540,25 @@ minix.rs battery: fds ok
 # other proof: a probe that fails prints `<probe> FAIL ...` (forbidden) and
 # the battery goes on to its end.
 
-# An orphan is handed to init (spec Y1, Y2). The battery forked a middle
-# process, which forked a grandchild and exited; the battery reaped the middle
-# process by pid. The GRANDCHILD printed this, once PM_GETPID answered that its
-# parent was pid 1 -- it asks in a loop, because it may run before the middle
-# process has reached PM with its exit. ppid=1 is formatted from PM's answer.
-# So PM names a process's parent by pid and rewrites it when the parent dies:
-# a PM that kept the dead parent's SLOT answers the dead pid for ever (and,
-# once the slot is forked into again, a stranger's).
+# An orphan is handed to init (spec Y1, Y2). The battery opened /etc/scratch
+# and forked a middle process, which forked a grandchild, wrote the
+# grandchild's pid through the descriptor it had inherited and exited; the
+# battery reaped the middle process by pid. The GRANDCHILD printed this, once
+# PM_GETPID answered that its parent was pid 1 -- it asks in a loop, because
+# it may run before the middle process has reached PM with its exit. ppid=1
+# is formatted from PM's answer. So PM names a process's parent by pid and
+# rewrites it when the parent dies: a PM that kept the dead parent's SLOT
+# answers the dead pid for ever (and, once the slot is forked into again, a
+# stranger's).
+#
+# THE BATTERY DOES NOT GO ON UNTIL THE GRANDCHILD IS GONE. It read the pid
+# back through its own descriptor and asked PM_KILL(pid, 0) until the answer
+# was ESRCH -- no live process has the pid -- because the grandchild holds a
+# fork slot and `proc.cap`, below, counts the pool to the last one. (The
+# grandchild closed its inherited copy of the descriptor first: its exit must
+# not be the one that drops the file's last reference, which would print
+# fileio's `[diag vfs] pm-exit freed=1`.) The pid's four bytes are truncated
+# away again before the probe ends.
 #
 # What it does not prove: that anything can then REAP the orphan -- that is
 # the next line.
@@ -2561,7 +2572,27 @@ minix.rs battery: fds ok
 # the one spec section 3 predicted, because
 # that PM frees no zombie orphan either -- this probe's grandchild and
 # `orphan.zombie`'s each hold a slot for good. `orphan.zombie ok`, `pid.fresh
-# ok` and `vm.brk ok` printed.
+# ok` and `vm.brk ok` printed. Run again on 2026-12-28 with the battery's
+# wait for the grandchild in place: the same lines, to the digit. The wait
+# ended in ESRCH, the grandchild being a zombie nobody reaps there.
+#
+# The hand-over and the wait, mutated the same way (2026-12-28):
+#
+#   * the middle process writes ITS OWN pid: `orphan FAIL pid got=42`, after
+#     this line and init's -- the battery refuses a pid that is the process
+#     it has just reaped. Nothing else moved.
+#   * the middle process writes a pid nobody has (the grandchild's plus one):
+#     NOTHING MOVED. PM_KILL answers ESRCH at once, the battery goes on, and
+#     the grandchild had exited anyway.
+#   * the battery's PM_KILL poll removed: NOTHING MOVED on this machine, for
+#     the same reason. What the poll is for shows only with the grandchild
+#     made slow, 300 more PM_GETPIDs before its exit: with the poll,
+#     `proc.cap top depth=41 attempt=1`; without it, `depth=40` for attempts
+#     1, 2 and 3, init's `reaped status=0xa500`, then `depth=41 attempt=4`.
+#   * the grandchild keeps its inherited descriptor: NOTHING MOVED, and with
+#     the grandchild slow as well, still no marker -- but a FOURTH `[diag vfs]
+#     pm-exit freed=1` in the log, at the grandchild's exit, where a boot has
+#     fileio's three. No list counts those lines.
 minix.rs battery: orphan ok ppid=1
 
 # init reaps the orphan (spec Y4), and this is init's line, not the battery's:
@@ -2580,11 +2611,13 @@ minix.rs battery: orphan ok ppid=1
 # line is the orphan's whole path: reparented, a zombie of init's at its
 # death, the wake, the reap.
 #
-# It is printed between the battery's lines, by another process, and NOTHING
-# ORDERS IT against them: in the boots read for this file it follows `orphan
-# ok ppid=1` at once and precedes `orphan.zombie ok`. It must come before
-# `kbd wait` for the typed look's silence to hold, and it does by some forty
-# forks.
+# It is printed between the battery's lines, by another process. The battery
+# does not start `orphan.zombie` until PM has ended the grandchild, and PM
+# answered init's wait in that same step, so init has only this line left to
+# write; NOTHING ORDERS THE WRITE ITSELF against the battery's next lines. In
+# the boots read for this file it follows `orphan ok ppid=1` at once and
+# precedes `orphan.zombie ok`. It must come before `kbd wait` for the typed
+# look's silence to hold, and it does by some forty forks.
 #
 # THE STATUS IS ASSERTED WHOLE, and is exactly four hex digits: `0xa500`
 # cannot be matched by another child's line. A stubs-on boot's init also
@@ -2667,28 +2700,34 @@ minix.rs battery: vm.brk ok
 #
 # A COUNT THAT COMES OUT SHORT IS TAKEN AGAIN, the poll included, up to five
 # times in all (CAP_ATTEMPTS), and this line is printed by the first count
-# that is 44. One process the battery cannot wait for may still hold a slot
-# when the chain is full: `orphan`'s grandchild, init's child by then, which
-# has to be scheduled a few times more before it has exited. Locally it is
-# long gone (`attempt=1` in every boot read); on a slower host, or beside the
-# demo stubs, which never block, nothing but the scheduler said so. A slot
-# held that way comes back and a leaked one does not, so a leak is short on
-# all five counts and only then reported, with the last count's figures. A
+# that is 44. It is a backstop for one window. The one process that holds a
+# slot and is not the battery's child is `orphan`'s grandchild, and that
+# probe does not end until PM holds no live process for it (its own
+# commentary, above). Dead is not reaped, though: PM reaps it in the step
+# that ends it when init is blocked in PM_WAIT, and init is, but for the
+# moments it spends printing another stray child's line. Died in one of
+# those, the grandchild is a zombie in its slot until init waits again. A
+# slot held that way comes back and a leaked one does not, so a leak is short
+# on all five counts and only then reported, with the last count's figures. A
 # count OVER 44, a link that failed and a refused step are not taken again.
 # Each count is some forty forks, waits and exits, every one a SENDREC that
-# blocks its sender, so the retry cannot starve the process it waits for.
+# blocks its sender, so the retry cannot starve init.
 #
-# Observed (2026-12-27) with the grandchild made to send 300 more PM_GETPIDs
-# before it exits: `proc.cap top depth=40` for attempts 1, 2 and 3, then
-# init's `reaped status=0xa500`, then `proc.cap top depth=41 attempt=4` and
-# this line.
+# `attempt=1` in every boot read, the stubs-on full boot included. The second
+# count has been seen only on edited builds: with the battery's wait for the
+# grandchild removed and the grandchild made to send 300 more PM_GETPIDs
+# before it exits (2026-12-27, and again 2026-12-28), `proc.cap top depth=40`
+# for attempts 1, 2 and 3, then init's `reaped status=0xa500`, then `proc.cap
+# top depth=41 attempt=4` and this line. THE WINDOW ITSELF -- an init caught
+# between two waits -- HAS NOT BEEN PRODUCED.
 #
 # 44 is formatted from NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS), the
 # kernel-shared constants, and a const assertion pins it. The stubs' slots,
 # 16-19, lie below the pool and are reserved whether or not the stubs are
 # built, so the figure is due on a stubs-on full boot too, and that boot
-# printed it (2026-12-27: `proc.cap top depth=42 attempt=1`, then this line
-# -- one proof child unreaped there, where the default boot has two).
+# printed it (2026-12-27 and 2026-12-28: `proc.cap top depth=42 attempt=1`,
+# then this line -- one proof child unreaped there, where the default boot
+# has two).
 #
 # EXACT TO THE SLOT, so three things ride on it:
 #

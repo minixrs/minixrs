@@ -1439,19 +1439,28 @@ five probes fork, the last until PM refuses — the battery proves
 (slice 7.2). Five probes by raw IPC, a line each, a failed one reported (`<probe> FAIL <step> …`,
 fd 2) and stepped over. A sixth line comes from init.
 
-1. **`orphan`.** The battery forks a middle process, which forks a grandchild and exits at once; the
-   battery reaps the middle process by pid. The grandchild asks `PM_GETPID` until its parent is pid
-   1 — in a loop, bounded at 10 000 tries, because it may get to ask before the middle process has
-   reached PM with its exit — prints `minix.rs battery: orphan ok ppid=1`, and exits with the code
-   `0xa5`. It is no child of the battery's, which can neither wait for it nor learn its pid. What
-   collects it is init, and init's line is the second half of the proof:
+1. **`orphan`.** The battery opens `/etc/scratch` and forks a middle process, which forks a
+   grandchild, writes the grandchild's pid through the descriptor it inherited, and exits; the
+   battery reaps the middle process by pid. The grandchild closes its copy of the descriptor, asks
+   `PM_GETPID` until its parent is pid 1 — in a loop, bounded at 10 000 tries, because it may get to
+   ask before the middle process has reached PM with its exit — prints `minix.rs battery: orphan ok
+   ppid=1`, and exits with the code `0xa5`. It is no child of the battery's, which cannot wait for
+   it. What collects it is init, and init's line is the second half of the proof:
 
    ```text
    minix.rs battery: orphan ok ppid=1
    minix.rs init: reaped status=0xa500
    ```
 
-   Two processes print those and nothing orders the second against the battery's next lines.
+   **The battery does not go on until the grandchild is gone.** It reads the pid back through its
+   own descriptor and asks `PM_KILL(pid, 0)` until the answer is `ESRCH` — no live process has the
+   pid — bounded at 40 000 questions (`orphan FAIL gone rc=0` at the bound). The grandchild holds a
+   fork slot, and probe 5 counts the pool to the last one. With init blocked in `PM_WAIT`, PM reaps
+   the grandchild in the same step that ends it — the zombie, the orphans and the answer to the
+   waiting parent are one stretch of `terminate` — so when the battery reads `ESRCH` the slot is
+   free. One window is left: an init that is between two waits, printing another stray child's line,
+   is not blocked, and the grandchild is then a zombie in its slot until init waits again. Probe 5's
+   second count is for that.
 2. **`orphan.zombie`.** A middle process forks a grandchild that exits at once with the code `0xa6`,
    does **not** wait for it, asks `PM_KILL(grandchild, 0)` until the answer is `ESRCH` — which is a
    zombie — and then exits. `minix.rs battery: orphan.zombie ok` says only that a process died with
@@ -1493,11 +1502,11 @@ fork with its own errno, which the link reports (`proc.cap FAIL fork rc=<n> dept
 battery's `proc.cap FAIL link status=0xf100`).
 
 **A count that comes out short is taken again**, the poll included, up to five times
-(`CAP_ATTEMPTS`). The reason is `orphan`'s grandchild: it is init's by then, the battery cannot wait
-for it, and nothing but the scheduler says it has exited by the time the chain is full. A slot held
-that way comes back; a leaked slot never does, so a leak is short on all five counts and only then
-reported, with ` attempts=5`. A count *over* the pool, a link's failure and a refused step are final
-at once.
+(`CAP_ATTEMPTS`). It is a backstop for the one window probe 1 leaves: `orphan`'s grandchild dead but
+not yet reaped, because init was printing a line and not waiting when it died. A slot held that way
+comes back at init's next wait; a leaked slot never does, so a leak is short on all five counts and
+only then reported, with ` attempts=5`. A count *over* the pool, a link's failure and a refused step
+are final at once.
 
 A failed probe does not change the battery's exit status, as no proof's failure does: its `FAIL`
 line is what fails the boot. The battery's **own** exit codes are pinned by a `const` assertion
