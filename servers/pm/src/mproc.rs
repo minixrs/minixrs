@@ -25,10 +25,18 @@
 //! ([`INIT_PID`]) and frees its zombie ones ([`orphan_in`]), so no entry is
 //! left naming a pid that is gone.
 //!
+//! **A fork's pid comes from a counter that only steps forward**
+//! ([`Table::next_pid`], [`alloc_pid_in`]): each fork takes the next pid no
+//! entry holds, up to [`PID_MAX`] and then round to 2 again. So the pid of a
+//! process that has been reaped is not the next fork's, and names nobody
+//! until the counter has gone all the way round.
+//!
 //! Table shape follows `vm/region.rs` / `ds/registry.rs`: a fixed-capacity
 //! `UnsafeCell` static behind a `#[repr(transparent)]` newtype, with all
 //! logic in pure `*_in` helpers that carry the host unit tests; the thin
-//! wrappers reaching the static are the only `unsafe`.
+//! wrappers reaching the static are the only `unsafe`. The entries and the
+//! pid counter are one value, [`Table`], in that one cell: one borrow reaches
+//! both.
 //!
 //! ## Decide, then do (pre-Phase-7 chunk 8)
 //!
@@ -110,6 +118,22 @@ const PM_PID: i32 = 0;
 /// a live process whose own parent died.
 pub const INIT_PID: i32 = 1;
 
+/// The highest pid a process can have — MINIX's `NR_PIDS`. PM-local: no
+/// message, header or C program names it, and musl's `pid_t` is an `int` with
+/// no bound of its own. The pid counter runs up to this and then wraps to
+/// [`FIRST_COUNTED_PID`] ([`pid_after`]).
+pub const PID_MAX: i32 = 30_000;
+/// Where the pid counter wraps to: the lowest pid it can hand out, one past
+/// `init`'s (MINIX wraps to `INIT_PID + 1` too). Pids 0 and 1 are PM's and
+/// `init`'s for the whole boot and are never candidates. In practice the boot
+/// servers hold the pids from here up for the whole boot as well, so a wrapped
+/// counter walks past them to the first pid nobody holds.
+const FIRST_COUNTED_PID: i32 = INIT_PID + 1;
+
+// The counter's cycle is not empty, and it starts above PM's and `init`'s
+// pids.
+const _: () = assert!(PM_PID < INIT_PID && FIRST_COUNTED_PID < PID_MAX);
+
 /// The `PM_WAIT` option bits PM accepts; any other bit is `EINVAL`.
 const WAIT_OPTIONS: i32 = PM_WAIT_WNOHANG | PM_WAIT_WUNTRACED | PM_WAIT_WCONTINUED;
 
@@ -143,6 +167,27 @@ impl MProc {
         exit_status: 0,
         wait_pid: WAIT_NONE,
         flags: 0,
+    };
+}
+
+/// PM's process table: the entries and the pid counter, one value so that one
+/// `UnsafeCell` holds both and one borrow reaches both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Table {
+    /// The entries, indexed by kernel proc number.
+    procs: [MProc; NR_MPROCS],
+    /// The pid the next fork is offered first ([`alloc_pid_in`]). Always in
+    /// `FIRST_COUNTED_PID..=PID_MAX`. It only steps forward: a pid is offered
+    /// again only after the counter has wrapped at [`PID_MAX`] and come round.
+    next_pid: i32,
+}
+
+impl Table {
+    /// Nothing seeded: every entry empty, the counter at the bottom of its
+    /// cycle. [`seed_in`] fills both.
+    const EMPTY: Self = Self {
+        procs: [MProc::EMPTY; NR_MPROCS],
+        next_pid: FIRST_COUNTED_PID,
     };
 }
 
@@ -218,7 +263,11 @@ pub enum KsigDecision {
 /// `boot-stubs` feature's state. `stubs` is a parameter rather than a `cfg` on
 /// the loop below so the host tests drive both arms whichever way the crate was
 /// built: the feature is off by default, and CI's test jobs build the default.
-fn seed_in(t: &mut [MProc; NR_MPROCS], stubs: bool) {
+///
+/// The pid counter is left one past the highest pid seeded, so a boot's first
+/// fork is given 16, or 20 when the stubs hold 16..=19.
+fn seed_in(table: &mut Table, stubs: bool) {
+    let t = &mut table.procs;
     let pm = PM_PROC_NR.get() as usize;
     let rs = RS_PROC_NR.get() as usize;
     let init = INIT_PROC_NR.get() as usize;
@@ -272,26 +321,35 @@ fn seed_in(t: &mut [MProc; NR_MPROCS], stubs: bool) {
     // slots (slots 16..=19 → pids 16..=19). Skipped entirely when the feature is
     // off — the default — leaving 16..=19 empty to match the stub-free kernel;
     // `FORK_POOL_BASE` (20) is unaffected.
-    if !stubs {
-        return;
+    if stubs {
+        for (slot, e) in t
+            .iter_mut()
+            .enumerate()
+            .skip(NR_BOOT_PROCS)
+            .take(NR_STUB_PROCS)
+        {
+            *e = MProc {
+                // The boot image took pids `0..NR_BOOT_PROCS`, one each, so
+                // the next free pid is the stub's slot number.
+                pid: slot as i32,
+                parent: INIT_PID,
+                endpoint: ep(slot),
+                exit_status: 0,
+                wait_pid: WAIT_NONE,
+                flags: MF_IN_USE,
+            };
+        }
     }
-    for (slot, e) in t
-        .iter_mut()
-        .enumerate()
-        .skip(NR_BOOT_PROCS)
-        .take(NR_STUB_PROCS)
-    {
-        *e = MProc {
-            // The boot image took pids `0..NR_BOOT_PROCS`, one each, so the
-            // next free pid is the stub's slot number.
-            pid: slot as i32,
-            parent: INIT_PID,
-            endpoint: ep(slot),
-            exit_status: 0,
-            wait_pid: WAIT_NONE,
-            flags: MF_IN_USE,
-        };
-    }
+
+    // The counter starts one past the highest pid seeded: 15 + 1 for the boot
+    // image alone, 19 + 1 with the stubs.
+    let highest = t
+        .iter()
+        .filter(|e| e.flags & MF_IN_USE != 0)
+        .map(|e| e.pid)
+        .max()
+        .unwrap_or(INIT_PID);
+    table.next_pid = pid_after(highest);
 }
 
 /// Look up `(pid, ppid)` for `slot`. `None` for out-of-range, unused, or dead
@@ -316,26 +374,81 @@ fn alloc_slot_in(t: &[MProc; NR_MPROCS]) -> Option<usize> {
     (FORK_POOL_BASE..NR_MPROCS).find(|&slot| t[slot].flags == 0)
 }
 
-/// Next pid to assign: one past the highest pid any current entry holds (live
-/// or zombie), so a pid is never reused while its predecessor is still around.
-/// Pids climb monotonically as long as the high-water entry persists; after the
-/// whole fork pool drains they may repeat — harmless, since the endpoint
-/// generation (not the pid) is what guards slot recycling.
-fn alloc_pid_in(t: &[MProc; NR_MPROCS]) -> i32 {
-    let max = t
-        .iter()
-        .filter(|e| e.flags != 0)
-        .map(|e| e.pid)
-        .max()
-        .unwrap_or(0);
-    max + 1
+/// The pid after `pid` in the counter's cycle `FIRST_COUNTED_PID..=PID_MAX`:
+/// `pid + 1`, and [`FIRST_COUNTED_PID`] (2) after [`PID_MAX`]. A `pid` outside
+/// the cycle — below 2, or above `PID_MAX` — also answers 2, so the result is
+/// always inside it and the addition cannot overflow.
+const fn pid_after(pid: i32) -> i32 {
+    if pid >= FIRST_COUNTED_PID && pid < PID_MAX {
+        pid + 1
+    } else {
+        FIRST_COUNTED_PID
+    }
 }
 
-/// Populate a freshly forked child at `slot`, returning its assigned pid. The
-/// caller passes the parent's **pid** and the generation-aware endpoint
-/// `SYS_FORK` handed back.
-fn set_child_in(t: &mut [MProc; NR_MPROCS], slot: usize, parent: i32, endpoint: Endpoint) -> i32 {
-    let pid = alloc_pid_in(t);
+/// True if `pid` may not be given to a new process: an in-use entry — **live
+/// or zombie** — holds it. A zombie's pid is still its parent's to `wait` for,
+/// so it counts; an empty slot's stored 0 does not.
+///
+/// **Slice 7.8 owes a second clause.** POSIX also forbids a new pid that is
+/// the id of a live process *group* (J2 in `docs/plans/phase-7-userland.md`):
+/// a group can outlive the process whose pid named it. `mproc` has no group id
+/// yet, so there is nothing to compare; the slice that adds one extends this
+/// function, which is the only place [`alloc_pid_in`] asks.
+fn pid_in_use_in(t: &[MProc; NR_MPROCS], pid: i32) -> bool {
+    t.iter().any(|e| e.flags & MF_IN_USE != 0 && e.pid == pid)
+}
+
+/// The first pid at or after `start`, in the counter's cycle, that `in_use`
+/// does not claim; `None` when it claims every one.
+///
+/// Each of the cycle's `PID_MAX - 1` candidates (2..=`PID_MAX`: 29 999) is
+/// asked about once, in order from `start` and wrapping at [`PID_MAX`]
+/// ([`pid_after`]), so the loop ends whatever `in_use` answers. A `start`
+/// outside the cycle is read as [`FIRST_COUNTED_PID`]. The predicate is a
+/// parameter so the host tests can fill the cycle, which no table of
+/// [`NR_MPROCS`] entries can.
+fn first_free_pid(start: i32, in_use: impl Fn(i32) -> bool) -> Option<i32> {
+    let mut pid = if (FIRST_COUNTED_PID..=PID_MAX).contains(&start) {
+        start
+    } else {
+        FIRST_COUNTED_PID
+    };
+    for _ in FIRST_COUNTED_PID..=PID_MAX {
+        if !in_use(pid) {
+            return Some(pid);
+        }
+        pid = pid_after(pid);
+    }
+    None
+}
+
+/// The pid for the next fork: [`Table::next_pid`], or the first pid after it
+/// that no entry holds ([`pid_in_use_in`]), wrapping past [`PID_MAX`] to 2.
+/// The counter is left at the successor of the pid returned — wrapped the same
+/// way — so the pid is not offered again until the counter has come all the
+/// way round, **whether or not the fork it was taken for goes on to succeed**:
+/// a pid taken and never given to a process is skipped, which costs nothing.
+///
+/// `None` when every pid in the cycle is held, and the counter is left where
+/// it was. With [`NR_MPROCS`] entries and 29 999 candidates that cannot
+/// happen; `fork` answers `EAGAIN` for it.
+fn alloc_pid_in(t: &mut Table) -> Option<i32> {
+    let pid = first_free_pid(t.next_pid, |pid| pid_in_use_in(&t.procs, pid))?;
+    t.next_pid = pid_after(pid);
+    Some(pid)
+}
+
+/// Populate a freshly forked child at `slot`. The caller passes the child's
+/// `pid`, taken from [`alloc_pid_in`]; the parent's **pid**; and the
+/// generation-aware endpoint `SYS_FORK` handed back.
+fn set_child_in(
+    t: &mut [MProc; NR_MPROCS],
+    slot: usize,
+    pid: i32,
+    parent: i32,
+    endpoint: Endpoint,
+) {
     t[slot] = MProc {
         pid,
         parent,
@@ -344,7 +457,6 @@ fn set_child_in(t: &mut [MProc; NR_MPROCS], slot: usize, parent: i32, endpoint: 
         wait_pid: WAIT_NONE,
         flags: MF_IN_USE,
     };
-    pid
 }
 
 /// Mark the live process in `slot` a zombie (terminated, awaiting reap),
@@ -440,7 +552,8 @@ fn is_child_of(e: &MProc, parent: i32) -> bool {
 }
 
 /// The slot of the **live** process with `pid`, or `None` for an unknown pid
-/// or a zombie's. Pids are unique among current entries ([`alloc_pid_in`]).
+/// or a zombie's — so `kill` of a zombie's pid, and of a reaped one, is
+/// `ESRCH`. Pids are unique among in-use entries ([`alloc_pid_in`]).
 fn slot_of_pid_in(t: &[MProc; NR_MPROCS], pid: i32) -> Option<usize> {
     t.iter().position(|e| is_live(e) && e.pid == pid)
 }
@@ -650,17 +763,18 @@ fn ksig_decide_in(t: &[MProc; NR_MPROCS], slot: usize, bitmap: u32) -> KsigDecis
     }
 }
 
-/// `UnsafeCell`-wrapped static table. See the module note for the
-/// single-mutator invariant that makes the `Sync` impl sound.
+/// `UnsafeCell`-wrapped static [`Table`] — the entries and the pid counter
+/// together. See the module note for the single-mutator invariant that makes
+/// the `Sync` impl sound.
 #[repr(transparent)]
-struct Table(UnsafeCell<[MProc; NR_MPROCS]>);
+struct TableCell(UnsafeCell<Table>);
 
 // SAFETY: PM is a single-threaded EL0 process with no interrupt handlers of
 // its own; the table is only ever accessed from PM's straight-line SEF
 // init + receive loop, so there is never concurrent access.
-unsafe impl Sync for Table {}
+unsafe impl Sync for TableCell {}
 
-static TABLE: Table = Table(UnsafeCell::new([MProc::EMPTY; NR_MPROCS]));
+static TABLE: TableCell = TableCell(UnsafeCell::new(Table::EMPTY));
 
 /// Seed the global table from the boot-image constants — with the demo stubs
 /// only when this PM was built with `boot-stubs`, which `kernel/build.rs` passes
@@ -676,7 +790,7 @@ pub fn seed() {
 pub fn getpid(slot: usize) -> Option<(i32, i32)> {
     // SAFETY: single-mutator invariant (module note); shared read, no live `&mut`.
     let t = unsafe { &*TABLE.0.get() };
-    getpid_in(t, slot)
+    getpid_in(&t.procs, slot)
 }
 
 // Fork / exit / wait wrappers over the global table. Each is the only `unsafe`
@@ -686,55 +800,72 @@ pub fn getpid(slot: usize) -> Option<(i32, i32)> {
 
 /// Allocate a free fork-pool slot, or `None` if the table is full.
 pub fn alloc_slot() -> Option<usize> {
-    alloc_slot_in(unsafe { &*TABLE.0.get() })
+    alloc_slot_in(unsafe { &(*TABLE.0.get()).procs })
 }
 
-/// Populate a forked child at `slot`, a child of the process with pid
-/// `parent`; returns its assigned pid.
-pub fn set_child(slot: usize, parent: i32, endpoint: Endpoint) -> i32 {
-    set_child_in(unsafe { &mut *TABLE.0.get() }, slot, parent, endpoint)
+/// Take the next fork's pid from the counter, or `None` if every pid is held.
+/// The counter moves on at once. See [`alloc_pid_in`].
+pub fn alloc_pid() -> Option<i32> {
+    alloc_pid_in(unsafe { &mut *TABLE.0.get() })
+}
+
+/// Populate a forked child at `slot` with `pid` (from [`alloc_pid`]), a child
+/// of the process with pid `parent`.
+pub fn set_child(slot: usize, pid: i32, parent: i32, endpoint: Endpoint) {
+    set_child_in(
+        unsafe { &mut (*TABLE.0.get()).procs },
+        slot,
+        pid,
+        parent,
+        endpoint,
+    )
 }
 
 /// Mark the live process in `slot` a zombie carrying `status`; false if the
 /// slot held no live process. See [`set_zombie_in`].
 pub fn set_zombie(slot: usize, status: i32) -> bool {
-    set_zombie_in(unsafe { &mut *TABLE.0.get() }, slot, status)
+    set_zombie_in(unsafe { &mut (*TABLE.0.get()).procs }, slot, status)
 }
 
 /// Serve `PM_WAIT(pid, options)` for `parent_slot`: reap, block, or refuse.
 /// See [`wait_in`].
 pub fn wait(parent_slot: usize, pid: i32, options: i32) -> WaitAction {
-    wait_in(unsafe { &mut *TABLE.0.get() }, parent_slot, pid, options)
+    wait_in(
+        unsafe { &mut (*TABLE.0.get()).procs },
+        parent_slot,
+        pid,
+        options,
+    )
 }
 
 /// After the process with `pid` became a zombie: its live children become
 /// `init`'s and its zombie children are freed. Returns `(freed, moved)`. See
 /// [`orphan_in`].
 pub fn orphan(pid: i32) -> (usize, usize) {
-    orphan_in(unsafe { &mut *TABLE.0.get() }, pid)
+    orphan_in(unsafe { &mut (*TABLE.0.get()).procs }, pid)
 }
 
 /// After `child_slot` became a zombie: the reply owed to a parent blocked in a
 /// `wait()` it satisfies, with the reap already done. See [`wake_parent_in`].
 pub fn wake_parent(child_slot: usize) -> Option<Wake> {
-    wake_parent_in(unsafe { &mut *TABLE.0.get() }, child_slot)
+    wake_parent_in(unsafe { &mut (*TABLE.0.get()).procs }, child_slot)
 }
 
 /// Decide `PM_KILL(pid, sig)` without changing the table. See
 /// [`kill_decide_in`].
 pub fn kill_decide(pid: i32, sig: i32) -> KillDecision {
-    kill_decide_in(unsafe { &*TABLE.0.get() }, pid, sig)
+    kill_decide_in(unsafe { &(*TABLE.0.get()).procs }, pid, sig)
 }
 
 /// Decide a kernel-raised signal set against `slot` without changing the
 /// table. See [`ksig_decide_in`].
 pub fn ksig_decide(slot: usize, bitmap: u32) -> KsigDecision {
-    ksig_decide_in(unsafe { &*TABLE.0.get() }, slot, bitmap)
+    ksig_decide_in(unsafe { &(*TABLE.0.get()).procs }, slot, bitmap)
 }
 
 /// Release `slot` back to the free pool.
 pub fn cleanup(slot: usize) {
-    cleanup_in(unsafe { &mut *TABLE.0.get() }, slot)
+    cleanup_in(unsafe { &mut (*TABLE.0.get()).procs }, slot)
 }
 
 #[cfg(test)]
@@ -750,20 +881,45 @@ mod tests {
         t.get(slot).is_some_and(|e| e.flags & MF_IN_USE != 0)
     }
 
+    // In the tests a `Table` reads as its entries — `t[slot]`, `t.iter()`, and
+    // `&t` wherever a helper takes the entries alone — so a test names the
+    // counter only where the counter is what it is about. `assert_eq!` of two
+    // tables still compares the counter too.
+    impl core::ops::Deref for Table {
+        type Target = [MProc; NR_MPROCS];
+        fn deref(&self) -> &Self::Target {
+            &self.procs
+        }
+    }
+    impl core::ops::DerefMut for Table {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.procs
+        }
+    }
+
     /// A table seeded as a `boot-stubs` PM seeds it, whatever this crate was
     /// built with: the stubs are the only seeded *user* processes, so the kill,
     /// fork and wait tests below borrow them as their ordinary parent or victim.
-    fn seeded() -> [MProc; NR_MPROCS] {
-        let mut t = [MProc::EMPTY; NR_MPROCS];
+    fn seeded() -> Table {
+        let mut t = Table::EMPTY;
         seed_in(&mut t, true);
         t
     }
 
     /// A table seeded as the default (stub-free) PM seeds it.
-    fn seeded_stub_free() -> [MProc; NR_MPROCS] {
-        let mut t = [MProc::EMPTY; NR_MPROCS];
+    fn seeded_stub_free() -> Table {
+        let mut t = Table::EMPTY;
         seed_in(&mut t, false);
         t
+    }
+
+    /// Fill `slot` with a child of the process with pid `parent`, under the
+    /// counter's next pid — `handle_fork`'s two table steps, with the slot
+    /// chosen by the test. Hands back the pid.
+    fn set_child_at(t: &mut Table, slot: usize, parent: i32, endpoint: Endpoint) -> i32 {
+        let pid = alloc_pid_in(t).expect("a pid is free");
+        set_child_in(t, slot, pid, parent, endpoint);
+        pid
     }
 
     #[test]
@@ -842,19 +998,51 @@ mod tests {
         assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
         let mut t = t;
         assert_eq!(
-            set_child_in(&mut t, FORK_POOL_BASE, INIT_PID, 0x1234),
+            set_child_at(&mut t, FORK_POOL_BASE, INIT_PID, 0x1234),
             NR_BOOT_PROCS as i32
         );
     }
 
+    /// The seeded pids are `0..n` with none repeated, in both arms: 16 boot
+    /// processes hold 0..=15, and the four stubs 16..=19.
     #[test]
     fn seed_pids_are_unique() {
-        let t = seeded();
-        let mut seen = [false; 64];
-        for e in t.iter().filter(|e| e.flags & MF_IN_USE != 0) {
-            let pid = e.pid as usize;
-            assert!(!seen[pid], "duplicate pid {pid}");
-            seen[pid] = true;
+        for (stubs, n) in [
+            (false, NR_BOOT_PROCS),
+            (true, NR_BOOT_PROCS + NR_STUB_PROCS),
+        ] {
+            let mut t = Table::EMPTY;
+            seed_in(&mut t, stubs);
+            let mut seen = [false; NR_MPROCS];
+            for e in t.iter().filter(|e| e.flags & MF_IN_USE != 0) {
+                let pid = e.pid as usize;
+                assert!(!seen[pid], "stubs={stubs}: duplicate pid {pid}");
+                seen[pid] = true;
+            }
+            for (pid, &held) in seen.iter().enumerate() {
+                assert_eq!(held, pid < n, "stubs={stubs} pid {pid}");
+                assert_eq!(pid_in_use_in(&t, pid as i32), pid < n);
+            }
+        }
+    }
+
+    /// The counter starts one past the highest seeded pid, so a boot's first
+    /// fork gets the pid it always got: 15 + 1 = 16 on the default boot, and
+    /// 19 + 1 = 20 when the stubs hold 16..=19.
+    #[test]
+    fn seed_starts_the_counter_one_past_the_highest_seeded_pid() {
+        assert_eq!((NR_BOOT_PROCS, NR_STUB_PROCS), (16, 4));
+        for (stubs, first) in [(false, 16), (true, 20)] {
+            let mut t = Table::EMPTY;
+            assert_eq!(t.next_pid, 2, "unseeded");
+            seed_in(&mut t, stubs);
+            let highest = t.iter().map(|e| e.pid).max().unwrap();
+            assert_eq!(highest, first - 1, "stubs={stubs}");
+            assert_eq!(t.next_pid, first, "stubs={stubs}");
+            assert!(!pid_in_use_in(&t, first), "stubs={stubs}");
+            // The first fork of the boot takes it, and the counter moves on.
+            assert_eq!(alloc_pid_in(&mut t), Some(first), "stubs={stubs}");
+            assert_eq!(t.next_pid, first + 1, "stubs={stubs}");
         }
     }
 
@@ -902,7 +1090,7 @@ mod tests {
         assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
         // Occupy it, and the next free slot moves up by one.
         let stub_d = t[STUB_D_PROC_NR.get() as usize].pid;
-        set_child_in(&mut t, FORK_POOL_BASE, stub_d, 0x1234);
+        set_child_at(&mut t, FORK_POOL_BASE, stub_d, 0x1234);
         assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE + 1));
     }
 
@@ -910,19 +1098,24 @@ mod tests {
     fn alloc_slot_none_when_pool_full() {
         let mut t = seeded();
         for slot in FORK_POOL_BASE..NR_MPROCS {
-            set_child_in(&mut t, slot, 0, 0x1000 + slot as i32);
+            set_child_at(&mut t, slot, 0, 0x1000 + slot as i32);
         }
         assert_eq!(alloc_slot_in(&t), None);
     }
 
     #[test]
-    fn set_child_assigns_monotonic_pid_and_records_fields() {
+    fn set_child_records_the_pid_it_is_given_and_the_other_fields() {
         let mut t = seeded();
         let parent = t[STUB_D_PROC_NR.get() as usize].pid; // 19 — a childless seeded proc
         let slot = alloc_slot_in(&t).unwrap();
-        let pid = set_child_in(&mut t, slot, parent, 0xABCD);
-        // Highest seeded pid is 19 (stub D) → child gets 20.
+        // The counter starts past stub D's 19 → the child gets 20.
+        let pid = alloc_pid_in(&mut t).unwrap();
         assert_eq!(pid, 20);
+        let counter = t.next_pid;
+        set_child_in(&mut t, slot, pid, parent, 0xABCD);
+        assert_eq!(t.next_pid, counter, "filling the slot takes no pid");
+        assert_eq!(t[slot].pid, 20);
+        assert_eq!(t[slot].flags, MF_IN_USE);
         assert!(in_use_in(&t, slot));
         assert_eq!(t[slot].parent, 19);
         assert_eq!(t[slot].endpoint, 0xABCD);
@@ -979,11 +1172,28 @@ mod tests {
     /// Fork a child of the process in slot `parent` into the next free slot,
     /// as `handle_fork` does — the caller's slot in, its pid stored;
     /// `(slot, pid)`.
-    fn fork_in(t: &mut [MProc; NR_MPROCS], parent: usize) -> (usize, i32) {
+    fn fork_in(t: &mut Table, parent: usize) -> (usize, i32) {
         let slot = alloc_slot_in(t).unwrap();
         let parent_pid = t[parent].pid;
-        let pid = set_child_in(t, slot, parent_pid, 0x1000 + slot as i32);
+        let pid = set_child_at(t, slot, parent_pid, 0x1000 + slot as i32);
         (slot, pid)
+    }
+
+    /// Reap the zombie child `pid` of the process in slot `parent`, as its
+    /// `wait` does.
+    fn reap_in(t: &mut Table, parent: usize, pid: i32) {
+        assert!(
+            matches!(wait_in(t, parent, pid, 0), WaitAction::Reap { pid: got, .. } if got == pid)
+        );
+    }
+
+    /// Fork a child of the process in slot `parent`, end it and reap it; its
+    /// pid.
+    fn fork_and_reap_in(t: &mut Table, parent: usize) -> i32 {
+        let (slot, pid) = fork_in(t, parent);
+        assert!(set_zombie_in(t, slot, status_exited(0)));
+        reap_in(t, parent, pid);
+        pid
     }
 
     /// `init`'s slot.
@@ -1889,7 +2099,7 @@ mod tests {
     /// Five children of `init` on a stub-free table, where no fork-pool slot's
     /// number is its occupant's pid: slots 20..=24 hold pids 16..=20. Handed
     /// back as `(slot, pid)` pairs.
-    fn five_under_init(t: &mut [MProc; NR_MPROCS]) -> [(usize, i32); 5] {
+    fn five_under_init(t: &mut Table) -> [(usize, i32); 5] {
         let kids = [(); 5].map(|()| fork_in(t, init()));
         for (i, &(slot, pid)) in kids.iter().enumerate() {
             assert_eq!(slot, FORK_POOL_BASE + i);
@@ -1952,7 +2162,7 @@ mod tests {
         assert_eq!(alloc_slot_in(&t), Some(p));
         let stranger = p;
         let pid_g = t[g].pid;
-        let stranger_pid = set_child_in(&mut t, stranger, pid_g, 0x7777);
+        let stranger_pid = set_child_at(&mut t, stranger, pid_g, 0x7777);
         assert_ne!(stranger_pid, pid_p);
         assert_eq!(t[orphan].parent, pid_p, "the child names the dead pid");
 
@@ -2195,5 +2405,312 @@ mod tests {
             assert_eq!(t[rs].parent, 0);
             assert_eq!(getpid_in(&t, pm), Some((0, 0)));
         }
+    }
+
+    // --- The pid counter --------------------------------------------------
+
+    /// The successor in the counter's cycle: plus one, and 2 after
+    /// [`PID_MAX`]. Anything outside 2..=`PID_MAX` also answers 2.
+    #[test]
+    fn pid_after_steps_by_one_and_wraps_past_pid_max_to_2() {
+        assert_eq!(PID_MAX, 30_000);
+        assert_eq!(FIRST_COUNTED_PID, 2);
+        assert_eq!(pid_after(2), 3);
+        assert_eq!(pid_after(16), 17);
+        assert_eq!(pid_after(29_998), 29_999);
+        assert_eq!(pid_after(29_999), 30_000);
+        assert_eq!(pid_after(30_000), 2, "past PID_MAX: 2, not 0, 1 or 30 001");
+        for outside in [1, 0, -1, i32::MIN, 30_001, i32::MAX] {
+            assert_eq!(pid_after(outside), 2, "pid {outside}");
+        }
+    }
+
+    /// A pid is in use while an entry holds it — live or zombie — and free
+    /// once that entry is reaped. An empty slot's stored 0 is nobody's pid.
+    #[test]
+    fn a_pid_is_in_use_while_a_live_or_zombie_entry_holds_it() {
+        let mut t = seeded();
+        let p = user();
+        let (c, pid) = fork_in(&mut t, p);
+        assert_eq!(pid, 20);
+        assert!(pid_in_use_in(&t, 20), "live");
+        assert!(!pid_in_use_in(&t, 21), "nobody's yet");
+        assert!(set_zombie_in(&mut t, c, status_exited(0)));
+        assert!(pid_in_use_in(&t, 20), "a zombie still holds its pid");
+        reap_in(&mut t, p, 20);
+        assert!(!pid_in_use_in(&t, 20), "reaped");
+        // The seeded pids, PM's 0 included, are held; nothing else is.
+        for pid in 0..=19 {
+            assert!(pid_in_use_in(&t, pid), "pid {pid}");
+        }
+        for pid in [-1, 20, 999, PID_MAX, i32::MAX, i32::MIN] {
+            assert!(!pid_in_use_in(&t, pid), "pid {pid}");
+        }
+        // With no entry in use, the 0 every empty slot stores is not a pid.
+        assert!(!pid_in_use_in(&Table::EMPTY, 0));
+    }
+
+    /// Each fork takes the counter's pid and leaves the counter one further
+    /// on: 20, 21, 22 from a counter at 20, which ends at 23.
+    #[test]
+    fn the_counter_steps_forward_one_fork_at_a_time() {
+        let mut t = seeded();
+        assert_eq!(t.next_pid, 20);
+        for want in [20, 21, 22] {
+            let (_, pid) = fork_in(&mut t, user());
+            assert_eq!(pid, want);
+            assert_eq!(t.next_pid, want + 1);
+        }
+        assert_eq!(t.next_pid, 23);
+    }
+
+    /// A pid taken for a fork that then failed — nothing was put in a slot —
+    /// is not offered again: the next fork gets the one after it.
+    #[test]
+    fn a_pid_taken_for_a_fork_that_failed_is_skipped() {
+        let mut t = seeded();
+        let before = t.procs;
+        assert_eq!(alloc_pid_in(&mut t), Some(20));
+        assert_eq!(t.procs, before, "taking a pid fills no slot");
+        let (_, pid) = fork_in(&mut t, user());
+        assert_eq!(pid, 21);
+    }
+
+    /// The pid of a reaped process is not the next fork's. C is forked (20)
+    /// and reaped, leaving 19 the highest pid held; D, forked next, is 21 —
+    /// not 19 + 1 = 20 again.
+    #[test]
+    fn a_reaped_pid_is_not_handed_to_the_next_fork() {
+        let mut t = seeded();
+        let p = user();
+        let c = fork_and_reap_in(&mut t, p);
+        assert_eq!(c, 20);
+        assert!(!pid_in_use_in(&t, c), "C is gone, and its pid free");
+        let d = fork_and_reap_in(&mut t, p);
+        assert_eq!(d, 21);
+        assert_ne!(d, c);
+    }
+
+    /// `kill` of a reaped pid stays `ESRCH` while other processes are forked:
+    /// the five forks after the reap of pid 20 are 21..=25, none of them 20,
+    /// though the first of them sits in the slot the reaped process left.
+    #[test]
+    fn kill_of_a_reaped_pid_is_esrch_across_later_forks() {
+        let mut t = seeded();
+        let p = user();
+        let reaped = fork_and_reap_in(&mut t, p);
+        assert_eq!(reaped, 20);
+        assert_eq!(kill_decide_in(&t, reaped, 0), KillDecision::Err(ESRCH));
+        for (i, want) in (21..=25).enumerate() {
+            let (slot, pid) = fork_in(&mut t, p);
+            assert_eq!((slot, pid), (FORK_POOL_BASE + i, want));
+            for sig in [0, SIGTERM] {
+                assert_eq!(
+                    kill_decide_in(&t, reaped, sig),
+                    KillDecision::Err(ESRCH),
+                    "after the fork of pid {pid}, sig {sig}"
+                );
+            }
+            assert_eq!(slot_of_pid_in(&t, reaped), None);
+        }
+    }
+
+    /// The counter's pid is held by a **live** entry: it is stepped over. Pid
+    /// 20 is alive and the counter is put back on 20; the fork gets 21 and the
+    /// counter ends at 22.
+    #[test]
+    fn the_counter_skips_a_pid_a_live_process_holds() {
+        let mut t = seeded();
+        let (a, pid_a) = fork_in(&mut t, user());
+        assert_eq!((pid_a, t.next_pid), (20, 21));
+        assert!(is_live(&t[a]));
+        t.next_pid = 20;
+        assert_eq!(alloc_pid_in(&mut t), Some(21));
+        assert_eq!(t.next_pid, 22);
+    }
+
+    /// The counter's pid is held by a **zombie**: it is stepped over too — its
+    /// parent can still `wait` for that pid. Pid 20 is a zombie and the
+    /// counter is put back on 20; the fork gets 21 and the counter ends at 22.
+    /// Once the zombie is reaped, a counter on 20 hands out 20.
+    #[test]
+    fn the_counter_skips_a_pid_a_zombie_holds() {
+        let mut t = seeded();
+        let p = user();
+        let (z, pid_z) = fork_in(&mut t, p);
+        assert_eq!((pid_z, t.next_pid), (20, 21));
+        assert!(set_zombie_in(&mut t, z, status_exited(3)));
+        assert!(!is_live(&t[z]));
+        t.next_pid = 20;
+        assert_eq!(alloc_pid_in(&mut t), Some(21));
+        assert_eq!(t.next_pid, 22);
+
+        reap_in(&mut t, p, 20);
+        t.next_pid = 20;
+        assert_eq!(alloc_pid_in(&mut t), Some(20));
+        assert_eq!(t.next_pid, 21);
+    }
+
+    /// A run of held pids, live and zombie mixed, is stepped over whole: 20
+    /// live, 21 a zombie, 22 live, the counter on 20 — the fork gets 23 and
+    /// the counter ends at 24.
+    #[test]
+    fn the_counter_skips_a_run_of_held_pids() {
+        let mut t = seeded();
+        let p = user();
+        let (_, pid_a) = fork_in(&mut t, p);
+        let (z, pid_z) = fork_in(&mut t, p);
+        let (_, pid_b) = fork_in(&mut t, p);
+        assert_eq!((pid_a, pid_z, pid_b), (20, 21, 22));
+        assert!(set_zombie_in(&mut t, z, status_exited(0)));
+        t.next_pid = 20;
+        assert_eq!(alloc_pid_in(&mut t), Some(23));
+        assert_eq!(t.next_pid, 24);
+    }
+
+    /// A counter on [`PID_MAX`] hands out `PID_MAX` itself — 30 000 is a pid —
+    /// and the successor it stores is 2, not 30 001. One below, 29 999, there
+    /// is no wrap yet: the stored successor is 30 000.
+    #[test]
+    fn at_pid_max_the_stored_successor_wraps_to_2() {
+        let mut t = seeded_stub_free();
+        t.next_pid = 29_999;
+        assert_eq!(alloc_pid_in(&mut t), Some(29_999));
+        assert_eq!(t.next_pid, 30_000);
+        assert_eq!(alloc_pid_in(&mut t), Some(30_000));
+        assert_eq!(t.next_pid, 2);
+    }
+
+    /// After the wrap the counter is on 2, and the next fork gets the first
+    /// pid nobody holds: the boot servers hold 2..=15, so 16 — and 20 when the
+    /// stubs hold 16..=19. The counter ends one past it.
+    #[test]
+    fn after_the_wrap_the_next_fork_skips_the_seeded_pids() {
+        for (stubs, first) in [(false, 16), (true, 20)] {
+            let mut t = Table::EMPTY;
+            seed_in(&mut t, stubs);
+            t.next_pid = PID_MAX;
+            let (_, top) = fork_in(&mut t, init());
+            assert_eq!((top, t.next_pid), (30_000, 2), "stubs={stubs}");
+            let (_, pid) = fork_in(&mut t, init());
+            assert_eq!(pid, first, "stubs={stubs}");
+            assert_eq!(t.next_pid, first + 1, "stubs={stubs}");
+        }
+    }
+
+    /// The wrap happens inside the scan too: the counter is on `PID_MAX` and
+    /// a live process holds 30 000, so the scan goes 30 000 → 2 → … → 15, all
+    /// held, and the fork gets 16. The counter ends at 17.
+    #[test]
+    fn a_held_pid_max_wraps_the_scan_to_2() {
+        let mut t = seeded_stub_free();
+        t.next_pid = PID_MAX;
+        let (top_slot, top) = fork_in(&mut t, init());
+        assert_eq!(top, 30_000);
+        assert!(is_live(&t[top_slot]));
+        t.next_pid = PID_MAX;
+        assert_eq!(alloc_pid_in(&mut t), Some(16));
+        assert_eq!(t.next_pid, 17);
+    }
+
+    /// [`first_free_pid`] asks about pids in counter order from `start`, wraps
+    /// from `PID_MAX` to 2, reads a `start` outside the cycle as 2, and never
+    /// asks about a pid outside 2..=`PID_MAX`.
+    #[test]
+    fn the_scan_goes_in_order_and_wraps_from_pid_max_to_2() {
+        assert_eq!(first_free_pid(77, |_| false), Some(77));
+        assert_eq!(first_free_pid(77, |p| p == 77), Some(78));
+        assert_eq!(first_free_pid(29_999, |p| p >= 29_999), Some(2));
+        assert_eq!(first_free_pid(30_000, |p| p == 30_000), Some(2));
+        // 30 000 and 2..=15 held: 16.
+        assert_eq!(first_free_pid(30_000, |p| p == 30_000 || p <= 15), Some(16));
+        for outside in [1, 0, -1, i32::MIN, 30_001, i32::MAX] {
+            assert_eq!(first_free_pid(outside, |_| false), Some(2), "{outside}");
+        }
+        for start in [2, 16, 30_000, 0, i32::MAX] {
+            let none = first_free_pid(start, |p| {
+                assert!((2..=30_000).contains(&p), "asked about pid {p}");
+                true
+            });
+            assert_eq!(none, None);
+        }
+    }
+
+    /// Exhaustion. No table of [`NR_MPROCS`] entries can hold the cycle's
+    /// 29 999 pids (2..=30 000), so the bound is tested on the scan itself with
+    /// a predicate that claims them all: the answer is `None` — what `fork`
+    /// turns into `EAGAIN` — after exactly 29 999 questions, one per pid,
+    /// wherever the scan started.
+    #[test]
+    fn a_full_cycle_of_held_pids_ends_the_scan_with_none() {
+        use core::cell::Cell;
+        for start in [2, 16, 29_999, 30_000, 0, i32::MAX] {
+            let asked = Cell::new(0u32);
+            let got = first_free_pid(start, |_| {
+                asked.set(asked.get() + 1);
+                true
+            });
+            assert_eq!(got, None, "start {start}");
+            assert_eq!(asked.get(), 30_000 - 2 + 1, "start {start}");
+        }
+    }
+
+    /// The bound is not one short: with every pid held but the one just
+    /// *behind* the start — the last the scan comes to — that pid is found, on
+    /// the 29 999th question.
+    #[test]
+    fn the_scan_reaches_the_last_pid_of_the_cycle() {
+        use core::cell::Cell;
+        for (start, free) in [(2, 30_000), (3, 2), (16, 15), (30_000, 29_999)] {
+            let asked = Cell::new(0u32);
+            let got = first_free_pid(start, |p| {
+                asked.set(asked.get() + 1);
+                p != free
+            });
+            assert_eq!(got, Some(free), "start {start}");
+            assert_eq!(asked.get(), 29_999, "start {start}");
+        }
+    }
+
+    /// Pids stay unique through a whole turn of the counter and past its wrap.
+    ///
+    /// `init` has a child that lives throughout (pid 16) and one that stays a
+    /// zombie throughout (pid 17), so the counter starts the loop at 18. Each
+    /// round forks one child and, once five are alive, ends and reaps the
+    /// oldest. 18..=30 000 is 30 000 − 18 + 1 = 29 983 pids, so round `n`
+    /// (from 0) gets `18 + n` up to round 29 982, which gets 30 000; round
+    /// 29 983 wraps — 2..=15 seeded, 16 live, 17 a zombie — to 18 again, free
+    /// since round 5 reaped it. 50 rounds past the wrap are run.
+    #[test]
+    fn pids_stay_unique_through_a_wrap_of_the_counter() {
+        const TURN: i32 = 30_000 - 18 + 1;
+        assert_eq!(TURN, 29_983);
+        let mut t = seeded_stub_free();
+        let i = init();
+        let (_, live_pid) = fork_in(&mut t, i);
+        let (z, zombie_pid) = fork_in(&mut t, i);
+        assert_eq!((live_pid, zombie_pid, t.next_pid), (16, 17, 18));
+        assert!(set_zombie_in(&mut t, z, status_exited(0)));
+
+        let mut alive = std::collections::VecDeque::new();
+        for n in 0..TURN + 50 {
+            let (slot, pid) = fork_in(&mut t, i);
+            assert_eq!(pid, 18 + n % TURN, "round {n}");
+            let holders = t
+                .iter()
+                .filter(|e| e.flags & MF_IN_USE != 0 && e.pid == pid)
+                .count();
+            assert_eq!(holders, 1, "round {n}: pid {pid} is held once");
+            alive.push_back((slot, pid));
+            if alive.len() > 5 {
+                let (old_slot, old_pid) = alive.pop_front().unwrap();
+                assert!(set_zombie_in(&mut t, old_slot, status_exited(0)));
+                reap_in(&mut t, i, old_pid);
+                assert_eq!(kill_decide_in(&t, old_pid, 0), KillDecision::Err(ESRCH));
+            }
+        }
+        // The two that were there throughout still are, under their own pids.
+        assert_eq!(slot_of_pid_in(&t, 16).map(|s| t[s].parent), Some(INIT_PID));
+        assert_eq!((t[z].pid, t[z].flags), (17, MF_IN_USE | MF_DEAD));
     }
 }

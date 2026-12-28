@@ -296,8 +296,10 @@ fn handle_getpid(msg: &mut Message) {
     reply(caller_e, msg, result);
 }
 
-/// Handle `PM_FORK`: create a child of the caller. PM allocates a child slot,
-/// then drives the whole tree, in this order:
+/// Handle `PM_FORK`: create a child of the caller. PM chooses the child's slot
+/// ([`mproc::alloc_slot`]) and its pid ([`mproc::alloc_pid`], the forward
+/// counter) — a full table or a full pid space answers `EAGAIN` there, before
+/// anything is started — then drives the whole tree, in this order:
 ///
 /// 1. `SYS_FORK` — the kernel clones the frozen child and its address space;
 /// 2. `VM_FORK` — VM clones the region set;
@@ -341,6 +343,15 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, vfs: Endpoint, m
     // Allocate the child's slot (= its kernel proc number). Bail before any
     // kernel work if the table is full — recovery mid-fork is a nuisance.
     let Some(child_slot) = mproc::alloc_slot() else {
+        return reply(parent_e, msg, EAGAIN);
+    };
+    // And its pid, here for the same reason: with nothing started there is
+    // nothing to undo if every pid is held (`EAGAIN`; 64 entries cannot hold
+    // 29 999 pids, so this is the code path being right, not a case that
+    // arises). The counter has moved on already, so a step that fails below
+    // leaves this pid unused until the counter comes round — no rollback puts
+    // it back, and none needs to.
+    let Some(child_pid) = mproc::alloc_pid() else {
         return reply(parent_e, msg, EAGAIN);
     };
 
@@ -408,7 +419,7 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, vfs: Endpoint, m
         return reply(parent_e, msg, prc);
     }
 
-    let child_pid = mproc::set_child(child_slot, parent_pid, child_e);
+    mproc::set_child(child_slot, child_pid, parent_pid, child_e);
 
     // Wake both halves. Child returns 0 (it is the child); parent returns the
     // child pid. Reuse `msg` for both — the kernel snapshots each send.
