@@ -821,7 +821,7 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   (`minixrs-ipc`, `server-rt`) once any one asks for it — cargo **feature unification** — so it
   could not be kept off there. `NR_STUB_PROCS` therefore stays a constant `4`, and `FORK_POOL_BASE`
   (= 20 since slice 6.10's `vgpu` slot) is stable: a default boot leaves slots 16–19 **reserved and
-  empty**, it does **not** renumber the fork pool, which is 12 slots (20–31) either way.
+  empty**, it does **not** renumber the fork pool, which is 44 slots (20–63) either way.
 - The kernel's per-tick trace byte is gated behind a **`tick-trace` cargo feature, off by default**
   (pre-Phase-7 chunk 4). With it `clock::tick` writes the running process's first name byte (or `?`)
   to the UART on every tick that finds a process running — a visible trace of preemption for a

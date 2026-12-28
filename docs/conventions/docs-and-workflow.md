@@ -43,9 +43,9 @@ as a banner over I4 and I9 that still described the driver-side probe H2 replace
 it.
 
 **Before naming a decision series, grep the docs for the letter.** `D`, `H` and `J` are the phase
-decisions, and `L`, `S`, `T`, `N`, `W`, `Q` and `X` are in use too (`L1`–`L3` are page-table levels;
-`X1`–`X12` are slice 7.1's). Phase 7's series was first drafted as `L1`–`L14` and had to be
-relabelled.
+decisions, and `L`, `S`, `T`, `N`, `W`, `Q`, `X` and `Y` are in use too (`L1`–`L3` are page-table
+levels; `X1`–`X12` are slice 7.1's and `Y1`–`Y9` slice 7.2's). Phase 7's series was first drafted as
+`L1`–`L14` and had to be relabelled.
 
 Two habits from 5.10a worth keeping, both of which caught real defects that slice-level review
 missed. **Give a fresh reviewer the diff as a file** and ask it to verify arithmetic by hand rather
@@ -89,6 +89,12 @@ A review fix that **rewords a claim** owes the same sweep as a rename: 5.11 corr
 commentary. Grep the *phrase* across `tests/ book/ docs/ CLAUDE.md` before committing any review
 fix. And read every `book/` chapter a slice touches **end to end once**, not diff-wise: 5.11's two
 remaining defects were self-contradictions 190 and 24 lines apart in the same chapter.
+
+**A spec's "this needs no check" is a claim to test, like any other.** Slice 7.2's Y6 gave `mmap` no
+rule on the grounds that `brk`'s new check kept the two apart; the task that built the check found
+the state the argument missed — no live mapping, so nothing for the break to stop at — and the spec
+was the defect. When a decision rests on "the other side already prevents it", the task that builds
+the other side owes a test of the state where it does not.
 
 **A subagent's report is a claim about its work, not evidence of it.** Verify the artifact, not the
 account — a handback can describe prose the agent did not write and cite a report file it never

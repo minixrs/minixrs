@@ -26,7 +26,8 @@ wall clock inside the phase rather than after it.
 
 - [x] **7.1** — the descriptor model: a filp layer in VFS, `fork` inheritance, `dup`, close-on-exec
       ([record](#slice-71-the-descriptor-model))
-- [ ] **7.2** — process identity and capacity: reparenting, pids, 64 process slots
+- [x] **7.2** — process identity and capacity: reparenting, pids, 64 process slots
+      ([record](#slice-72-process-identity-and-capacity))
 - [ ] **7.3** — the line discipline and `termios`: canonical input, `isatty`, a prompt that shows
 - [ ] **7.4** — the working directory, `stat` and `getdents`
 - [ ] **7.5** — the shell, part 1: prompt, `fork`/`exec`/`wait`, builtins — **sub-milestone: a
@@ -373,10 +374,10 @@ What each slice owes beyond its row:
   `VFS_PM_EXEC`-shaped notifications; `fcntl` (`F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`); the
   battery's children stop relying on a default row. PM's discarded `VFS_PM_EXIT` result (6.6
   debt 13) is read here.
-- **7.2** — every table sized by `NR_SERVED_PROCS` and every marker that counts one; VM's `set_brk`
-  refuses a break that would cross a live `mmap` region (the cheap fix chunk 5 of the last prep left
-  owed, taken here because the slice is in VM already); `init` reaps whatever it is handed, not only
-  the battery.
+- **7.2** — ([design](../superpowers/specs/2026-12-27-process-identity-design.md)) every table sized
+  by `NR_SERVED_PROCS` and every marker that counts one; VM's `set_brk` refuses a break that would
+  cross a live `mmap` region (the cheap fix chunk 5 of the last prep left owed, taken here because
+  the slice is in VM already); `init` reaps whatever it is handed, not only the battery.
 - **7.3** — 6.5 debt 5, 6.8 debts 5 and 23, the serial half of 6.8 debt 1's echo; `TTY_INPUT_MAX` as
   the canonical line's limit; the screen check's typed look moves from the battery's gate to
   whatever now reads the line. Canonical mode, echo and `termios` only: the signal characters and
@@ -503,6 +504,99 @@ the release is granted only to a frozen target.
    `1d83e6ab` on the port branch. That merge adds only `MINIXRS.md` lines and tool configuration
    over `2fb2a93a`; the default boot was run again on it, 325 of 325 (2026-12-27).
 
+### Slice 7.2: process identity and capacity
+
+**Goal:** a process's identity outlives its slot (J2), and the servers track 64 processes where they
+tracked 32 (J3) — the proofs the slice table names: an orphan is reaped by `init`; a reaped pid is
+`ESRCH` across forks; more than twelve forked processes live at once.
+
+**Design:**
+[`2026-12-27-process-identity-design.md`](../superpowers/specs/2026-12-27-process-identity-design.md),
+decisions `Y1…Y9`; what the built slice does differently from the approved text is its §7. **Plan:**
+[`2026-12-27-process-identity.md`](../superpowers/plans/2026-12-27-process-identity.md), whose
+ledger and rulings table record every measurement and decision made during the run. **Hand-offs:**
+none — no request, payload, errno or C-visible number moved, and the generated C headers are
+byte-identical. **Status: done** (checked in the Status list above).
+
+**What it built.** PM's `mproc` names a parent by **pid**, so a process forked into a dead parent's
+slot inherits nothing. A death settles the dead process's children (`orphan_in`): a live one becomes
+`init`'s, a zombie is freed on the spot. Pids come from a forward counter in the same static as the
+table — `PID_MAX` 30 000, wrapping to 2, skipping any pid a live or zombie entry holds — so a reaped
+pid is not the next fork's. `init` reaps every child it has until PM answers that there is none,
+prints `minix.rs init: reaped status=0x<hex>` for each that is not the battery, and only then parks
+in `read(0)`. `NR_SERVED_PROCS` is 64: a fork pool of 44, slots 20 to 63, with its base unmoved,
+behind PM's, VM's, SCHED's and VFS's existing guards. In VM, `brk` answers `ENOMEM` rather than grow
+the heap over a live `mmap` region, and `mmap` places a mapping at the higher of its cursor and the
+heap's end — the second rule found by the task that built the first. The battery gained five probes
+after the descriptor proofs — `orphan`, `orphan.zombie`, `pid.fresh`, `vm.brk` and `proc.cap`, the
+last a chain of waiting processes that fills the pool and requires the count to be exactly 44. Chunk
+8's three debts — slot-keyed children, pid reuse, no reparenting — and `set_brk` ignoring `mmap`
+regions are paid.
+
+**Verification** — the definition-of-done boots. Each row is **pending**: the readings recorded
+during the build are in the plan's ledger (default boot 337 of 337, `typed=yes scrolled=yes`, 24.7
+to 25.5 s; short stubs boot 163 of 163), and this table is filled from the final tree.
+
+| Boot                                            | Checker                            | Screen                             | To the last required line          |
+| ----------------------------------------------- | ---------------------------------- | ---------------------------------- | ---------------------------------- |
+| default, fed and typed                          | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
+| reboot of its image                             | pending — definition-of-done boots | —                                  | pending — definition-of-done boots |
+| `MINIXRS_FB=ramfb`, fed and typed               | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
+| `--features boot-stubs`, short                  | pending — definition-of-done boots | —                                  | pending — definition-of-done boots |
+| `--features boot-stubs`, fed and typed, full    | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
+| worker fallback (no C toolchain), fed and typed | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
+| SDK flavour, fed and typed                      | pending — definition-of-done boots | pending — definition-of-done boots | pending — definition-of-done boots |
+
+The marker totals the checker counts are 337 for a `gpu` boot, 338 for a `ramfb` one (computed from
+the files; not yet observed), 7 for the reboot and 163 for the stubs kind. The stubs-on full boot is
+owed although no prologue moved: `init` rests in a different place on that boot (debt 5).
+
+**Mutations** — the full list, with what each moved, is in the spec's §3 and above each marker in
+`tests/qemu-boot.expected` and `.forbidden`. Three did not move what the spec predicted: a PM that
+skips `orphan` is **two** slots short (`proc.cap FAIL slots=42`), not one; a zombie handed to `init`
+prints the forbidden `reaped status=0xa600` only on a typed boot, and `proc.cap FAIL slots=43`
+otherwise; and VM's bound left at 32 is a refused fork (`proc.cap FAIL fork rc=-22 depth=9`, `FAIL
+link status=0xf100`), not a slot count. `MAX_CLIENTS = 32` does not build.
+
+**Open debts.**
+
+1. **The process-group clause of pid allocation is owed by 7.8.** J2 forbids a new pid that names a
+   live process group; `mproc` has no group id, so `pid_in_use_in` checks entries only, and its doc
+   comment says what 7.8 adds. Nothing counts it — a group id that collides with a new pid is the
+   cost of forgetting.
+2. **`PM_EXIT` from a boot server or from `init` reaches `orphan_in`** (the plan's ruling 2). PM
+   does not refuse the request, and `orphan_in` has no case for RS's or `init`'s pid: an exiting
+   `init` would have its children reparented to a zombie. Nothing sends one. Owner: whichever slice
+   lets RS restart a server.
+3. **`orphan.zombie FAIL` has never been observed.** No mutation run makes a zombie answer signal 0
+   or refuses that probe's forks.
+4. **The forbidden `init: reaped status=0xa600` shows only on a typed boot** (ruling 17). `init` is
+   already blocked in `PM_WAIT` when a mutated PM hands it the zombie, and reaps it at its next
+   wait, after the battery exits. A fed, untyped log of that defect shows `proc.cap FAIL slots=43`
+   and not the line.
+5. **A `boot-stubs` boot's `init` rests in `PM_WAIT` and does not drain the console.** Stubs A to C
+   are its children and never exit. What is typed after the battery ends backs up in TTY; a drain
+   there needs a second process.
+6. **The short stubs boot does not require `init: reaped status=0xb`** (ruling 12), though it prints
+   it: the line came 21.9 s into a boot CI gives 90 s on a runner last read at four times local.
+   Held by one mutation run on that boot, the stubs-on full boot and the default boot's `reaped
+   status=0xa500`. Restoring it costs a raised stubs timeout in `ci.yml`.
+7. **The rotation no longer proves that fork slots are recycled** (ruling 13): fifteen forks fit a
+   pool of 44. `proc.cap ok slots=44` is the boot's one proof of it; a rotation that outran the pool
+   would be 45 forks and execs a boot.
+8. **A heap that has passed the `mmap` cursor cannot grow again once anything is mapped**
+   (ruling 14) — the price of `mmap` bumping from above the heap in place of refusing. No program
+   here grows a heap 16 MiB; moving the arena is the user-VA map's own design.
+9. **`terminate`'s zombie–orphan–wake order has no host test** (ruling 4). `terminate` is IPC; a
+   test helper mirrors its three calls, and the function is held by reading and by `orphan ok`.
+10. **`init`'s at-rest row had no mutation.** The spec named "loop on `ECHILD`"; what was done is
+    the reading — `[ipc 30900]` to `[ipc 31500]` over about 34 s, unchanged across the tasks — and
+    host tests that every non-pid answer ends the waiting.
+11. **The SDK flavour stays red, as in 7.1** (that record's debt 1): its sysroot predates `fork`.
+    This slice adds no C and no hand-off, so it changes nothing there; all five new probes are Rust.
+12. **`fork`'s `EAGAIN` for an exhausted pid space is unreachable and held by reading** (ruling 6):
+    64 entries cannot hold 29 999 pids. The scan is host-tested through a stubbed predicate.
+
 ## Debt assignment
 
 | Debt                                                                  | Owner                                                                                                 |
@@ -540,21 +634,21 @@ Phase 7 takes none but the rows above.
 
 ## Capacity
 
-| Limit                                    | Today                                             | Phase 7                                                                                                                                      |
-| ---------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NR_SERVED_PROCS`                        | 32 (12 fork slots)                                | **64** (44) in 7.2                                                                                                                           |
-| VFS `NR_FDS`                             | 8 when the phase began; **16** since 7.1's branch | **16**, raised in 7.1, with a system-wide filp table of **128** (`NR_FILPS`, new in 7.1 — there was none before), both VFS-local and not ABI |
-| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                                                | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                                                   |
-| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B                                            | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all                                         |
-| VM `MAX_REGIONS`                         | 16                                                | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                                                        |
-| `fork`                                   | Eager copy                                        | Unchanged; CoW stays deferred unless 7.6's pipelines are measured too slow                                                                   |
-| `VFS_EXEC_MAX`                           | 512 KiB                                           | Unchanged; re-read against the Rust multi-call binary in 7.13                                                                                |
-| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 / 256                                         | Re-read by 7.4 and 7.5, which add the two large programs, and by 7.13                                                                        |
-| `TTY_INPUT_MAX`                          | 256                                               | Becomes the canonical line's limit in 7.3                                                                                                    |
-| DS `CAP`                                 | 16, 13 in use                                     | PFS is the 14th; 7.6 grows it or rules                                                                                                       |
-| MFS directory                            | 7 blocks                                          | Lifted in 7.7                                                                                                                                |
-| virtqueue depth                          | 8                                                 | Unchanged; one request in flight a driver. First felt by a `cp` of a large file, which is slower and not wrong                               |
-| qemu-smoke                               | 4 boots, 60 min                                   | Re-measured by every slice that lengthens the boot; a login adds typed input to each                                                         |
+| Limit                                    | Today                                                                   | Phase 7                                                                                                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NR_SERVED_PROCS`                        | 32 (12 fork slots) when the phase began; **64** (44) since 7.2's branch | **64** (44), raised in 7.2; the pool's base, slot 20, did not move                                                                           |
+| VFS `NR_FDS`                             | 8 when the phase began; **16** since 7.1's branch                       | **16**, raised in 7.1, with a system-wide filp table of **128** (`NR_FILPS`, new in 7.1 — there was none before), both VFS-local and not ABI |
+| `FS_PATH_MAX` / `PM_EXEC_PATH_MAX`       | 64                                                                      | Unchanged: the inline field's width. A by-address path is **256** from 7.4, 60 a component                                                   |
+| `INITIAL_STACK_MAX` / `PM_EXEC_ARGS_MAX` | 4096 B                                                                  | Unchanged; the shell reports `E2BIG`. First felt by a long argument list in 7.13's script, if at all                                         |
+| VM `MAX_REGIONS`                         | 16                                                                      | Unchanged; no slice is expected to feel it — a program with more than 14 live `mmap`s                                                        |
+| `fork`                                   | Eager copy                                                              | Unchanged; CoW stays deferred unless 7.6's pipelines are measured too slow                                                                   |
+| `VFS_EXEC_MAX`                           | 512 KiB                                                                 | Unchanged; re-read against the Rust multi-call binary in 7.13                                                                                |
+| `ROOTFS_IMAGE_BLOCKS` / `ROOTFS_NINODES` | 512 / 256                                                               | Re-read by 7.4 and 7.5, which add the two large programs, and by 7.13                                                                        |
+| `TTY_INPUT_MAX`                          | 256                                                                     | Becomes the canonical line's limit in 7.3                                                                                                    |
+| DS `CAP`                                 | 16, 13 in use                                                           | PFS is the 14th; 7.6 grows it or rules                                                                                                       |
+| MFS directory                            | 7 blocks                                                                | Lifted in 7.7                                                                                                                                |
+| virtqueue depth                          | 8                                                                       | Unchanged; one request in flight a driver. First felt by a `cp` of a large file, which is slower and not wrong                               |
+| qemu-smoke                               | 4 boots, 60 min                                                         | Re-measured by every slice that lengthens the boot; a login adds typed input to each                                                         |
 
 ## Rulings to check
 

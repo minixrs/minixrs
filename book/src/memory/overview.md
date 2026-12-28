@@ -317,14 +317,23 @@ The VM server (`servers/vm/`) is the first real user-space process. It runs a `R
 and dispatches on message type. It owns no heap allocator — the kernel owns frames — so it tracks
 memory with a static per-process region table (`servers/vm/src/region.rs`): `[ClientRegions;
 MAX_CLIENTS]`, keyed by process number, each holding up to `MAX_REGIONS = 16` regions. `MAX_CLIENTS`
-is the shared `NR_SERVED_PROCS` ceiling (32), so the table covers every process PM can fork. A
-region is a half-open virtual range `[start, end)` tagged with a `Kind`:
+is the shared `NR_SERVED_PROCS` ceiling — 64 since slice 7.2, where it was 32 — so the table covers
+every process PM can fork, slots 20 to 63. An empty entry is not all zeroes, so the table is
+initialised data the loader maps at boot: 408 bytes an entry, 26 112 bytes, seven pages. A region is
+a half-open virtual range `[start, end)` tagged with a `Kind`:
 
 - `Heap` — grown by `brk`, based at the page-aligned image end `VM_EXEC` recorded (the legacy
   `HEAP_BASE`, `0x0100_0000`, only for a process that never exec'd).
 - `Mmap` — anonymous mappings, bump-allocated from 16 MiB above the heap's origin (the legacy
   `MMAP_BASE`, `0x0200_0000`, likewise).
+- `Stack` — the initial stack the kernel mapped at image load. Every page of it is already mapped
+  when VM records it, so VM never resolves a fault against it; it is there so that `fork` clones a
+  region set describing the whole address space.
 - `Unused` — a free slot.
+
+The heap and the mappings share one stretch of address space below `USER_REGION_LIMIT`, and two
+rules keep any two regions of a process from overlapping (slice 7.2): [`brk`](#brk) stops at a live
+mapping, and [`mmap`](#mmap--munmap) places a mapping above the heap.
 
 A page fault is satisfied **only** if its address lies inside one of the faulting process's regions:
 VM consults the table, and on a hit issues `SYS_VMCTL(VMCTL_PT_MAP)` then
@@ -341,9 +350,24 @@ from the server's side — the kill surfaces in the kernel signal trace.
 region to `[origin, new_break)` — where origin is the page-aligned image end recorded by `VM_EXEC` —
 and replies with the **exact** break requested; the region's own end stays page-aligned internally.
 `VM_BRK(0)` is a query: it replies with the current break (the heap origin if none was ever set) and
-changes nothing, which is what musl's `brk(0)` needs. A refused request changes nothing. No frames
-are mapped eagerly — pages fault in lazily on first touch and are then satisfied by the region check
-above.
+changes nothing, which is what musl's `brk(0)` needs. No frames are mapped eagerly — pages fault in
+lazily on first touch and are then satisfied by the region check above.
+
+Two requests are refused with `ENOMEM`, and a refused request changes nothing — neither the region
+nor the break a later query answers:
+
+- a break whose page-aligned end would pass `USER_REGION_LIMIT`, into the stack's guard page;
+- **a break that would put the heap over a live `Mmap` region** (slice 7.2). The test is the
+  half-open overlap of the heap as asked for, `[origin, page-aligned end)`, with every mapping. It
+  uses the page-aligned end, because the heap is whole pages and a break one byte into a page claims
+  all of it; and it is strict, so a heap ending exactly where a mapping starts is granted. Until 7.2
+  `brk` looked at nothing but the limit, so a heap could grow over the process's own mapping: two
+  regions answered for the same pages, and a later `munmap` freed frames the heap was using.
+
+`munmap` drops a region whole, so a break may pass over a range that has since been unmapped. A
+shrink is never refused by the second rule, and needs no exemption: `mmap` puts every mapping at or
+above the heap's end, so the heap as it stands overlaps none, and a lower end cannot start to. A
+break below the heap's origin is `EINVAL`.
 
 Since pre-Phase-6 chunk 5 an ordinary C process reaches VM directly: the shared user privilege
 carries an `ipc_to` edge to VM (and the reverse edge for the reply). `VM_FORK` and `VM_EXEC` rewrite
@@ -360,6 +384,18 @@ the access and fault forever.
 `VM_MMAP(len)` is an anonymous mapping in the style of `mmap(NULL, len, …)`: VM page-aligns the
 length, bump-allocates a base address from the caller's mmap arena, records an `Mmap` region, and
 replies with the chosen base. As with the heap, frames are not mapped until first touch.
+
+**The base is the higher of the arena's cursor and the heap's end** (slice 7.2). The arena starts 16
+MiB above the heap's origin, and that gap is room, not a wall: with no live mapping `brk` has
+nothing to stop at, so a heap may grow past the cursor, and a bump from the cursor alone would put
+the next mapping inside it. Starting at the heap's end instead puts the mapping directly above the
+heap — touching it, which `brk` allows and then refuses to grow into. The cursor advances from the
+base that was used and never rewinds, not even to follow a heap that later shrinks. `mmap` does not
+*refuse* on the heap's account: the cursor only moves forward, so a request refused for where the
+heap is would be refused for good. The price is on the other side — a heap that has passed the
+cursor cannot grow again once anything is mapped above it. A mapping that would end past
+`USER_REGION_LIMIT`, or a process with no free region slot, is `ENOMEM`, and a refused request
+changes nothing, the cursor included.
 
 `VM_MUNMAP(addr, len)` drops the `Mmap` region based at `addr` and unmaps each backing page with
 `SYS_VMCTL(VMCTL_PT_UNMAP)`. Pages that never faulted in were never mapped, so the kernel returns a

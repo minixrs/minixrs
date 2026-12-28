@@ -157,7 +157,7 @@ nested PM build too — keeping the two in lockstep. The feature is intentionall
 `server-rt`) once any one of them asks for it — cargo *feature unification* — so it could not be
 kept off there. So `NR_STUB_PROCS` (= 4) and `FORK_POOL_BASE` (= 20) are constant regardless of the
 feature — a default boot leaves proc slots 16–19 reserved and empty; it does not renumber the fork
-pool, which is slots 20–31 either way.
+pool, which is slots 20–63 either way.
 
 The stubs address five processes by boot endpoint — A, B, PM, VM and the `SYSTEM` task — and
 `user_stub.S` defines none of those numbers. `build.rs` computes each as `boot_endpoint` of the

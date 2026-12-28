@@ -1,6 +1,7 @@
 # Slice 7.2 — process identity and capacity
 
-**Status:** approved 2026-12-27 in chat. **Phase file:**
+**Status:** approved 2026-12-27 in chat; corrected in place where the build departed from it, each
+correction numbered in [§7](#7-corrections-found-in-implementation). **Phase file:**
 [`phase-7-userland.md`](../../plans/phase-7-userland.md#j2-pm-gives-a-process-an-identity-that-outlives-its-slot)
 (J2, J3). **Branch:** `feature/phase-7-2-process-identity`.
 
@@ -45,8 +46,9 @@ mapped region and two regions claim one page.
 
 **What changes.** `MProc` names its parent by pid; a death reparents the dead process's children; a
 pid counter in PM; `init` waits until it has no child left; `NR_SERVED_PROCS` 64; `set_brk` refuses
-an overlap; five battery probes. **No ABI change**: no request, payload, errno or C-visible number
-moves, so there is no musl or tooling hand-off (the phase file expected none for 7.2).
+an overlap and `mmap` places a mapping above the heap; five battery probes. **No ABI change**: no
+request, payload, errno or C-visible number moves, so there is no musl or tooling hand-off (the
+phase file expected none for 7.2).
 
 ## 2. Decisions
 
@@ -59,7 +61,10 @@ pid. The seeded table keeps its shape — PM is pid 0 and its own parent, `init`
 name RS's and PM's pids — and `seed_in` is written in pids.
 
 `wait_in` and `handle_fork` still take the caller's slot, which is how PM learns who is asking; only
-what an entry *stores* changes.
+what an entry *stores* changes. `handle_fork` reads the parent's pid from that slot with
+`mproc::getpid`, which answers only for a live process, so a caller PM holds no live process for is
+refused `EINVAL` — where the old `mproc::in_use` check also passed a zombie's slot. `in_use` lost
+its last caller and is gone from the module.
 
 The characterisation test chunk 8 left in `mproc` — a process forked into a dead parent's slot
 inherits its orphans — is inverted in the commit that makes the change: the newcomer's `wait` is
@@ -71,8 +76,10 @@ child).
 
 ### Y2 — a death reparents
 
-A new pure helper, `orphan_in(t, pid)`, runs in `terminate` after `set_zombie` and before the wake.
-For every entry whose parent is the dead process's pid:
+A new pure helper, `orphan_in(t, pid)`, runs in `terminate` after `set_zombie` and before the wake,
+on the success path only — a refused `SYS_EXIT` returns before any of the three. `terminate` reads
+the dying process's pid *before* it marks the zombie, because a zombie answers no `getpid`. For
+every entry whose parent is the dead process's pid:
 
 - a **zombie** is freed on the spot (`cleanup_in`) — the phase file's ruling: nobody is left who
   could want its status, and `init` is not made to collect it;
@@ -83,7 +90,13 @@ reparented child that dies later is an ordinary child of `init`: it becomes a zo
 existing wake answers `init` if it is blocked in a `wait` for any child.
 
 Order inside `terminate`: zombie, orphan, wake. The wake reads only the dead process and its parent,
-so it does not care; the order is fixed so the host test of the sequence has one answer.
+so it does not care. `terminate` itself is IPC and has no host test: the order is pinned by a test
+helper in `mproc` that mirrors the three calls, and by reading.
+
+**A pid of 0 or below does nothing.** 0 is PM's pid, and PM is the parent of RS and of itself; the
+guard keeps a stray 0 from handing RS to `init`. There is no special case for RS's or `init`'s own
+pid: `PM_EXIT` from a boot server or from `init` is not refused by PM and would reach `orphan_in`.
+Nothing sends one.
 
 The fork rollbacks in `handle_fork` call `cleanup` on a child that never ran and has no children;
 they are unchanged.
@@ -105,9 +118,15 @@ The table and the counter become one static, `Table { procs, next_pid }`, for 7.
 - `next_pid` starts one past the highest seeded pid, so the first fork of a boot gets the pid it
   gets today (16; 20 with `boot-stubs`).
 - `alloc_pid_in` takes `next_pid`, and while that pid names **any in-use entry, live or zombie**,
-  steps to the next; past `PID_MAX` it wraps to 2. It stores the successor of what it returns. With
-  at most 64 entries and 29 999 candidates the scan always ends; the loop is bounded by `PID_MAX`
-  steps and a table that somehow held them all answers `EAGAIN` from `fork`.
+  steps to the next; past `PID_MAX` it wraps to 2. It stores the successor of what it returns. The
+  scan is its own function, `first_free_pid(start, in_use)`, which asks about each of the cycle's
+  **29 999** candidates (2 to `PID_MAX`) once and answers `None` when every one is claimed; `fork`
+  answers `EAGAIN` for that. With 64 entries it cannot happen, so the bound is host-tested through a
+  predicate that claims every pid, and the `EAGAIN` line is held by reading.
+- A `next_pid` outside 2 to `PID_MAX` is read as 2, not trapped.
+- `handle_fork` takes the pid **right after the slot check, before any kernel work**, so an
+  exhausted pid space has nothing to undo. The counter has moved on by then: a fork that fails at a
+  later step skips its pid, and no rollback puts it back.
 - J2 also names a process **group**. There is no group id in `mproc` until 7.8; the predicate is one
   function, `pid_in_use_in`, and its doc comment says 7.8 owes the second clause. That is a debt
   row, not a tripwire test — there is nothing to count yet.
@@ -128,8 +147,16 @@ and a boot that forks 2³¹ times is not the objection — a `ps` column is); a 
 - the battery's pid → the verdict line, as today, once;
 - any other pid → `minix.rs init: reaped status=0x<hex>` on fd 1, the whole status word in hex and
   **no pid** (a pid in a marker is a digit a later slice's fork moves);
-- `ECHILD` → `park`, the `read(0)` loop it ends in today;
-- any other answer → `battery FAIL wait rc=-N` if the battery is still out, and `park`.
+- any answer that is not a pid — `ECHILD`, another errno, a failed trap, 0 — ends the waiting:
+  - with the battery judged, or never started, `park`, the `read(0)` loop it ends in today, in
+    silence whatever the answer was;
+  - with the battery still out, `battery FAIL wait rc=-N` first, **`ECHILD` included** — PM has lost
+    a child `init` holds the pid of — and then `park`.
+
+The decision is a pure function, `step`, and the loop leaves through one test placed after the match
+(`Step::ends_the_waiting`), so no arm can keep it running. A **failed fork** of the battery prints
+its `battery FAIL fork rc=-N` line and then enters the same loop with no battery, so a `boot-stubs`
+boot's stray children are still reaped.
 
 **`ECHILD` is final.** Every forked process descends from `init`, and Y2 keeps every orphan under
 it, so a childless `init` means no forked process exists and none can appear. That holds until 7.5
@@ -138,7 +165,8 @@ gives `init` a shell to start, which rewrites this loop anyway.
 While any child lives `init` is blocked in `PM_WAIT`, not runnable. On a `boot-stubs` boot stubs A
 to C are `init`'s children and never exit, so that boot's `init` rests in `PM_WAIT` and never
 reaches `read(0)`: what is typed after the battery ends is no longer drained. Stub D's death, which
-`init` discarded in silence, now prints `minix.rs init: reaped status=0xb`.
+`init` discarded in silence, now prints `minix.rs init: reaped status=0xb` — a line that boot prints
+and **no marker file requires** ([§3](#3-verification) has what holds it).
 
 *Rejected:* a `WNOHANG` poll between reads (a spinning PID 1 — chunk 6's mutation 6 measured 100 800
 IPC/s); reaping only what arrives before the battery ends (the defect).
@@ -160,21 +188,34 @@ in the same commit:
 | Eager user stacks at the ceiling    | 2 MiB      | 4 MiB (`uspace.rs`'s comment; QEMU has 256 MiB) |
 
 `NR_FILPS` stays 128: a fork takes no filp. `MAX_REGIONS`, `VFS_EXEC_MAX` and the eager-copy `fork`
-stay (J3).
+stay (J3). No table needed an edit of its own — each follows the constant behind its guard — and the
+generated C headers are byte-identical before and after. VM's table is initialised data and doubles,
+13 056 to 26 112 bytes (four pages to seven).
+
+**The raise voids a proof that leaned on the old size.** `rotation ok rounds=3 n=15` showed that
+fork slots are recycled only because fifteen forks could not fit a pool of twelve; they fit a pool
+of 44 with no slot ever freed. The rotation is left as it is, its commentary says what it no longer
+shows, and `proc.cap ok slots=44` (Y7) is the boot's proof of recycling from here on.
 
 ### Y6 — `brk` stops at a mapping
 
 `ClientRegions::set_brk`, after the `REGION_LIMIT` check and before any region is touched: if
 `[heap_origin, end)` overlaps any `Kind::Mmap` region, **`ENOMEM`** — what `REGION_LIMIT` already
-answers and what `brk` means by failure. A refused break changes nothing, as now. Shrinking, the
-query, and growth short of the first mapping are untouched; so is a break that lands past a region
-that has since been unmapped.
+answers and what `brk` means by failure. A refused break changes nothing, as now. The rule is
+unqualified — any overlap is refused, a shrink like a growth — and the test is half-open on the
+page-aligned end, so a heap ending exactly where a mapping starts is granted. The query and growth
+short of the first mapping are untouched; so is a break that lands past a region that has since been
+unmapped. A shrink is never refused in a reachable state, and needs no exemption: by the next
+paragraph the heap as it stands overlaps no mapping, and a lower end cannot start to.
 
 **`mmap` places a mapping above the heap.** With no live mapping there is nothing for a break to
 stop at, so a heap may grow past the arena's cursor, and a bump from that cursor would land inside
 it. The bump therefore starts at the higher of the cursor and the heap region's end; the cursor
-never rewinds, as now. A refusal would be the wrong answer here — the cursor only moves forward, so
-an `mmap` refused once for the heap would be refused for good.
+never rewinds, as now, and advances from the base that was used; the overflow, `REGION_LIMIT` and
+free-slot checks apply to that base, and a refused `mmap` changes nothing, the cursor included. A
+refusal would be the wrong answer here — the cursor only moves forward, so an `mmap` refused once
+for the heap would be refused for good. The cost is the other way round: a heap that has passed the
+cursor cannot grow again once anything is mapped, because the mapping sits directly above it.
 
 *Rejected:* moving the arena out of the heap's way (the user-VA map is a spec of its own); `EINVAL`
 (the argument is well-formed; there is no room).
@@ -186,14 +227,17 @@ and after them, so no fork lands ahead of a trace head and no named slot moves. 
 1, `battery: <name> ok …`, or `<name> FAIL <step> …` on fd 2.
 
 1. **`orphan`** — the battery forks A; A forks B and exits; the battery reaps A by pid. B asks
-   `PM_GETPID` until its parent is pid 1 (bounded; `FAIL ppid=<n>` at the bound), prints `battery:
-   orphan ok ppid=1`, and exits with a status no other child uses. `init` prints `minix.rs init:
-   reaped status=0x<that>00`. Both lines are required.
-2. **`orphan.zombie`** — the battery forks A; A forks B; B exits at once with a second distinct
-   status; A, without waiting for it, asks `PM_KILL(B, 0)` until the answer is `ESRCH` (B is a
-   zombie), then exits; the battery reaps A. `minix.rs init: reaped status=0x<B's>00` is
-   **forbidden**, and probe 5 counts the slot.
-3. **`pid.fresh`** — fork C, reap it; fork D, reap it; `D ≠ C` and `PM_KILL(C, 0)` is `ESRCH`.
+   `PM_GETPID` until its parent is pid 1 (bounded at 10 000 tries; `FAIL ppid=<n>` at the bound),
+   prints `battery: orphan ok ppid=1`, and exits with the code `0xa5`, which no other child uses.
+   `init` prints `minix.rs init: reaped status=0xa500`. Both lines are required. The battery cannot
+   wait for B — it is `init`'s — so nothing but the scheduler says B has exited before probe 5
+   counts; that is why probe 5 counts more than once.
+2. **`orphan.zombie`** — the battery forks A; A forks B; B exits at once with the code `0xa6`; A,
+   without waiting for it, asks `PM_KILL(B, 0)` until the answer is `ESRCH` (B is a zombie; the same
+   bound), then exits; the battery reaps A. `minix.rs init: reaped status=0xa600` is **forbidden**,
+   and probe 5 counts the slot.
+3. **`pid.fresh`** — fork C, reap it, and `PM_KILL(C, 0)` is `ESRCH` at once (the control, true of
+   any PM); fork D, and before reaping it `D ≠ C` and `PM_KILL(C, 0)` is still `ESRCH`; reap D.
    `battery: pid.fresh ok`.
 4. **`vm.brk`** — `VM_MMAP` one page at `a`; `VM_BRK(a + 1)` is `ENOMEM`; `VM_BRK(0)` still answers
    the break it answered before; `VM_MUNMAP`. `battery: vm.brk ok`. Regions are lazy, so the probe
@@ -201,17 +245,28 @@ and after them, so no fork lands ahead of a trace head and no named slot moves. 
 5. **`proc.cap`** — last. The battery polls its two long-lived proof children with `WNOHANG` and
    counts how many are still unreaped, `p`. It forks a child that forks a child, and so on, each
    blocked in `PM_WAIT` for the next — a chain with every link alive and none runnable. The link
-   whose fork answers `EAGAIN` writes one byte to fd 1 — a VFS request from the pool's highest slot
-   — and exits with its depth; each link reaps its child and exits with the same code. The battery
-   adds itself and `p` and requires the sum to be the pool: `battery: proc.cap ok slots=44`, the
-   figure computed from `NR_SERVED_PROCS`, `NR_BOOT_PROCS` and `NR_STUB_PROCS`. Short by one is a
-   leaked slot — probe 2's zombie, or any earlier one — and `FAIL slots=<n>`.
+   whose fork answers `EAGAIN` writes one **line** to fd 1, `battery: proc.cap top depth=<d>
+   attempt=<n>` — a VFS request from the pool's highest slot, and no marker: `d` depends on `p` —
+   and exits with the code `0xc0 + depth`; each link reaps its child and exits with the same code.
+   The battery adds itself and `p` and requires the sum to be the pool: `battery: proc.cap ok
+   slots=44`, the figure computed from `NR_SERVED_PROCS`, `NR_BOOT_PROCS` and `NR_STUB_PROCS`.
+
+   **A count short of the pool is taken again**, the poll included, up to `CAP_ATTEMPTS` = 5 times:
+   a slot a slow process still holds (probe 1's B) comes back, and a leaked slot — probe 2's zombie,
+   or any earlier one — is short on every attempt and is then reported, `FAIL slots=<n> proofs=<p>
+   depth=<d> attempts=5`, with the last attempt's figures. A count over the pool, a link's failure
+   (`FAIL link status=0x<hex>`, after the link's own `FAIL <step> rc=<n> depth=<d>`) and a refused
+   step are final at once. The decision is a pure function, `cap_retry`.
 
    A proof child that exits mid-chain stays a zombie until the battery waits again, so its slot is
-   counted either way. A depth up to 43 fits an exit code.
+   counted either way. Depths 1 to 44 are the exit codes `0xc1` to `0xec`, a band no other code of
+   the boot is in; a `const` assertion in the battery pins the set — every code of the boot pairwise
+   distinct, and this slice's above every C program's, four hex digits as a status, none beginning
+   with `b` (stub D's `0xb`).
 
-The battery's exit status and `init`'s `battery ok` already depend on every proof; these join the
-set.
+**A failed probe does not change the battery's exit status** — the rule every earlier proof follows.
+It prints its `FAIL` line, which is forbidden, and the battery goes on to its end; only a forked
+child the battery could not reap changes the status, as an abandoned round does.
 
 *Rejected:* forty-three children parked in a console read (one waiter, last asker wins — 6.5 debt
 6); children that spin (starves the boot); zombies as the fill (a zombie holds PM's slot and
@@ -219,11 +274,11 @@ exercises no other server's row).
 
 ### Y8 — boot cost
 
-`proc.cap` is 43 eager copies of the battery's address space, each with 16 stack pages. The plan
-measures it before the probe is committed to: the default boot's time to its last required line
-against 7.1's 25.2 s, and against the qemu-smoke budget. If it costs more than **5 s** locally the
-chain forks from a child that has first exec'd `/bin/worker` (a small image) — a change of the
-probe's first link only.
+`proc.cap` is some forty eager copies of the battery's address space, each with 16 stack pages. The
+budget was **5 s** locally, over which the chain would fork from a child that had first exec'd
+`/bin/worker` (a small image). **Measured: the five probes take about 0.045 s of a boot and
+`proc.cap` about 0.03 s of that**; the default boot reaches its last required line in 24.7 to 25.5
+s, where 7.1's did in 25.2 s. The fallback is not used: the chain forks from the battery itself.
 
 ### Y9 — tests that must grow in the commit that adds the thing
 
@@ -235,24 +290,34 @@ probe's first link only.
 
 ## 3. Verification
 
-| Behaviour                                        | Host test                                                          | Boot marker                                            | Mutation, and what must move                                      |
-| ------------------------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ | ----------------------------------------------------------------- |
-| Children found by pid (Y1)                       | `mproc`: newcomer in a dead parent's slot gets `ECHILD`; `getppid` | `orphan ok ppid=1`                                     | compare slots again → the inverted test                           |
-| Live orphan to `init` (Y2)                       | `orphan_in` moves it; a later death wakes a waiting `init`         | `orphan ok ppid=1`; `init: reaped status=…`            | skip `orphan_in` → both lines, and `proc.cap FAIL slots=43`       |
-| Zombie orphan freed at once (Y2)                 | `orphan_in` frees it; the slot is allocatable                      | `proc.cap ok slots=44`; forbidden `reaped` line absent | reparent the zombie instead → the forbidden line                  |
-| Pid not reused (Y3)                              | counter steps, skips live and zombie, wraps at `PID_MAX` to 2      | `pid.fresh ok`                                         | restore highest-plus-one → `pid.fresh FAIL`                       |
-| `init` reaps what it is handed (Y4)              | `init`: the `reaped` line's bytes                                  | `init: reaped status=…`; `battery ok` still printed    | return after the battery's pid → `reaped` missing                 |
-| `init` rests without spinning (Y4)               | —                                                                  | IPC rate at rest, read from the trace as chunk 6 did   | loop on `ECHILD` → the rate (no marker moves; an honest row)      |
-| 64 slots in every table (Y5)                     | each crate's `const _` and its capacity tests                      | `proc.cap ok slots=44`                                 | one table left at 32 → compile error, by the guard                |
-| A process in slot 63 is served by VFS, VM, SCHED | —                                                                  | the chain's byte; `proc.cap ok`                        | VM's `client_idx` bound at 32 → `VM_FORK` refuses, `FAIL slots=…` |
-| `brk` refuses an overlap (Y6)                    | `region`: overlap, touch, below, after `munmap`, refusal is inert  | `vm.brk ok`                                            | drop the check → `vm.brk FAIL`                                    |
+| Behaviour                                        | Host test                                                                                                              | Boot marker                                                           | Mutation, and what moved                                                                                                                                                                                                 |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Children found by pid (Y1)                       | `mproc`: newcomer in a dead parent's slot gets `ECHILD`; `getppid`                                                     | `orphan ok ppid=1`                                                    | compare slots again → the inverted test (host)                                                                                                                                                                           |
+| Live orphan to `init` (Y2)                       | `orphan_in` moves it; a later death wakes a waiting `init`                                                             | `orphan ok ppid=1`; `init: reaped status=0xa500`                      | `terminate` skips `orphan` → `orphan FAIL ppid=42`, both lines missing, and `proc.cap FAIL slots=42 proofs=2 depth=39 attempts=5`: **two** slots short, both orphan probes leaking one                                   |
+| Zombie orphan freed at once (Y2)                 | `orphan_in` frees it; the slot is allocatable                                                                          | `proc.cap ok slots=44`; forbidden `init: reaped status=0xa600` absent | reparent the zombie instead → `proc.cap FAIL slots=43 proofs=2 depth=40 attempts=5`; the forbidden line **only on a typed boot**, after `battery ok` — `init` is already in `PM_WAIT` and nobody is woken for a reparent |
+| Pid not reused (Y3)                              | counter steps, skips live and zombie, wraps at `PID_MAX` to 2                                                          | `pid.fresh ok`                                                        | restore highest-plus-one → `pid.fresh FAIL reused got=19`                                                                                                                                                                |
+| `init` reaps what it is handed (Y4)              | `init`: the `reaped` line's bytes; `step`                                                                              | `init: reaped status=0xa500`; `battery ok` still printed              | the `Reaped` arm prints nothing → `reaped status=0xa500` missing, nothing else (and `reaped status=0xb` missing on the short stubs boot)                                                                                 |
+| `init` rests without spinning (Y4)               | `init`: every non-pid answer ends the waiting                                                                          | —                                                                     | none run. Read instead: at rest `[ipc 30900]` to `[ipc 31500]` over about 34 s, the samples the boots before the change gave (an honest row: no marker would move)                                                       |
+| 64 slots in every table (Y5)                     | each crate's `const _` and its capacity tests                                                                          | `proc.cap ok slots=44`                                                | `MAX_CLIENTS = 32` → compile error, by the guard                                                                                                                                                                         |
+| A process in slot 63 is served by VFS, VM, SCHED | —                                                                                                                      | the deepest link's line; `proc.cap ok`                                | VM's `client_idx` bound at 32 → `VM_FORK` answers `EINVAL`: `proc.cap FAIL fork rc=-22 depth=9` and `proc.cap FAIL link status=0xf100`, not a slot count                                                                 |
+| `brk` refuses an overlap (Y6)                    | `region`: overlap, touch, below, after `munmap`, refusal is inert                                                      | `vm.brk ok`                                                           | drop the check → `vm.brk FAIL brk rc=0`                                                                                                                                                                                  |
+| `mmap` lands above the heap (Y6)                 | `region`: the base is the higher of cursor and heap end; a 4000-step scripted sequence never makes two regions overlap | —                                                                     | host only: cursor alone, `min` for `max`, cursor advanced from the old cursor — each fails tests, one of the twelve run only after a test was added for it                                                               |
+| `orphan.zombie`'s own `FAIL`                     | —                                                                                                                      | `orphan.zombie ok`                                                    | **never observed**: no mutation run makes a zombie answer signal 0 or refuses that probe's forks                                                                                                                         |
+
+Every boot mutation was run fed and not typed, on the default boot, but the one row that says
+otherwise; each result is also written above its marker in `tests/qemu-boot.expected` and
+`.forbidden`.
 
 The four boots, both screen verdicts and the gates of
 [the definition of done](../../conventions/docs-and-workflow.md#slice-workflow) apply. **The
 hand-run stubs-on full boot is owed** even though no prologue moves: Y4 changes where that boot's
-`init` rests, and what is typed after the battery is no longer read. The stubs expected file gains
-`minix.rs init: reaped status=0xb`. The worker-fallback boot must pass every new marker — all five
-probes are Rust.
+`init` rests, and what is typed after the battery is no longer read. **The stubs expected file does
+not gain `minix.rs init: reaped status=0xb`**: on the short stubs boot it is PID 1's second line,
+printed 21.9 s into a boot whose last required line comes 9 s in, under CI's 90 s timeout on a
+runner last read at four times local. The line is held by the mutation run on that boot once (the
+`Reaped` arm silenced: the line went missing), by the stubs-on full boot, and by the default boot's
+`reaped status=0xa500`. The worker-fallback boot must pass every new marker — all five probes are
+Rust.
 
 ## 4. Documentation owed in the same PR
 
@@ -280,6 +345,8 @@ probes are Rust.
 | `brk` over a mapping is `ENOMEM` (Y6)                                               | One errno and two tests                                                        |
 | `mmap` bumps from above the heap rather than refusing (Y6)                          | A heap that has passed the cursor can never grow again once anything is mapped |
 | The capacity proof is a chain of waiters, exact to the slot (Y7)                    | A looser `≥ 13` proof is a smaller probe that cannot see a leaked slot         |
+| The chain is counted again, up to five times, when it comes out short (Y7)          | A leak costs a fraction of a second more to report; the proof is not weaker    |
+| The short stubs boot does not require `init`'s `reaped status=0xb` (§3)             | Restore the line and raise `ci.yml`'s stubs timeout                            |
 | The pid proof is in the battery, not `spawn.c` (Y7)                                 | No C program proves it; `spawn` keeps its old order                            |
 | A 5 s local budget for `proc.cap`, else the chain forks from `/bin/worker` (Y8)     | The probe's first link changes                                                 |
 | A dying `init` is not handled (Y2)                                                  | Nothing can end it today; MINIX panics                                         |
@@ -290,3 +357,64 @@ probes are Rust.
 Process groups, sessions and `SIGCHLD` (7.8); `__clone`'s raw trap (7.6); a process listing for `ps`
 (7.13); `MAX_REGIONS`, CoW `fork`, a per-process memory cap; a death of `init`; draining the console
 on a `boot-stubs` boot.
+
+## 7. Corrections found in implementation
+
+Each is also written into the paragraph it corrects. "Ruling N" is a row of
+[the plan's rulings table](../plans/2026-12-27-process-identity.md#rulings), which has what each
+costs if it was wrong.
+
+1. **`orphan_in` ignores a pid of 0 or below, and has no case for RS's or `init`'s pid** (Y2;
+   rulings 1 and 2). The spec said only that a dying `init` is not handled. `PM_EXIT` from a boot
+   server or `init` would reach `orphan_in`; nothing sends one.
+2. **`handle_fork` refuses a caller PM holds no live process for** (Y1; ruling 3). It reads the
+   parent's pid with `getpid`, where it used to ask `in_use`, which a zombie's slot passed;
+   `mproc::in_use` is gone.
+3. **`terminate`'s order has no host test of its own** (Y2; ruling 4). The spec promised "the host
+   test of the sequence"; `terminate` is IPC, so a test helper mirrors its three calls and the
+   function itself is held by reading. It also reads the pid before it marks the zombie.
+4. **The pid is taken before any kernel work, and a failed fork skips it** (Y3; ruling 5). The spec
+   did not say when.
+5. **The scan asks 29 999 candidates, through a predicate** (Y3; rulings 6 and 8). The spec said
+   "`PID_MAX` steps"; the cycle is 2 to `PID_MAX`. `fork`'s `EAGAIN` for an exhausted pid space is
+   unreachable with 64 entries and is held by reading.
+6. **A counter outside its cycle is read as 2** (Y3; ruling 7), not trapped.
+7. **`init` prints `battery FAIL wait rc=-N` for any non-pid answer while the battery is out,
+   `ECHILD` included; parks in silence for any after the verdict; and reaps after a failed fork**
+   (Y4; rulings 9 to 11). The spec's two bullets sent every `ECHILD` straight to `park`.
+8. **The short stubs boot does not require `minix.rs init: reaped status=0xb`** (§3; ruling 12) —
+   the coordinator's reversal of task 3, which had added it. §3 has the timing and what holds the
+   line instead.
+9. **`rotation ok rounds=3 n=15` no longer proves that fork slots are recycled** (Y5; ruling 13).
+   The spec did not see that the raise would void it. `proc.cap ok slots=44` is the proof now.
+10. **Y6 was wrong that `mmap` needs no rule** (Y6; ruling 14) — found by task 5. With no live
+    mapping a heap can pass the arena's cursor and the next mapping would land inside it. `mmap`
+    bumps from the higher of the cursor and the heap's end.
+11. **`brk` refuses any overlap, shrink or growth alike** (Y6; ruling 15). The first commit of task
+    5 exempted a shrink, because an overlapping state was then reachable; with item 10 it is not,
+    and the exemption was removed.
+12. **A PM that skips `orphan` is two slots short, not one** (§3; ruling 16): `proc.cap FAIL
+    slots=42`. The spec predicted 43.
+13. **A zombie handed to `init` shows the forbidden `reaped status=0xa600` only on a typed boot**
+    (§3; ruling 17). Fed and not typed, `proc.cap FAIL slots=43` is what moves.
+14. **VM's bound left at 32 is a refused fork, not a slot count** (§3; ruling 18): `proc.cap FAIL
+    fork rc=-22 depth=9` and `FAIL link status=0xf100`. Leaving `MAX_CLIENTS` itself at 32 does not
+    build.
+15. **A failed probe does not change the battery's exit status** (Y7; ruling 19). The spec's last
+    sentence of Y7 said the new probes joined the set the status depends on; no proof's failure ever
+    did.
+16. **The deepest link writes a line, not a byte, and depth travels as exit code `0xc0 + depth`**
+    (Y7; ruling 20). A lone byte would have been glued to the battery's next line. The statuses are
+    `0xa5` for the orphan (required `reaped status=0xa500`) and `0xa6` for the zombie (forbidden
+    `0xa600`).
+17. **`pid.fresh` also asks `PM_KILL(C, 0)` straight after reaping C** (Y7; ruling 21), as a
+    control.
+18. **Both polls are bounded at 10 000 tries** (Y7; ruling 22). The spec said "bounded".
+19. **`proc.cap` counts again when the pool comes out short, up to five times** (Y7; ruling 23).
+    Nothing else bounds probe 1's grandchild still being alive when the pool is counted; the retry
+    was seen once, with the grandchild made slow on purpose — three short counts, `init`'s `reaped`
+    line, then `ok` on the fourth.
+20. **Y8's fallback is not used** (Y8): `proc.cap` costs about 0.03 s against a 5 s budget.
+21. **`orphan.zombie FAIL` has never been observed** (§3). No mutation that was run produces it.
+22. **The at-rest row's mutation was not run** (§3). The spec named "loop on `ECHILD` → the rate";
+    what was done is the reading, which did not move across tasks 1 to 3.
