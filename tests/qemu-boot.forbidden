@@ -740,3 +740,75 @@ minix.rs fds: setfd FAIL
 minix.rs fds: getfl FAIL
 minix.rs fds: cloexec FAIL
 minix.rs fds: check FAIL
+
+# Slice 7.2: process identity and capacity (tests/qemu-boot.expected has the
+# five probes' `ok` lines and what each proves).
+#
+# init must NOT reap `orphan.zombie`'s grandchild. That process exits with
+# the code 0xa6 and is a zombie when its parent dies; PM frees it there
+# (`orphan_in`, servers/pm/src/mproc.rs) and hands it to nobody. A PM that
+# reparented it to init instead has init print this at its next wait -- init
+# is blocked in PM_WAIT when the zombie arrives and is not woken for it, so
+# the line comes when the next child of init's dies: after `battery ok`, on
+# a boot that is typed at.
+#
+# THE STATUS IS PART OF THE LINE, AND MUST STAY. `minix.rs init: reaped` alone
+# would forbid the orphan init is REQUIRED to reap (`reaped status=0xa500`,
+# tests/qemu-boot.expected) and stub D's on a stubs-on boot (`reaped
+# status=0xb`), which reads this file. The code is the battery's
+# ORPHAN_ZOMBIE_EXIT; a host test there builds this line from it, and a const
+# assertion keeps every exit code of the boot distinct and four hex digits
+# long as a status, so no other child's line contains this one.
+#
+# Mutation-tested (2026-12-27), ON A FED AND TYPED BOOT: with `orphan_in`
+# reparenting the zombie where it frees it, this line printed straight after
+# `minix.rs init: battery ok`, beside `proc.cap FAIL slots=43 proofs=2
+# depth=40`. The same build fed and NOT typed prints only the `proc.cap`
+# line: the battery never exits there, so init never waits again.
+minix.rs init: reaped status=0xa600
+
+# The five probes' failures. Each prints one line: its `ok`, or `<probe> FAIL
+# <step>` and what the step got -- ` rc=<n>`, ` status=0x<hex>` or ` got=<n>`,
+# as the descriptor probes above spell them. A failed probe does not stop the
+# battery. Re-derived with tools/derive-fail-markers.sh.
+#   orphan FAIL         from the grandchild: `ppid=<n>` -- after 10 000
+#                       answers its parent was still <n>, the dead middle
+#                       process's pid (a PM that does not reparent) -- and
+#                       `getpid rc=`; from the middle process `fork2 rc=`;
+#                       from the battery fork | wait | parent status=0x<hex>
+#                       (`0xab00`: a middle process whose own fork was
+#                       refused, which it has also said).
+#   orphan.zombie FAIL  from the middle process: `fork2 rc=` and `kill rc=`
+#                       (`rc=0`: the grandchild never became a zombie); from
+#                       the battery fork | wait | parent status=0x<hex>.
+#   pid.fresh FAIL      fork | wait | first status= | reaped rc= (the control:
+#                       a reaped pid that still names somebody) | fork2 |
+#                       `reused got=<pid>` -- THE SECOND FORK GOT THE FIRST'S
+#                       PID -- | kill rc= | second status=.
+#   vm.brk FAIL         query | mmap | `brk rc=<n>` (`rc=0`: VM moved the
+#                       break over the mapping) | requery | `moved
+#                       got=<break>` (a refusal that was not inert) | munmap.
+#   proc.cap FAIL       `slots=<n> proofs=<p> depth=<d>` -- the battery, its p
+#                       unreaped proof children and a chain d deep are n, not
+#                       the pool's 44: `slots=43` is one leaked slot. `link
+#                       status=0x<hex>` -- the chain's first link was reaped
+#                       with something that is no depth (depths are the exit
+#                       codes 0xc1 to 0xec): 0xf100 a fork refused with
+#                       another errno than EAGAIN, 0xf200 a wait, 0xf300 the
+#                       deepest link's write, 0xf400 a link whose child died,
+#                       0xf500 a chain deeper than the pool. A link that
+#                       failed says so itself first: `<fork|wait|wait-pid|
+#                       write> rc=<n> depth=<d>`, so one cause gives two
+#                       lines. From the battery also poll | fork | wait.
+#
+# Seen on mutated boots (2026-12-27; tests/qemu-boot.expected has each):
+# `orphan FAIL ppid=42`, `pid.fresh FAIL reused got=19`, `vm.brk FAIL brk
+# rc=0`, `proc.cap FAIL slots=43 proofs=2 depth=40`, `proc.cap FAIL slots=42
+# proofs=2 depth=39`, `proc.cap FAIL fork rc=-22 depth=9` and `proc.cap FAIL
+# link status=0xf100`. `orphan.zombie FAIL` HAS NOT BEEN SEEN: none of the
+# mutations run makes a zombie answer signal 0 or refuses that probe's forks.
+minix.rs battery: orphan FAIL
+minix.rs battery: orphan.zombie FAIL
+minix.rs battery: pid.fresh FAIL
+minix.rs battery: vm.brk FAIL
+minix.rs battery: proc.cap FAIL
