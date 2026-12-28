@@ -18,6 +18,13 @@
 //! delivering signals *to* system processes (MINIX's sig2mess) waits for a
 //! consumer (RS restarts).
 //!
+//! **An entry names its parent by pid, not by slot** ([`MProc::parent`]). A
+//! slot is recycled by the next fork and a pid is the process's identity, so a
+//! process forked into a dead parent's slot is a stranger to that parent's
+//! children. A death hands the dead process's live children to `init`
+//! ([`INIT_PID`]) and frees its zombie ones ([`orphan_in`]), so no entry is
+//! left naming a pid that is gone.
+//!
 //! Table shape follows `vm/region.rs` / `ds/registry.rs`: a fixed-capacity
 //! `UnsafeCell` static behind a `#[repr(transparent)]` newtype, with all
 //! logic in pure `*_in` helpers that carry the host unit tests; the thin
@@ -29,7 +36,8 @@
 //! decided here, with no IPC: which child a `wait` takes ([`wait_in`]), what a
 //! signal does to its target ([`disposition`], [`kill_decide_in`],
 //! [`ksig_decide_in`]), what status the parent reads ([`status_exited`],
-//! [`status_signaled`]), and whether a death wakes a blocked parent
+//! [`status_signaled`]), what becomes of a dead process's own children
+//! ([`orphan_in`]), and whether a death wakes a blocked parent
 //! ([`wake_parent_in`]). The two *deciders* for a termination take the table by
 //! shared reference and change nothing: the slot becomes a zombie
 //! ([`set_zombie_in`]) only after the caller's `SYS_EXIT` succeeded, so a
@@ -95,6 +103,13 @@ pub const WAIT_NONE: i32 = 0;
 /// pid, which is always above 0.
 pub const WAIT_ANY: i32 = -1;
 
+/// PM's own pid. PM is seeded as its own parent — the one entry whose
+/// [`MProc::parent`] is its own pid.
+const PM_PID: i32 = 0;
+/// `init`'s pid: what [`seed_in`] gives it, and the parent [`orphan_in`] gives
+/// a live process whose own parent died.
+pub const INIT_PID: i32 = 1;
+
 /// The `PM_WAIT` option bits PM accepts; any other bit is `EINVAL`.
 const WAIT_OPTIONS: i32 = PM_WAIT_WNOHANG | PM_WAIT_WUNTRACED | PM_WAIT_WCONTINUED;
 
@@ -105,7 +120,9 @@ const WAIT_OPTIONS: i32 = PM_WAIT_WNOHANG | PM_WAIT_WUNTRACED | PM_WAIT_WCONTINU
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MProc {
     pub pid: i32,
-    pub parent_slot: usize,
+    /// The parent's **pid** — never its slot, which the next fork may hand to
+    /// a stranger. What `getppid` answers, and what [`is_child_of`] compares.
+    pub parent: i32,
     /// Generation-aware endpoint of this process (from `SYS_FORK` for children,
     /// `boot_endpoint(slot)` for seeded boot/stub procs).
     pub endpoint: Endpoint,
@@ -121,7 +138,7 @@ pub struct MProc {
 impl MProc {
     pub const EMPTY: Self = Self {
         pid: 0,
-        parent_slot: 0,
+        parent: 0,
         endpoint: 0,
         exit_status: 0,
         wait_pid: WAIT_NONE,
@@ -211,46 +228,43 @@ fn seed_in(t: &mut [MProc; NR_MPROCS], stubs: bool) {
     // generation-aware endpoint `SYS_FORK` hands back.
     let ep = |slot: usize| boot_endpoint(ProcNr::new(slot as i32));
 
-    // PM: pid 0, its own parent (MINIX `pm_init` patches itself the same way).
-    t[pm] = MProc {
-        pid: 0,
-        parent_slot: pm,
-        endpoint: ep(pm),
-        exit_status: 0,
-        wait_pid: WAIT_NONE,
-        flags: MF_IN_USE | MF_PRIV_PROC,
-    };
-    // INIT: pid 1. A real boot process as of slice 4.8 (the kernel loader makes
-    // it runnable); it drives fork/exec/wait through PM. `MF_PRIV_PROC` keeps it
-    // unkillable (correct for PID 1) — that flag gates only the kill path, not
-    // fork/wait/getpid, so PM still serves it as an ordinary client. It also
-    // parents the demo stubs (pids advance from it below).
-    t[init] = MProc {
-        pid: 1,
-        parent_slot: rs,
-        endpoint: ep(init),
-        exit_status: 0,
-        wait_pid: WAIT_NONE,
-        flags: MF_IN_USE | MF_PRIV_PROC,
-    };
-
-    // Remaining boot servers: next free pids in slot order, parented to RS
-    // (the root system process) — except RS itself, parented to PM so no
-    // process is its own ancestor besides PM.
-    let mut next_pid = 2;
-    for (slot, e) in t.iter_mut().enumerate().take(NR_BOOT_PROCS) {
-        if slot == pm || slot == init {
-            continue;
+    // The pid of the boot process in `slot`: PM is 0 and INIT is 1, wherever
+    // their slots are; every other boot server takes the next free pid in slot
+    // order, from 2.
+    let boot_pid = |slot: usize| -> i32 {
+        if slot == pm {
+            PM_PID
+        } else if slot == init {
+            INIT_PID
+        } else {
+            2 + (0..slot).filter(|&s| s != pm && s != init).count() as i32
         }
+    };
+    let rs_pid = boot_pid(rs);
+
+    // The boot image. Parents are pids: PM is its own (MINIX `pm_init` patches
+    // itself the same way); RS's is PM, so no process is its own ancestor
+    // besides PM; every other boot server's is RS, the root system process —
+    // INIT's too.
+    //
+    // INIT is a real boot process as of slice 4.8 (the kernel loader makes it
+    // runnable); it drives fork/exec/wait through PM. `MF_PRIV_PROC` keeps it
+    // unkillable (correct for PID 1) — that flag gates only the kill path, not
+    // fork/wait/getpid, so PM still serves it as an ordinary client. It
+    // parents the demo stubs below, and every process whose parent dies.
+    for (slot, e) in t.iter_mut().enumerate().take(NR_BOOT_PROCS) {
         *e = MProc {
-            pid: next_pid,
-            parent_slot: if slot == rs { pm } else { rs },
+            pid: boot_pid(slot),
+            parent: if slot == pm || slot == rs {
+                PM_PID
+            } else {
+                rs_pid
+            },
             endpoint: ep(slot),
             exit_status: 0,
             wait_pid: WAIT_NONE,
             flags: MF_IN_USE | MF_PRIV_PROC,
         };
-        next_pid += 1;
     }
 
     // Demo stubs (`boot-stubs` feature, opt-in): ordinary user processes,
@@ -268,35 +282,32 @@ fn seed_in(t: &mut [MProc; NR_MPROCS], stubs: bool) {
         .take(NR_STUB_PROCS)
     {
         *e = MProc {
-            pid: next_pid,
-            parent_slot: init,
+            // The boot image took pids `0..NR_BOOT_PROCS`, one each, so the
+            // next free pid is the stub's slot number.
+            pid: slot as i32,
+            parent: INIT_PID,
             endpoint: ep(slot),
             exit_status: 0,
             wait_pid: WAIT_NONE,
             flags: MF_IN_USE,
         };
-        next_pid += 1;
     }
 }
 
 /// Look up `(pid, ppid)` for `slot`. `None` for out-of-range, unused, or dead
-/// slots — the caller replies `ESRCH`.
+/// slots — the caller replies `ESRCH`. The parent's pid is the entry's own
+/// field: no second entry is read.
 fn getpid_in(t: &[MProc; NR_MPROCS], slot: usize) -> Option<(i32, i32)> {
     let e = t.get(slot)?;
     if e.flags & MF_IN_USE == 0 || e.flags & MF_DEAD != 0 {
         return None;
     }
-    Some((e.pid, t[e.parent_slot].pid))
+    Some((e.pid, e.parent))
 }
 
 // ---------------------------------------------------------------------------
 // Fork / exit / wait table management (slice 4.6b). All pure `*_in` helpers.
 // ---------------------------------------------------------------------------
-
-/// True if `slot` holds a live (in-use, not-yet-reaped) process.
-fn in_use_in(t: &[MProc; NR_MPROCS], slot: usize) -> bool {
-    t.get(slot).is_some_and(|e| e.flags & MF_IN_USE != 0)
-}
 
 /// First free slot in the fork pool `[FORK_POOL_BASE, NR_MPROCS)`, or `None`
 /// when the table is full (PM replies `EAGAIN`). MINIX `do_fork` scans `mproc`
@@ -321,17 +332,13 @@ fn alloc_pid_in(t: &[MProc; NR_MPROCS]) -> i32 {
 }
 
 /// Populate a freshly forked child at `slot`, returning its assigned pid. The
-/// caller passes the generation-aware endpoint `SYS_FORK` handed back.
-fn set_child_in(
-    t: &mut [MProc; NR_MPROCS],
-    slot: usize,
-    parent_slot: usize,
-    endpoint: Endpoint,
-) -> i32 {
+/// caller passes the parent's **pid** and the generation-aware endpoint
+/// `SYS_FORK` handed back.
+fn set_child_in(t: &mut [MProc; NR_MPROCS], slot: usize, parent: i32, endpoint: Endpoint) -> i32 {
     let pid = alloc_pid_in(t);
     t[slot] = MProc {
         pid,
-        parent_slot,
+        parent,
         endpoint,
         exit_status: 0,
         wait_pid: WAIT_NONE,
@@ -343,7 +350,7 @@ fn set_child_in(
 /// Mark the live process in `slot` a zombie (terminated, awaiting reap),
 /// recording the encoded `status` ([`status_exited`] / [`status_signaled`]).
 /// Call it only once the kernel proc is really gone — after a successful
-/// `SYS_EXIT` — and follow it with [`wake_parent_in`].
+/// `SYS_EXIT` — and follow it with [`orphan_in`] and then [`wake_parent_in`].
 ///
 /// Returns whether it did anything. An empty or out-of-range slot is left
 /// alone (marking it would strand it: [`alloc_slot_in`] only hands out slots
@@ -425,11 +432,11 @@ fn is_live(e: &MProc) -> bool {
     e.flags & (MF_IN_USE | MF_DEAD) == MF_IN_USE
 }
 
-/// True if the entry `e` at `slot` is a child — live or zombie — of
-/// `parent_slot`. A process is never its own child (PM is seeded as its own
-/// parent).
-fn is_child_of(e: &MProc, slot: usize, parent_slot: usize) -> bool {
-    slot != parent_slot && e.flags & MF_IN_USE != 0 && e.parent_slot == parent_slot
+/// True if the entry `e` is a child — live or zombie — of the process with pid
+/// `parent`. A process is never its own child (PM is seeded as its own
+/// parent), and an empty entry, whose stored parent reads 0, is nobody's.
+fn is_child_of(e: &MProc, parent: i32) -> bool {
+    e.flags & MF_IN_USE != 0 && e.parent == parent && e.pid != parent
 }
 
 /// The slot of the **live** process with `pid`, or `None` for an unknown pid
@@ -456,9 +463,9 @@ fn slot_of_pid_in(t: &[MProc; NR_MPROCS], pid: i32) -> Option<usize> {
 ///    [`WaitAction::NoHang`] and nothing recorded; without, the caller is
 ///    marked [`MF_WAITING`] for `pid` ([`WaitAction::Block`]).
 ///
-/// A child is an entry whose `parent_slot` is the caller — and the caller must
-/// itself be live: an empty or zombie slot has no children to wait for, even
-/// when an orphan's entry still names it.
+/// The caller is named by its slot, which is how PM learns who is asking; its
+/// children are the entries whose [`MProc::parent`] is **its pid**. The caller
+/// must itself be live: an empty or zombie slot has no children to wait for.
 fn wait_in(t: &mut [MProc; NR_MPROCS], parent_slot: usize, pid: i32, options: i32) -> WaitAction {
     if options & !WAIT_OPTIONS != 0 {
         return WaitAction::Err(EINVAL);
@@ -468,23 +475,21 @@ fn wait_in(t: &mut [MProc; NR_MPROCS], parent_slot: usize, pid: i32, options: i3
         p if p > 0 => p,
         _ => return WaitAction::Err(ECHILD),
     };
-    if !t.get(parent_slot).is_some_and(is_live) {
+    let Some(parent_pid) = t.get(parent_slot).filter(|e| is_live(e)).map(|e| e.pid) else {
         return WaitAction::Err(ECHILD);
-    }
-    let selected = |slot: usize, e: &MProc| {
-        is_child_of(e, slot, parent_slot) && (want == WAIT_ANY || e.pid == want)
     };
+    let selected = |e: &MProc| is_child_of(e, parent_pid) && (want == WAIT_ANY || e.pid == want);
 
     let zombie = t
         .iter()
         .enumerate()
-        .find(|&(slot, e)| selected(slot, e) && e.flags & MF_DEAD != 0)
+        .find(|&(_, e)| selected(e) && e.flags & MF_DEAD != 0)
         .map(|(slot, e)| (slot, e.pid, e.exit_status));
     if let Some((slot, pid, status)) = zombie {
         cleanup_in(t, slot);
         return WaitAction::Reap { slot, pid, status };
     }
-    if !t.iter().enumerate().any(|(slot, e)| selected(slot, e)) {
+    if !t.iter().any(selected) {
         return WaitAction::Err(ECHILD);
     }
     if options & PM_WAIT_WNOHANG != 0 {
@@ -496,10 +501,51 @@ fn wait_in(t: &mut [MProc; NR_MPROCS], parent_slot: usize, pid: i32, options: i3
     WaitAction::Block
 }
 
+/// Settle the children of the process with `pid`, which has just become a
+/// zombie: nobody is left who could wait for them. Returns `(freed, moved)`.
+///
+/// For every entry whose parent is `pid`:
+///
+/// * a **zombie** is freed on the spot — its status is wanted by nobody, and
+///   `init` is not made to collect it — so its slot is the next fork's;
+/// * a **live** process becomes `init`'s child ([`INIT_PID`]). It dies later
+///   as any child of `init` does: a zombie, and [`wake_parent_in`] answers an
+///   `init` blocked in a `wait()` it satisfies.
+///
+/// Nothing else is touched: not the dead process's own entry, which still
+/// waits for *its* parent, and no wait state — handing `init` a live child
+/// satisfies no `wait()`, so this wakes nobody.
+///
+/// **A `pid` of 0 or below does nothing.** 0 is PM's pid, and PM is the parent
+/// of RS and of itself; PM does not die, so no death carries it, and the guard
+/// keeps a stray 0 from handing RS to `init`. A positive pid that parents
+/// nobody, or that nobody has, finds nothing to do.
+fn orphan_in(t: &mut [MProc; NR_MPROCS], pid: i32) -> (usize, usize) {
+    let (mut freed, mut moved) = (0, 0);
+    if pid <= PM_PID {
+        return (freed, moved);
+    }
+    for slot in 0..NR_MPROCS {
+        if !is_child_of(&t[slot], pid) {
+            continue;
+        }
+        if is_live(&t[slot]) {
+            t[slot].parent = INIT_PID;
+            moved += 1;
+        } else {
+            cleanup_in(t, slot);
+            freed += 1;
+        }
+    }
+    (freed, moved)
+}
+
 /// The wake: `child_slot` has just become a zombie — is its parent blocked in
 /// a `wait()` this child satisfies?
 ///
-/// It is when the parent is live, carries [`MF_WAITING`], and waits for
+/// The parent is the **live** process whose pid the child's entry names
+/// ([`slot_of_pid_in`]); a pid that names a zombie or nobody wakes nobody. It
+/// is blocked in such a `wait()` when it carries [`MF_WAITING`] and waits for
 /// [`WAIT_ANY`] or for exactly this child's pid. **A parent waiting for child A
 /// is not woken by the death of child B**; B stays a zombie for a later
 /// `wait`. On a match the bookkeeping is done here — the parent's
@@ -513,12 +559,13 @@ fn wake_parent_in(t: &mut [MProc; NR_MPROCS], child_slot: usize) -> Option<Wake>
     if child.flags & (MF_IN_USE | MF_DEAD) != MF_IN_USE | MF_DEAD {
         return None;
     }
-    let parent_slot = child.parent_slot;
-    if parent_slot == child_slot {
+    // PM is its own parent and nobody's child, itself included.
+    if child.parent == child.pid {
         return None;
     }
-    let parent = t.get_mut(parent_slot)?;
-    if !is_live(parent) || parent.flags & MF_WAITING == 0 {
+    let parent_slot = slot_of_pid_in(t, child.parent)?;
+    let parent = &mut t[parent_slot];
+    if parent.flags & MF_WAITING == 0 {
         return None;
     }
     if parent.wait_pid != WAIT_ANY && parent.wait_pid != child.pid {
@@ -637,19 +684,15 @@ pub fn getpid(slot: usize) -> Option<(i32, i32)> {
 // SAFETY (all): single-mutator invariant (module note); PM's straight-line loop
 // never holds another live reference into the table across these calls.
 
-/// True if `slot` holds a live process.
-pub fn in_use(slot: usize) -> bool {
-    in_use_in(unsafe { &*TABLE.0.get() }, slot)
-}
-
 /// Allocate a free fork-pool slot, or `None` if the table is full.
 pub fn alloc_slot() -> Option<usize> {
     alloc_slot_in(unsafe { &*TABLE.0.get() })
 }
 
-/// Populate a forked child at `slot`; returns its assigned pid.
-pub fn set_child(slot: usize, parent_slot: usize, endpoint: Endpoint) -> i32 {
-    set_child_in(unsafe { &mut *TABLE.0.get() }, slot, parent_slot, endpoint)
+/// Populate a forked child at `slot`, a child of the process with pid
+/// `parent`; returns its assigned pid.
+pub fn set_child(slot: usize, parent: i32, endpoint: Endpoint) -> i32 {
+    set_child_in(unsafe { &mut *TABLE.0.get() }, slot, parent, endpoint)
 }
 
 /// Mark the live process in `slot` a zombie carrying `status`; false if the
@@ -662,6 +705,13 @@ pub fn set_zombie(slot: usize, status: i32) -> bool {
 /// See [`wait_in`].
 pub fn wait(parent_slot: usize, pid: i32, options: i32) -> WaitAction {
     wait_in(unsafe { &mut *TABLE.0.get() }, parent_slot, pid, options)
+}
+
+/// After the process with `pid` became a zombie: its live children become
+/// `init`'s and its zombie children are freed. Returns `(freed, moved)`. See
+/// [`orphan_in`].
+pub fn orphan(pid: i32) -> (usize, usize) {
+    orphan_in(unsafe { &mut *TABLE.0.get() }, pid)
 }
 
 /// After `child_slot` became a zombie: the reply owed to a parent blocked in a
@@ -694,6 +744,11 @@ mod tests {
         SCHED_PROC_NR, STUB_A_PROC_NR, STUB_D_PROC_NR, VFS_PROC_NR, VM_PROC_NR,
     };
     use minixrs_kernel_shared::signal::{SIGABRT, SIGKILL, SIGSEGV, SIGTERM};
+
+    /// True if `slot` holds a process, live or zombie.
+    fn in_use_in(t: &[MProc; NR_MPROCS], slot: usize) -> bool {
+        t.get(slot).is_some_and(|e| e.flags & MF_IN_USE != 0)
+    }
 
     /// A table seeded as a `boot-stubs` PM seeds it, whatever this crate was
     /// built with: the stubs are the only seeded *user* processes, so the kill,
@@ -732,7 +787,37 @@ mod tests {
         for (i, slot) in (NR_BOOT_PROCS..NR_BOOT_PROCS + NR_STUB_PROCS).enumerate() {
             assert_eq!(t[slot].pid, NR_BOOT_PROCS as i32 + i as i32);
             assert_eq!(t[slot].flags, MF_IN_USE, "stubs are not PRIV_PROC");
-            assert_eq!(t[slot].parent_slot, INIT_PROC_NR.get() as usize);
+            assert_eq!(t[slot].parent, INIT_PID);
+        }
+    }
+
+    /// The seeded parents are pids, in both arms: PM is pid 0 and its own
+    /// parent, RS's parent is PM, `init` (pid [`INIT_PID`]) and every other
+    /// boot server name RS's pid, and the stubs name `init`'s.
+    #[test]
+    fn seed_names_parents_by_pid() {
+        let (pm, rs, init) = (
+            PM_PROC_NR.get() as usize,
+            RS_PROC_NR.get() as usize,
+            INIT_PROC_NR.get() as usize,
+        );
+        for (stubs, t) in [(false, seeded_stub_free()), (true, seeded())] {
+            assert_eq!((t[pm].pid, t[pm].parent), (0, 0), "stubs={stubs}");
+            let rs_pid = t[rs].pid;
+            assert_eq!(rs_pid, 3, "stubs={stubs}");
+            assert_ne!(rs_pid, rs as i32, "RS's pid is not its slot");
+            assert_eq!(t[rs].parent, 0, "stubs={stubs}: RS's parent is PM");
+            assert_eq!(INIT_PID, 1);
+            assert_eq!(t[init].pid, INIT_PID, "stubs={stubs}");
+            for (slot, e) in t.iter().enumerate().take(NR_BOOT_PROCS) {
+                if slot != pm && slot != rs {
+                    assert_eq!(e.parent, rs_pid, "stubs={stubs} slot {slot}");
+                }
+            }
+            assert_eq!(getpid_in(&t, init), Some((INIT_PID, rs_pid)));
+            for e in t.iter().skip(NR_BOOT_PROCS).filter(|e| e.flags != 0) {
+                assert_eq!(e.parent, INIT_PID, "stubs={stubs} pid {}", e.pid);
+            }
         }
     }
 
@@ -743,7 +828,7 @@ mod tests {
         // The boot servers are seeded exactly as they are with the stubs on.
         for slot in 0..NR_BOOT_PROCS {
             assert_eq!(t[slot].pid, with[slot].pid, "slot {slot}");
-            assert_eq!(t[slot].parent_slot, with[slot].parent_slot, "slot {slot}");
+            assert_eq!(t[slot].parent, with[slot].parent, "slot {slot}");
             assert_eq!(t[slot].endpoint, with[slot].endpoint, "slot {slot}");
             assert_eq!(t[slot].flags, MF_IN_USE | MF_PRIV_PROC, "slot {slot}");
         }
@@ -756,9 +841,8 @@ mod tests {
         // boot server's (15) instead of stub D's (19).
         assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
         let mut t = t;
-        let init = INIT_PROC_NR.get() as usize;
         assert_eq!(
-            set_child_in(&mut t, FORK_POOL_BASE, init, 0x1234),
+            set_child_in(&mut t, FORK_POOL_BASE, INIT_PID, 0x1234),
             NR_BOOT_PROCS as i32
         );
     }
@@ -817,12 +901,8 @@ mod tests {
         // Seeded slots stop at FORK_POOL_BASE (20); the first free slot is it.
         assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE));
         // Occupy it, and the next free slot moves up by one.
-        set_child_in(
-            &mut t,
-            FORK_POOL_BASE,
-            STUB_D_PROC_NR.get() as usize,
-            0x1234,
-        );
+        let stub_d = t[STUB_D_PROC_NR.get() as usize].pid;
+        set_child_in(&mut t, FORK_POOL_BASE, stub_d, 0x1234);
         assert_eq!(alloc_slot_in(&t), Some(FORK_POOL_BASE + 1));
     }
 
@@ -838,13 +918,13 @@ mod tests {
     #[test]
     fn set_child_assigns_monotonic_pid_and_records_fields() {
         let mut t = seeded();
-        let parent = STUB_D_PROC_NR.get() as usize; // pid 19 — a childless seeded proc
+        let parent = t[STUB_D_PROC_NR.get() as usize].pid; // 19 — a childless seeded proc
         let slot = alloc_slot_in(&t).unwrap();
         let pid = set_child_in(&mut t, slot, parent, 0xABCD);
         // Highest seeded pid is 19 (stub D) → child gets 20.
         assert_eq!(pid, 20);
         assert!(in_use_in(&t, slot));
-        assert_eq!(t[slot].parent_slot, parent);
+        assert_eq!(t[slot].parent, 19);
         assert_eq!(t[slot].endpoint, 0xABCD);
         // A live child is getpid-visible: (child pid, parent pid).
         assert_eq!(getpid_in(&t, slot), Some((20, 19)));
@@ -896,11 +976,33 @@ mod tests {
         1u32 << sig
     }
 
-    /// Fork a child of `parent` into the next free slot; `(slot, pid)`.
+    /// Fork a child of the process in slot `parent` into the next free slot,
+    /// as `handle_fork` does — the caller's slot in, its pid stored;
+    /// `(slot, pid)`.
     fn fork_in(t: &mut [MProc; NR_MPROCS], parent: usize) -> (usize, i32) {
         let slot = alloc_slot_in(t).unwrap();
-        let pid = set_child_in(t, slot, parent, 0x1000 + slot as i32);
+        let parent_pid = t[parent].pid;
+        let pid = set_child_in(t, slot, parent_pid, 0x1000 + slot as i32);
         (slot, pid)
+    }
+
+    /// `init`'s slot.
+    fn init() -> usize {
+        INIT_PROC_NR.get() as usize
+    }
+
+    /// What `terminate` does to the table once `SYS_EXIT` has succeeded, in its
+    /// order: the zombie, the orphans, the wake. Hands back what
+    /// [`orphan_in`] counted and the wake.
+    fn die_in(
+        t: &mut [MProc; NR_MPROCS],
+        slot: usize,
+        status: i32,
+    ) -> ((usize, usize), Option<Wake>) {
+        let pid = t[slot].pid;
+        assert!(set_zombie_in(t, slot, status));
+        let counts = orphan_in(t, pid);
+        (counts, wake_parent_in(t, slot))
     }
 
     /// An ordinary user process with no children of its own to borrow.
@@ -1301,13 +1403,14 @@ mod tests {
         // A zombie has no business waiting, whatever its children are.
         set_zombie_in(&mut t, c, status_exited(0));
         assert_eq!(wait_in(&mut t, c, -1, 0), WaitAction::Err(ECHILD));
-        // An empty slot named by an orphan zombie, and an out-of-range one.
+        // An empty slot — one whose last occupant's pid a zombie still names —
+        // and an out-of-range one.
         cleanup_in(&mut t, c);
         let before = t;
         assert_eq!(wait_in(&mut t, c, -1, 0), WaitAction::Err(ECHILD));
         assert_eq!(wait_in(&mut t, NR_MPROCS, -1, 0), WaitAction::Err(ECHILD));
         assert_eq!(wait_in(&mut t, usize::MAX, -1, 0), WaitAction::Err(ECHILD));
-        assert_eq!(t, before, "the orphan zombie is not reaped by nobody");
+        assert_eq!(t, before, "nobody reaped the zombie");
     }
 
     #[test]
@@ -1317,7 +1420,7 @@ mod tests {
         let pm = PM_PROC_NR.get() as usize;
         let mut t = [MProc::EMPTY; NR_MPROCS];
         t[pm] = seeded_stub_free()[pm];
-        assert_eq!(t[pm].parent_slot, pm);
+        assert_eq!(t[pm].parent, t[pm].pid);
         for pid in [-1, 0] {
             assert_eq!(wait_in(&mut t, pm, pid, 0), WaitAction::Err(ECHILD));
         }
@@ -1460,7 +1563,7 @@ mod tests {
         );
         assert_eq!(t, before);
 
-        // The parent reaped and its slot empty: nobody there.
+        // The parent reaped: its pid names nobody.
         cleanup_in(&mut t, c);
         let before = t;
         assert_eq!(wake_parent_in(&mut t, g), None);
@@ -1574,7 +1677,8 @@ mod tests {
 
     #[test]
     fn kill_then_exit_then_zombie_then_wake() {
-        // The order PM's `terminate` runs: decide, SYS_EXIT, mark, wake.
+        // The order PM's `terminate` runs: decide, SYS_EXIT, mark, orphan,
+        // wake.
         let mut t = seeded();
         let p = user();
         let (_, pid) = fork_in(&mut t, p);
@@ -1583,6 +1687,7 @@ mod tests {
             panic!("a user process is killable");
         };
         assert!(set_zombie_in(&mut t, slot, status));
+        assert_eq!(orphan_in(&mut t, pid), (0, 0), "it had no children");
         let w = wake_parent_in(&mut t, slot).expect("the waiting parent is woken");
         assert_eq!((w.parent_slot, w.child_pid, w.status), (p, pid, 15));
         assert!(wifsignaled(w.status));
@@ -1779,33 +1884,316 @@ mod tests {
         );
     }
 
-    // --- A known limitation, pinned so chunk 10 meets it -------------------
+    // --- The parent is a pid --------------------------------------------
 
+    /// Five children of `init` on a stub-free table, where no fork-pool slot's
+    /// number is its occupant's pid: slots 20..=24 hold pids 16..=20. Handed
+    /// back as `(slot, pid)` pairs.
+    fn five_under_init(t: &mut [MProc; NR_MPROCS]) -> [(usize, i32); 5] {
+        let kids = [(); 5].map(|()| fork_in(t, init()));
+        for (i, &(slot, pid)) in kids.iter().enumerate() {
+            assert_eq!(slot, FORK_POOL_BASE + i);
+            assert_eq!(pid, NR_BOOT_PROCS as i32 + i as i32);
+            assert_ne!(slot as i32, pid);
+        }
+        kids
+    }
+
+    /// A child is found by its parent's pid, never by a slot number: the
+    /// process whose *pid* is 20 has the child, and the process that sits in
+    /// *slot* 20 does not — for `wait`, for `getppid` and for the wake.
     #[test]
-    fn slot_reuse_hands_an_orphan_to_the_new_occupant() {
-        // NOT a behaviour to rely on — a characterisation of the no-reparenting
-        // gap (`handle_exit`'s note; spec P8 leaves it to chunk 10). Children
-        // key on the parent's *slot*, so when a parent is reaped while its
-        // child lives and a later fork lands in the freed slot, the newcomer
-        // inherits the orphan: it can wait for it, and is woken by its death.
+    fn children_are_found_by_the_parents_pid() {
+        let mut t = seeded_stub_free();
+        let kids = five_under_init(&mut t);
+        let (in_slot_20, _) = kids[0];
+        let (with_pid_20, pid_20) = kids[4];
+        assert_eq!((in_slot_20, pid_20), (20, 20));
+        let (x, x_pid) = fork_in(&mut t, with_pid_20);
+        assert_eq!(t[x].parent, 20);
+        assert_eq!(getpid_in(&t, x), Some((x_pid, 20)));
+
+        // The occupant of slot 20 (pid 16) has no children at all.
+        for pid in [-1, x_pid] {
+            assert_eq!(wait_in(&mut t, in_slot_20, pid, 0), WaitAction::Err(ECHILD));
+            assert_eq!(
+                wait_in(&mut t, with_pid_20, pid, PM_WAIT_WNOHANG),
+                WaitAction::NoHang
+            );
+        }
+        // `init` waits for one of its own; the child's death wakes its parent
+        // by pid and nobody else.
+        assert_eq!(wait_in(&mut t, with_pid_20, -1, 0), WaitAction::Block);
+        let (counts, wake) = die_in(&mut t, x, status_exited(6));
+        assert_eq!(counts, (0, 0));
+        let w = wake.expect("the parent, pid 20, is woken");
+        assert_eq!(
+            (w.parent_slot, w.parent_endpoint, w.child_pid, w.status),
+            (with_pid_20, t[with_pid_20].endpoint, x_pid, 0x0600)
+        );
+        assert!(!is_waiting_in(&t, in_slot_20));
+    }
+
+    /// A process forked into a dead parent's slot is a stranger to that
+    /// parent's children: it cannot wait for them and their deaths do not wake
+    /// it. Run without [`orphan_in`], so the child still names the dead pid —
+    /// what a death path that forgot to reparent would leave is an `ECHILD`,
+    /// not an adopted child.
+    #[test]
+    fn a_newcomer_in_a_dead_parents_slot_does_not_inherit_its_children() {
         let mut t = seeded();
         let g = user();
-        let (p, _) = fork_in(&mut t, g);
+        let (p, pid_p) = fork_in(&mut t, g);
         let (orphan, orphan_pid) = fork_in(&mut t, p);
         set_zombie_in(&mut t, p, status_exited(0));
         assert!(matches!(wait_in(&mut t, g, -1, 0), WaitAction::Reap { .. }));
 
-        // While the slot is empty nobody can collect the orphan.
-        assert_eq!(wait_in(&mut t, p, -1, 0), WaitAction::Err(ECHILD));
-
-        // A stranger forks into the freed slot…
+        // A stranger forks into the freed slot, under another pid.
         assert_eq!(alloc_slot_in(&t), Some(p));
         let stranger = p;
-        set_child_in(&mut t, stranger, g, 0x7777);
-        // …and the orphan is now, wrongly, its child.
-        assert_eq!(wait_in(&mut t, stranger, orphan_pid, 0), WaitAction::Block);
+        let pid_g = t[g].pid;
+        let stranger_pid = set_child_in(&mut t, stranger, pid_g, 0x7777);
+        assert_ne!(stranger_pid, pid_p);
+        assert_eq!(t[orphan].parent, pid_p, "the child names the dead pid");
+
+        let before = t;
+        for pid in [-1, 0, orphan_pid] {
+            assert_eq!(wait_in(&mut t, stranger, pid, 0), WaitAction::Err(ECHILD));
+        }
+        assert_eq!(t, before);
+        // Even a stranger that is blocked in a wait of its own is not woken.
+        let (_own, _) = fork_in(&mut t, stranger);
+        assert_eq!(wait_in(&mut t, stranger, -1, 0), WaitAction::Block);
         set_zombie_in(&mut t, orphan, status_exited(3));
-        let w = wake_parent_in(&mut t, orphan).expect("the stranger is woken");
-        assert_eq!((w.parent_slot, w.parent_endpoint), (stranger, 0x7777));
+        assert_eq!(wake_parent_in(&mut t, orphan), None);
+        assert!(is_waiting_in(&t, stranger));
+    }
+
+    // --- A death reparents ------------------------------------------------
+
+    /// [`orphan_in`] hands a dead process's live child to `init` and frees its
+    /// zombie child on the spot; the freed slot is the next fork's. Nothing
+    /// else moves: not the dead process, not a grandchild, not a neighbour's
+    /// child.
+    #[test]
+    fn orphan_moves_a_live_child_and_frees_a_zombie_child() {
+        let mut t = seeded_stub_free();
+        let (p, pid_p) = fork_in(&mut t, init());
+        let (q, pid_q) = fork_in(&mut t, init());
+        let (z, _) = fork_in(&mut t, p);
+        let (live, live_pid) = fork_in(&mut t, p);
+        let (grand, _) = fork_in(&mut t, live);
+        let (theirs, _) = fork_in(&mut t, q);
+        assert!(set_zombie_in(&mut t, z, status_exited(9)));
+        assert!(set_zombie_in(&mut t, p, status_signaled(SIGKILL)));
+
+        let mut want = t;
+        want[z] = MProc::EMPTY;
+        want[live].parent = INIT_PID;
+        assert_eq!(orphan_in(&mut t, pid_p), (1, 1), "(freed, moved)");
+        assert_eq!(t, want);
+
+        assert_eq!(
+            t[p].flags,
+            MF_IN_USE | MF_DEAD,
+            "the dead process waits for init"
+        );
+        assert_eq!(t[grand].parent, live_pid);
+        assert_eq!(t[theirs].parent, pid_q);
+        assert_eq!(alloc_slot_in(&t), Some(z), "the zombie's slot is free");
+        let (again, _) = fork_in(&mut t, q);
+        assert_eq!(again, z);
+        // A second pass finds nothing left under that pid.
+        let before = t;
+        assert_eq!(orphan_in(&mut t, pid_p), (0, 0));
+        assert_eq!(t, before);
+    }
+
+    /// `getppid` of a child whose parent died is `init`'s pid, 1.
+    #[test]
+    fn getppid_of_a_reparented_child_is_init() {
+        let mut t = seeded_stub_free();
+        let (p, pid_p) = fork_in(&mut t, init());
+        let (c, pid_c) = fork_in(&mut t, p);
+        assert_eq!(getpid_in(&t, c), Some((pid_c, pid_p)));
+        assert_eq!(die_in(&mut t, p, status_exited(0)), ((0, 1), None));
+        assert_eq!(getpid_in(&t, c), Some((pid_c, 1)));
+        // And it stays 1 once the dead parent is reaped and its slot refilled.
+        assert!(matches!(
+            wait_in(&mut t, init(), pid_p, 0),
+            WaitAction::Reap { .. }
+        ));
+        let (newcomer, _) = fork_in(&mut t, init());
+        assert_eq!(newcomer, p);
+        assert_eq!(getpid_in(&t, c), Some((pid_c, 1)));
+        assert_eq!(wait_in(&mut t, newcomer, -1, 0), WaitAction::Err(ECHILD));
+    }
+
+    /// Handing `init` an orphan answers nobody: an `init` blocked in a wait for
+    /// another child stays blocked, and the reparenting changes nothing in the
+    /// table but the orphan's parent.
+    #[test]
+    fn a_reparent_wakes_nobody() {
+        let mut t = seeded_stub_free();
+        let (p, pid_p) = fork_in(&mut t, init());
+        let (_q, pid_q) = fork_in(&mut t, init());
+        let (c, _) = fork_in(&mut t, p);
+        assert_eq!(wait_in(&mut t, init(), pid_q, 0), WaitAction::Block);
+
+        assert!(set_zombie_in(&mut t, p, status_exited(0)));
+        let mut want = t;
+        want[c].parent = INIT_PID;
+        assert_eq!(orphan_in(&mut t, pid_p), (0, 1));
+        assert_eq!(t, want, "only the orphan's parent moved");
+        // The dead parent is not the child `init` asked for either.
+        assert_eq!(wake_parent_in(&mut t, p), None);
+        assert!(is_waiting_in(&t, init()));
+        assert_eq!(t[init()].wait_pid, pid_q);
+
+        // The same with `init` waiting for any child: the reparent itself is
+        // silent, and the one wake is for the dead parent, by its own pid.
+        let mut t = seeded_stub_free();
+        let (p, pid_p) = fork_in(&mut t, init());
+        let (c, _) = fork_in(&mut t, p);
+        assert_eq!(wait_in(&mut t, init(), -1, 0), WaitAction::Block);
+        assert!(set_zombie_in(&mut t, p, status_exited(5)));
+        assert_eq!(orphan_in(&mut t, pid_p), (0, 1));
+        assert!(is_waiting_in(&t, init()), "no wake at the reparent");
+        assert!(is_live(&t[c]));
+        let w = wake_parent_in(&mut t, p).expect("init hears of its child's death");
+        assert_eq!((w.child_pid, w.status), (pid_p, 0x0500));
+    }
+
+    /// A reparented child that dies later is an ordinary child of `init`: an
+    /// `init` blocked in a wait for any child is sent its pid and status, and
+    /// the zombie is reaped.
+    #[test]
+    fn a_reparented_childs_death_wakes_an_init_waiting_for_any() {
+        let mut t = seeded_stub_free();
+        let (p, pid_p) = fork_in(&mut t, init());
+        let (c, pid_c) = fork_in(&mut t, p);
+        // The parent dies before `init` waits: nobody to wake.
+        assert_eq!(die_in(&mut t, p, status_exited(0)), ((0, 1), None));
+        assert_eq!(
+            wait_in(&mut t, init(), -1, 0),
+            WaitAction::Reap {
+                slot: p,
+                pid: pid_p,
+                status: 0
+            }
+        );
+        // The orphan is alive and `init`'s, so `init` blocks on it.
+        assert_eq!(wait_in(&mut t, init(), -1, 0), WaitAction::Block);
+        let (counts, wake) = die_in(&mut t, c, status_exited(0x2a));
+        assert_eq!(counts, (0, 0));
+        assert_eq!(
+            wake,
+            Some(Wake {
+                parent_slot: init(),
+                parent_endpoint: boot_endpoint(INIT_PROC_NR),
+                child_pid: pid_c,
+                status: 0x2a00,
+            })
+        );
+        assert_eq!(t[c], MProc::EMPTY);
+        assert!(!is_waiting_in(&t, init()));
+        assert_eq!(wait_in(&mut t, init(), -1, 0), WaitAction::Err(ECHILD));
+    }
+
+    /// A reparented child that dies while `init` is not waiting keeps as a
+    /// zombie for `init`'s next wait.
+    #[test]
+    fn a_reparented_childs_zombie_is_collected_by_inits_wait() {
+        let mut t = seeded_stub_free();
+        let (p, pid_p) = fork_in(&mut t, init());
+        let (c, pid_c) = fork_in(&mut t, p);
+        assert_eq!(die_in(&mut t, p, status_exited(0)), ((0, 1), None));
+        assert_eq!(die_in(&mut t, c, status_signaled(SIGTERM)), ((0, 0), None));
+        assert!(matches!(
+            wait_in(&mut t, init(), pid_p, 0),
+            WaitAction::Reap { .. }
+        ));
+        assert_eq!(
+            wait_in(&mut t, init(), pid_c, 0),
+            WaitAction::Reap {
+                slot: c,
+                pid: pid_c,
+                status: 15
+            }
+        );
+    }
+
+    /// A process killed while blocked in `wait`, with a live child and a
+    /// zombie one: it keeps no wait state, its zombie child's slot is free,
+    /// its live child is `init`'s, and that child's later death is answered to
+    /// nobody but an `init` that waits for it.
+    #[test]
+    fn a_process_killed_in_wait_leaves_its_children_settled() {
+        let mut t = seeded_stub_free();
+        let (g, _) = fork_in(&mut t, init());
+        let (p, pid_p) = fork_in(&mut t, g);
+        let (a, pid_a) = fork_in(&mut t, p);
+        let (b, _) = fork_in(&mut t, p);
+        set_zombie_in(&mut t, b, status_exited(2));
+        // Blocked on A although B is reapable: it asked for A.
+        assert_eq!(wait_in(&mut t, p, pid_a, 0), WaitAction::Block);
+        assert_eq!(wait_in(&mut t, g, -1, 0), WaitAction::Block);
+
+        let (counts, wake) = die_in(&mut t, p, status_signaled(SIGKILL));
+        assert_eq!(counts, (1, 1), "B freed, A moved");
+        let w = wake.expect("its own parent, waiting for any child, is woken");
+        assert_eq!((w.parent_slot, w.child_pid, w.status), (g, pid_p, 9));
+
+        // Nothing of the dead process is left: no entry, no wait state, and no
+        // entry naming its pid.
+        assert_eq!(t[p], MProc::EMPTY);
+        assert_eq!(t[b], MProc::EMPTY);
+        assert!(t.iter().all(|e| e.flags & MF_WAITING == 0));
+        assert!(t.iter().all(|e| e.flags == 0 || e.parent != pid_p));
+        assert_eq!(getpid_in(&t, a), Some((pid_a, 1)));
+
+        // A's death: `init` is not waiting, so no reply is sent anywhere…
+        assert_eq!(die_in(&mut t, a, status_exited(1)), ((0, 0), None));
+        // …and `init` collects it when it asks.
+        assert_eq!(
+            wait_in(&mut t, init(), -1, 0),
+            WaitAction::Reap {
+                slot: a,
+                pid: pid_a,
+                status: 0x0100
+            }
+        );
+    }
+
+    /// Over the seeded table, in both arms: the only self-parent is PM and it
+    /// is nobody's child; PM's one child is RS; and [`orphan_in`] changes
+    /// nothing for a pid that parents nobody, for a pid nobody has, or for a
+    /// pid at or below 0 — PM's own, which no death carries, so RS is never
+    /// reparented and PM never touched.
+    #[test]
+    fn orphaning_over_the_seeded_table_spares_pm_and_rs() {
+        let (pm, rs) = (PM_PROC_NR.get() as usize, RS_PROC_NR.get() as usize);
+        for (stubs, seeded) in [(false, seeded_stub_free()), (true, seeded())] {
+            let children_of = |pid: i32| seeded.iter().filter(|e| is_child_of(e, pid)).count();
+            assert_eq!(children_of(0), 1, "stubs={stubs}: PM's one child is RS");
+            assert!(is_child_of(&seeded[rs], 0));
+            assert!(!is_child_of(&seeded[pm], 0), "PM is not its own child");
+            for e in seeded.iter().filter(|e| e.flags != 0) {
+                assert!(!is_child_of(e, e.pid), "stubs={stubs} pid {}", e.pid);
+                assert_eq!(e.parent == e.pid, e.pid == 0, "only PM is its own parent");
+            }
+
+            let mut t = seeded;
+            // Childless in either arm: the last boot server, and pids nobody
+            // holds — an empty slot's stored 0 among them.
+            let childless = t[NR_BOOT_PROCS - 1].pid;
+            assert_eq!(children_of(childless), 0);
+            for pid in [childless, 999, i32::MAX, 0, -1, WAIT_ANY, i32::MIN] {
+                assert_eq!(orphan_in(&mut t, pid), (0, 0), "stubs={stubs} pid {pid}");
+                assert_eq!(t, seeded, "stubs={stubs} pid {pid}");
+            }
+            assert_eq!(t[rs].parent, 0);
+            assert_eq!(getpid_in(&t, pm), Some((0, 0)));
+        }
     }
 }
