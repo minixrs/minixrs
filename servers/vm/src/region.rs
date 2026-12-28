@@ -52,9 +52,11 @@ pub const HEAP_BASE: u64 = 0x0100_0000;
 /// (`[0x0100_0000, 0x0100_8000)` today). `0x0200_0000` sits a clean [`MMAP_GAP`]
 /// above `HEAP_BASE`, leaving the heap room to grow before it could reach the
 /// arena — and an exec'd process gets that same gap above its own
-/// image-relative origin. The gap is room, not a wall: what stops the heap is
-/// the first live mapping (`set_brk` answers `ENOMEM` rather than grow over
-/// one), wherever in the arena that is.
+/// image-relative origin. The gap is room, not a wall, and the two regions keep
+/// out of each other's way by rule rather than by distance: `set_brk` answers
+/// `ENOMEM` rather than grow the heap over a live mapping, and with no mapping
+/// to stop at the heap may pass this origin, in which case `mmap` starts the
+/// next mapping at the heap's end instead of at its cursor.
 ///
 /// The arena is bump-only — munmap never returns addresses to it (reuse waits for
 /// a real per-process VM layout). Since slice 5.3 it is **capped** at
@@ -169,9 +171,10 @@ struct ClientRegions {
     /// which is the page-aligned ceiling: libc's `brk` wants the exact value
     /// back (M3). A refused request never writes it.
     brk: u64,
-    /// Next free VA for an anonymous mmap. Bump-only: munmap never returns
-    /// addresses here (matches a trivial mmap allocator; reuse waits for a real
-    /// per-process VM layout).
+    /// Next free VA for an anonymous mmap — the base of the next mapping
+    /// unless the heap's end is higher, in which case that is. Bump-only:
+    /// munmap never returns addresses here (matches a trivial mmap allocator;
+    /// reuse waits for a real per-process VM layout).
     mmap_next: u64,
 }
 
@@ -199,9 +202,9 @@ impl ClientRegions {
     /// or would grow it over a live `Mmap` region (slice 7.2, Y6). A refused
     /// request changes nothing.
     ///
-    /// Only *growth* is tested against the mappings. A break that leaves the
-    /// heap's page-aligned end where it is, or lowers it, is always answered:
-    /// it cannot put the heap over anything it was not over already.
+    /// A shrink is never refused by that rule, and needs no exemption: `mmap`
+    /// places every mapping at or above the heap's end, so the heap as it
+    /// stands overlaps none, and a lower end cannot start to.
     fn set_brk(&mut self, new_break: u64) -> Result<u64, i32> {
         // The origin is read once, up front: the free-slot loop below borrows
         // `self.regions` mutably, so `self.heap_origin` cannot be read inside it.
@@ -246,21 +249,12 @@ impl ClientRegions {
         // `REGION_LIMIT` (a `const _` at the top of the file), and `end` has
         // just been held to that.
         //
-        // A request that does not raise the heap's end is let through even if
-        // the heap already lies over a mapping. `mmap` can still produce that
-        // state (see the note there), and refusing the shrink would leave the
-        // process unable to give the range back. Still before any region is
-        // mutated, so this refusal changes nothing either.
-        let heap_end = self
+        // Still before any region is mutated, so this refusal changes nothing
+        // either.
+        if self
             .regions
             .iter()
-            .find(|r| r.kind == Kind::Heap)
-            .map_or(origin, |r| r.end);
-        if end > heap_end
-            && self
-                .regions
-                .iter()
-                .any(|r| r.kind == Kind::Mmap && r.start < end && origin < r.end)
+            .any(|r| r.kind == Kind::Mmap && r.start < end && origin < r.end)
         {
             return Err(ENOMEM);
         }
@@ -289,11 +283,12 @@ impl ClientRegions {
     }
 
     /// Allocate an anonymous mmap region of `len` bytes. `len` is rounded up to
-    /// a whole page; the base address is bump-allocated from `mmap_next`.
-    /// Returns the chosen base. Errors: `EINVAL` if `len` is 0 or the round-up /
-    /// bump would overflow `u64`; `ENOMEM` if no region slot is free, or if the
-    /// bump would carry the arena past [`REGION_LIMIT`] into the stack's guard
-    /// page.
+    /// a whole page; the base is the higher of the bump cursor `mmap_next` and
+    /// the heap region's end, so a mapping never lands inside the heap (slice
+    /// 7.2, Y6). Returns the chosen base. Errors: `EINVAL` if `len` is 0 or the
+    /// round-up / bump would overflow `u64`; `ENOMEM` if no region slot is
+    /// free, or if the mapping would end past [`REGION_LIMIT`] in the stack's
+    /// guard page. A refused request changes nothing — the cursor included.
     fn mmap(&mut self, len: u64) -> Result<u64, i32> {
         if len == 0 {
             return Err(EINVAL);
@@ -303,7 +298,24 @@ impl ClientRegions {
             .checked_add(PAGE_SIZE - 1)
             .map(|v| v & !(PAGE_SIZE - 1))
             .ok_or(EINVAL)?;
-        let start = self.mmap_next;
+        // The base is the cursor, unless the heap has grown past it. With no
+        // live mapping `set_brk` has nothing to stop at, so the heap's end may
+        // lie above `mmap_next`, and a bump from the cursor would put the
+        // mapping inside the heap. Starting at the heap's end instead puts it
+        // directly above — touching, which `set_brk` allows and then refuses
+        // to grow into. The heap's `end` is the page-aligned one, so the base
+        // stays on a page boundary whenever the cursor is.
+        //
+        // Not a refusal: the cursor only moves forward, so an `mmap` refused
+        // because of where the heap is would be refused for good, where this
+        // costs address space only while the heap is that large. The cursor is
+        // not rewound to follow a heap that later shrinks, either.
+        let heap_end = self
+            .regions
+            .iter()
+            .find(|r| r.kind == Kind::Heap)
+            .map_or(0, |r| r.end);
+        let start = self.mmap_next.max(heap_end);
         let end = start.checked_add(size).ok_or(EINVAL)?;
         // The arena is bump-only, so without this cap a long-running mmap loop
         // would eventually hand out an address inside the stack's guard page and
@@ -312,18 +324,8 @@ impl ClientRegions {
         if end > REGION_LIMIT {
             return Err(ENOMEM);
         }
-        // No mirror of `set_brk`'s overlap test here (Y6): the base is never
-        // the caller's to choose — it is bumped from `MMAP_GAP` above the heap
-        // origin — so a mapping cannot be put into a heap that `set_brk` has
-        // kept below the first mapping. An arena placed by address
-        // (`MAP_FIXED`) would need the mirror.
-        //
-        // What that argument does not cover: with *no* live mapping, `set_brk`
-        // has nothing to stop at, so a heap may grow past `mmap_next`, and the
-        // mapping made next is placed inside it. `set_brk` then refuses to
-        // grow such a heap further and still lets it shrink
-        // (`tests::a_shrink_is_never_refused_even_from_inside_a_mapping`).
-
+        // The cursor advances from the base that was used, below, and only
+        // once nothing can refuse the request.
         for r in self.regions.iter_mut() {
             if r.kind == Kind::Unused {
                 *r = Region {
@@ -487,8 +489,11 @@ pub fn set_brk(nr: i32, new_break: u64) -> Result<u64, i32> {
 }
 
 /// Allocate an anonymous mmap region of `len` bytes for process `nr`, with VM
-/// choosing the base address. Returns the base on success; `EINVAL` if `nr` is
-/// untrackable or `len` is 0/overflowing; `ENOMEM` if no region slot is free.
+/// choosing the base address: the arena's bump cursor, or the heap's end when
+/// the heap has grown past the cursor. Returns the base on success; `EINVAL` if
+/// `nr` is untrackable or `len` is 0/overflowing; `ENOMEM` if no region slot is
+/// free or the mapping would end past [`REGION_LIMIT`]. A refused request
+/// changes nothing.
 ///
 /// No frames are mapped here — pages fault in lazily on first touch and are
 /// resolved through [`contains`] in the fault path.
@@ -1331,30 +1336,271 @@ mod tests {
         assert_eq!(c.set_brk(a + 0x3000), Err(ENOMEM));
     }
 
+    // --- `mmap` places a mapping above the heap (slice 7.2, Y6) ------------
+    //
+    // The other half of the rule above. With no live mapping a break has
+    // nothing to stop at, so the heap may pass the arena's cursor; the bump
+    // then starts at the higher of the cursor and the heap region's end.
+
+    /// Every pair of live, non-empty regions is disjoint (half-open ranges).
+    fn assert_disjoint(c: &ClientRegions, what: &str) {
+        let live = |r: &&Region| r.kind != Kind::Unused && r.start < r.end;
+        for (i, a) in c.regions.iter().enumerate().filter(|(_, r)| live(r)) {
+            for b in c.regions.iter().skip(i + 1).filter(live) {
+                assert!(
+                    !(a.start < b.end && b.start < a.end),
+                    "{what}: [{:#x}, {:#x}) overlaps [{:#x}, {:#x})",
+                    a.start,
+                    a.end,
+                    b.start,
+                    b.end
+                );
+            }
+        }
+    }
+
     #[test]
-    fn a_shrink_is_never_refused_even_from_inside_a_mapping() {
-        // The one way a heap and a mapping come to overlap, which this rule
-        // does not close (see `mmap`): the heap grows past the arena's origin
-        // while the process has no mapping, and the next `mmap` is then placed
-        // inside it. From there a shrink must still be answered, or the
-        // process could never give the range back.
+    fn a_mapping_made_after_the_heap_passed_the_cursor_starts_at_the_heaps_end() {
         let mut c = ClientRegions::EMPTY;
-        // Heap [0x0100_0000, 0x0200_4000): nothing is mapped, so it is allowed.
-        assert_eq!(c.set_brk(MMAP_BASE + 0x4000), Ok(MMAP_BASE + 0x4000));
-        // Mapping [0x0200_0000, 0x0200_1000), inside the heap.
-        let a = c.mmap(0x1000).unwrap();
-        assert_eq!(a, MMAP_BASE);
-        // Shrink to end = 0x0200_2000: still over the mapping, but lower than
-        // the heap's end 0x0200_4000. Allowed.
-        assert_eq!(c.set_brk(a + 0x2000), Ok(a + 0x2000));
-        // A new break in the same last page, end unchanged at 0x0200_2000:
-        // 0x0200_1800 + 0xFFF = 0x0200_27FF, masked = 0x0200_2000. Allowed.
-        assert_eq!(c.set_brk(a + 0x1800), Ok(a + 0x1800));
-        // Growth by one page, end = 0x0200_3000 > 0x0200_2000: refused.
-        assert_eq!(c.set_brk(a + 0x2001), Err(ENOMEM));
-        assert_eq!(c.set_brk(0), Ok(a + 0x1800));
-        // Shrink clear of the mapping, and the ordinary rule is back.
+        // No mapping exists, so the heap may pass the cursor (0x0200_0000).
+        // Break 0x0200_3001 + 0xFFF = 0x0200_4000, masked = 0x0200_4000: the
+        // heap is [0x0100_0000, 0x0200_4000).
+        assert_eq!(c.set_brk(MMAP_BASE + 0x3001), Ok(MMAP_BASE + 0x3001));
+        assert_eq!(c.mmap_next, 0x0200_0000);
+        // max(cursor 0x0200_0000, heap end 0x0200_4000) = 0x0200_4000: the
+        // mapping is [0x0200_4000, 0x0200_6000), and it is the heap's
+        // page-aligned end that counts, not the break 0x0200_3001.
+        let a = c.mmap(0x2000).unwrap();
+        assert_eq!(a, 0x0200_4000);
+        assert_disjoint(&c, "after the mmap");
+        let heap = *c.regions.iter().find(|r| r.kind == Kind::Heap).unwrap();
+        let map = *c.regions.iter().find(|r| r.kind == Kind::Mmap).unwrap();
+        assert_eq!((heap.start, heap.end), (0x0100_0000, 0x0200_4000));
+        assert_eq!((map.start, map.end), (0x0200_4000, 0x0200_6000));
+        // Both sides of both edges.
+        assert!(c.contains(0x0200_3FFF), "the heap's last byte");
+        assert!(c.contains(0x0200_4000), "the mapping's first byte");
+        assert!(c.contains(0x0200_5FFF), "the mapping's last byte");
+        assert!(!c.contains(0x0200_6000));
+        // The cursor advanced from the base that was used: 0x0200_4000 +
+        // 0x2000 = 0x0200_6000, and the next mapping starts there.
+        assert_eq!(c.mmap_next, 0x0200_6000);
+        assert_eq!(c.mmap(0x1000), Ok(0x0200_6000));
+        assert_disjoint(&c, "after the second mmap");
+        // Unmapping the first sweeps the mapping's pages and none of the
+        // heap's.
+        assert_eq!(c.munmap(a, 0x2000), Ok((0x0200_4000, 0x0200_6000)));
+        assert!(c.contains(0x0200_3FFF));
+        assert_eq!(c.set_brk(0), Ok(MMAP_BASE + 0x3001));
+    }
+
+    #[test]
+    fn a_heap_at_or_below_the_cursor_leaves_the_base_at_the_cursor() {
+        // Below: heap [0x0100_0000, 0x0100_1000), cursor 0x0200_0000.
+        let mut c = ClientRegions::EMPTY;
+        c.set_brk(HEAP_BASE + 0x1000).unwrap();
+        assert_eq!(c.mmap(0x1000), Ok(0x0200_0000));
+
+        // Exactly at: heap [0x0100_0000, 0x0200_0000). max(0x0200_0000,
+        // 0x0200_0000) = 0x0200_0000; the two touch.
+        let mut c = ClientRegions::EMPTY;
+        c.set_brk(MMAP_BASE).unwrap();
+        assert_eq!(c.mmap(0x1000), Ok(0x0200_0000));
+        assert_eq!(c.mmap_next, 0x0200_1000);
+        assert_disjoint(&c, "heap ending at the cursor");
+
+        // One page past: heap [0x0100_0000, 0x0200_1000). max(0x0200_0000,
+        // 0x0200_1000) = 0x0200_1000.
+        let mut c = ClientRegions::EMPTY;
+        c.set_brk(MMAP_BASE + 0x1000).unwrap();
+        assert_eq!(c.mmap(0x1000), Ok(0x0200_1000));
+        assert_eq!(c.mmap_next, 0x0200_2000);
+        assert_disjoint(&c, "heap one page past the cursor");
+
+        // No heap region at all: the cursor.
+        let mut c = ClientRegions::EMPTY;
+        assert_eq!(c.mmap(0x1000), Ok(0x0200_0000));
+    }
+
+    #[test]
+    fn the_cursor_never_rewinds_to_follow_a_heap_that_shrank() {
+        let mut c = ClientRegions::EMPTY;
+        c.set_brk(MMAP_BASE + 0x4000).unwrap(); // heap end 0x0200_4000
+        let a = c.mmap(0x1000).unwrap(); // [0x0200_4000, 0x0200_5000)
+        assert_eq!(a, 0x0200_4000);
+        c.munmap(a, 0x1000).unwrap();
+        // Heap back to [0x0100_0000, 0x0100_1000): far below the cursor.
+        c.set_brk(HEAP_BASE + 0x1000).unwrap();
+        // max(cursor 0x0200_5000, heap end 0x0100_1000) = 0x0200_5000.
+        assert_eq!(c.mmap(0x1000), Ok(0x0200_5000));
+    }
+
+    #[test]
+    fn after_every_mapping_is_unmapped_and_the_heap_takes_the_old_arena_the_next_lands_above() {
+        let mut c = ClientRegions::EMPTY;
+        let a = c.mmap(0x1000).unwrap(); // [0x0200_0000, 0x0200_1000)
+        assert_eq!(c.mmap_next, 0x0200_1000);
+        c.munmap(a, 0x1000).unwrap();
+        // Nothing is mapped, so the heap may take the range the mapping had
+        // and more: [0x0100_0000, 0x0200_8000), past the cursor 0x0200_1000.
+        assert_eq!(c.set_brk(MMAP_BASE + 0x8000), Ok(MMAP_BASE + 0x8000));
+        // max(0x0200_1000, 0x0200_8000) = 0x0200_8000.
+        let b = c.mmap(0x1000).unwrap();
+        assert_eq!(b, 0x0200_8000);
+        assert_eq!(c.mmap_next, 0x0200_9000);
+        assert_disjoint(&c, "after the heap took the old arena");
+        assert!(c.contains(0x0200_7FFF) && c.contains(0x0200_8000));
+    }
+
+    #[test]
+    fn a_base_taken_from_the_heaps_end_is_held_to_the_region_ceiling() {
+        // REGION_LIMIT is 0x3FFE_F000, page-aligned.
+        let mut c = ClientRegions::EMPTY;
+        // Heap [0x0100_0000, 0x3FFE_E000): one page of room above it.
+        c.set_brk(REGION_LIMIT - PAGE_SIZE).unwrap();
+        let before = c.regions.map(|r| (r.start, r.end, r.kind == Kind::Unused));
+        // Two pages from base 0x3FFE_E000 would end at 0x3FFF_0000 >
+        // 0x3FFE_F000, although from the cursor (0x0200_0000) they would fit.
+        assert_eq!(c.mmap(2 * PAGE_SIZE), Err(ENOMEM));
+        // Refused whole: no region, and the cursor is where it was.
+        assert_eq!(c.mmap_next, MMAP_BASE, "cursor moved on failure");
+        let after = c.regions.map(|r| (r.start, r.end, r.kind == Kind::Unused));
+        assert_eq!(before, after);
+        // One page fits exactly: [0x3FFE_E000, 0x3FFE_F000).
+        assert_eq!(c.mmap(PAGE_SIZE), Ok(REGION_LIMIT - PAGE_SIZE));
+        assert_eq!(c.mmap_next, REGION_LIMIT);
+
+        // A heap that fills everything leaves no room, and says so without
+        // spending the cursor: once the heap shrinks, the arena is back.
+        let mut c = ClientRegions::EMPTY;
+        c.set_brk(REGION_LIMIT).unwrap();
+        assert_eq!(c.mmap(PAGE_SIZE), Err(ENOMEM));
+        assert_eq!(c.mmap_next, MMAP_BASE);
+        assert_eq!(count(&c, Kind::Mmap), 0);
+        c.set_brk(HEAP_BASE + 0x1000).unwrap();
+        assert_eq!(c.mmap(PAGE_SIZE), Ok(MMAP_BASE));
+    }
+
+    #[test]
+    fn an_mmap_refused_for_want_of_a_slot_leaves_the_cursor_alone() {
+        let mut c = ClientRegions::EMPTY;
+        // Heap [0x0100_0000, 0x0200_4000) in one slot, mappings in the other
+        // fifteen: the first at the heap's end 0x0200_4000, each one page, so
+        // the cursor ends at 0x0200_4000 + 15 * 0x1000 = 0x0201_3000.
+        c.set_brk(MMAP_BASE + 0x4000).unwrap();
+        for _ in 0..MAX_REGIONS - 1 {
+            c.mmap(PAGE_SIZE).unwrap();
+        }
+        assert_eq!(c.mmap_next, 0x0201_3000);
+        assert_eq!(c.mmap(PAGE_SIZE), Err(ENOMEM));
+        assert_eq!(c.mmap_next, 0x0201_3000, "cursor moved on failure");
+        // Free the last one and the next mapping starts at the cursor, a page
+        // above where the freed one was: the refusal cost no address space.
+        c.munmap(0x0201_2000, PAGE_SIZE).unwrap();
+        assert_eq!(c.mmap(PAGE_SIZE), Ok(0x0201_3000));
+    }
+
+    #[test]
+    fn a_heap_with_a_mapping_at_its_end_cannot_grow_and_can_shrink() {
+        let mut c = ClientRegions::EMPTY;
+        c.set_brk(MMAP_BASE + 0x4000).unwrap(); // heap [0x0100_0000, 0x0200_4000)
+        let a = c.mmap(0x1000).unwrap(); // [0x0200_4000, 0x0200_5000)
+        assert_eq!(a, 0x0200_4000);
+        // Growth by one byte: end = 0x0200_5000, and 0x0200_4000 <
+        // 0x0200_5000. The mapping touches the heap's end, so any growth is
+        // into it.
+        assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
+        assert_eq!(c.set_brk(0), Ok(MMAP_BASE + 0x4000));
+        // A break that keeps the end (0x0200_3800 rounds up to 0x0200_4000),
+        // and a real shrink to end 0x0200_1000 — still above the arena's
+        // origin, 0x0200_0000 < 0x0200_1000, and nothing is there to overlap.
+        assert_eq!(c.set_brk(a - 0x800), Ok(a - 0x800));
+        assert_eq!(c.set_brk(MMAP_BASE + 0x1000), Ok(MMAP_BASE + 0x1000));
+        assert!(!c.contains(MMAP_BASE + 0x1000));
+        // Back up to the mapping's start, and no further.
         assert_eq!(c.set_brk(a), Ok(a));
         assert_eq!(c.set_brk(a + 1), Err(ENOMEM));
+        assert_disjoint(&c, "at the end");
+    }
+
+    #[test]
+    fn no_sequence_of_brk_mmap_and_munmap_makes_two_regions_overlap() {
+        // A fixed script from a small LCG (Knuth's MMIX constants), so a
+        // failure reproduces. Breaks range over [origin, origin + 48 MiB) —
+        // two thirds of them past the arena's origin — and mappings are 1..=8
+        // pages. The cursor only climbs, and once it has passed every break
+        // the script can ask for nothing meets anything; so every 40 steps
+        // the process execs, which is the one real call that resets it.
+        let mut c = ClientRegions::EMPTY;
+        let origin = 0x0030_2000u64;
+        let mut state = 0x7_2026u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            state >> 33
+        };
+        let mut live: [u64; MAX_REGIONS] = [0; MAX_REGIONS];
+        let mut n_live = 0usize;
+        // What the script must have met for the run to mean anything.
+        let (mut refused, mut above_heap, mut at_cursor, mut shrinks) = (0, 0, 0, 0);
+
+        for step in 0..4000 {
+            if step % 40 == 0 {
+                c.exec(origin);
+                c.record_stack();
+                n_live = 0;
+            }
+            match next() % 5 {
+                0 | 1 => {
+                    let old = c.set_brk(0).unwrap();
+                    let want = origin + next() % (48 << 20);
+                    match c.set_brk(want) {
+                        Ok(b) => {
+                            assert_eq!(b, want);
+                            if want < old {
+                                shrinks += 1;
+                            }
+                        }
+                        Err(e) => {
+                            assert_eq!(e, ENOMEM, "step {step}");
+                            assert!(want > old, "step {step}: a shrink was refused");
+                            assert_eq!(c.set_brk(0), Ok(old));
+                            refused += 1;
+                        }
+                    }
+                }
+                2 | 3 if n_live < MAX_REGIONS - 2 => {
+                    let cursor = c.mmap_next;
+                    let a = c.mmap((1 + next() % 8) * PAGE_SIZE).unwrap();
+                    if a == cursor {
+                        at_cursor += 1;
+                    } else {
+                        assert!(a > cursor, "step {step}: the cursor rewound");
+                        above_heap += 1;
+                    }
+                    live[n_live] = a;
+                    n_live += 1;
+                }
+                _ if n_live > 0 => {
+                    let i = (next() as usize) % n_live;
+                    c.munmap(live[i], PAGE_SIZE).unwrap();
+                    n_live -= 1;
+                    live[i] = live[n_live];
+                }
+                _ => {}
+            }
+            assert_disjoint(&c, "scripted sequence");
+            assert_eq!(count(&c, Kind::Mmap), n_live);
+        }
+        // Observed with this seed: 655 refused, 70 pushed up, 1481 at the
+        // cursor, 470 shrinks.
+        assert!(refused > 50, "only {refused} breaks met a mapping");
+        assert!(above_heap > 50, "only {above_heap} mappings were pushed up");
+        assert!(
+            at_cursor > 50,
+            "only {at_cursor} mappings sat at the cursor"
+        );
+        assert!(shrinks > 50, "only {shrinks} shrinks");
     }
 }
