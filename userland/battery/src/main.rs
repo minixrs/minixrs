@@ -2061,7 +2061,8 @@ const OLD_EXIT_CODES: usize = 8;
 /// check`'s `CHECK_BASE + i` with `i < CHECK_ARGC_MAX` (100 + 63,
 /// `userland/fds/fds.c`); `spawn`'s are 1 to 16, 101 and 102. Prose, because a
 /// C `#define` is not a constant this file can import; the host test
-/// `no_two_children_exit_alike` reads both sources and holds it to them.
+/// `no_two_children_exit_alike` reads both sources, every `#define` of each
+/// by name, and holds it to them.
 const C_EXIT_CODE_MAX: i32 = 0xa3;
 
 // What is pinned here, and it is this program's own constants only:
@@ -6838,7 +6839,11 @@ mod tests {
     /// pins, seen from the lines the codes end up in — and the one number it
     /// takes on trust, the highest code of `fds.c` and `spawn.c`, read out of
     /// their sources, with the `argc` the boot gives `args`, which exits with
-    /// it. `worker`'s, `hello`'s, `fileio`'s and `bigprog`'s codes are not
+    /// it. **Every `#define` of those three sources is named here, as an exit
+    /// code or as something else** ([`CSource`]); a define that is not named
+    /// fails the test, so a renamed or a new one cannot go unread. A code
+    /// written as a literal where it is used is not a define and is not
+    /// seen. `worker`'s, `hello`'s, `fileio`'s and `bigprog`'s codes are not
     /// read here.
     #[test]
     fn no_two_children_exit_alike() {
@@ -6863,52 +6868,158 @@ mod tests {
         assert_eq!(CAP_DEPTH_BASE + 1, 0xc1);
         assert_eq!(CAP_DEPTH_BASE + FORK_POOL as i32, 0xec);
 
-        // The C programs' exit codes: every `#define` of `fds.c` and
-        // `spawn.c` that names one, and `fds check`'s computed
-        // `CHECK_BASE + i`, `i < CHECK_ARGC_MAX`.
-        let define = |src: &str, name: &str| -> i32 {
-            let prefix = format!("#define {name} ");
-            let line = src
-                .lines()
-                .find(|l| l.starts_with(&prefix))
-                .unwrap_or_else(|| panic!("no #define {name}"));
-            line[prefix.len()..].trim().parse().expect("a decimal")
+        // The C programs' exit codes. **Every `#define` of the three sources
+        // is listed below by name, as an exit code or as something else**, so
+        // none can drop out of the check: a define the lists do not name
+        // fails the test, as does a listed name the source no longer has —
+        // which is what a rename is, twice — and an exit code whose value is
+        // not a decimal literal.
+        let fds = CSource {
+            name: "fds.c",
+            text: include_str!("../../fds/fds.c"),
+            exit_codes: &[
+                "STEP_INHERIT",
+                "STEP_DUP",
+                "STEP_DUP2",
+                "STEP_DUP3",
+                "STEP_DUPFD",
+                "STEP_SETFD",
+                "STEP_GETFL",
+                "STEP_CLOEXEC",
+                "EXIT_OUTPUT",
+                "CHECK_USAGE",
+                // The base of a computed code, `CHECK_BASE + i`; its top
+                // is judged apart, below.
+                "CHECK_BASE",
+                "CHILD_WRITE_FAILED",
+                "CHILD_EXEC_RETURNED",
+            ],
+            others: &[
+                "INHERIT_LEN",
+                "HALF",
+                "DUPFD_FLOOR",
+                "CHECK_ARGC_MAX",
+                "LINE_LEN",
+            ],
         };
-        let fds = include_str!("../../fds/fds.c");
-        let spawn = include_str!("../../spawn/spawn.c");
-        let highest_check = define(fds, "CHECK_BASE") + define(fds, "CHECK_ARGC_MAX") - 1;
-        assert_eq!(highest_check, C_EXIT_CODE_MAX);
-        let mut seen = 0;
-        for src in [fds, spawn] {
-            for l in src.lines() {
-                let mut words = l.split_whitespace();
-                if words.next() != Some("#define") {
-                    continue;
-                }
-                let name = words.next().unwrap_or("");
-                if !(name.starts_with("STEP_")
-                    || name.starts_with("EXIT_")
-                    || name.starts_with("CHILD_")
-                    || name.starts_with("CHECK_"))
-                {
-                    continue;
-                }
-                let value: i32 = words.next().expect("a value").parse().expect("a decimal");
-                assert!(value <= C_EXIT_CODE_MAX, "{name}");
-                seen += 1;
+        let spawn = CSource {
+            name: "spawn.c",
+            text: include_str!("../../spawn/spawn.c"),
+            exit_codes: &[
+                "CHILD_BAD_PPID",
+                "CHILD_EXEC_RETURNED",
+                "EXIT_OUTPUT",
+                "EXIT_FORK_A",
+                "EXIT_WAIT_A",
+                "EXIT_FORK_B",
+                "EXIT_WNOHANG",
+                "EXIT_KILL",
+                "EXIT_WAIT_B",
+                "EXIT_DENIALS",
+            ],
+            others: &[
+                "PROOF_ARGC",
+                "EXEC_ARGS_MAX",
+                "BIG_ARG_LEN",
+                "DENIAL_PROBES",
+                "LINE_LEN",
+            ],
+        };
+        // `args` exits with its `argc`, whatever it is up to
+        // `EXIT_ARGC_MAX`: a bound, and no code of its own.
+        let args = CSource {
+            name: "args/main.c",
+            text: include_str!("../../args/main.c"),
+            exit_codes: &[],
+            others: &["MULTIPLIER", "EXIT_ARGC_MAX"],
+        };
+        for src in [&fds, &spawn, &args] {
+            for code in src.checked_exit_codes() {
+                assert!(code <= C_EXIT_CODE_MAX, "{}: {code}", src.name);
             }
         }
-        assert!(seen >= 20, "the C programs' exit codes were not found");
+        let highest_check = fds.decimal("CHECK_BASE") + fds.decimal("CHECK_ARGC_MAX") - 1;
+        assert_eq!(highest_check, C_EXIT_CODE_MAX);
 
-        // `args` exits with its `argc`, whatever it is up to 255: the one
-        // program that could end with one of slice 7.2's codes. The boot
-        // execs it with no argument (the rotation) and with `spawn`'s
-        // `PROOF_ARGC`.
-        let args = include_str!("../../args/main.c");
-        assert_eq!(define(args, "EXIT_ARGC_MAX"), 0xff);
-        let proof_argc = define(spawn, "PROOF_ARGC");
+        // `args` is the one program that could end with one of slice 7.2's
+        // codes. The boot execs it with no argument (the rotation) and with
+        // `spawn`'s `PROOF_ARGC`.
+        assert_eq!(args.decimal("EXIT_ARGC_MAX"), 0xff);
+        let proof_argc = spawn.decimal("PROOF_ARGC");
         assert!(proof_argc > 1 && proof_argc <= C_EXIT_CODE_MAX);
         assert!(EXIT_CODES[OLD_EXIT_CODES..].iter().all(|c| *c > proof_argc));
+    }
+
+    /// A C source `no_two_children_exit_alike` reads, with every `#define`
+    /// it holds sorted by hand into the ones that are exit codes and the
+    /// ones that are not.
+    struct CSource {
+        name: &'static str,
+        text: &'static str,
+        exit_codes: &'static [&'static str],
+        others: &'static [&'static str],
+    }
+
+    impl CSource {
+        /// Every `#define` of the source as `(name, rest of the line)`: the
+        /// name ends at a blank or at a macro's `(`.
+        fn defines(&self) -> Vec<(&'static str, &'static str)> {
+            self.text
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix('#'))
+                .filter_map(|l| l.trim_start().strip_prefix("define"))
+                .filter(|l| l.starts_with([' ', '\t']))
+                .map(|l| {
+                    let l = l.trim_start();
+                    let end = l
+                        .find(|c: char| c.is_whitespace() || c == '(')
+                        .unwrap_or(l.len());
+                    (&l[..end], l[end..].trim())
+                })
+                .collect()
+        }
+
+        /// The value of the define `name`, which must be a decimal literal.
+        fn decimal(&self, name: &str) -> i32 {
+            let found: Vec<_> = self
+                .defines()
+                .into_iter()
+                .filter(|(n, _)| *n == name)
+                .collect();
+            assert_eq!(found.len(), 1, "{}: #define {name}", self.name);
+            found[0]
+                .1
+                .parse()
+                .unwrap_or_else(|_| panic!("{}: {name} is not a decimal literal", self.name))
+        }
+
+        /// The values of the listed exit codes — once every define of the
+        /// source has been found in exactly one of the two lists, and every
+        /// listed name in the source.
+        fn checked_exit_codes(&self) -> Vec<i32> {
+            let defines = self.defines();
+            for (name, _) in &defines {
+                let listed = self
+                    .exit_codes
+                    .iter()
+                    .chain(self.others)
+                    .filter(|l| *l == name)
+                    .count();
+                assert_eq!(
+                    listed, 1,
+                    "{}: #define {name} is in {listed} of the test's lists; say whether it is an exit code",
+                    self.name
+                );
+            }
+            for listed in self.exit_codes.iter().chain(self.others) {
+                assert!(
+                    defines.iter().any(|(name, _)| name == listed),
+                    "{}: the test lists {listed}, which the source does not define",
+                    self.name
+                );
+            }
+            self.exit_codes.iter().map(|n| self.decimal(n)).collect()
+        }
     }
 
     /// `proc.cap`'s arithmetic: the battery, its unreaped proof children and

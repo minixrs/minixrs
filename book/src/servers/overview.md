@@ -1505,9 +1505,10 @@ there: they are pairwise distinct, and these probes' codes lie above every C pro
 print as exactly four hex digits as a status, and never begin with the digit `b` — so no `reaped
 status=` line of theirs can contain stub D's `0xb` or another of the battery's. What the other
 programs of the boot exit with is not in that assertion: a host test in the battery reads `fds.c`,
-`spawn.c` and the `argc` the boot gives `args`, and the rest is held by reading. No child of the
-boot but the two orphan probes' grandchildren exits `0xa5` or `0xa6`; `args`, which exits with its
-`argc`, could only with an `argc` of 165 or 166, and the boot execs it with 1 and with 4 and its
+`spawn.c` and the `argc` the boot gives `args` — it names every `#define` of those sources as an
+exit code or not, and fails on one it does not name — and the rest is held by reading. No child of
+the boot but the two orphan probes' grandchildren exits `0xa5` or `0xa6`; `args`, which exits with
+its `argc`, could only with an `argc` of 165 or 166, and the boot execs it with 1 and with 4 and its
 forker reaps it.
 
 ### The end, and the keyboard's gate

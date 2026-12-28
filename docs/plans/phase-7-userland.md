@@ -635,8 +635,9 @@ snapshot, byte-identical, and the restored tree booted again: 337 of 337, 18.5 I
     orphan made slow on purpose (the plan's ledger, task 6b).
 15. **The exit codes of `worker`, `hello`, `fileio` and `bigprog` are held apart from the probes' by
     reading.** The battery's `const` assertion pins its own codes; a host test reads `fds.c`,
-    `spawn.c` and the `argc` the boot gives `args`. `args` exits with its `argc`, so with 165
-    arguments it would exit `0xa5`, the orphan's code; nothing execs it so.
+    `spawn.c` and the `argc` the boot gives `args`, every `#define` of them by name. `args` exits
+    with its `argc`, so with 165 arguments it would exit `0xa5`, the orphan's code; nothing execs it
+    so.
 16. **A `PM_WAIT` that fails after the verdict parks `init` with no trace** (ruling 11). Once the
     battery has been judged, any answer that is not a pid — a failed trap or an errno other than
     `ECHILD` as much as `ECHILD` itself — ends the waiting in silence. A PM that started refusing

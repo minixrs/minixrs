@@ -597,12 +597,15 @@ A few properties of the checker matter when you're reading its output rather tha
   (`0xa3`), so each of their statuses prints as exactly four hex digits and none is another's
   prefix; and none of them beginning with `b`, so none contains stub D's line. The C programs' side
   of that is a host test (`no_two_children_exit_alike` reads `fds.c`, `spawn.c`, and `args`'s
-  `EXIT_ARGC_MAX` beside `spawn`'s `PROOF_ARGC`) and, for `hello`, `fileio`, `bigprog` and `worker`,
-  reading. No child of the boot but the two orphan probes' grandchildren exits `0xa5` or `0xa6`:
-  `args` could only with an `argc` of 165 or 166, and the boot execs it with 1 and with 4 and its
-  forker reaps it. A new child whose status `init` may print joins the battery's set; a new exit
-  code in a C program is checked against it by hand. **`orphan.zombie FAIL` has never been
-  observed**: no mutation run makes a zombie answer signal 0 or refuses that probe's forks.
+  `EXIT_ARGC_MAX` beside `spawn`'s `PROOF_ARGC`; it names every `#define` of the three sources as an
+  exit code or not, and one it does not name fails it, so **a new or renamed `#define` there is
+  added to the test's lists in the same change**) and, for `hello`, `fileio`, `bigprog` and
+  `worker`, and for any code written as a literal, reading. No child of the boot but the two orphan
+  probes' grandchildren exits `0xa5` or `0xa6`: `args` could only with an `argc` of 165 or 166, and
+  the boot execs it with 1 and with 4 and its forker reaps it. A new child whose status `init` may
+  print joins the battery's set; a new exit code in a C program is checked against it by hand.
+  **`orphan.zombie FAIL` has never been observed**: no mutation run makes a zombie answer signal 0
+  or refuses that probe's forks.
 - **`proc.cap` takes a short count again, and that weakens nothing.** The count is `1 + p + depth`,
   and one process the battery cannot wait for may still hold a slot when the chain is full:
   `orphan`'s grandchild, `init`'s child by then. Locally it is long gone; on a slower runner, or

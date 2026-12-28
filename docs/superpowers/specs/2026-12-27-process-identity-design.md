@@ -264,7 +264,8 @@ and after them, so no fork lands ahead of a trace head and no named slot moves. 
    the boot is in. A `const` assertion in the battery pins the battery's own codes — pairwise
    distinct, and this slice's above every C program's (`0xa3`), four hex digits as a status, none
    beginning with `b` (stub D's `0xb`). The other programs' codes are not in it: a host test reads
-   `fds.c`, `spawn.c` and the `argc` the boot gives `args`, and the rest is held by reading.
+   `fds.c`, `spawn.c` and the `argc` the boot gives `args` — every `#define` of those sources named
+   as an exit code or not, an unnamed one failing the test — and the rest is held by reading.
 
 **A failed probe does not change the battery's exit status** — the rule every earlier proof follows.
 It prints its `FAIL` line, which is forbidden, and the battery goes on to its end; only a forked

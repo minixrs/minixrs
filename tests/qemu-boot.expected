@@ -2569,9 +2569,11 @@ minix.rs battery: orphan ok ppid=1
 # the boot exits with, and PM woke an init that had been blocked in PM_WAIT
 # -- for any child -- since before the battery's first line. (How far that
 # "no other" is pinned: a const assertion in the battery holds the battery's
-# OWN exit codes pairwise distinct, and a host test there holds every code of
-# fds.c and spawn.c below 0xa4. The rest is by reading: `hello`, `fileio` and
-# `bigprog` exit 0, `worker` 0x5a or 1 to 8, and `args` with its argc -- the
+# OWN exit codes pairwise distinct, and a host test there names every #define
+# of fds.c, spawn.c and args/main.c as an exit code or not -- one it does not
+# name fails it -- and holds the exit codes of the first two below 0xa4. The
+# rest is by reading, a code written as a literal included: `hello`, `fileio`
+# and `bigprog` exit 0, `worker` 0x5a or 1 to 8, and `args` with its argc -- the
 # one program that COULD exit 0xa5, given 165 arguments; the boot execs it
 # with none and with four.) init prints every child it reaps that is not the
 # battery as `reaped status=0x<hex>`, the status whole and no pid. So this
