@@ -39,9 +39,13 @@ use minixrs_kernel_shared::fcntl::{O_ACCMODE, O_RDONLY, O_RDWR, O_WRONLY, SEEK_C
 ///
 /// VFS-local, like `NR_FDS`: a client learns the table is full from `ENFILE`,
 /// never from arithmetic on a published constant. 128 rather than one per
-/// possible descriptor (`NR_SERVED_PROCS × NR_FDS`, 512): that figure is every
+/// possible descriptor (`NR_SERVED_PROCS × NR_FDS`, 1024): that figure is every
 /// descriptor in the system naming a different open file, which inheritance
-/// makes the rare case. Re-read when slice 7.2 raises the process ceiling.
+/// makes the rare case. Re-read when slice 7.2 raised the process ceiling from
+/// 32 to 64, and kept (spec Y5): a fork takes no filp — the child's descriptors
+/// are more counts on its parent's — so the ceiling alone opens nothing. What
+/// did change is the margin: 128 is now two filps a process at the ceiling,
+/// where it was four.
 pub const NR_FILPS: usize = 128;
 
 /// Which character driver a [`Object::CharDev`] talks to (slice 5.11; the

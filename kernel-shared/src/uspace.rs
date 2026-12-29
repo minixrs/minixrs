@@ -191,7 +191,8 @@ pub const USER_STACK_TOP: u64 = USER_DEVICE_WINDOW_BASE;
 ///
 /// Every page is **eagerly mapped** at image load — there is no lazy stack
 /// fault path, and guard-page *growth* is deliberately out of scope — so this
-/// is real RAM per process, at most 2 MiB across the `NR_SERVED_PROCS` ceiling.
+/// is real RAM per process, and with every process the servers track alive at
+/// once it is `NR_SERVED_PROCS` ([`crate::com::NR_SERVED_PROCS`]) times this.
 ///
 /// Why 16 and not 1: musl's `%Lf` VLAs are ~7.4 KiB, which was a landmine under
 /// the old single page, and `fs/mfs` carried two 4 KiB `.bss` buffers purely

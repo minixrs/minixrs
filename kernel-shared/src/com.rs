@@ -127,15 +127,25 @@ const _: () = assert!(STUB_D_PROC_NR.get() as usize == NR_BOOT_PROCS + NR_STUB_P
 const _: () = assert!((STUB_D_PROC_NR.get() as usize) < NR_PROCS);
 
 /// Exclusive upper bound on the kernel proc numbers that the user-space servers
-/// (PM, VM, SCHED) keep per-process state for. All three server tables are keyed
-/// by proc number over the same range `[0, NR_SERVED_PROCS)` — the boot procs
+/// (PM, VM, SCHED, VFS) keep per-process state for. Every one of their tables
+/// covers the same range `[0, NR_SERVED_PROCS)` — the boot procs
 /// `[0, NR_BOOT_PROCS)`, the demo-stub slots, and the fork pool
 /// `[NR_BOOT_PROCS + NR_STUB_PROCS, NR_SERVED_PROCS)`. Sizing PM's `mproc` table,
-/// VM's `ClientRegions` table, and SCHED's policy table from this one constant
-/// (rather than three independent numbers that merely happen to agree) keeps
-/// them from silently skewing. Bounded above by the kernel's user-proc range
-/// (`NR_PROCS`); the fork pool must be non-empty above the boot + stub slots.
-pub const NR_SERVED_PROCS: usize = 32;
+/// VM's `ClientRegions` table, SCHED's policy table, and VFS's descriptor rows
+/// and park slots from this one constant (rather than independent numbers that
+/// merely happen to agree) keeps them from silently skewing. Bounded above by
+/// the kernel's user-proc range (`NR_PROCS`); the fork pool must be non-empty
+/// above the boot + stub slots.
+///
+/// The fork pool is what is left above the boot and stub slots:
+/// `NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS)` of them. Its base is the
+/// sum of those two constants and not a function of this one, so raising the
+/// ceiling moves no forked child's proc number. Nothing in the kernel is sized
+/// by it (the kernel's table is `NR_PROCS`), and it is deliberately not in the
+/// generated C headers, so raising it is not an ABI change. **The pool's size
+/// is asserted in one place, where a boot marker spells it**:
+/// `userland/battery`'s `FORK_POOL`, beside `proc.cap ok slots=`.
+pub const NR_SERVED_PROCS: usize = 64;
 
 const _: () = assert!(NR_SERVED_PROCS <= NR_PROCS);
 const _: () = assert!(NR_SERVED_PROCS > NR_BOOT_PROCS + NR_STUB_PROCS);
@@ -236,10 +246,5 @@ mod tests {
         assert_eq!(STUB_A_PROC_NR.get(), 16);
         assert_eq!(STUB_D_PROC_NR.get(), 19);
         assert_eq!(NR_BOOT_PROCS + NR_STUB_PROCS, 20);
-    }
-
-    #[test]
-    fn fork_pool_keeps_twelve_slots() {
-        const { assert!(NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS) == 12) };
     }
 }

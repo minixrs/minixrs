@@ -20,8 +20,9 @@
 //! ([`handle_kill`]), or the kernel does ([`drain_ksigs`]). `terminate` hands
 //! the process back to the kernel scheduler (`SCHEDULING_STOP`), tears it down
 //! (`SYS_EXIT`), and only when that succeeded tells VFS, marks the `mproc`
-//! slot a zombie carrying the status, and wakes the parent if it is blocked in
-//! a `wait` this child satisfies. The status tells an exit from a death: the
+//! slot a zombie carrying the status, hands the dead process's live children
+//! to `init` and frees its zombie ones, and wakes the parent if it is blocked
+//! in a `wait` this child satisfies. The status tells an exit from a death: the
 //! exit code in bits 8..16, or the signal number in the low seven bits.
 //!
 //! PM itself is a fourth caller, on a path no healthy boot takes: a process
@@ -295,8 +296,10 @@ fn handle_getpid(msg: &mut Message) {
     reply(caller_e, msg, result);
 }
 
-/// Handle `PM_FORK`: create a child of the caller. PM allocates a child slot,
-/// then drives the whole tree, in this order:
+/// Handle `PM_FORK`: create a child of the caller. PM chooses the child's slot
+/// ([`mproc::alloc_slot`]) and its pid ([`mproc::alloc_pid`], the forward
+/// counter) — a full table or a full pid space answers `EAGAIN` there, before
+/// anything is started — then drives the whole tree, in this order:
 ///
 /// 1. `SYS_FORK` — the kernel clones the frozen child and its address space;
 /// 2. `VM_FORK` — VM clones the region set;
@@ -331,13 +334,24 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, vfs: Endpoint, m
     let Some(parent_slot) = usize::try_from(endpoint_proc(parent_e).get()).ok() else {
         return reply(parent_e, msg, EINVAL);
     };
-    if !mproc::in_use(parent_slot) {
+    // The caller's slot says who is asking; the child records its parent by
+    // pid. A slot PM holds no live process in has none.
+    let Some((parent_pid, _)) = mproc::getpid(parent_slot) else {
         return reply(parent_e, msg, EINVAL);
-    }
+    };
 
     // Allocate the child's slot (= its kernel proc number). Bail before any
     // kernel work if the table is full — recovery mid-fork is a nuisance.
     let Some(child_slot) = mproc::alloc_slot() else {
+        return reply(parent_e, msg, EAGAIN);
+    };
+    // And its pid, here for the same reason: with nothing started there is
+    // nothing to undo if every pid is held (`EAGAIN`; 64 entries cannot hold
+    // 29 999 pids, so this is the code path being right, not a case that
+    // arises). The counter has moved on already, so a step that fails below
+    // leaves this pid unused until the counter comes round — no rollback puts
+    // it back, and none needs to.
+    let Some(child_pid) = mproc::alloc_pid() else {
         return reply(parent_e, msg, EAGAIN);
     };
 
@@ -405,7 +419,7 @@ fn handle_fork(system: Endpoint, vm: Endpoint, sched: Endpoint, vfs: Endpoint, m
         return reply(parent_e, msg, prc);
     }
 
-    let child_pid = mproc::set_child(child_slot, parent_slot, child_e);
+    mproc::set_child(child_slot, child_pid, parent_pid, child_e);
 
     // Wake both halves. Child returns 0 (it is the child); parent returns the
     // child pid. Reuse `msg` for both — the kernel snapshots each send.
@@ -435,27 +449,6 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &Message) 
     if mproc::getpid(child_slot).is_none() {
         return;
     }
-    // Scope limitation: there is no reparenting yet. A child whose parent has
-    // already exited and been reaped still names that parent's slot, which is
-    // now free: nobody is waiting there, so the zombie `terminate` makes is
-    // never reaped and holds its fork slot for the rest of the boot. (Were the
-    // slot handed to a later fork, that process would find the zombie among its
-    // own children — the table keys children on the parent's slot, not its
-    // pid; `mproc`'s `slot_reuse_hands_an_orphan_to_the_new_occupant` pins it.)
-    //
-    // No longer hypothetical: since pre-Phase-7 chunk 6 the battery is a
-    // parent that forks and then exits. It reaps every child before it does,
-    // so a healthy boot orphans nobody — a battery that ends after abandoning
-    // a round would (it exits `ENDED_EARLY`, the boot has already failed on
-    // its `rotation FAIL` line, and `init` forks nobody into the freed slot).
-    // But a healthy boot is no longer the limit: since chunk 8 `PM_KILL` lets
-    // any user process end a parent that has live children, and a parent may
-    // simply exit without waiting, so orphans are something an ordinary
-    // program can make. Reparenting them to `init` is deferred, by a recorded
-    // ruling: `docs/plans/phase-7-prep.md`, chunk 8 ("Processes from C"),
-    // "orphans are not reparented" — ruling B13 of
-    // `docs/superpowers/plans/2026-12-23-processes-from-c.md` hands the
-    // slot-keyed child table to chunk 10 with it.
     let _ = terminate(
         system,
         sched,
@@ -482,12 +475,17 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &Message) 
 ///    `wait`), or a request still queued for PM, which is unlinked and never
 ///    delivered. From here no request can arrive from `target_e`.
 /// 3. **Only if that succeeded:** `VFS_PM_EXIT` (before the proc number can be
-///    reused), [`mproc::set_zombie`], and [`mproc::wake_parent`] — a parent
-///    blocked in a `wait()` this child satisfies is sent the child's pid in
-///    `m_type` and the status at [`PM_WAIT_STATUS_OFF`], and the zombie is
-///    reaped on the spot. A parent waiting for some *other* child is not
-///    woken; no asynchronous `SIGCHLD` is raised either (its default is to be
-///    ignored, and nothing can install a handler).
+///    reused), and then, in this order:
+///    * [`mproc::set_zombie`] — the slot keeps the status for the parent;
+///    * [`mproc::orphan`] — the dead process's own children are settled: a
+///      live one becomes `init`'s child, a zombie one is freed at once.
+///      Nothing is printed and nobody is woken for either;
+///    * [`mproc::wake_parent`] — a parent blocked in a `wait()` this child
+///      satisfies is sent the child's pid in `m_type` and the status at
+///      [`PM_WAIT_STATUS_OFF`], and the zombie is reaped on the spot. A parent
+///      waiting for some *other* child is not woken; no asynchronous
+///      `SIGCHLD` is raised either (its default is to be ignored, and nothing
+///      can install a handler).
 ///
 /// **VFS's answer is read, and changes nothing** (slice 7.1, X9). Anything
 /// but `OK` — VFS's own errno, or the kernel's for a `SENDREC` it would not
@@ -502,11 +500,12 @@ fn handle_exit(system: Endpoint, sched: Endpoint, vfs: Endpoint, msg: &Message) 
 ///
 /// Returns `SYS_EXIT`'s answer. **A refused exit changes nothing in `mproc`**:
 /// the kernel proc is still there, so the slot stays live — no zombie, no
-/// wake, VFS not told — and the caller decides what the refusal owes (a reply
-/// to a killer, a `SYS_ENDKSIG` to the kernel). Step 1 is not undone: the
-/// process, if it runs at all, runs kernel-scheduled from then on. A refusal
-/// is a PM/kernel disagreement no healthy boot produces — the endpoint is the
-/// kernel's own, and PM is never the target — so it is traced.
+/// child reparented or freed, no wake, VFS not told — and the caller decides
+/// what the refusal owes (a reply to a killer, a `SYS_ENDKSIG` to the kernel).
+/// Step 1 is not undone: the process, if it runs at all, runs kernel-scheduled
+/// from then on. A refusal is a PM/kernel disagreement no healthy boot
+/// produces — the endpoint is the kernel's own, and PM is never the target —
+/// so it is traced.
 #[cfg_attr(test, allow(dead_code))]
 fn terminate(
     system: Endpoint,
@@ -529,7 +528,14 @@ fn terminate(
     if vrc != OK {
         diag_fmt(format_args!("vfs.exit FAIL e={target_e} rc={vrc}"));
     }
+    // Zombie, orphans, wake. The pid is read first: a zombie answers no
+    // `getpid`. A slot with no live process in it has no pid, is not marked,
+    // and has no children to settle.
+    let pid = mproc::getpid(slot).map(|(pid, _)| pid);
     mproc::set_zombie(slot, status);
+    if let Some(pid) = pid {
+        let _ = mproc::orphan(pid);
+    }
     if let Some(wake) = mproc::wake_parent(slot) {
         // The parent is blocked in the `SENDREC` of its `PM_WAIT`, which PM
         // left unanswered: this is that answer. A message of its own rather

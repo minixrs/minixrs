@@ -89,7 +89,7 @@ quantum exhaustion the kernel dequeues it, leaves `RTS_NO_QUANTUM` set, and send
 `SCHEDULING_NO_QUANTUM` to its scheduler, which decides when to re-admit it via `SYS_SCHEDULE`.
 
 **SCHED** (`servers/sched/`) is that scheduler. It claims a target with `SYS_SCHEDCTL` (setting
-`scheduler = SCHED`), tracks it in a static `[SchedProc; NR_SERVED_PROCS]` policy table — 32 rows,
+`scheduler = SCHED`), tracks it in a static `[SchedProc; NR_SERVED_PROCS]` policy table — 64 rows,
 one per proc number PM, VM and VFS serve — (`servers/sched/src/policy.rs`, host-tested), and on each
 `SCHEDULING_NO_QUANTUM` refreshes the quantum at a fixed managed band (`USER_Q = 8`, the boot-server
 band, so a CPU-bound managed process round-robins instead of starving behind kernel-scheduled work).
@@ -111,13 +111,14 @@ a kernel-originated `NOTIFY` from `CLOCK`, which RS distinguishes from its own S
 ## PM: the process manager
 
 **PM** (`servers/pm/`) owns the POSIX process lifecycle. Its `mproc` table
-(`servers/pm/src/mproc.rs`, host-tested) records one entry per process — pid, parent, a
+(`servers/pm/src/mproc.rs`, host-tested) records one entry per process — pid, the parent's pid, a
 generation-aware endpoint, the status of a zombie, the pid a blocked parent is waiting for, and
 flags. Every decision PM takes — which child a `wait` reaps, what a signal does to its target, what
 status the parent reads — is made there, in pure functions with no IPC; `main.rs` does the
 messaging. Boot servers — and the demo stubs, in a build that has them — are seeded at init; forked
-children are allocated from a pool (`[FORK_POOL_BASE, NR_MPROCS)`) where a slot's index is also the
-child's kernel proc number.
+children are allocated from a pool (`[FORK_POOL_BASE, NR_MPROCS)`, slots 20 to 63: 44 of them) where
+a slot's index is also the child's kernel proc number. A slot is not an identity — the next fork may
+be handed it — and [Pids, parents and orphans](#pids-parents-and-orphans) has what is.
 
 User processes drive their whole lifecycle through PM — the POSIX shape, *user → server, never user
 → kernel* (the shared user privilege opens `ipc_to` edges to PM, VFS and VM, and nothing else; the
@@ -125,7 +126,8 @@ VM edge is for `brk`/`mmap`, and VM answers `EPERM` to any non-PM caller of its 
 
 - **`PM_GETPID`** replies with the caller's pid (`m_type` *is* the pid, MINIX result-is-pid), parent
   pid in the payload — one call serves both `getpid` and `getppid`.
-- **`PM_FORK`** builds a child in a fixed, safety-critical order: allocate the `mproc` slot,
+- **`PM_FORK`** builds a child in a fixed, safety-critical order: allocate the `mproc` slot and the
+  pid (a full pool, or a pid space with nothing free, is `EAGAIN` before anything is started),
   `SYS_FORK` (the kernel clones a *frozen* child — `RTS_RECEIVING | RTS_NO_PRIV`), `VM_FORK` (VM
   copies the parent's regions), `SCHEDULING_START`, `VFS_PM_FORK` (slice 7.1: VFS gives the child a
   copy of the parent's descriptor row — [the descriptor table](#the-descriptor-table)), then
@@ -189,12 +191,13 @@ healthy boot reaches: an exec'd process the kernel refused to release.)
    freed. The kernel also takes the process off whatever it was blocked on, including a `PM_WAIT`
    that PM never answered;
 3. and only if that succeeded: `VFS_PM_EXIT` so VFS empties the descriptor row, the `mproc` slot
-   becomes a zombie carrying the status, and a parent blocked in a `wait` this child satisfies is
-   answered on the spot. PM reads VFS's answer (it discarded it until slice 7.1): anything but `OK`
-   is `[diag pm] vfs.exit FAIL e=… rc=…`, a forbidden line, and the zombie and the wake follow all
-   the same — the process is dead whatever VFS said. The one known cause is `ELOCKED`, from a
-   process that dies while VFS is itself blocked sending to PM during start-up; nothing in a boot
-   does.
+   becomes a zombie carrying the status, the dead process's own children are settled
+   ([below](#pids-parents-and-orphans)), and a parent blocked in a `wait` this child satisfies is
+   answered on the spot — zombie, orphans, wake, in that order. PM reads VFS's answer (it discarded
+   it until slice 7.1): anything but `OK` is `[diag pm] vfs.exit FAIL e=… rc=…`, a forbidden line,
+   and the zombie and the wake follow all the same — the process is dead whatever VFS said. The one
+   known cause is `ELOCKED`, from a process that dies while VFS is itself blocked sending to PM
+   during start-up; nothing in a boot does.
 
 **The status tells an exit from a death.** It is one 32-bit word in the layout the C `W*` macros
 read: an exit code in bits 8..16 and nothing else for a process that called `exit`, the signal's
@@ -246,10 +249,52 @@ everything else — a boot server or `init`, a process whose pending signals are
 acknowledged with `SYS_ENDKSIG` and lives. `PM_KILL` does not take this road: PM terminates its
 target directly.
 
-Two limits are worth knowing before leaning on any of it. **Pids are reused at once** — a fork is
-given the highest current pid plus one — so a pid that has been reaped can name a different process
-at the very next fork. And **orphans are not reparented**: a child whose parent has gone still names
-that parent's slot, and is never reaped. Both are settled by Phase 7's second slice (7.2).
+### Pids, parents and orphans
+
+A process is its **pid**. Its slot in `mproc` is where PM keeps it, and the same number is its
+kernel proc number, but slots are recycled: the next fork takes the lowest free one in the pool.
+Three rules follow from that (slice 7.2; until then each was the other way round).
+
+**An entry names its parent by pid** (`MProc::parent`), never by slot. `getppid` answers the stored
+pid; a process's children are the entries whose `parent` is its pid; and the wake at a death finds
+the parent by looking for the *live* process with that pid. The caller of a request is still known
+by its slot — that is what the kernel-stamped endpoint gives PM — so `wait` and `fork` start from
+the caller's slot and read its pid there. A process forked into a dead parent's slot is therefore a
+stranger to that parent's children: its `wait` is `ECHILD`. The seeded boot table is written the
+same way — PM is pid 0 and its own parent, RS's parent is PM, every other boot server's and `init`'s
+is RS, and the demo stubs' is `init`.
+
+**A death settles the dead process's children** (`mproc::orphan_in`), because nobody is left who
+could wait for them:
+
+- a **live** child becomes `init`'s — its `parent` is set to pid 1. Nothing is woken for that: being
+  handed a live child satisfies no `wait`. When the child later dies it is an ordinary zombie of
+  `init`'s, and the wake answers an `init` blocked in `PM_WAIT`
+  ([init reaps it and says so](#init-pid-1));
+- a **zombie** child is freed on the spot. Its status is wanted by nobody, `init` is not made to
+  collect it, and its slot is the next fork's.
+
+So no entry is left naming a pid that is gone. `orphan_in` does nothing for a pid of 0 or below — 0
+is PM's, and PM is RS's parent — and has no special case for `init` itself. Nothing ends `init`:
+both kill roads refuse it and it never exits. But PM does not refuse a `PM_EXIT` from `init` or from
+a boot server, and what `orphan_in(1)` would then do is what it does for any pid: free `init`'s
+zombie children and leave its live ones with parent pid 1 — a zombie's pid, so nothing could ever
+wait for them. Nothing sends that request.
+
+**A fork's pid comes from a counter that only steps forward** (`Table::next_pid`, in the same static
+as the entries). It starts one past the highest pid the boot table seeds — so a boot's first fork is
+pid 16, or 20 when the demo stubs hold 16 to 19 — and each fork takes the next pid that no in-use
+entry holds, live *or zombie* (a zombie's pid is still its parent's to wait for). Past `PID_MAX` (30
+000, MINIX's `NR_PIDS`; PM-local, in no header) it wraps to 2, pids 0 and 1 being PM's and `init`'s
+for good. The scan asks about each of the 29 999 pids of that cycle at most once, and a table of 64
+entries cannot hold them all, so it always finds one; `fork` would answer `EAGAIN` if it did not.
+The pid is taken before any kernel work, and a fork that then fails simply skips it.
+
+What that buys: **the pid of a process that has been reaped is not the next fork's.** `kill` of it
+is `ESRCH`, and stays `ESRCH` until the counter has come all the way round. (Until 7.2 a fork got
+the highest pid in use plus one, so a reaped pid named a stranger at the very next fork.) POSIX also
+forbids a new pid that is the id of a live process *group*; there are no groups until slice 7.8,
+which owes that clause to the one predicate the scan asks, `pid_in_use_in`.
 
 ## VFS: the write, read, and exec-staging paths
 
@@ -936,13 +981,15 @@ It is small, and it does four things in order:
    no debug channel.
 2. **It starts the battery.** It forks, and the child issues `PM_EXEC` naming the boot module
    `battery` ([below](#the-battery)). On success the child *is* the battery from then on.
-3. **It reaps it.** The parent calls `PM_WAIT` until the pid that comes back is the battery's, and
-   prints one verdict line.
-4. **It parks**, reading fd 0 for ever and throwing away what arrives.
+3. **It reaps every child it has, until it has none.** One loop on `PM_WAIT` for any child. The
+   battery is one of them, and its status is the boot's verdict, printed once. Every other child
+   gets one line, `minix.rs init: reaped status=0x<hex>`.
+4. **It parks**, reading fd 0 for ever and throwing away what arrives, once PM answers that there is
+   no child left.
 
 Until pre-Phase-7 chunk 6 init was the boot's whole test suite — some three thousand lines of proofs
 ending in a fork loop that never stopped. Those proofs now live in the battery, and init is what
-Phase 7 will replace with a real one: a PID 1 that starts a program and reaps it.
+Phase 7 will replace with a real one: a PID 1 that starts a program and reaps whatever it is handed.
 
 **The verdict is the battery's exit status, and only one status is a pass.** The battery exits with
 a positive sentinel, `BATTERY_PASS` (`0x42`), after its last child has been reaped — and with no
@@ -966,10 +1013,30 @@ exited was reaped by PID 1 with its status intact, which is the chain a shell wi
 not say every proof passed: a failed proof prints its own `FAIL` line and the battery carries on to
 the same exit. The two are read together.
 
-**The wait is keyed on the pid, not on the first child to come back.** In a boot with the demo stubs
-on, PM makes the stubs init's children, and stub D dies of its own designed fault early in the boot;
-its zombie is what the first `PM_WAIT` returns. init reaps and ignores every child that is not the
-battery.
+**The verdict is keyed on the pid, not on the first child to come back**, and every other child is
+reaped and named. init has children it never forked: PM hands it
+[every process whose parent died first](#pids-parents-and-orphans), and in a boot with the demo
+stubs on PM seeds the stubs as its children. Each one that dies gets
+
+```text
+minix.rs init: reaped status=0x<hex>
+```
+
+on fd 1 — the whole status word, and **no pid**: the line is a boot marker, and a pid is a number
+any later fork moves. The status is the only thing that tells two such lines apart, so a program
+that means its orphan to be recognised exits with a code nothing else uses; the battery's orphan
+exits with `0xa5`, and `reaped status=0xa500` is a required line of every full boot
+([below](#the-identity-and-capacity-proofs)). Stub D, which dies of its own designed fault before
+init first waits, is `reaped status=0xb` — `SIGSEGV`. (Until slice 7.2 init discarded every child
+that was not the battery in silence, and stopped waiting once the battery came back.)
+
+The loop's decision is one pure function over PM's answer (`step`, host-tested). A pid is a reaped
+child, and init asks again. **Anything that is not a pid ends the waiting** — `PM_WAIT` is never
+issued again after it. With the battery judged, that answer is the `ECHILD` every healthy boot ends
+on, and init parks without a word. With the battery still out it prints `battery FAIL wait rc=-N`
+first, `ECHILD` included: PM has lost a child init holds the pid of. `ECHILD` can be final because
+every forked process descends from init and PM keeps every orphan under it, so a childless init
+means no forked process exists and none can appear.
 
 **A battery that is killed is reaped like one that exited.** PM wakes a waiting parent for a death
 as for an exit ([One way out](#one-way-out)), so whether the signal lands before init's wait or
@@ -980,8 +1047,13 @@ at the end of a boot could mean a death as well as a hang.)
 **The park is a console read because nothing else rests.** A PID 1 with no children cannot park in
 `PM_WAIT`: PM answers `ECHILD` at once, and a loop on that spins. A `read` of an empty console is
 [parked inside VFS](#parking-a-console-read), so init is not runnable and costs the machine nothing
-— the boot is at rest. The side effect is that once the battery is done, whatever is typed at the
+— the boot is at rest. The side effect is that once init has no child left, whatever is typed at the
 console is read by init and discarded, until Phase 7 puts something better there.
+
+**While any child lives, init rests in `PM_WAIT` instead**, blocked and not runnable. On a default
+boot that is the time the battery runs. On a boot with the demo stubs it is for good: stubs A, B and
+C are init's children and never exit, so that boot's init prints its verdict and stays in step 3 —
+it never reaches the console read, and nothing drains what is typed after the battery ends.
 
 **The verdict needs help from the host.** The battery finishes only on a boot that is
 [fed](../build.md#feeding-the-console) and [typed at](../build.md#typing-and-the-typed-look),
@@ -1008,7 +1080,8 @@ battery: `. What it does, in order:
 4. the rotation — three rounds of five programs;
 5. processes from C — `/bin/spawn`, once;
 6. the descriptor proofs — six probes by raw IPC, then `/bin/fds`, once;
-7. the end — it waits for the proof children and exits.
+7. the identity and capacity proofs — five probes by raw IPC, the last of which fills the fork pool;
+8. the end — it waits for the proof children and exits.
 
 The order is deliberate throughout: each proof runs after the ones it depends on, and a battery of
 malformed requests runs after the proofs it could take down with it, so a hang points at the newest
@@ -1114,14 +1187,14 @@ in VFS's park table when the virtio console's notification arrives, and the retr
 ok` reports. Both children hold a fork-pool slot for as long as they live. The pool begins at slot
 20, which the battery itself holds; the `read(0)` child is in 21, the `/dev/hvc0` child in 22, and
 the rotation's first round runs `worker` in 23, `hello` in 24, `bigprog` in 25, `fileio` in 26 and
-`args` in 27 — eight of the pool's twelve slots held at once. The boot trace records part of that
-order and not all of it: the kernel traces only the first six forks and the first six successful
-execs, so the `SYS_FORK` lines stop at slot 25 (`fileio`'s and `args`'s forks are the seventh and
-eighth), while the `SYS_EXEC` lines name the battery in 20 and all five of the round, 23 to 27.
-Later rounds take whichever slots are free by then, and so do `spawn`, the descriptor proofs and
-their children after the last round. Either child can come back whenever its console happens to be
-fed, so every `wait()` in the battery recognises both by pid, and a round of the rotation that
-reaped one of them waits again for a child of its own.
+`args` in 27 — eight of the pool's 44 slots (20 to 63) held at once. The boot trace records part of
+that order and not all of it: the kernel traces only the first six forks and the first six
+successful execs, so the `SYS_FORK` lines stop at slot 25 (`fileio`'s and `args`'s forks are the
+seventh and eighth), while the `SYS_EXEC` lines name the battery in 20 and all five of the round, 23
+to 27. Later rounds take whichever slots are free by then, and so do `spawn`, the descriptor proofs,
+the identity proofs and their children after the last round. Either child can come back whenever its
+console happens to be fed, so every `wait()` in the battery recognises both by pid, and a round of
+the rotation that reaped one of them waits again for a child of its own.
 
 The probe the first child replaced asserted the opposite. Until 6.5 there was a `read()` on fd 1
 that expected `ENOSYS`, because TTY had no receive side; with one, that read would park the caller
@@ -1161,13 +1234,16 @@ because it truncates and rewrites one file. And each round's children are gone b
 round's are forked, so fork-pool slots are recycled with an advancing endpoint generation. The boot
 trace does not show the later rounds' forks or execs — its heads are full by the end of the first
 round — so the proof that fork, exec, teardown and reap all compose is the rotation's own `ok` line:
-fifteen forks cannot succeed in a pool of twelve slots, one of them the battery's own, unless slots
-come back. The trace adds one glimpse, where a log happens to hold it: in every log read for chunk 7
-the last two of its seven `SYS_EXIT` lines are `nr=25` and `nr=23` a second time, the second round's
-`bigprog` and `worker` leaving the slots the first round's left. Three rounds, each for a reason:
-the first is every program's first exec; the second runs each slot again after a teardown; the third
-reuses a slot that has already been reused once, so the second round's own teardown is exercised
-too.
+every one of the fifteen was forked, ran and was reaped with the right status. **It does not prove
+that a slot came back.** It did while the pool was twelve slots — fifteen forks could not succeed
+beside the battery and its two proof children unless reaped slots were handed out again — but those
+eighteen processes fit the 44 slots of today with none ever freed. The boot's proof of recycling is
+`proc.cap ok slots=44` ([The identity and capacity proofs](#the-identity-and-capacity-proofs)). The
+trace adds one glimpse, where a log happens to hold it: in every log read for chunk 7 the last two
+of its seven `SYS_EXIT` lines are `nr=25` and `nr=23` a second time, the second round's `bigprog`
+and `worker` leaving the slots the first round's left. Three rounds, each for a reason: the first is
+every program's first exec; the second runs each slot again after a teardown; the third reuses a
+slot that has already been reused once, so the second round's own teardown is exercised too.
 
 Every child's exit status is checked against what its program exits with — `worker`'s positive
 sentinel, 0 for the other four. If every fork worked, every status was right and fifteen children
@@ -1236,9 +1312,12 @@ Three details of the program are deliberate. **The relative path it tries to exe
 real boot module: PM reads a name with no leading `/` as a module name, so a C library that failed
 to refuse it would turn `spawn` into `worker` and the denials line would never print — whereas a
 name PM does not know would be refused by PM, hiding the missing check. **The `kill` of the reaped
-pid comes first of the five**, straight after the reap, because PM hands a reaped pid to the very
-next fork. And **every line is one `write` from a buffer on the stack**, with no stdio: a forked
-child is a copy of its parent's memory, unflushed output included, and would print it again.
+pid comes first of the five**, straight after the reap. That order was once load-bearing — PM handed
+a reaped pid to the very next fork — and is not since slice 7.2: the pid goes on naming nobody
+across any number of forks, which is `pid.fresh`'s proof
+([below](#the-identity-and-capacity-proofs)), not `spawn`'s. And **every line is one `write` from a
+buffer on the stack**, with no stdio: a forked child is a copy of its parent's memory, unflushed
+output included, and would print it again.
 
 `spawn` is not one of the rotation's programs because it forks. The rotation's fork slots are named
 by lines of the boot trace, and a child that forked in the middle of a round would move them; after
@@ -1352,9 +1431,98 @@ In a build with no C toolchain, where `worker` is packed under `/bin/fds`' name,
 `worker`'s own code, which the battery accepts there as the rotation does — and none of `fds`'s own
 eight lines appears. A boot of that build shows exactly this.
 
+### The identity and capacity proofs
+
+Last of the proofs, after `fds ok` and after the rotation for the reason `spawn` is — four of the
+five probes fork, the last until PM refuses — the battery proves
+[what a process is to PM](#pids-parents-and-orphans) and how many of them every server can hold
+(slice 7.2). Five probes by raw IPC, a line each, a failed one reported (`<probe> FAIL <step> …`,
+fd 2) and stepped over. A sixth line comes from init.
+
+1. **`orphan`.** The battery opens `/etc/scratch` and forks a middle process, which forks a
+   grandchild, writes the grandchild's pid through the descriptor it inherited, and exits; the
+   battery reaps the middle process by pid. The grandchild closes its copy of the descriptor, asks
+   `PM_GETPID` until its parent is pid 1 — in a loop, bounded at 10 000 tries, because it may get to
+   ask before the middle process has reached PM with its exit — prints `minix.rs battery: orphan ok
+   ppid=1`, and exits with the code `0xa5`. It is no child of the battery's, which cannot wait for
+   it. What collects it is init, and init's line is the second half of the proof:
+
+   ```text
+   minix.rs battery: orphan ok ppid=1
+   minix.rs init: reaped status=0xa500
+   ```
+
+   **The battery does not go on until the grandchild is gone.** It reads the pid back through its
+   own descriptor and asks `PM_KILL(pid, 0)` until the answer is `ESRCH` — no live process has the
+   pid — bounded at 40 000 questions (`orphan FAIL gone rc=0` at the bound). The grandchild holds a
+   fork slot, and probe 5 counts the pool to the last one. With init blocked in `PM_WAIT`, PM reaps
+   the grandchild in the same step that ends it — the zombie, the orphans and the answer to the
+   waiting parent are one stretch of `terminate` — so when the battery reads `ESRCH` the slot is
+   free. One window is left: an init that is between two waits, printing another stray child's line,
+   is not blocked, and the grandchild is then a zombie in its slot until init waits again. Probe 5's
+   second count is for that.
+2. **`orphan.zombie`.** A middle process forks a grandchild that exits at once with the code `0xa6`,
+   does **not** wait for it, asks `PM_KILL(grandchild, 0)` until the answer is `ESRCH` — which is a
+   zombie — and then exits. `minix.rs battery: orphan.zombie ok` says only that a process died with
+   a zombie child. What PM did with the zombie is said by two other lines: `minix.rs init: reaped
+   status=0xa600` is a **forbidden** line (a PM that handed the zombie to init), and probe 5 counts
+   the slot PM must have given back.
+3. **`pid.fresh`.** Fork a child that exits at once, reap it, and `PM_KILL(pid, 0)` is `ESRCH` — the
+   control, true of any PM. Fork a second and, before reaping it, its pid is not the first's and
+   `PM_KILL(first, 0)` is still `ESRCH`. A PM that reused the pid prints `pid.fresh FAIL reused
+   got=<pid>`. The counter's wrap and its skipping of a held pid are host tests; two forks reach
+   neither.
+4. **`vm.brk`.** `VM_BRK(0)` answers the battery's break; `VM_MMAP` of one page answers an address
+   `a`, read from the reply; `VM_BRK(a + 1)` — a heap whose last page would be the mapping's — is
+   `ENOMEM`; `VM_BRK(0)` still answers the first break; `VM_MUNMAP` takes the page away. The probe
+   touches no page ([the rule it proves](../memory/overview.md#brk)).
+5. **`proc.cap`.** The battery polls its two proof children with `WNOHANG` and counts the ones still
+   unreaped, `p`. Then it forks a child that forks a child, and so on, each link blocked in
+   `PM_WAIT` for the one it made: a chain with every link alive and none runnable. The link PM
+   refuses with `EAGAIN` is the deepest. It writes one line — `minix.rs battery: proc.cap top
+   depth=<d> attempt=<n>`, a VFS request from the last slot the pool had — and exits with the code
+   `0xc0 + d`; each link above reaps its child and exits with the same code, so the battery reaps
+   the first link with the depth of the last. It requires `1 + p + d` to be the pool exactly:
+
+   ```text
+   minix.rs battery: proc.cap ok slots=44
+   ```
+
+   44 is formatted from `NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS)`. The `top` line is not a
+   marker — `d` is 41 or 42, by whether the `/dev/hvc0` child has been reaped yet.
+
+`proc.cap` is exact to the slot, and three things ride on that. **Nothing before it leaked a slot**
+— `orphan.zombie`'s zombie above all: one short is `proc.cap FAIL slots=43 …`. **A fork slot comes
+back**: by now the boot has forked and reaped some thirty processes, and a chain that still finds
+every slot but the battery's and the proof children's free is each of those slots returned — by PM,
+and by the kernel, VM, SCHED and VFS, each of which keeps a row per slot that the next occupant
+needs. This is the boot's only proof of it. **Every server's table reaches slot 63**: a link is
+forked only if the kernel, VM, SCHED and VFS each took its slot, and a table left short refuses the
+fork with its own errno, which the link reports (`proc.cap FAIL fork rc=<n> depth=<d>`, then the
+battery's `proc.cap FAIL link status=0xf100`).
+
+**A count that comes out short is taken again**, the poll included, up to five times
+(`CAP_ATTEMPTS`). It is a backstop for the one window probe 1 leaves: `orphan`'s grandchild dead but
+not yet reaped, because init was printing a line and not waiting when it died. A slot held that way
+comes back at init's next wait; a leaked slot never does, so a leak is short on all five counts and
+only then reported, with ` attempts=5`. A count *over* the pool, a link's failure and a refused step
+are final at once.
+
+A failed probe does not change the battery's exit status, as no proof's failure does: its `FAIL`
+line is what fails the boot. The battery's **own** exit codes are pinned by a `const` assertion
+there: they are pairwise distinct, and these probes' codes lie above every C program's (`0xa3`),
+print as exactly four hex digits as a status, and never begin with the digit `b` — so no `reaped
+status=` line of theirs can contain stub D's `0xb` or another of the battery's. What the other
+programs of the boot exit with is not in that assertion: a host test in the battery reads `fds.c`,
+`spawn.c` and the `argc` the boot gives `args` — it names every `#define` of those sources as an
+exit code or not, and fails on one it does not name — and the rest is held by reading. No child of
+the boot but the two orphan probes' grandchildren exits `0xa5` or `0xa6`; `args`, which exits with
+its `argc`, could only with an `argc` of 165 or 166, and the boot execs it with 1 and with 4 and its
+forker reaps it.
+
 ### The end, and the keyboard's gate
 
-After the descriptor proofs the battery waits for its two proof children. When the `/dev/hvc0` child
+After the identity proofs the battery waits for its two proof children. When the `/dev/hvc0` child
 has been reaped and the `read(0)` child is the only child left, it prints
 
 ```text
@@ -1372,10 +1540,10 @@ When the `read(0)` child has printed `kbd ok` and been reaped, the battery exits
 
 The sentinel means every child the battery forked was reaped, so a battery that cannot say that
 never exits with it. If a `wait()` of the rotation failed with children outstanding — or the wait
-for `spawn`, or for a child of the descriptor proofs, did — that round was abandoned and its
-children may still be alive: `kbd wait` is withheld, and once no proof child is left to wait for the
-battery exits with status 1 instead, which init reports as `battery FAIL status=0x100`. A `wait()`
-that fails here, at the end, prints `end FAIL wait rc=-N` and ends the same way.
+for `spawn`, or for a child of the descriptor or identity proofs, did — that round was abandoned and
+its children may still be alive: `kbd wait` is withheld, and once no proof child is left to wait for
+the battery exits with status 1 instead, which init reports as `battery FAIL status=0x100`. A
+`wait()` that fails here, at the end, prints `end FAIL wait rc=-N` and ends the same way.
 
 On a boot that is not fed, both children stay parked, the battery stays in `wait()`, and none of
 this happens: no `kbd wait`, no exit, no verdict. Nothing is runnable, so the boot is at rest there
@@ -1422,9 +1590,9 @@ The demo stubs A–D are not the battery's and not init's: they are a second, ol
 battery, hand-written in assembly and installed by the kernel itself: A↔B exercise the raw
 SEND/RECEIVE/SENDREC primitives from a process with no runtime at all, A's bad-pointer probes
 exercise the kernel's `EFAULT` answers, C exercises the kernel→SCHED quantum-delegation round-trip,
-and D exercises the page-fault→VM path and the out-of-region SIGSEGV kill (PM reaps it with status
-11, and since the stubs are init's children, init's first `wait` collects and discards it) —
-coverage the battery and its programs do not provide. Since pre-Phase-7 chunk 6 they are **off by
-default**: A, B and C never block, so a boot that has them is never at rest. A kernel built with
-`--features boot-stubs` installs them, and CI boots one briefly to keep their lines checked (see
-[Boot stubs](../build.md#boot-stubs-boot-stubs-feature)).
+and D exercises the page-fault→VM path and the out-of-region SIGSEGV kill (PM makes it a zombie with
+status 11, and since the stubs are init's children, init's first `wait` collects it and prints
+`minix.rs init: reaped status=0xb`) — coverage the battery and its programs do not provide. Since
+pre-Phase-7 chunk 6 they are **off by default**: A, B and C never block, so a boot that has them is
+never at rest. A kernel built with `--features boot-stubs` installs them, and CI boots one briefly
+to keep their lines checked (see [Boot stubs](../build.md#boot-stubs-boot-stubs-feature)).

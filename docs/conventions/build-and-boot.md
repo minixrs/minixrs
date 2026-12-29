@@ -75,7 +75,11 @@ cargo kernel-aarch64
 # check's first look, which follows the typing at `kbd wait`, passed 495 s
 # in; on 2026-12-27, with slice 7.1's descriptor proofs after `spawn`, again
 # under `timeout 720`, it reached the line 493.8 s in and the first look
-# passed at 493 s), and
+# passed at 493 s; the same day, with slice 7.2's five identity probes after
+# those, again under `timeout 720`, 519.0 s in, the first look passing at
+# 519 s -- the probes' forty-seven forks take 20 s beside the stubs; on
+# 2026-12-28, with the battery waiting for the orphan probe's grandchild,
+# 520.2 s in, the first look at 519 s and the probes taking 24 s), and
 # what moved a boot's length before chunk 6 moves that one still -- the C
 # programs' flavour (`hello` installs at ~34 KB with the SDK and ~129 KB with
 # in-tree musl, all of it read through MFS and VFS) and the root backend (a
@@ -726,10 +730,12 @@ working and CI runs the driver a window boot uses.
   bytes**: TTY echoes only what its input ring accepted, the ring holds 256, and once the proof
   child has exited nothing reads the console — `init` reads it (and throws away what it reads) only
   after it has reaped the battery, and an unfed boot's battery never exits, because its `/dev/hvc0`
-  child is never answered. On a fed and typed boot the battery finishes, `init` parks in `read(0)`,
-  and echo carries on for as long as the boot runs. And the layout is US QWERTY with no auto-repeat,
-  arrows or function keys. The window boot is proved by hand only — `send-key` enters at the same
-  input layer a window's key events do, and that is as far as CI reaches.
+  child is never answered. On a fed and typed boot the battery finishes, `init` parks in `read(0)`
+  once PM answers that no child is left, and echo carries on for as long as the boot runs — without
+  the demo stubs; a `boot-stubs` boot's `init` stays in `PM_WAIT` and echo stops at 256 there too
+  ([init: PID 1](./servers-and-drivers.md#init-pid-1)). And the layout is US QWERTY with no
+  auto-repeat, arrows or function keys. The window boot is proved by hand only — `send-key` enters
+  at the same input layer a window's key events do, and that is as far as CI reaches.
 
 ## The network card
 
@@ -821,7 +827,7 @@ slirp's reply came back; how CI checks it is under [`ci.md`](./ci.md) and what i
   (`minixrs-ipc`, `server-rt`) once any one asks for it — cargo **feature unification** — so it
   could not be kept off there. `NR_STUB_PROCS` therefore stays a constant `4`, and `FORK_POOL_BASE`
   (= 20 since slice 6.10's `vgpu` slot) is stable: a default boot leaves slots 16–19 **reserved and
-  empty**, it does **not** renumber the fork pool, which is 12 slots (20–31) either way.
+  empty**, it does **not** renumber the fork pool, which is 44 slots (20–63) either way.
 - The kernel's per-tick trace byte is gated behind a **`tick-trace` cargo feature, off by default**
   (pre-Phase-7 chunk 4). With it `clock::tick` writes the running process's first name byte (or `?`)
   to the UART on every tick that finds a process running — a visible trace of preemption for a

@@ -64,15 +64,13 @@
  *      is the point of them: the line above is printed AFTER them, by the
  *      program that asked to be replaced.
  *
- * ORDERING CONSTRAINTS.
+ * ORDERING.
  *
- *   - NO FORK BETWEEN REAPING B AND kill(B, 0). PM reuses a pid at once -- a
- *     fork is given the highest live pid plus one -- so "B's pid names no
- *     process" is true only until the next fork, here or anywhere: step 4
- *     follows step 3 directly, and the kill of B's pid is the first of its five.
- *     (Another process forking in that window would break it too. Nothing
- *     does: the battery is blocked waiting for this program, and its two
- *     proof children and init fork nothing.)
+ *   - kill(B, 0) MAY RUN ANYWHERE AFTER THE REAP OF B. PM takes a fork's
+ *     pid from a counter that only steps forward, so a reaped pid is not
+ *     handed to the next fork: "B's pid names no process" stays true until
+ *     that counter has wrapped at 30000 and come round, whatever forks in
+ *     between, here or anywhere.
  *   - The denials come LAST, after every fork: a refused exec that damaged
  *     this process would take only step 4's line with it.
  *
@@ -242,7 +240,7 @@ static int step_exec_and_wait(void)
 }
 
 /* Steps 2 and 3: child B spins, is polled, killed and reaped. Leaves B's pid
- * in *reaped for step 4, which must run before anything forks again. */
+ * in *reaped for step 4, which asks PM about it. */
 static int step_kill_and_wait(pid_t *reaped)
 {
 	pid_t b, got;
@@ -311,8 +309,7 @@ static int denied(const char *name, long rc, int want)
 	return 0;
 }
 
-/* Step 4: the five refusals. `reaped` is B's pid, reaped by step 3 with no
- * fork since. */
+/* Step 4: the five refusals. `reaped` is B's pid, reaped by step 3. */
 static int step_denials(pid_t reaped)
 {
 	static char *const argv[] = { "args", NULL };
@@ -321,8 +318,7 @@ static int step_denials(pid_t reaped)
 	int status = 0;
 	int n = 0;
 
-	/* The reaped pid FIRST of the five: the longer it is left, the more
-	 * chances something forks and is given it. */
+	/* The reaped pid: no fork is given it again (ORDERING, above). */
 	errno = 0;
 	n += denied("kill-reaped", kill(reaped, 0), ESRCH);
 
@@ -360,7 +356,6 @@ int main(void)
 	rc = step_exec_and_wait();
 	if (rc == 0)
 		rc = step_kill_and_wait(&reaped);
-	/* Directly after the reap of B, and nothing forks in between. */
 	if (rc == 0)
 		rc = step_denials(reaped);
 

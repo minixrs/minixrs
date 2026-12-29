@@ -39,6 +39,17 @@
 #
 # What it does not prove: anything the full boots prove. A stubs-on boot that
 # printed these eleven and then hung in init would pass.
+#
+# ONE LINE THIS BOOT PRINTS IS DELIBERATELY NOT ASKED OF IT (slice 7.2).
+# Stub D is init's child, and since that slice init says so when it reaps a
+# child that is not the battery: `minix.rs init: reaped status=0xb`, D's
+# SIGSEGV, PID 1's second line, about 22 s into this boot as read locally. It
+# is no line of this file because the last line that is comes 9 s in and CI's
+# timeout for the boot is sized for that; asking for it would more than
+# double what the boot has to reach. What holds the behaviour instead: the
+# hand-run stubs-on FULL boot, which prints the line, and the default boot's
+# required `minix.rs init: reaped status=0xa500`, the same arm of init's
+# loop.
 
 # The four stubs' address spaces. The kernel prints one `[as]` line per boot
 # process; these four come after the fifteen the default boot prints (fourteen

@@ -46,13 +46,19 @@
 //!    requests only PM may send VFS, and `/bin/fds` — the same model from C.
 //!    After the rotation too, and for the same reason: three of them fork
 //!    (`fd.inherit`, `fd.cloexec` and the exec of `/bin/fds`).
-//! 7. **The end** ([`finish`]): wait for the two proof children, then exit
+//! 7. **Process identity and capacity** (slice 7.2, [`identity_proofs`]): an
+//!    orphan handed to `init` and reaped by it, a zombie orphan freed where
+//!    it lies, a pid that is not handed out twice, a `brk` that stops at a
+//!    mapping, and a chain of processes that fills the fork pool to its last
+//!    slot. After the rotation as well: four of the five fork, and the last
+//!    one forks until PM refuses.
+//! 8. **The end** ([`finish`]): wait for the two proof children, then exit
 //!    with [`BATTERY_PASS`], which `init` reports as `battery ok`.
 //!
 //! **The battery ends only on a boot that is fed and typed at.** The proof
 //! children exit when their consoles have been fed and the keyboard typed at;
 //! on any other boot at least one stays parked for good, the battery stays
-//! blocked in step 7's `wait()`, and nothing is runnable — which is a boot at
+//! blocked in step 8's `wait()`, and nothing is runnable — which is a boot at
 //! rest all the same.
 //!
 //! Built as a freestanding aarch64 ELF (`userland/battery/user.ld`) and packed
@@ -73,19 +79,23 @@ use minixrs_kernel_shared::callnr::{
     BDEV_BLOCK_SIZE, CDEV_MAX_IO, DEV_CONSOLE_PATH, DEV_NULL_PATH, DEV_ZERO_PATH, FS_PATH_MAX,
     NR_PM_MSGS, NR_VFS_MSGS, PM_EXEC, PM_EXEC_ARGC_OFF, PM_EXEC_ARGS_ADDR_OFF,
     PM_EXEC_ARGS_LEN_OFF, PM_EXEC_ARGS_MAX, PM_EXEC_ENVC_OFF, PM_EXEC_PATH_MAX, PM_EXEC_PATH_OFF,
-    PM_FORK, PM_RQ_BASE, PM_WAIT, PM_WAIT_PID_OFF, PM_WAIT_STATUS_OFF, VFS_BUF_OFF, VFS_CLOSE,
-    VFS_DUP, VFS_DUP_FLAGS_OFF, VFS_DUP_NEWFD_OFF, VFS_EXEC_PATH_OFF, VFS_EXEC_STAGE, VFS_FCNTL,
-    VFS_FCNTL_ARG_OFF, VFS_FCNTL_CMD_OFF, VFS_FD_OFF, VFS_FLAGS_OFF, VFS_LEN_OFF, VFS_LSEEK,
-    VFS_OFFSET_OFF, VFS_OPEN, VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXEC, VFS_PM_EXEC_PROC_OFF,
-    VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_PM_FORK, VFS_PM_FORK_CHILD_OFF, VFS_PM_FORK_PARENT_OFF,
-    VFS_POS_OFF, VFS_READ, VFS_RQ_BASE, VFS_WHENCE_OFF, VFS_WRITE, VM_EXEC, VM_EXEC_IMAGE_END_OFF,
-    VM_EXEC_PROC_OFF, VM_FORK, VM_RQ_BASE,
+    PM_FORK, PM_GETPID, PM_GETPID_PPID_OFF, PM_KILL, PM_KILL_PID_OFF, PM_KILL_SIG_OFF, PM_RQ_BASE,
+    PM_WAIT, PM_WAIT_OPTIONS_OFF, PM_WAIT_PID_OFF, PM_WAIT_STATUS_OFF, PM_WAIT_WNOHANG,
+    VFS_BUF_OFF, VFS_CLOSE, VFS_DUP, VFS_DUP_FLAGS_OFF, VFS_DUP_NEWFD_OFF, VFS_EXEC_PATH_OFF,
+    VFS_EXEC_STAGE, VFS_FCNTL, VFS_FCNTL_ARG_OFF, VFS_FCNTL_CMD_OFF, VFS_FD_OFF, VFS_FLAGS_OFF,
+    VFS_LEN_OFF, VFS_LSEEK, VFS_OFFSET_OFF, VFS_OPEN, VFS_PATH_LEN_OFF, VFS_PATH_OFF, VFS_PM_EXEC,
+    VFS_PM_EXEC_PROC_OFF, VFS_PM_EXIT, VFS_PM_EXIT_PROC_OFF, VFS_PM_FORK, VFS_PM_FORK_CHILD_OFF,
+    VFS_PM_FORK_PARENT_OFF, VFS_POS_OFF, VFS_READ, VFS_RQ_BASE, VFS_WHENCE_OFF, VFS_WRITE, VM_BRK,
+    VM_EXEC, VM_EXEC_IMAGE_END_OFF, VM_EXEC_PROC_OFF, VM_FORK, VM_MMAP, VM_MUNMAP, VM_RQ_BASE,
 };
-use minixrs_kernel_shared::com::{PM_PROC_NR, VFS_PROC_NR, VM_PROC_NR, boot_endpoint};
+use minixrs_kernel_shared::com::{
+    NR_BOOT_PROCS, NR_SERVED_PROCS, NR_STUB_PROCS, PM_PROC_NR, VFS_PROC_NR, VM_PROC_NR,
+    boot_endpoint,
+};
 use minixrs_kernel_shared::endpoint::{Endpoint, NONE};
 use minixrs_kernel_shared::error::{
-    E2BIG, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENAMETOOLONG, ENOENT, ENOEXEC, ENOSPC, ENOSYS,
-    EPERM, OK,
+    E2BIG, EAGAIN, EBADF, ECHILD, EFAULT, EINVAL, EISDIR, EMFILE, ENAMETOOLONG, ENOENT, ENOEXEC,
+    ENOMEM, ENOSPC, ENOSYS, EPERM, ESRCH, OK,
 };
 use minixrs_kernel_shared::execstack::{BATTERY_PASS, EXEC_STACK_PROBE_PASS, INITIAL_STACK_MAX};
 use minixrs_kernel_shared::fcntl::{
@@ -166,9 +176,11 @@ const _: () = assert!(LOOP_LINE_LEN > CDEV_MAX_IO);
 ///
 /// The image is linked at `0x0010_0000` (`user.ld`) and is a little over a
 /// hundred kilobytes; the exec stack is at the top of the user region, just
-/// under the device window; and the battery never grows its break or maps
-/// anything. So everything between the image's end and the stack's guard page
-/// is a hole, `0x0030_0000` with it. Touching it costs no page fault: the
+/// under the device window; and the battery never grows its break, and maps
+/// nothing but the one page [`vm_brk_probe`] asks for and gives back — in
+/// VM's arena, sixteen megabytes above the image, and never touched. So
+/// everything between the image's end and the stack's guard page is a hole,
+/// `0x0030_0000` with it. Touching it costs no page fault: the
 /// kernel's copy engine *walks* the page tables and answers `EFAULT` (D5)
 /// rather than dereferencing, so a probe cannot SIGSEGV the process making it.
 ///
@@ -424,7 +436,18 @@ fn main() -> ! {
     // rule: they are the newest, so a hang in one costs its own line and
     // what follows it, and none of the proofs above. See [`fd_proofs`].
     let fd_unreaped = fd_proofs(pm, vfs);
-    finish(pm, vfs, &mut proofs, abandoned || unreaped || fd_unreaped)
+    // Slice 7.2: the process proofs, **after the rotation** for the same
+    // reason (spec Y7) — every fork here takes a slot no marker names — and
+    // after the descriptor proofs by the standing rule: the newest last.
+    // Its own last probe fills the fork pool, so nothing that forks may
+    // follow it but the end. See [`identity_proofs`].
+    let id_unreaped = identity_proofs(pm, vfs, &mut proofs);
+    finish(
+        pm,
+        vfs,
+        &mut proofs,
+        abandoned || unreaped || fd_unreaped || id_unreaped,
+    )
 }
 
 /// The pids of the two proof children that are still alive, 0 for one that
@@ -456,6 +479,12 @@ impl ProofChildren {
         } else {
             None
         }
+    }
+
+    /// How many are still on the books: forked and not yet reaped, whether
+    /// alive or already a zombie. What [`proc_cap_probe`] counts.
+    fn live(&self) -> usize {
+        usize::from(self.stdin != 0) + usize::from(self.hvc0 != 0)
     }
 
     /// Whether neither is alive.
@@ -686,7 +715,8 @@ const SPAWN_OK_LINE: &[u8] = b"minix.rs battery: spawn ok\n";
 /// **Fork slots.** The rotation's children have all been reaped (or, after an
 /// abandoned round, already reported), so `spawn` and the one child it has
 /// alive at a time take two slots on top of the battery's and its proof
-/// children's three: five of the pool's twelve, under the rotation's eight.
+/// children's three: five of the pool's 44 (`NR_SERVED_PROCS` less the boot
+/// and stub slots), under the rotation's eight.
 /// The slots are whichever are free, and no marker names them.
 ///
 /// One line:
@@ -893,9 +923,11 @@ enum FdWhy {
 /// A failed step: its name and its detail.
 type FdFail = (&'static [u8], FdWhy);
 
-/// Room for the longest line the descriptor probes write: 18 bytes of
-/// prefix, a marker of at most 10, ` FAIL `, a step name of at most 20, and
-/// ` status=0x` with eight digits or ` got=` with twenty.
+/// Room for the longest line the descriptor probes write, and slice 7.2's
+/// process probes, which use the same builders: 18 bytes of prefix, a marker
+/// of at most 13 (`orphan.zombie`), ` FAIL `, a step name of at most 20, and
+/// ` status=0x` with eight digits or ` got=` with twenty — 83 with the
+/// newline.
 const FD_LINE_LEN: usize = 96;
 
 /// Write `minix.rs battery: <marker> FAIL <step>` and its detail — ` rc=<n>`
@@ -1044,9 +1076,9 @@ fn fd_proofs(pm: Endpoint, vfs: Endpoint) -> bool {
 }
 
 /// Leave `/etc/scratch` as the image ships it and as [`trunc_demo`] left it:
-/// empty. `fd.inherit` and `fd.mode` both write to it — it is the one file
-/// here that is the battery's to scribble on — and nothing later may find
-/// their bytes: an `O_TRUNC` open and a close.
+/// empty. `fd.inherit`, `fd.mode` and `orphan` all write to it — it is the
+/// one file here that is the battery's to scribble on — and nothing later may
+/// find their bytes: an `O_TRUNC` open and a close.
 #[cfg_attr(test, allow(dead_code))]
 fn scratch_restore(vfs: Endpoint) -> Result<(), FdFail> {
     let fd = vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR | O_TRUNC);
@@ -1934,6 +1966,1138 @@ fn desc_request(vfs: Endpoint, m_type: i32, first: i32, second: i32, third: u64)
     m.m_type
 }
 
+// ----- Slice 7.2: process identity and capacity ------------------------------
+
+/// `init`'s pid: what an orphan's `getppid` answers once PM has handed it
+/// over. PM's own constant (`servers/pm/src/mproc.rs`) is not shared — a user
+/// process has no business importing PM's table — and POSIX fixes the number.
+const INIT_PID: i32 = 1;
+
+/// The fork pool: the process slots PM hands to `fork`, which is every slot
+/// the servers track less the boot processes' and the demo stubs' (the stubs'
+/// four are reserved whether or not the stubs are built). The `slots=` of
+/// `proc.cap ok`, formatted from this.
+const FORK_POOL: usize = NR_SERVED_PROCS - (NR_BOOT_PROCS + NR_STUB_PROCS);
+
+// `proc.cap ok slots=44` is asserted whole by `tests/qemu-boot.expected`; the
+// number in the line is this one, and this is what says the marker file's
+// `44` is the pool.
+const _: () = assert!(FORK_POOL == 44);
+
+/// The exit code of `orphan`'s grandchild once `init` is its parent — the
+/// spec's first distinct status. **`init` reaps this process**, and prints
+/// the status whole: `minix.rs init: reaped status=0xa500`, a required line.
+const ORPHAN_PASS: i32 = 0xa5;
+
+/// The exit code of `orphan.zombie`'s grandchild, which exits at once and is
+/// a zombie when its parent dies — the spec's second distinct status. Nobody
+/// reaps it: PM frees it at its parent's death, and `minix.rs init: reaped
+/// status=0xa600` is a **forbidden** line.
+const ORPHAN_ZOMBIE_EXIT: i32 = 0xa6;
+
+/// The exit code of `orphan`'s middle process, which forks and exits.
+const ORPHAN_PARENT_EXIT: i32 = 0xa7;
+
+/// The exit code of `orphan.zombie`'s middle process once `PM_KILL` has
+/// answered `ESRCH` for its child.
+const ORPHAN_ZOMBIE_PARENT_PASS: i32 = 0xa8;
+
+/// The exit codes of `pid.fresh`'s two children, each of which exits at once.
+const PID_FRESH_FIRST: i32 = 0xa9;
+const PID_FRESH_SECOND: i32 = 0xaa;
+
+/// The exit code of any child of these probes that failed a step and has
+/// said so itself ([`FD_CHILD_FAIL`]'s rule: the parent must be able to tell
+/// that from a pass, and prints the status).
+const IDENTITY_CHILD_FAIL: i32 = 0xab;
+
+/// `proc.cap`: a link of the chain exits with this plus its depth, so the
+/// depths 1 to [`FORK_POOL`] are the codes `0xc1` to `0xec` — a band of their
+/// own, which no other exit code here is in ([`cap_verdict`] reads a code
+/// outside it as a failure, never as a depth).
+const CAP_DEPTH_BASE: i32 = 0xc0;
+
+/// `proc.cap`: the exit codes of a link that could not do its part, each
+/// handed up the chain unchanged. A fork refused with anything but `EAGAIN`;
+/// a wait that failed; the deepest link's write to fd 1 not moving every
+/// byte; a child reaped with a status that is no exit; and a chain that grew
+/// past the pool without ever being refused.
+const CAP_LINK_FORK: i32 = 0xf1;
+const CAP_LINK_WAIT: i32 = 0xf2;
+const CAP_LINK_WRITE: i32 = 0xf3;
+const CAP_LINK_CHILD: i32 = 0xf4;
+const CAP_LINK_DEEP: i32 = 0xf5;
+
+/// Every exit code a process forked by this program ends with on purpose, and
+/// the battery's own two: the set the plan's review asks to be pinned. The
+/// first eight are older than slice 7.2; the rest are its probes'.
+const EXIT_CODES: [i32; 20] = [
+    BATTERY_PASS,
+    ENDED_EARLY,
+    EXEC_REFUSED,
+    EXEC_STACK_PROBE_PASS,
+    FD_CHILD_PASS,
+    FD_CHILD_FAIL,
+    PROOF_CHILD_PASS,
+    PROOF_CHILD_FAIL,
+    ORPHAN_PASS,
+    ORPHAN_ZOMBIE_EXIT,
+    ORPHAN_PARENT_EXIT,
+    ORPHAN_ZOMBIE_PARENT_PASS,
+    PID_FRESH_FIRST,
+    PID_FRESH_SECOND,
+    IDENTITY_CHILD_FAIL,
+    CAP_LINK_FORK,
+    CAP_LINK_WAIT,
+    CAP_LINK_WRITE,
+    CAP_LINK_CHILD,
+    CAP_LINK_DEEP,
+];
+
+/// How many of [`EXIT_CODES`] are older than slice 7.2.
+const OLD_EXIT_CODES: usize = 8;
+
+/// The highest exit code `/bin/fds` or `/bin/spawn` can end with: `fds
+/// check`'s `CHECK_BASE + i` with `i < CHECK_ARGC_MAX` (100 + 63,
+/// `userland/fds/fds.c`); `spawn`'s are 1 to 16, 101 and 102. Prose, because a
+/// C `#define` is not a constant this file can import; the host test
+/// `no_two_children_exit_alike` reads both sources, every `#define` of each
+/// by name, and holds it to them.
+const C_EXIT_CODE_MAX: i32 = 0xa3;
+
+// What is pinned here, and it is this program's own constants only:
+//
+// - the codes above are pairwise distinct;
+// - each is 1 to 0xff, so it survives PM's one status byte;
+// - slice 7.2's lie above `C_EXIT_CODE_MAX` and outside the depth band, so
+//   each is at least 0xa4 and its status (`code << 8`) prints as exactly four
+//   hex digits. Markers are substring matches, and two different four-digit
+//   numbers are never one another's prefix, so `reaped status=0xa500` cannot
+//   be satisfied by a line for another of these codes, nor the forbidden
+//   `0xa600` fired by one. (The older codes are not all so: `ENDED_EARLY` is
+//   1, status `0x100`.)
+// - none of slice 7.2's begins with the hex digit `b`: the stubs-on boot's
+//   `init` prints `reaped status=0xb` for stub D (SIGSEGV), and `0xb…` would
+//   contain it.
+//
+// What is NOT pinned here is what the other programs of the boot exit with;
+// that is held by the host test for `fds.c` and `spawn.c` and by reading for
+// the rest. No child of the boot but the two orphan probes' grandchildren can
+// exit with 0xa5 or 0xa6:
+//
+// - `fds` and `spawn` stop at `C_EXIT_CODE_MAX` (the host test);
+// - `hello`, `fileio` and `bigprog` exit 0 and nothing else;
+// - `worker` exits `EXEC_STACK_PROBE_PASS` (0x5a, in the list above) or the
+//   number of a failed check, 1 to 8;
+// - `args` is the one program with no such bound: it exits with its `argc`
+//   (or 1, when its output failed), up to 255 (`EXIT_ARGC_MAX`,
+//   `userland/args/main.c`), so exec'd with 165
+//   or 166 arguments it WOULD exit 0xa5 or 0xa6. Nothing does that: the
+//   rotation execs it with none (exit 0) and `spawn` with `PROOF_ARGC`, 4,
+//   which the host test reads too. And either time it is reaped by the
+//   process that forked it, not by `init`;
+// - a process a signal ends has the signal's number in the status's low
+//   byte and no exit code.
+const _: () = {
+    let mut i = 0;
+    while i < EXIT_CODES.len() {
+        let code = EXIT_CODES[i];
+        assert!(code > 0 && code <= 0xff);
+        let mut j = i + 1;
+        while j < EXIT_CODES.len() {
+            assert!(code != EXIT_CODES[j], "two exit codes are one");
+            j += 1;
+        }
+        // The depth band holds nothing but depths.
+        assert!(code <= CAP_DEPTH_BASE || code > CAP_DEPTH_BASE + FORK_POOL as i32);
+        if i >= OLD_EXIT_CODES {
+            assert!(code > C_EXIT_CODE_MAX);
+            assert!(code >> 4 != 0xb);
+        }
+        i += 1;
+    }
+    assert!(CAP_DEPTH_BASE > C_EXIT_CODE_MAX);
+    assert!(CAP_DEPTH_BASE >> 4 != 0xb && (CAP_DEPTH_BASE + FORK_POOL as i32) >> 4 != 0xb);
+    assert!(CAP_DEPTH_BASE + FORK_POOL as i32 <= 0xff);
+};
+
+/// How often `orphan`'s grandchild asks for its parent's pid before it gives
+/// up, and how often `orphan.zombie`'s middle process asks about its child.
+///
+/// Each wait is for one other process to reach PM once — the middle process
+/// to exit, the child to exit — and each question is a `SENDREC` that puts
+/// the asker at the back of its run queue, so the answer normally comes on
+/// the first or second try. The bound exists so that a PM which never
+/// reparents, or never ends the child, costs a `FAIL` line and not a process
+/// that spins for the rest of the boot.
+const IDENTITY_POLL_TRIES: usize = 10_000;
+
+/// One page: what `vm.brk` maps.
+const VM_BRK_PAGE: u64 = 4096;
+
+/// `getpid()` and `getppid()` in one request: the caller's pid and its
+/// parent's, or what PM, or the trap, answered instead.
+#[cfg_attr(test, allow(dead_code))]
+fn getpid(pm: Endpoint) -> Result<(i32, i32), i32> {
+    let mut m = pm_msg(PM_GETPID);
+    let trap_rc = ipc_sendrec(pm, &mut m);
+    if trap_rc != OK {
+        return Err(trap_rc);
+    }
+    if m.m_type < 0 {
+        return Err(m.m_type);
+    }
+    Ok((m.m_type, rd_i32(&m, PM_GETPID_PPID_OFF)))
+}
+
+/// `kill(pid, sig)` through PM: what PM, or the trap, answered. Only ever
+/// sent here with signal 0, the probe: `OK` for a live process, `ESRCH` for a
+/// zombie or a pid that names nobody.
+#[cfg_attr(test, allow(dead_code))]
+fn kill(pm: Endpoint, pid: i32, sig: i32) -> i32 {
+    let mut m = pm_msg(PM_KILL);
+    m.payload[PM_KILL_PID_OFF..PM_KILL_PID_OFF + 4].copy_from_slice(&pid.to_ne_bytes());
+    m.payload[PM_KILL_SIG_OFF..PM_KILL_SIG_OFF + 4].copy_from_slice(&sig.to_ne_bytes());
+    let trap_rc = ipc_sendrec(pm, &mut m);
+    if trap_rc != OK {
+        return trap_rc;
+    }
+    m.m_type
+}
+
+/// `waitpid(-1, …, WNOHANG)` through PM: `Ok(Some((pid, status)))` for a
+/// zombie reaped, `Ok(None)` when every child is still alive, or `Err` with
+/// what PM, or the trap, answered — `ECHILD` with no child at all.
+#[cfg_attr(test, allow(dead_code))]
+fn wait_nohang(pm: Endpoint) -> Result<Option<(i32, i32)>, i32> {
+    let mut w = pm_msg(PM_WAIT);
+    w.payload[PM_WAIT_OPTIONS_OFF..PM_WAIT_OPTIONS_OFF + 4]
+        .copy_from_slice(&PM_WAIT_WNOHANG.to_ne_bytes());
+    let trap_rc = ipc_sendrec(pm, &mut w);
+    if trap_rc != OK {
+        return Err(trap_rc);
+    }
+    match w.m_type {
+        0 => Ok(None),
+        pid if pid > 0 => Ok(Some((pid, rd_i32(&w, PM_WAIT_STATUS_OFF)))),
+        rc => Err(rc),
+    }
+}
+
+/// Reap the child `pid` **by pid** and hand back its status; or the failed
+/// step, with `unreaped` set — the child was forked and this process could
+/// not collect it, which [`finish`] treats as it treats an abandoned round.
+#[cfg_attr(test, allow(dead_code))]
+fn reap(pm: Endpoint, pid: i32, unreaped: &mut bool) -> Result<i32, FdFail> {
+    match wait_pid(pm, pid) {
+        Ok((got, status)) if got == pid => Ok(status),
+        Ok((got, _)) => {
+            *unreaped = true;
+            Err((b"wait", FdWhy::Got(u64::from(got.unsigned_abs()))))
+        }
+        Err(rc) => {
+            *unreaped = true;
+            Err((b"wait", FdWhy::Rc(rc)))
+        }
+    }
+}
+
+/// One request to VM with two `u64` arguments, at payload `0..8` and `8..16`
+/// (`VM_BRK` and `VM_MMAP` read the first alone): the `u64` VM answered at
+/// payload `0..8`, or what VM, or the trap, answered in place of `OK`.
+#[cfg_attr(test, allow(dead_code))]
+fn vm_request(vm: Endpoint, m_type: i32, first: u64, second: u64) -> Result<u64, i32> {
+    let mut m = pm_msg(m_type);
+    m.payload[0..8].copy_from_slice(&first.to_ne_bytes());
+    m.payload[8..16].copy_from_slice(&second.to_ne_bytes());
+    let trap_rc = ipc_sendrec(vm, &mut m);
+    if trap_rc != OK {
+        return Err(trap_rc);
+    }
+    if m.m_type != OK {
+        return Err(m.m_type);
+    }
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&m.payload[0..8]);
+    Ok(u64::from_ne_bytes(b))
+}
+
+/// The process proofs of slice 7.2 (spec Y7), **once, after the rotation and
+/// after [`fd_proofs`]** — four of the five fork (`vm.brk` does not), and
+/// here a fork takes a slot no marker names, long past every trace head. Raw
+/// IPC, like everything here.
+///
+/// Five probes, in the spec's order, one line each: `orphan`,
+/// `orphan.zombie`, `pid.fresh`, `vm.brk` and `proc.cap`. **`proc.cap` is
+/// last, and the order of the first two before it is load-bearing**: it
+/// counts the pool's slots to the last one, so it is also what says the two
+/// orphan probes left none behind. A failed probe is reported and stepped
+/// over.
+///
+/// Returns whether a child was forked and **not reaped** — a wait of one of
+/// the four forking probes failed — which [`finish`] treats as it treats an
+/// abandoned round. As for every proof here, a probe that merely *failed*
+/// does not change the battery's exit status: its `FAIL` line is forbidden,
+/// and that is what fails the boot ([`spawn_proof`] has the rule).
+#[cfg_attr(test, allow(dead_code))]
+fn identity_proofs(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bool {
+    let mut unreaped = orphan_probe(pm, vfs);
+    unreaped |= orphan_zombie_probe(pm, vfs);
+    unreaped |= pid_fresh_probe(pm, vfs);
+    vm_brk_probe(vfs);
+    unreaped |= proc_cap_probe(pm, vfs, proofs);
+    unreaped
+}
+
+/// `orphan` (spec Y7, probe 1; Y1 and Y2): a process whose parent dies
+/// becomes `init`'s child, and `init` reaps it.
+///
+/// Three processes. The battery opens `/etc/scratch` and forks a **middle**
+/// process; the middle process forks a **grandchild**, writes the
+/// grandchild's pid through the descriptor it inherited and exits, with
+/// [`ORPHAN_PARENT_EXIT`]; the battery reaps the middle process by pid. The
+/// grandchild asks `PM_GETPID` for its parent's pid until the answer is
+/// [`INIT_PID`] — it may get to ask before the middle process has reached PM
+/// with its exit, hence a loop, bounded by [`IDENTITY_POLL_TRIES`] — then
+/// prints the pass line and exits with [`ORPHAN_PASS`].
+///
+/// **The pass line is the grandchild's, and so is the second proof.** It is
+/// no child of the battery's, which cannot wait for it; what collects it is
+/// `init`, blocked in `PM_WAIT` for any child since before the battery's
+/// first line, which prints `minix.rs init: reaped status=0xa500` — a
+/// required line of the boot, and the only place that status can come from.
+///
+/// **The battery does not go on until the grandchild is no longer live.**
+/// It reads the pid back through its own descriptor — one open file, shared
+/// with the middle process, as `fd.inherit` proves — and asks
+/// `PM_KILL(pid, 0)` until the answer is `ESRCH` ([`orphan_wait_gone`]),
+/// because the grandchild holds a fork slot and [`proc_cap_probe`] counts
+/// the pool to the last one. `ESRCH` is PM saying no live process has the
+/// pid: the grandchild's exit has been served, whole. On a PM that
+/// reparents, that same step also reaped it — `init` was blocked in its
+/// `wait`, and PM marks the zombie, settles the orphans and answers the
+/// waiting parent without serving anything in between — so the slot is free
+/// when the battery reads the answer. **One window is left**: an `init` that
+/// is between two waits, printing another stray child's line, is not blocked,
+/// and the grandchild then stays a zombie, in its slot, until `init` asks
+/// again. Nothing here can see that; [`cap_retry`] is what covers it. On a PM
+/// that does not reparent the grandchild exits into a zombie nobody can
+/// reap: `ESRCH` all the same, and a slot `proc.cap` finds missing on every
+/// count.
+///
+/// **The grandchild closes the descriptor before anything else.** It
+/// inherited it, and it can outlive the battery's copy: an exit that drops
+/// the last reference to an open file prints `[diag vfs] pm-exit freed=1`,
+/// which is `fileio`'s line to earn. A close prints nothing. The middle
+/// process exits with its copy open, as `fd.inherit`'s child does — the
+/// battery, which is waiting for it, still holds the file.
+///
+/// - `minix.rs battery: orphan ok ppid=1` (fd 1, from the grandchild) — the
+///   number is what PM answered;
+/// - `minix.rs battery: orphan FAIL ppid=<n>` (fd 2, from the grandchild) —
+///   after [`IDENTITY_POLL_TRIES`] answers its parent was still `<n>`: the
+///   dead middle process's pid, on a PM that does not reparent;
+/// - `minix.rs battery: orphan FAIL <step> …` (fd 2) — from the grandchild
+///   `drop rc=` (the close of the inherited descriptor) and `getpid rc=`;
+///   from the middle process `fork2 rc=` and `pid-write rc=`; from the
+///   battery `open rc=`, `fork rc=`, `wait` (`rc=`, or `got=` another
+///   child's pid), `parent status=0x<hex>` (the middle process reaped with
+///   anything but its code: `0xab00` is one whose own step failed, which it
+///   has also said), `pid-seek`, `pid-read rc=` (the read did not answer
+///   four bytes), `pid got=<n>` (four bytes that are no forked process's pid,
+///   or are the middle process's own), `close rc=`, `gone rc=<n>` (`rc=0`:
+///   the grandchild was still live after [`ORPHAN_GONE_TRIES`] questions;
+///   anything else is PM's answer that was neither `OK` nor `ESRCH`) and
+///   `restore`.
+///
+/// Returns whether the middle process was forked and not reaped.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_probe(pm: Endpoint, vfs: Endpoint) -> bool {
+    let mut held = Held::new();
+    let mut unreaped = false;
+    let verdict = orphan_steps(pm, vfs, &mut held, &mut unreaped);
+    held.close_all(vfs);
+    // Whichever way the steps ended: the pid's four bytes are not left for
+    // a later probe to find ([`scratch_restore`]).
+    let restored = scratch_restore(vfs);
+    if let Err(fail) = verdict.and(restored) {
+        report_fd_fail(vfs, b"orphan", fail);
+    }
+    unreaped
+}
+
+/// [`orphan_probe`]'s steps in the battery. `Ok` says that the middle
+/// process did its part and that the grandchild is no longer live; the pass
+/// line is the grandchild's to print.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_steps(
+    pm: Endpoint,
+    vfs: Endpoint,
+    held: &mut Held,
+    unreaped: &mut bool,
+) -> Result<(), FdFail> {
+    let fd = held.keep(vfs_open_flags(vfs, ROOTFS_SCRATCH_PATH, O_RDWR | O_TRUNC));
+    if fd < 0 {
+        return Err((b"open", FdWhy::Rc(fd)));
+    }
+    let middle = match fork(pm) {
+        0 => orphan_parent(pm, vfs, fd),
+        pid if pid > 0 => pid,
+        rc => return Err((b"fork", FdWhy::Rc(rc))),
+    };
+    match reap(pm, middle, unreaped)? {
+        status if status == wexit(ORPHAN_PARENT_EXIT) => {}
+        status => return Err((b"parent", FdWhy::Status(status))),
+    }
+    // The middle process wrote through the open file this descriptor names,
+    // so the offset is past the pid.
+    match vfs_lseek(vfs, fd, SEEK_SET, 0) {
+        Ok(0) => {}
+        Ok(pos) => return Err((b"pid-seek", FdWhy::Got(pos))),
+        Err(rc) => return Err((b"pid-seek", FdWhy::Rc(rc))),
+    }
+    let mut bytes = [0u8; 4];
+    let n = vfs_read(vfs, fd, &mut bytes);
+    let grandchild = orphan_pid_read(n, bytes, middle)?;
+    match held.close(vfs, fd) {
+        OK => {}
+        rc => return Err((b"close", FdWhy::Rc(rc))),
+    }
+    orphan_wait_gone(pm, grandchild)
+}
+
+/// The grandchild's pid as [`orphan_parent`] writes it to the scratch file.
+fn orphan_pid_bytes(pid: i32) -> [u8; 4] {
+    pid.to_ne_bytes()
+}
+
+/// The grandchild's pid as the battery reads it back: `n` is what the read
+/// answered, `bytes` what it filled, `middle` the middle process's pid.
+///
+/// Refused by name, because `PM_KILL(pid, 0)` would answer each of these
+/// without the grandchild having anything to do with it: a pid of 0 or below
+/// is `ESRCH` at once, `init`'s is `EPERM`, and the middle process's own is
+/// `ESRCH` at once too — it has been reaped.
+fn orphan_pid_read(n: i32, bytes: [u8; 4], middle: i32) -> Result<i32, FdFail> {
+    if n != bytes.len() as i32 {
+        return Err((b"pid-read", FdWhy::Rc(n)));
+    }
+    let pid = i32::from_ne_bytes(bytes);
+    if pid <= INIT_PID || pid == middle {
+        return Err((b"pid", FdWhy::Got(u64::from(pid.unsigned_abs()))));
+    }
+    Ok(pid)
+}
+
+/// What one answer to `PM_KILL(grandchild, 0)` says ([`orphan_gone`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Gone {
+    /// `ESRCH`: no live process has the pid.
+    Yes,
+    /// `OK`: the grandchild is still live. Ask again.
+    NotYet,
+    /// Anything else, which is no answer to this question.
+    Refused(i32),
+}
+
+/// Read PM's, or the trap's, answer to `PM_KILL(grandchild, 0)`.
+fn orphan_gone(rc: i32) -> Gone {
+    match rc {
+        ESRCH => Gone::Yes,
+        OK => Gone::NotYet,
+        rc => Gone::Refused(rc),
+    }
+}
+
+/// How often the battery asks PM whether `orphan`'s grandchild is still
+/// live before it gives up. Above [`IDENTITY_POLL_TRIES`], the grandchild's
+/// own bound, several times over: on a PM that never reparents the
+/// grandchild asks that many questions before it exits, each of the
+/// battery's is a `SENDREC` that lets it ask one, and the battery has to be
+/// the one still asking when it goes.
+const ORPHAN_GONE_TRIES: usize = 4 * IDENTITY_POLL_TRIES;
+
+/// Ask `PM_KILL(pid, 0)` until no live process has `pid`
+/// ([`orphan_probe`] has what that does and does not say about its slot).
+/// Every question is a `SENDREC`, which blocks the battery and puts it at
+/// the back of its run queue when PM answers, so the process asked about
+/// runs between any two.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_wait_gone(pm: Endpoint, pid: i32) -> Result<(), FdFail> {
+    for _ in 0..ORPHAN_GONE_TRIES {
+        match orphan_gone(kill(pm, pid, 0)) {
+            Gone::Yes => return Ok(()),
+            Gone::NotYet => {}
+            Gone::Refused(rc) => return Err((b"gone", FdWhy::Rc(rc))),
+        }
+    }
+    Err((b"gone", FdWhy::Rc(OK)))
+}
+
+/// [`orphan_probe`]'s middle process: fork, say who the child is through
+/// `fd`, and die with the child alive.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_parent(pm: Endpoint, vfs: Endpoint, fd: i32) -> ! {
+    match fork(pm) {
+        0 => orphan_child(pm, vfs, fd),
+        pid if pid > 0 => {
+            let bytes = orphan_pid_bytes(pid);
+            let n = vfs_write(vfs, fd, &bytes);
+            if n != bytes.len() as i32 {
+                report_fd_fail(vfs, b"orphan", (b"pid-write", FdWhy::Rc(n)));
+                exit_request(pm, IDENTITY_CHILD_FAIL)
+            }
+            exit_request(pm, ORPHAN_PARENT_EXIT)
+        }
+        rc => {
+            report_fd_fail(vfs, b"orphan", (b"fork2", FdWhy::Rc(rc)));
+            exit_request(pm, IDENTITY_CHILD_FAIL)
+        }
+    }
+}
+
+/// [`orphan_probe`]'s grandchild: drop the descriptor it was born with, wait
+/// to be `init`'s, say so, and exit with the status `init` prints.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_child(pm: Endpoint, vfs: Endpoint, fd: i32) -> ! {
+    let rc = vfs_close(vfs, fd);
+    if rc != OK {
+        report_fd_fail(vfs, b"orphan", (b"drop", FdWhy::Rc(rc)));
+        exit_request(pm, IDENTITY_CHILD_FAIL)
+    }
+    let mut last = 0;
+    for _ in 0..IDENTITY_POLL_TRIES {
+        match getpid(pm) {
+            Ok((_, ppid)) if ppid == INIT_PID => {
+                let ppid = u64::from(ppid.unsigned_abs());
+                report_fd_ok(vfs, b"orphan", Some((b"ppid", ppid)));
+                exit_request(pm, ORPHAN_PASS)
+            }
+            Ok((_, ppid)) => last = ppid,
+            Err(rc) => {
+                report_fd_fail(vfs, b"orphan", (b"getpid", FdWhy::Rc(rc)));
+                exit_request(pm, IDENTITY_CHILD_FAIL)
+            }
+        }
+    }
+    let mut line = [0u8; FD_LINE_LEN];
+    let n = orphan_ppid_fail_line(&mut line, last);
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
+    exit_request(pm, IDENTITY_CHILD_FAIL)
+}
+
+/// Write `minix.rs battery: orphan FAIL ppid=<ppid>` and a newline to the
+/// front of `line`, and return the length: the parent the grandchild still
+/// had when it stopped asking.
+fn orphan_ppid_fail_line(line: &mut [u8], ppid: i32) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: orphan FAIL ppid=");
+    if ppid < 0 {
+        n = append(line, n, b"-");
+    }
+    n = append_dec(line, n, u64::from(ppid.unsigned_abs()));
+    append(line, n, b"\n")
+}
+
+/// `orphan.zombie` (spec Y7, probe 2; Y2): a child that is already a zombie
+/// when its parent dies is freed on the spot, and handed to nobody.
+///
+/// The battery forks a middle process; that forks a grandchild, which exits
+/// at once with [`ORPHAN_ZOMBIE_EXIT`]. The middle process **does not wait
+/// for it**: it asks `PM_KILL(grandchild, 0)` until the answer is `ESRCH` —
+/// the grandchild is a zombie, which signal 0 does not find — and then
+/// exits, with the zombie still its child. The battery reaps the middle
+/// process by pid and prints the line.
+///
+/// **The line proves the arrangement, not the freeing.** What PM did with
+/// the zombie shows in two other places: `minix.rs init: reaped
+/// status=0xa600` is forbidden — a PM that handed the zombie to `init` has
+/// `init` print it, at its next `wait` — and [`proc_cap_probe`] counts the
+/// pool to the last slot, which a zombie that was neither freed nor handed
+/// over still holds.
+///
+/// - `minix.rs battery: orphan.zombie ok` (fd 1);
+/// - `minix.rs battery: orphan.zombie FAIL <step> …` (fd 2) — from the
+///   middle process `fork2 rc=` and `kill rc=` (the last answer that was not
+///   `ESRCH`: `rc=0` after [`IDENTITY_POLL_TRIES`] is a grandchild that
+///   never became a zombie; that process then reaps the grandchild, so the
+///   failure leaves nothing behind); from the battery `fork rc=`, `wait` and
+///   `parent status=0x<hex>`.
+///
+/// Returns whether the middle process was forked and not reaped.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_zombie_probe(pm: Endpoint, vfs: Endpoint) -> bool {
+    let mut unreaped = false;
+    match orphan_zombie_steps(pm, vfs, &mut unreaped) {
+        Ok(()) => report_fd_ok(vfs, b"orphan.zombie", None),
+        Err(fail) => report_fd_fail(vfs, b"orphan.zombie", fail),
+    }
+    unreaped
+}
+
+/// [`orphan_zombie_probe`]'s steps in the battery.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_zombie_steps(pm: Endpoint, vfs: Endpoint, unreaped: &mut bool) -> Result<(), FdFail> {
+    let pid = match fork(pm) {
+        0 => orphan_zombie_parent(pm, vfs),
+        pid if pid > 0 => pid,
+        rc => return Err((b"fork", FdWhy::Rc(rc))),
+    };
+    match reap(pm, pid, unreaped)? {
+        status if status == wexit(ORPHAN_ZOMBIE_PARENT_PASS) => Ok(()),
+        status => Err((b"parent", FdWhy::Status(status))),
+    }
+}
+
+/// [`orphan_zombie_probe`]'s middle process: fork a child that exits at
+/// once, see it become a zombie, and die without reaping it.
+#[cfg_attr(test, allow(dead_code))]
+fn orphan_zombie_parent(pm: Endpoint, vfs: Endpoint) -> ! {
+    let child = match fork(pm) {
+        0 => exit_request(pm, ORPHAN_ZOMBIE_EXIT),
+        pid if pid > 0 => pid,
+        rc => {
+            report_fd_fail(vfs, b"orphan.zombie", (b"fork2", FdWhy::Rc(rc)));
+            exit_request(pm, IDENTITY_CHILD_FAIL)
+        }
+    };
+    let mut last = OK;
+    for _ in 0..IDENTITY_POLL_TRIES {
+        last = kill(pm, child, 0);
+        if last == ESRCH {
+            // A zombie, and left one: this exit is what PM has to clear up.
+            exit_request(pm, ORPHAN_ZOMBIE_PARENT_PASS)
+        }
+        if last != OK {
+            break;
+        }
+    }
+    report_fd_fail(vfs, b"orphan.zombie", (b"kill", FdWhy::Rc(last)));
+    // The probe has failed; do not also leave the child behind. It exits at
+    // once, so this wait ends.
+    let _ = wait_pid(pm, child);
+    exit_request(pm, IDENTITY_CHILD_FAIL)
+}
+
+/// `pid.fresh` (spec Y7, probe 3; Y3): a reaped process's pid is not the
+/// next fork's.
+///
+/// Fork a child that exits at once and reap it; its pid must then name
+/// nobody (`PM_KILL(pid, 0)` is `ESRCH` — the control, true of any PM). Fork
+/// a second child and, **before reaping it**, compare: its pid must not be
+/// the first's, and `PM_KILL(first, 0)` must still be `ESRCH`. Then reap the
+/// second, whatever the comparison said.
+///
+/// A PM that hands a fork the highest pid in use plus one gives the second
+/// child the first's pid back — the first was the highest, and it is gone —
+/// so the pid a parent still holds for a child it has reaped names a
+/// stranger: `pid.fresh FAIL reused got=<pid>`.
+///
+/// - `minix.rs battery: pid.fresh ok` (fd 1);
+/// - `minix.rs battery: pid.fresh FAIL <step> …` (fd 2) — `fork rc=`, `wait`,
+///   `first status=0x<hex>`, `reaped rc=` (the control), `fork2 rc=`, `reused
+///   got=<pid>`, `kill rc=` (`rc=0`: the reaped pid names a live process
+///   again), `second status=0x<hex>`.
+///
+/// Returns whether a child was forked and not reaped.
+#[cfg_attr(test, allow(dead_code))]
+fn pid_fresh_probe(pm: Endpoint, vfs: Endpoint) -> bool {
+    let mut unreaped = false;
+    match pid_fresh_steps(pm, &mut unreaped) {
+        Ok(()) => report_fd_ok(vfs, b"pid.fresh", None),
+        Err(fail) => report_fd_fail(vfs, b"pid.fresh", fail),
+    }
+    unreaped
+}
+
+/// [`pid_fresh_probe`]'s steps.
+#[cfg_attr(test, allow(dead_code))]
+fn pid_fresh_steps(pm: Endpoint, unreaped: &mut bool) -> Result<(), FdFail> {
+    let first = match fork(pm) {
+        0 => exit_request(pm, PID_FRESH_FIRST),
+        pid if pid > 0 => pid,
+        rc => return Err((b"fork", FdWhy::Rc(rc))),
+    };
+    let status = reap(pm, first, unreaped)?;
+    if status != wexit(PID_FRESH_FIRST) {
+        return Err((b"first", FdWhy::Status(status)));
+    }
+    let rc = kill(pm, first, 0);
+    if rc != ESRCH {
+        return Err((b"reaped", FdWhy::Rc(rc)));
+    }
+
+    let second = match fork(pm) {
+        0 => exit_request(pm, PID_FRESH_SECOND),
+        pid if pid > 0 => pid,
+        rc => return Err((b"fork2", FdWhy::Rc(rc))),
+    };
+    // Asked with the second child forked and not yet reaped — alive or a
+    // zombie, its pid is held — and judged only once it has been reaped.
+    let rc = kill(pm, first, 0);
+    let status = reap(pm, second, unreaped)?;
+    pid_fresh_verdict(first, second, rc, status)
+}
+
+/// What [`pid_fresh_steps`] makes of its second fork: `second` is the pid it
+/// got, `kill_rc` what `PM_KILL(first, 0)` answered after it, and `status`
+/// what the second child was reaped with.
+fn pid_fresh_verdict(first: i32, second: i32, kill_rc: i32, status: i32) -> Result<(), FdFail> {
+    if second == first {
+        return Err((b"reused", FdWhy::Got(u64::from(second.unsigned_abs()))));
+    }
+    if kill_rc != ESRCH {
+        return Err((b"kill", FdWhy::Rc(kill_rc)));
+    }
+    if status != wexit(PID_FRESH_SECOND) {
+        return Err((b"second", FdWhy::Status(status)));
+    }
+    Ok(())
+}
+
+/// `vm.brk` (spec Y7, probe 4; Y6): `brk` may not grow the heap over a live
+/// mapping.
+///
+/// `VM_BRK(0)` asks where the break is — the battery never set one, so that
+/// is its heap origin. `VM_MMAP` of one page answers an address `a`, **read
+/// from the reply and never assumed**. `VM_BRK(a + 1)` asks for a heap whose
+/// last page is the mapping's: `ENOMEM`. `VM_BRK(0)` then answers what it
+/// answered before — the refusal changed nothing — and `VM_MUNMAP` takes the
+/// page away again.
+///
+/// Regions are lazy and the probe touches no page, so it costs no frame.
+/// **It never asks for `VM_BRK(a)`**: a heap that ends exactly where the
+/// mapping starts touches nothing and is granted — sixteen megabytes of it.
+///
+/// What it leaves: no region, and the arena's cursor one page further on —
+/// VM never rewinds it. Every process [`proc_cap_probe`] then forks inherits
+/// that, and none maps anything.
+///
+/// - `minix.rs battery: vm.brk ok` (fd 1);
+/// - `minix.rs battery: vm.brk FAIL <step> …` (fd 2) — `query rc=`, `mmap
+///   rc=`, `brk rc=` (`rc=0`: VM moved the break over the mapping; anything
+///   else is the wrong refusal), `requery rc=`, `moved got=<break>` (a
+///   refusal that was not inert) and `munmap rc=`. Whatever failed, the
+///   mapping is unmapped, and a break VM wrongly moved is asked back.
+#[cfg_attr(test, allow(dead_code))]
+fn vm_brk_probe(vfs: Endpoint) {
+    match vm_brk_steps(boot_endpoint(VM_PROC_NR)) {
+        Ok(()) => report_fd_ok(vfs, b"vm.brk", None),
+        Err(fail) => report_fd_fail(vfs, b"vm.brk", fail),
+    }
+}
+
+/// [`vm_brk_probe`]'s steps.
+#[cfg_attr(test, allow(dead_code))]
+fn vm_brk_steps(vm: Endpoint) -> Result<(), FdFail> {
+    let before = vm_request(vm, VM_BRK, 0, 0).map_err(|rc| (&b"query"[..], FdWhy::Rc(rc)))?;
+    let at = vm_request(vm, VM_MMAP, VM_BRK_PAGE, 0).map_err(|rc| (&b"mmap"[..], FdWhy::Rc(rc)))?;
+
+    // One byte into the mapping's page: the heap is whole pages, so this
+    // break claims all of it.
+    let over = vm_request(vm, VM_BRK, at.saturating_add(1), 0);
+    let after = vm_request(vm, VM_BRK, 0, 0);
+    // Tidy before judging, so that no verdict leaves the mapping behind.
+    if over.is_ok() {
+        let _ = vm_request(vm, VM_BRK, before, 0);
+    }
+    let unmapped = vm_request(vm, VM_MUNMAP, at, VM_BRK_PAGE);
+
+    vm_brk_verdict(before, over, after)?;
+    unmapped
+        .map(|_| ())
+        .map_err(|rc| (&b"munmap"[..], FdWhy::Rc(rc)))
+}
+
+/// What [`vm_brk_steps`] makes of the two answers that are the proof: `over`
+/// is VM's to the break inside the mapping, `after` its to the query that
+/// followed, and `before` the break the first query answered.
+fn vm_brk_verdict(
+    before: u64,
+    over: Result<u64, i32>,
+    after: Result<u64, i32>,
+) -> Result<(), FdFail> {
+    match over {
+        Err(ENOMEM) => {}
+        Err(rc) => return Err((b"brk", FdWhy::Rc(rc))),
+        Ok(_) => return Err((b"brk", FdWhy::Rc(OK))),
+    }
+    match after {
+        Ok(brk) if brk == before => Ok(()),
+        Ok(brk) => Err((b"moved", FdWhy::Got(brk))),
+        Err(rc) => Err((b"requery", FdWhy::Rc(rc))),
+    }
+}
+
+/// What the battery makes of the status the chain's first link was reaped
+/// with ([`cap_verdict`]).
+#[derive(Debug, PartialEq, Eq)]
+enum CapVerdict {
+    /// The chain reached this depth and the slots add up to the pool.
+    Full,
+    /// The chain reached `depth`, and the battery, its `proofs` live proof
+    /// children and the chain are `slots` — not the pool.
+    Wrong {
+        slots: usize,
+        proofs: usize,
+        depth: usize,
+    },
+    /// The status is no depth: a link failed, or died.
+    Link(i32),
+}
+
+/// The slots the battery can account for with the chain at its deepest:
+///
+/// - **1**, the battery's own — slot 20, the pool's first;
+/// - **`proofs`**, its long-lived proof children that are still unreaped
+///   (alive, or a zombie since the poll: a zombie holds its slot too);
+/// - **`depth`**, the links of the chain. The links are numbered from 1 —
+///   link 1 is the battery's child, link `n + 1` is link `n`'s — and every
+///   link forks before it does anything else, so when link `depth`'s fork is
+///   refused links 1 to `depth` are all alive, each in a slot of its own, and
+///   that refusal is PM saying there is no slot left. `depth` is that last
+///   link's number: the count of links, not of forks that succeeded from
+///   inside the chain (which is one less).
+///
+/// A full pool is `1 + proofs + depth == FORK_POOL`; with the 44 slots of
+/// today and one proof child parked, a chain 42 deep.
+const fn cap_slots(proofs: usize, depth: usize) -> usize {
+    1 + proofs + depth
+}
+
+/// Read the status the chain's first link was reaped with, given how many
+/// proof children are unreaped.
+///
+/// Only a normal exit with a code in the depth band — [`CAP_DEPTH_BASE`] plus
+/// 1 to [`FORK_POOL`] — is a depth. Everything else is [`CapVerdict::Link`]:
+/// a link's failure code, a death by signal, an exit with 0, and
+/// `CAP_DEPTH_BASE` itself (depth 0 is the battery, which is no link).
+fn cap_verdict(proofs: usize, status: i32) -> CapVerdict {
+    let WaitStatus::Exited(code) = decode(status) else {
+        return CapVerdict::Link(status);
+    };
+    if code <= CAP_DEPTH_BASE || code > CAP_DEPTH_BASE + FORK_POOL as i32 {
+        return CapVerdict::Link(status);
+    }
+    let depth = (code - CAP_DEPTH_BASE) as usize;
+    let slots = cap_slots(proofs, depth);
+    if slots == FORK_POOL {
+        CapVerdict::Full
+    } else {
+        CapVerdict::Wrong {
+            slots,
+            proofs,
+            depth,
+        }
+    }
+}
+
+/// `proc.cap` (spec Y7, probe 5; Y5): the fork pool holds exactly as many
+/// processes as the servers' tables say, the last slot is as good as the
+/// first, and nothing before this probe leaked one.
+///
+/// **First the proof children.** The battery polls with `WNOHANG` until PM
+/// has no zombie for it, taking each proof child it reaps off
+/// [`ProofChildren`]'s books — so [`finish`] still knows who is left — and
+/// counts the ones still on them. Every other child the battery ever forked
+/// has been reaped by pid, so those are all the children it has.
+///
+/// **Then the chain.** The battery forks a child, which forks a child, and
+/// so on: each link forks and then blocks in `PM_WAIT` for the child it
+/// made, so every link is alive and none is runnable. The link whose fork PM
+/// refuses with `EAGAIN` is the deepest. It writes one line to fd 1
+/// ([`cap_top_line`]) — a VFS request from the last slot the pool had, which
+/// has to be served like any other — and exits with [`CAP_DEPTH_BASE`] plus
+/// its depth; each link above reaps its child and exits with the same code,
+/// so the battery reaps the first link with the depth of the last.
+/// [`cap_slots`] has the arithmetic.
+///
+/// **Exact to the slot.** One slot short is a slot something leaked:
+/// `orphan.zombie`'s zombie on a PM that does not free it, `orphan`'s
+/// grandchild on one that does not reparent, or any child an earlier probe
+/// lost. It is also **the boot's only proof that a fork slot comes back**:
+/// by now the boot has forked some thirty processes into a pool of 44 and
+/// reaped them, and a chain that still finds every slot but the battery's
+/// and the proof children's free is each of those slots returned — by PM,
+/// and by the kernel, VM, SCHED and VFS, whose rows a link in a recycled
+/// slot needs as much as one in a fresh slot. (The rotation's `n=15` said
+/// this while the pool was twelve; [`rotation`] has why it no longer does.)
+///
+/// **A proof child that exits while the chain stands** is not reaped — the
+/// battery is waiting for one pid — so it stays a zombie in its slot and the
+/// count taken before the chain is still right.
+///
+/// **A count that comes out short is taken again**, up to [`CAP_ATTEMPTS`]
+/// times in all, the poll included; [`cap_retry`] has the rule. It is a
+/// backstop for one state. `orphan`'s grandchild is `init`'s to reap, and
+/// [`orphan_probe`] goes on only once PM holds no live process for it; its
+/// slot is free by then whenever `init` was blocked in its `wait` when it
+/// died, which is where `init` is but for the moments it spends printing a
+/// stray child's line. Died in one of those, the grandchild is a zombie in
+/// its slot until `init` waits again — a slot that comes back. A slot that
+/// was *leaked* never does, so a leak is short on every attempt and the last
+/// attempt's count is what the `FAIL` line says. No attempt can spin: each
+/// is some forty forks, as many waits and as many exits, every one a
+/// `SENDREC` that blocks its sender and puts it at the back of its run queue
+/// when it is answered, so `init` gets the processor more than a hundred
+/// times per attempt. Only a short count is taken again: a count **over**
+/// the pool, a link's failure and a refused step are final at once.
+///
+/// **Every path reaps.** A link always waits for the child it forked before
+/// it exits, pass or fail, and the battery always waits for the first link.
+/// A link that could not do its part says so itself (`proc.cap FAIL <step>
+/// rc=<n> depth=<d>`, fd 2) and exits with a code outside the depth band,
+/// which travels up like a depth.
+///
+/// - `minix.rs battery: proc.cap ok slots=44` (fd 1) — the number is
+///   [`FORK_POOL`], formatted;
+/// - `minix.rs battery: proc.cap FAIL slots=<n> proofs=<p> depth=<d>
+///   attempts=<a>` (fd 2) — the slots accounted for are not the pool: short
+///   of it on every one of `a` = [`CAP_ATTEMPTS`] attempts, the figures being
+///   the last attempt's, or over it on attempt `a`;
+/// - `minix.rs battery: proc.cap FAIL link status=0x<hex>` (fd 2) — the
+///   first link was reaped with something that is no depth: `0xf100` a fork
+///   refused with another errno than `EAGAIN` (the link's own line has it),
+///   `0xf200` a wait, `0xf300` the write, `0xf400` a link whose child died,
+///   `0xf500` a chain deeper than the pool;
+/// - `minix.rs battery: proc.cap FAIL <step> …` (fd 2) — `poll rc=`, `fork
+///   rc=` (the battery's own fork; `rc=-11` is a pool that was full before
+///   the chain began) and `wait`.
+///
+/// Returns whether the first link was forked and not reaped.
+#[cfg_attr(test, allow(dead_code))]
+fn proc_cap_probe(pm: Endpoint, vfs: Endpoint, proofs: &mut ProofChildren) -> bool {
+    let mut unreaped = false;
+    match proc_cap_steps(pm, vfs, proofs, &mut unreaped) {
+        Ok((CapVerdict::Full, _)) => {
+            report_fd_ok(vfs, b"proc.cap", Some((b"slots", FORK_POOL as u64)));
+        }
+        Ok((
+            CapVerdict::Wrong {
+                slots,
+                proofs,
+                depth,
+            },
+            attempts,
+        )) => {
+            let mut line = [0u8; FD_LINE_LEN];
+            let n = cap_slots_fail_line(&mut line, slots, proofs, depth, attempts);
+            let _ = vfs_write(vfs, STDERR, &line[..n]);
+        }
+        Ok((CapVerdict::Link(status), _)) => {
+            report_fd_fail(vfs, b"proc.cap", (b"link", FdWhy::Status(status)));
+        }
+        Err(fail) => report_fd_fail(vfs, b"proc.cap", fail),
+    }
+    unreaped
+}
+
+/// How many times [`proc_cap_probe`] counts the pool before a count that is
+/// short of it is believed. Small: the one slot that can be coming back is a
+/// zombie `init` has yet to wait for ([`proc_cap_probe`]), `init` is
+/// scheduled over a hundred times per attempt, and a slot that is not coming
+/// back costs every attempt — five chains of forty forks, a fraction of a
+/// second.
+const CAP_ATTEMPTS: usize = 5;
+
+const _: () = assert!(CAP_ATTEMPTS >= 1);
+
+/// Whether [`proc_cap_probe`] counts again after attempt `attempt` (from 1)
+/// came to `verdict`.
+///
+/// **Only a count short of the pool, and only while attempts are left.** A
+/// short count is the one answer a process that is dead and not yet reaped
+/// can cause, and it stops being the answer once its parent has waited; a
+/// leaked slot gives it every time, so the last attempt's stands. Everything
+/// else is final where it happens: a full pool is the pass; a count *over* the
+/// pool is a table one too big or a miscount, which no waiting mends; and a
+/// link that failed has already said why.
+fn cap_retry(verdict: &CapVerdict, attempt: usize) -> bool {
+    match verdict {
+        CapVerdict::Wrong { slots, .. } => *slots < FORK_POOL && attempt < CAP_ATTEMPTS,
+        CapVerdict::Full | CapVerdict::Link(_) => false,
+    }
+}
+
+/// [`proc_cap_probe`]'s steps in the battery: [`proc_cap_attempt`], again
+/// while [`cap_retry`] says so. `Ok` with the verdict that stands and the
+/// number of the attempt that gave it.
+#[cfg_attr(test, allow(dead_code))]
+fn proc_cap_steps(
+    pm: Endpoint,
+    vfs: Endpoint,
+    proofs: &mut ProofChildren,
+    unreaped: &mut bool,
+) -> Result<(CapVerdict, usize), FdFail> {
+    let mut attempt = 1;
+    loop {
+        let verdict = proc_cap_attempt(pm, vfs, proofs, unreaped, attempt)?;
+        if !cap_retry(&verdict, attempt) {
+            return Ok((verdict, attempt));
+        }
+        attempt += 1;
+    }
+}
+
+/// One count of the pool: the poll of the proof children, the chain's first
+/// fork, and the reap of the first link. The poll is taken afresh each time
+/// — a proof child that exited during the attempt before is reaped here and
+/// no longer counted, and its slot is the chain's.
+#[cfg_attr(test, allow(dead_code))]
+fn proc_cap_attempt(
+    pm: Endpoint,
+    vfs: Endpoint,
+    proofs: &mut ProofChildren,
+    unreaped: &mut bool,
+    attempt: usize,
+) -> Result<CapVerdict, FdFail> {
+    loop {
+        match wait_nohang(pm) {
+            Ok(Some((pid, status))) => {
+                // A child that is no proof child is one an earlier step
+                // already reported as lost; [`finish`] ignores it too.
+                if let Some(marker) = proofs.take(pid) {
+                    report_taken_proof(vfs, marker, status);
+                }
+            }
+            // Every child left is alive — or there is none at all.
+            Ok(None) | Err(ECHILD) => break,
+            Err(rc) => return Err((b"poll", FdWhy::Rc(rc))),
+        }
+    }
+    let live = proofs.live();
+
+    let first = match fork(pm) {
+        0 => cap_link(pm, vfs, attempt),
+        pid if pid > 0 => pid,
+        rc => return Err((b"fork", FdWhy::Rc(rc))),
+    };
+    let status = reap(pm, first, unreaped)?;
+    Ok(cap_verdict(live, status))
+}
+
+/// A link of [`proc_cap_probe`]'s chain, from the first: fork the next link
+/// and wait for it, or — refused — be the deepest. Never returns; each pass
+/// of the loop is one link deeper, in a new process. `attempt` is which count
+/// of the battery's this chain is, for the deepest link's line.
+#[cfg_attr(test, allow(dead_code))]
+fn cap_link(pm: Endpoint, vfs: Endpoint, attempt: usize) -> ! {
+    let mut depth = 1usize;
+    loop {
+        match fork(pm) {
+            // The next link: the copy of `depth` it was born with is its
+            // parent's.
+            0 => {
+                depth += 1;
+                if depth > FORK_POOL {
+                    // More links than the pool has slots: PM is not
+                    // refusing, and no code is left to count with.
+                    exit_request(pm, CAP_LINK_DEEP)
+                }
+            }
+            pid if pid > 0 => {
+                let code = match wait_pid(pm, pid) {
+                    Ok((got, status)) if got == pid => match decode(status) {
+                        // A depth or a failure, handed up as it came.
+                        WaitStatus::Exited(code) => code,
+                        WaitStatus::Signaled(_) | WaitStatus::Other => CAP_LINK_CHILD,
+                    },
+                    Ok((got, _)) => {
+                        report_cap_link_fail(vfs, b"wait-pid", got, depth);
+                        CAP_LINK_WAIT
+                    }
+                    Err(rc) => {
+                        report_cap_link_fail(vfs, b"wait", rc, depth);
+                        CAP_LINK_WAIT
+                    }
+                };
+                exit_request(pm, code)
+            }
+            // The pool is full: this is the deepest link.
+            EAGAIN => {
+                let mut line = [0u8; FD_LINE_LEN];
+                let n = cap_top_line(&mut line, depth, attempt);
+                let wrote = vfs_write(vfs, STDOUT, &line[..n]);
+                if wrote != n as i32 {
+                    report_cap_link_fail(vfs, b"write", wrote, depth);
+                    exit_request(pm, CAP_LINK_WRITE)
+                }
+                exit_request(pm, CAP_DEPTH_BASE + depth as i32)
+            }
+            rc => {
+                report_cap_link_fail(vfs, b"fork", rc, depth);
+                exit_request(pm, CAP_LINK_FORK)
+            }
+        }
+    }
+}
+
+/// Write the deepest link's line, `minix.rs battery: proc.cap top
+/// depth=<depth> attempt=<attempt>` and a newline, to the front of `line`,
+/// and return the length. One per attempt, so a boot that counted twice
+/// shows two, and the last one's `attempt=` is how many it took.
+///
+/// **Not a marker, and it must stay unlike one.** The depth is the pool less
+/// the battery and however many proof children are parked at that moment —
+/// 42 on a boot whose `/dev/hvc0` child has been reaped, 41 on one where it
+/// has not — so no file may assert it; it is there so that a log says how
+/// deep the chain went. It is a whole line because it is written while every
+/// other process of the pool is blocked, between two lines of the battery's:
+/// a lone byte would be glued to the front of the next one.
+fn cap_top_line(line: &mut [u8], depth: usize, attempt: usize) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: proc.cap top depth=");
+    n = append_dec(line, n, depth as u64);
+    n = append(line, n, b" attempt=");
+    n = append_dec(line, n, attempt as u64);
+    append(line, n, b"\n")
+}
+
+/// Write `minix.rs battery: proc.cap FAIL slots=<slots> proofs=<proofs>
+/// depth=<depth> attempts=<attempts>` and a newline to the front of `line`,
+/// and return the length: the count that was not the pool, its two variable
+/// terms, and how many times the pool was counted before this was believed.
+fn cap_slots_fail_line(
+    line: &mut [u8],
+    slots: usize,
+    proofs: usize,
+    depth: usize,
+    attempts: usize,
+) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: proc.cap FAIL slots=");
+    n = append_dec(line, n, slots as u64);
+    n = append(line, n, b" proofs=");
+    n = append_dec(line, n, proofs as u64);
+    n = append(line, n, b" depth=");
+    n = append_dec(line, n, depth as u64);
+    n = append(line, n, b" attempts=");
+    n = append_dec(line, n, attempts as u64);
+    append(line, n, b"\n")
+}
+
+/// Write a chain link's own failure, `minix.rs battery: proc.cap FAIL <step>
+/// rc=<rc> depth=<depth>` and a newline, to the front of `line`, and return
+/// the length. `rc` is signed: an errno, or for `wait-pid` and `write` the
+/// pid or the count that came back in place of the right one.
+fn cap_link_fail_line(line: &mut [u8], step: &[u8], rc: i32, depth: usize) -> usize {
+    let mut n = append(line, 0, b"minix.rs battery: proc.cap FAIL ");
+    n = append(line, n, step);
+    n = append(line, n, b" rc=");
+    if rc < 0 {
+        n = append(line, n, b"-");
+    }
+    n = append_dec(line, n, u64::from(rc.unsigned_abs()));
+    n = append(line, n, b" depth=");
+    n = append_dec(line, n, depth as u64);
+    append(line, n, b"\n")
+}
+
+/// Print [`cap_link_fail_line`]'s line on fd 2.
+#[cfg_attr(test, allow(dead_code))]
+fn report_cap_link_fail(vfs: Endpoint, step: &[u8], rc: i32, depth: usize) {
+    let mut line = [0u8; FD_LINE_LEN];
+    let n = cap_link_fail_line(&mut line, step, rc, depth);
+    let _ = vfs_write(vfs, STDERR, &line[..n]);
+}
+
 /// The fork rotation (chunk 6, spec B7): [`ROTATION_ROUNDS`] rounds of
 /// [`ROTATION`], and one line to say how it went.
 ///
@@ -1943,9 +3107,19 @@ fn desc_request(vfs: Endpoint, m_type: i32, first: i32, second: i32, third: u64)
 /// shared thread pointer faults one of them) — and each round's children are
 /// gone before the next round's are forked, which recycles the same fork
 /// slots with an advancing endpoint generation. The boot trace does not show
-/// that: its fork and exec heads are full by the end of the first round. The
-/// `ok` line does — fifteen forks cannot succeed in a pool of twelve slots,
-/// one of them the battery's own, unless slots come back.
+/// that: its fork and exec heads are full by the end of the first round.
+/// **Neither does the `ok` line, since slice 7.2.** Until then it did: fifteen
+/// forks could not succeed in a pool of twelve slots, one of them the
+/// battery's own, unless slots came back. The pool is 44 now
+/// (`NR_SERVED_PROCS` less the boot and stub slots), and the battery, its two
+/// proof children and fifteen children that were never reaped are eighteen —
+/// so a PM that freed no slot at all would still print it. What the line
+/// still proves is that every one of the fifteen was forked, ran and was
+/// reaped with the right status. That a reaped child's slot is allocatable
+/// again is, for PM's table, a host test's claim (`servers/pm/src/mproc.rs`);
+/// for the kernel's slot, and VM's, SCHED's and VFS's rows, the boot's claim
+/// is [`proc_cap_probe`]'s, which fills the pool to its last slot after all
+/// of this has been forked and reaped.
 ///
 /// **The reaps are counted by pid.** A `wait()` returns whichever child
 /// exited, and that can be a proof child ([`ProofChildren`]): it is absorbed —
@@ -2202,8 +3376,10 @@ const KBD_WAIT_LINE: &[u8] = b"minix.rs battery: kbd wait\n";
 /// - When no proof child is left to wait for — both were reaped during the
 ///   rotation or here, or neither was ever forked — the battery exits with
 ///   [`ENDED_EARLY`], and `init` prints `battery FAIL status=0x100`. The
-///   abandoned round's children may outlive it: PM has no reparenting, so
-///   they become zombies nobody reaps (pre-Phase-7 chunk 10's to decide).
+///   abandoned round's children may outlive it: since slice 7.2 PM hands
+///   the live ones to `init`, which reaps each as it ends and prints its
+///   status (`minix.rs init: reaped status=0x<hex>`), and frees the ones
+///   that are already zombies.
 ///
 /// **On a boot that is not fed and typed at this never returns and never
 /// exits**: the battery stays blocked in `wait()` behind a child that is
@@ -2366,9 +3542,10 @@ const _: () = assert!(PROOF_CHILD_PASS != PROOF_CHILD_FAIL);
 /// the whole boot when unfed, or when fed and never typed at. Slice 6.6's
 /// [`fork_hvc0_probe`] costs a second, on the same terms; the battery itself
 /// holds a third, and a round of the rotation five more while it runs — eight
-/// of the fork pool's twelve at the widest point. ([`spawn_proof`], after the
-/// rotation, takes two — `spawn` and its one live child — where the round's
-/// five were: five of the twelve.)
+/// of the fork pool's 44 at the rotation's widest point. ([`spawn_proof`],
+/// after the rotation, takes two — `spawn` and its one live child — where the
+/// round's five were: five of the 44. [`proc_cap_probe`], last of all, takes
+/// every slot there is, on purpose, and counts this child among them.)
 #[cfg_attr(test, allow(dead_code))]
 fn fork_stdin_probe(pm: Endpoint, vfs: Endpoint) -> i32 {
     fork_proof_child(pm, vfs, STDIN_MARKER, stdin_probe_child)
@@ -5495,6 +6672,578 @@ mod tests {
         ] {
             assert!(FORBIDDEN.lines().any(|l| l == family), "{family}");
         }
+    }
+
+    /// `minix.rs init: reaped status=0x<hex>` for a child that exited with
+    /// `code`, as `userland/init` builds it (its own tests hold the bytes).
+    fn init_reaped(code: i32) -> String {
+        let mut hex = [0u8; 8];
+        let n = append_hex(&mut hex, 0, wexit(code) as u32);
+        format!(
+            "minix.rs init: reaped status=0x{}",
+            core::str::from_utf8(&hex[..n]).unwrap()
+        )
+    }
+
+    /// The process probes' lines (slice 7.2): each pass line is the marker
+    /// file's, character for character, with its number formatted from the
+    /// constant it counts; `init`'s two lines for the two orphans are where
+    /// the spec puts them, one required and one forbidden; each `FAIL`
+    /// spelling is covered by a forbidden family; and the deepest link's
+    /// line is nobody's marker.
+    #[test]
+    fn the_process_probes_lines_are_the_marker_files() {
+        let mut line = [0u8; FD_LINE_LEN];
+        let expected = |text: &[u8]| {
+            let text = core::str::from_utf8(text).unwrap();
+            let text = text.strip_suffix('\n').expect("a line ends in a newline");
+            EXPECTED.lines().any(|l| l == text)
+        };
+        let markers = || {
+            EXPECTED
+                .lines()
+                .chain(FORBIDDEN.lines())
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        };
+
+        let ppid = u64::from(INIT_PID.unsigned_abs());
+        let n = fd_ok_line(&mut line, b"orphan", Some((b"ppid", ppid)));
+        assert_eq!(&line[..n], b"minix.rs battery: orphan ok ppid=1\n");
+        assert!(expected(&line[..n]));
+
+        let n = fd_ok_line(&mut line, b"proc.cap", Some((b"slots", FORK_POOL as u64)));
+        assert_eq!(&line[..n], b"minix.rs battery: proc.cap ok slots=44\n");
+        assert!(expected(&line[..n]));
+
+        for marker in [&b"orphan.zombie"[..], b"pid.fresh", b"vm.brk"] {
+            let n = fd_ok_line(&mut line, marker, None);
+            assert!(expected(&line[..n]), "{:?}", core::str::from_utf8(marker));
+        }
+
+        // `init`'s half. The orphan's status is required; the zombie's is
+        // forbidden, by its own status and not as a family — the stubs-on
+        // boot's `init` legitimately prints `reaped status=0xb`, and that
+        // boot reads this forbidden file.
+        let orphan = init_reaped(ORPHAN_PASS);
+        let zombie = init_reaped(ORPHAN_ZOMBIE_EXIT);
+        assert_eq!(orphan, "minix.rs init: reaped status=0xa500");
+        assert_eq!(zombie, "minix.rs init: reaped status=0xa600");
+        assert!(EXPECTED.lines().any(|l| l == orphan));
+        assert!(FORBIDDEN.lines().any(|l| l == zombie));
+        assert!(!EXPECTED.lines().any(|l| l == zombie));
+        let stub_d = "minix.rs init: reaped status=0xb";
+        for forbidden in FORBIDDEN.lines().filter(|l| !l.is_empty()) {
+            if forbidden.starts_with('#') {
+                continue;
+            }
+            assert!(!orphan.contains(forbidden), "{forbidden}");
+            assert!(!stub_d.contains(forbidden), "{forbidden}");
+        }
+
+        // The deepest link's line: whole, and no marker's text — it varies
+        // with how many proof children are parked.
+        for depth in [1, 41, 42, FORK_POOL] {
+            for attempt in 1..=CAP_ATTEMPTS {
+                let n = cap_top_line(&mut line, depth, attempt);
+                let text = core::str::from_utf8(&line[..n]).unwrap();
+                assert!(text.starts_with("minix.rs battery: proc.cap top depth="));
+                assert!(text.ends_with('\n'));
+                for marker in markers() {
+                    assert!(!text.contains(marker), "{marker}");
+                }
+            }
+        }
+        let n = cap_top_line(&mut line, 42, 1);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: proc.cap top depth=42 attempt=1\n"
+        );
+
+        // The `FAIL` spellings that have builders of their own.
+        let n = orphan_ppid_fail_line(&mut line, 37);
+        assert_eq!(&line[..n], b"minix.rs battery: orphan FAIL ppid=37\n");
+        let n = orphan_ppid_fail_line(&mut line, i32::MIN);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: orphan FAIL ppid=-2147483648\n"
+        );
+        let n = cap_slots_fail_line(&mut line, 43, 1, 41, CAP_ATTEMPTS);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: proc.cap FAIL slots=43 proofs=1 depth=41 attempts=5\n"
+        );
+        // The widest the figures can be: no depth is past the pool.
+        let n = cap_slots_fail_line(&mut line, 1 + 2 + FORK_POOL, 2, FORK_POOL, CAP_ATTEMPTS);
+        assert!(n < FD_LINE_LEN);
+        assert_eq!(line[n - 1], b'\n');
+        let n = cap_link_fail_line(&mut line, b"fork", EINVAL, 12);
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: proc.cap FAIL fork rc=-22 depth=12\n"
+        );
+        let n = cap_link_fail_line(&mut line, b"wait-pid", i32::MAX, usize::MAX);
+        assert!(n < FD_LINE_LEN);
+        assert_eq!(line[n - 1], b'\n');
+        // And the ones that go through the descriptor probes' builder.
+        let n = fd_fail_line(
+            &mut line,
+            b"proc.cap",
+            (b"link", FdWhy::Status(wexit(CAP_LINK_FORK))),
+        );
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: proc.cap FAIL link status=0xf100\n"
+        );
+        let n = fd_fail_line(&mut line, b"pid.fresh", (b"reused", FdWhy::Got(31)));
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: pid.fresh FAIL reused got=31\n"
+        );
+        let n = fd_fail_line(&mut line, b"vm.brk", (b"brk", FdWhy::Rc(OK)));
+        assert_eq!(&line[..n], b"minix.rs battery: vm.brk FAIL brk rc=0\n");
+        let n = fd_fail_line(
+            &mut line,
+            b"orphan.zombie",
+            (b"parent", FdWhy::Status(wexit(IDENTITY_CHILD_FAIL))),
+        );
+        assert_eq!(
+            &line[..n],
+            b"minix.rs battery: orphan.zombie FAIL parent status=0xab00\n"
+        );
+        // The longest marker, with the longest step name and twenty digits.
+        let n = fd_fail_line(
+            &mut line,
+            b"orphan.zombie",
+            (b"dupfd-cloexec-full", FdWhy::Got(u64::MAX)),
+        );
+        assert!(n < FD_LINE_LEN);
+        assert_eq!(line[n - 1], b'\n');
+
+        for family in [
+            "minix.rs battery: orphan FAIL",
+            "minix.rs battery: orphan.zombie FAIL",
+            "minix.rs battery: pid.fresh FAIL",
+            "minix.rs battery: vm.brk FAIL",
+            "minix.rs battery: proc.cap FAIL",
+        ] {
+            assert!(FORBIDDEN.lines().any(|l| l == family), "{family}");
+        }
+        // Two families, not one: neither orphan line can fire the other's.
+        assert!(
+            !"minix.rs battery: orphan.zombie FAIL parent"
+                .contains("minix.rs battery: orphan FAIL")
+        );
+    }
+
+    /// The exit codes (slice 7.2's review row): what the `const` assertion
+    /// pins, seen from the lines the codes end up in — and the one number it
+    /// takes on trust, the highest code of `fds.c` and `spawn.c`, read out of
+    /// their sources, with the `argc` the boot gives `args`, which exits with
+    /// it. **Every `#define` of those three sources is named here, as an exit
+    /// code or as something else** ([`CSource`]); a define that is not named
+    /// fails the test, so a renamed or a new one cannot go unread. A code
+    /// written as a literal where it is used is not a define and is not
+    /// seen. `worker`'s, `hello`'s, `fileio`'s and `bigprog`'s codes are not
+    /// read here.
+    #[test]
+    fn no_two_children_exit_alike() {
+        // `init` prints a stray child's status whole. No such line for one
+        // code contains another's, in either direction — and none contains
+        // the stubs-on boot's `reaped status=0xb`.
+        let mut codes: Vec<i32> = EXIT_CODES.to_vec();
+        codes.extend((1..=FORK_POOL as i32).map(|depth| CAP_DEPTH_BASE + depth));
+        for (i, a) in codes.iter().enumerate() {
+            for b in &codes[i + 1..] {
+                assert_ne!(a, b);
+                let (la, lb) = (init_reaped(*a), init_reaped(*b));
+                assert!(!la.contains(&lb) && !lb.contains(&la), "{la} / {lb}");
+            }
+        }
+        for code in &codes[OLD_EXIT_CODES..] {
+            let line = init_reaped(*code);
+            assert_eq!(line.len(), "minix.rs init: reaped status=0x".len() + 4);
+            assert!(!line.contains("minix.rs init: reaped status=0xb"), "{line}");
+        }
+        // The depth band is `0xc1..=0xec`, and no listed code is in it.
+        assert_eq!(CAP_DEPTH_BASE + 1, 0xc1);
+        assert_eq!(CAP_DEPTH_BASE + FORK_POOL as i32, 0xec);
+
+        // The C programs' exit codes. **Every `#define` of the three sources
+        // is listed below by name, as an exit code or as something else**, so
+        // none can drop out of the check: a define the lists do not name
+        // fails the test, as does a listed name the source no longer has —
+        // which is what a rename is, twice — and an exit code whose value is
+        // not a decimal literal.
+        let fds = CSource {
+            name: "fds.c",
+            text: include_str!("../../fds/fds.c"),
+            exit_codes: &[
+                "STEP_INHERIT",
+                "STEP_DUP",
+                "STEP_DUP2",
+                "STEP_DUP3",
+                "STEP_DUPFD",
+                "STEP_SETFD",
+                "STEP_GETFL",
+                "STEP_CLOEXEC",
+                "EXIT_OUTPUT",
+                "CHECK_USAGE",
+                // The base of a computed code, `CHECK_BASE + i`; its top
+                // is judged apart, below.
+                "CHECK_BASE",
+                "CHILD_WRITE_FAILED",
+                "CHILD_EXEC_RETURNED",
+            ],
+            others: &[
+                "INHERIT_LEN",
+                "HALF",
+                "DUPFD_FLOOR",
+                "CHECK_ARGC_MAX",
+                "LINE_LEN",
+            ],
+        };
+        let spawn = CSource {
+            name: "spawn.c",
+            text: include_str!("../../spawn/spawn.c"),
+            exit_codes: &[
+                "CHILD_BAD_PPID",
+                "CHILD_EXEC_RETURNED",
+                "EXIT_OUTPUT",
+                "EXIT_FORK_A",
+                "EXIT_WAIT_A",
+                "EXIT_FORK_B",
+                "EXIT_WNOHANG",
+                "EXIT_KILL",
+                "EXIT_WAIT_B",
+                "EXIT_DENIALS",
+            ],
+            others: &[
+                "PROOF_ARGC",
+                "EXEC_ARGS_MAX",
+                "BIG_ARG_LEN",
+                "DENIAL_PROBES",
+                "LINE_LEN",
+            ],
+        };
+        // `args` exits with its `argc`, whatever it is up to
+        // `EXIT_ARGC_MAX`: a bound, and no code of its own.
+        let args = CSource {
+            name: "args/main.c",
+            text: include_str!("../../args/main.c"),
+            exit_codes: &[],
+            others: &["MULTIPLIER", "EXIT_ARGC_MAX"],
+        };
+        for src in [&fds, &spawn, &args] {
+            for code in src.checked_exit_codes() {
+                assert!(code <= C_EXIT_CODE_MAX, "{}: {code}", src.name);
+            }
+        }
+        let highest_check = fds.decimal("CHECK_BASE") + fds.decimal("CHECK_ARGC_MAX") - 1;
+        assert_eq!(highest_check, C_EXIT_CODE_MAX);
+
+        // `args` is the one program that could end with one of slice 7.2's
+        // codes. The boot execs it with no argument (the rotation) and with
+        // `spawn`'s `PROOF_ARGC`.
+        assert_eq!(args.decimal("EXIT_ARGC_MAX"), 0xff);
+        let proof_argc = spawn.decimal("PROOF_ARGC");
+        assert!(proof_argc > 1 && proof_argc <= C_EXIT_CODE_MAX);
+        assert!(EXIT_CODES[OLD_EXIT_CODES..].iter().all(|c| *c > proof_argc));
+    }
+
+    /// A C source `no_two_children_exit_alike` reads, with every `#define`
+    /// it holds sorted by hand into the ones that are exit codes and the
+    /// ones that are not.
+    struct CSource {
+        name: &'static str,
+        text: &'static str,
+        exit_codes: &'static [&'static str],
+        others: &'static [&'static str],
+    }
+
+    impl CSource {
+        /// Every `#define` of the source as `(name, rest of the line)`: the
+        /// name ends at a blank or at a macro's `(`.
+        fn defines(&self) -> Vec<(&'static str, &'static str)> {
+            self.text
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix('#'))
+                .filter_map(|l| l.trim_start().strip_prefix("define"))
+                .filter(|l| l.starts_with([' ', '\t']))
+                .map(|l| {
+                    let l = l.trim_start();
+                    let end = l
+                        .find(|c: char| c.is_whitespace() || c == '(')
+                        .unwrap_or(l.len());
+                    (&l[..end], l[end..].trim())
+                })
+                .collect()
+        }
+
+        /// The value of the define `name`, which must be a decimal literal.
+        fn decimal(&self, name: &str) -> i32 {
+            let found: Vec<_> = self
+                .defines()
+                .into_iter()
+                .filter(|(n, _)| *n == name)
+                .collect();
+            assert_eq!(found.len(), 1, "{}: #define {name}", self.name);
+            found[0]
+                .1
+                .parse()
+                .unwrap_or_else(|_| panic!("{}: {name} is not a decimal literal", self.name))
+        }
+
+        /// The values of the listed exit codes — once every define of the
+        /// source has been found in exactly one of the two lists, and every
+        /// listed name in the source.
+        fn checked_exit_codes(&self) -> Vec<i32> {
+            let defines = self.defines();
+            for (name, _) in &defines {
+                let listed = self
+                    .exit_codes
+                    .iter()
+                    .chain(self.others)
+                    .filter(|l| *l == name)
+                    .count();
+                assert_eq!(
+                    listed, 1,
+                    "{}: #define {name} is in {listed} of the test's lists; say whether it is an exit code",
+                    self.name
+                );
+            }
+            for listed in self.exit_codes.iter().chain(self.others) {
+                assert!(
+                    defines.iter().any(|(name, _)| name == listed),
+                    "{}: the test lists {listed}, which the source does not define",
+                    self.name
+                );
+            }
+            self.exit_codes.iter().map(|n| self.decimal(n)).collect()
+        }
+    }
+
+    /// `proc.cap`'s arithmetic: the battery, its unreaped proof children and
+    /// the chain are the pool, exactly — with two, one or no proof child
+    /// parked — and one link more or fewer is named, not passed.
+    #[test]
+    fn the_pool_is_counted_to_the_slot() {
+        assert_eq!(FORK_POOL, 44);
+        assert_eq!(
+            FORK_POOL,
+            NR_SERVED_PROCS - NR_BOOT_PROCS - NR_STUB_PROCS,
+            "slots 20..=63"
+        );
+        // The battery alone and a chain of one is two slots.
+        assert_eq!(cap_slots(0, 1), 2);
+
+        for proofs in 0..=2usize {
+            // The battery's slot, the proof children's, and the rest.
+            let depth = FORK_POOL - 1 - proofs;
+            assert_eq!(cap_slots(proofs, depth), FORK_POOL);
+            let at = |depth: usize| wexit(CAP_DEPTH_BASE + depth as i32);
+            assert_eq!(cap_verdict(proofs, at(depth)), CapVerdict::Full);
+            // One short: a leaked slot.
+            assert_eq!(
+                cap_verdict(proofs, at(depth - 1)),
+                CapVerdict::Wrong {
+                    slots: FORK_POOL - 1,
+                    proofs,
+                    depth: depth - 1
+                }
+            );
+            // One over: a count the battery got wrong, or a table one too
+            // big. Only reachable inside the band.
+            if depth < FORK_POOL {
+                assert_eq!(
+                    cap_verdict(proofs, at(depth + 1)),
+                    CapVerdict::Wrong {
+                        slots: FORK_POOL + 1,
+                        proofs,
+                        depth: depth + 1
+                    }
+                );
+            }
+        }
+        // The figures a boot prints: 42 deep with the `read(0)` child parked,
+        // 41 with the `/dev/hvc0` child parked beside it.
+        assert_eq!(cap_verdict(1, wexit(0xc0 + 42)), CapVerdict::Full);
+        assert_eq!(cap_verdict(2, wexit(0xc0 + 41)), CapVerdict::Full);
+        assert_eq!(
+            cap_verdict(1, wexit(0xc0 + 41)),
+            CapVerdict::Wrong {
+                slots: 43,
+                proofs: 1,
+                depth: 41
+            }
+        );
+
+        // What is no depth: the band's two edges, every failure code, an
+        // exit with 0, a death, and a status that is neither.
+        for code in [
+            CAP_DEPTH_BASE,
+            CAP_DEPTH_BASE + FORK_POOL as i32 + 1,
+            CAP_LINK_FORK,
+            CAP_LINK_WAIT,
+            CAP_LINK_WRITE,
+            CAP_LINK_CHILD,
+            CAP_LINK_DEEP,
+            IDENTITY_CHILD_FAIL,
+            BATTERY_PASS,
+            0,
+        ] {
+            let status = wexit(code);
+            assert_eq!(
+                cap_verdict(1, status),
+                CapVerdict::Link(status),
+                "{code:#x}"
+            );
+        }
+        for status in [SIGSEGV, SIGKILL, wexit(CAP_DEPTH_BASE + 42) | SIGKILL] {
+            assert_eq!(cap_verdict(1, status), CapVerdict::Link(status));
+        }
+
+        // The proof children still on the books are the ones counted.
+        let mut proofs = ProofChildren {
+            stdin: 21,
+            hvc0: 22,
+        };
+        assert_eq!(proofs.live(), 2);
+        assert_eq!(proofs.take(22), Some(HVC0_MARKER));
+        assert_eq!(proofs.live(), 1);
+        assert_eq!(proofs.take(21), Some(STDIN_MARKER));
+        assert_eq!(proofs.live(), 0);
+        // One whose fork was refused was never on them.
+        assert_eq!(ProofChildren { stdin: 0, hvc0: 9 }.live(), 1);
+    }
+
+    /// `proc.cap` counts again only when the count was short of the pool and
+    /// attempts are left: a short count on the last attempt, a full pool, a
+    /// count over it and a link's failure all stand where they are.
+    #[test]
+    fn only_a_short_count_is_taken_again() {
+        let wrong = |slots: usize| CapVerdict::Wrong {
+            slots,
+            proofs: 2,
+            depth: slots - 3,
+        };
+        assert_eq!(CAP_ATTEMPTS, 5);
+        // Short: again, on every attempt but the last.
+        for short in [FORK_POOL - 1, FORK_POOL - 2, 4] {
+            for attempt in 1..CAP_ATTEMPTS {
+                assert!(cap_retry(&wrong(short), attempt), "{short} at {attempt}");
+            }
+            assert!(!cap_retry(&wrong(short), CAP_ATTEMPTS));
+            // And never past the bound, whatever the caller counts to.
+            assert!(!cap_retry(&wrong(short), CAP_ATTEMPTS + 1));
+            assert!(!cap_retry(&wrong(short), usize::MAX));
+        }
+        // The pass, a count over the pool, and a link's failure: at once.
+        for attempt in 1..=CAP_ATTEMPTS {
+            assert!(!cap_retry(&CapVerdict::Full, attempt));
+            assert!(!cap_retry(&wrong(FORK_POOL + 1), attempt));
+            assert!(!cap_retry(&wrong(usize::MAX), attempt));
+            for code in [CAP_LINK_FORK, CAP_LINK_WAIT, CAP_LINK_DEEP, 0] {
+                assert!(!cap_retry(&CapVerdict::Link(wexit(code)), attempt));
+            }
+            assert!(!cap_retry(&CapVerdict::Link(SIGKILL), attempt));
+        }
+        // The verdicts a boot gives, end to end: one short with two proof
+        // children parked is taken again, and the same chain one deeper is
+        // the pass.
+        let short = cap_verdict(2, wexit(CAP_DEPTH_BASE + 40));
+        assert!(cap_retry(&short, 1));
+        let full = cap_verdict(2, wexit(CAP_DEPTH_BASE + 41));
+        assert_eq!(full, CapVerdict::Full);
+        assert!(!cap_retry(&full, 2));
+    }
+
+    /// `pid.fresh` and `vm.brk` judge two answers each; the judging is pure.
+    #[test]
+    fn the_pid_and_brk_verdicts() {
+        let second = wexit(PID_FRESH_SECOND);
+        assert_eq!(pid_fresh_verdict(30, 31, ESRCH, second), Ok(()));
+        // The pid came back: said first, whatever else is also wrong.
+        assert_eq!(
+            pid_fresh_verdict(30, 30, OK, second),
+            Err((&b"reused"[..], FdWhy::Got(30)))
+        );
+        assert_eq!(
+            pid_fresh_verdict(30, 30, ESRCH, second),
+            Err((&b"reused"[..], FdWhy::Got(30)))
+        );
+        assert_eq!(
+            pid_fresh_verdict(30, 31, OK, second),
+            Err((&b"kill"[..], FdWhy::Rc(OK)))
+        );
+        assert_eq!(
+            pid_fresh_verdict(30, 31, ESRCH, wexit(PID_FRESH_FIRST)),
+            Err((&b"second"[..], FdWhy::Status(wexit(PID_FRESH_FIRST))))
+        );
+
+        let brk = 0x10_e000u64;
+        assert_eq!(vm_brk_verdict(brk, Err(ENOMEM), Ok(brk)), Ok(()));
+        // VM moved the break over the mapping.
+        assert_eq!(
+            vm_brk_verdict(brk, Ok(0x110_e001), Ok(0x110_e001)),
+            Err((&b"brk"[..], FdWhy::Rc(OK)))
+        );
+        // The wrong refusal.
+        assert_eq!(
+            vm_brk_verdict(brk, Err(EINVAL), Ok(brk)),
+            Err((&b"brk"[..], FdWhy::Rc(EINVAL)))
+        );
+        // A refusal that was not inert.
+        assert_eq!(
+            vm_brk_verdict(brk, Err(ENOMEM), Ok(brk + 4096)),
+            Err((&b"moved"[..], FdWhy::Got(brk + 4096)))
+        );
+        assert_eq!(
+            vm_brk_verdict(brk, Err(ENOMEM), Err(EINVAL)),
+            Err((&b"requery"[..], FdWhy::Rc(EINVAL)))
+        );
+    }
+
+    /// `orphan`'s hand-over of the grandchild's pid, and the battery's wait
+    /// for that process to be gone: four bytes there and back; a short read,
+    /// a pid that cannot be a forked process's and the middle process's own
+    /// are each refused by name; and of PM's answers to signal 0 only
+    /// `ESRCH` is "gone" and only `OK` is "ask again".
+    #[test]
+    fn the_orphans_pid_is_handed_over_and_its_going_is_seen() {
+        let middle = 40;
+        for pid in [2, 41, 30_000, i32::MAX] {
+            assert_eq!(orphan_pid_read(4, orphan_pid_bytes(pid), middle), Ok(pid));
+        }
+        // A read that did not move four bytes: what it answered.
+        for n in [0, 3, 5, EINVAL] {
+            assert_eq!(
+                orphan_pid_read(n, orphan_pid_bytes(41), middle),
+                Err((&b"pid-read"[..], FdWhy::Rc(n)))
+            );
+        }
+        // Nobody's pid, PM's, `init`'s — `PM_KILL` would answer `ESRCH` or
+        // `EPERM` for these whatever the grandchild is doing.
+        for pid in [0, INIT_PID, -1, i32::MIN] {
+            assert_eq!(
+                orphan_pid_read(4, orphan_pid_bytes(pid), middle),
+                Err((&b"pid"[..], FdWhy::Got(u64::from(pid.unsigned_abs()))))
+            );
+        }
+        // The middle process's own: reaped by now, so `ESRCH` at once.
+        assert_eq!(
+            orphan_pid_read(4, orphan_pid_bytes(middle), middle),
+            Err((&b"pid"[..], FdWhy::Got(40)))
+        );
+
+        assert_eq!(orphan_gone(ESRCH), Gone::Yes);
+        assert_eq!(orphan_gone(OK), Gone::NotYet);
+        for rc in [EPERM, EINVAL, ECHILD, 1, i32::MIN] {
+            assert_eq!(orphan_gone(rc), Gone::Refused(rc));
+        }
+        // A grandchild still live at the bound.
+        let mut line = [0u8; FD_LINE_LEN];
+        let n = fd_fail_line(&mut line, b"orphan", (b"gone", FdWhy::Rc(OK)));
+        assert_eq!(&line[..n], b"minix.rs battery: orphan FAIL gone rc=0\n");
     }
 
     /// [`Held`]: an errno is not a descriptor, a descriptor is recorded once,

@@ -19,10 +19,30 @@ consume these bands over IPC see [servers-and-drivers.md](./servers-and-drivers.
 
 ## `NR_SERVED_PROCS`: the one capacity ceiling
 
-`kernel-shared::com::NR_SERVED_PROCS` is the exclusive proc-nr ceiling the user-space servers track.
-All three per-process server tables derive their size from it — PM `mproc`, VM `ClientRegions`,
-SCHED `policy` — and each carries a `const _: () = assert!(… >= NR_SERVED_PROCS)` guard so an
-under-sized local edit fails at compile time. Never reintroduce an independent capacity literal.
+`kernel-shared::com::NR_SERVED_PROCS` is the exclusive proc-nr ceiling the user-space servers track:
+**64** since slice 7.2 (32 before it), which makes the fork pool slots 20 to 63 — 44 of them. Four
+servers derive per-process tables from it — PM's `mproc`, VM's `ClientRegions`, SCHED's `policy`,
+and VFS's descriptor rows (`fd.rs`) and park slots (`park.rs`). VM's, SCHED's and VFS's two each
+carry a `const _: () = assert!(… >= NR_SERVED_PROCS)` guard, so an under-sized local edit fails at
+compile time; PM's needs none, because `NR_MPROCS` *is* the constant (`pub const NR_MPROCS: usize =
+NR_SERVED_PROCS`, with `assert!(FORK_POOL_BASE < NR_MPROCS)` beside it). Never reintroduce an
+independent capacity literal, and derive anything that scales with it (VFS's console filp starts
+with `3 × NR_SERVED_PROCS` references) from the constant.
+
+**It is not ABI, and raising it is not an ABI change.** The constant is deliberately absent from the
+generated C headers (`tools/gen-c-headers/src/com_h.rs`) — 7.2's raise left them byte-identical —
+and nothing in `kernel/` is sized by it: the kernel's table is `NR_PROCS`. The pool's *base* is
+`NR_BOOT_PROCS + NR_STUB_PROCS`, not a function of the ceiling, so a raise moves no forked child's
+proc number and no marker that names a slot.
+
+**A raise is paid in images and in proofs, and the guards see neither.** A table whose empty entry
+is not all zeroes is `.data` (VM's doubled to seven pages), and the eager user stacks at the ceiling
+are 4 MiB. And a proof that leaned on the old capacity can stop proving anything without failing
+([`testing-and-markers.md`](./testing-and-markers.md#mutation-testing) has the case). The pool's
+size is pinned in one place, beside the marker that spells it: the battery's `const _: () =
+assert!(FORK_POOL == 44)` (`userland/battery/src/main.rs`), which stops the build when the ceiling
+moves; its `proc.cap ok slots=44` is the boot's check that every table really reaches the last slot.
+No test holds the image and stack figures above — they are what slice 7.2 measured at 64.
 
 ## Errno bands (D7)
 

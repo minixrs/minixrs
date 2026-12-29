@@ -472,37 +472,52 @@ A few properties of the checker matter when you're reading its output rather tha
   for a `ramfb` one, still 7, and **157** for the stubs kind — counted from the files as committed
   on 2026-12-26: 173 + 143 common, 7 + 2 `gpu`, 4 + 6 `ramfb`, 3 + 4 for the reboot, 11 + 1 for the
   stubs. All four were observed as passes on 2026-12-27, after the musl bump — 325, 326, 7 and 157 —
-  the `gpu` total having first been seen as a failure, 315 of 325, the ten that waited for it);
-  count the marker files rather than quoting a number from a plan.
+  the `gpu` total having first been seen as a failure, 315 of 325, the ten that waited for it; and
+  slice 7.2 added six expected lines — the battery's five and `init: reaped status=0xa500` — and six
+  forbidden ones — the five probes' `FAIL` families and `init: reaped status=0xa600` — so **337**
+  for a `gpu` boot, **338** for a `ramfb` one, still 7, and **163** for the stubs kind — counted
+  from the files as committed on 2026-12-27: 179 + 149 common, 7 + 2 `gpu`, 4 + 6 `ramfb`, 3 + 4 for
+  the reboot, 11 + 1 for the stubs. All four were observed as passes that day, at the slice's
+  definition of done — 337, 338, 7 and 163); count the marker files rather than quoting a number
+  from a plan.
 - **The fork-cycle markers name slots, and a long-lived child ahead of the rotation moves them.**
   PM's fork pool starts at 20 (since slice 6.10's `vgpu` slot). `init` forks once, into **slot 20**,
   and that child execs the battery; the battery's first forks are its two proof children, the
   `read(0)` child into slot 21 and the `/dev/hvc0` child into slot 22; and its rotation's first
   round forks `worker` into **slot 23**, `hello` into 24, `bigprog` into 25, `fileio` into 26 and
-  `args` into 27 — all five before any is reaped, which is eight of the pool's twelve slots held at
-  the widest point. The common expected file asserts **eleven** lines of that order: six forks
-  (`SYS_FORK parent=i nr=10 child_nr=20`, then `SYS_FORK parent=b nr=20 child_nr=` 21, 22, 23, 24
-  and 25), four execs (`SYS_EXEC target=20 name=battery`, `target=23 name=worker`, `target=26
-  name=fileio` and `target=27 name=args`) and one exit (`SYS_EXIT … nr=23`). The last two forks and
-  `fileio`'s exec are there for the round's shape — more slots held while the first worker holds 23
-  — and were added when a rotation that reaped each child before forking the next moved no other
-  marker (chunk 6's mutation 4); `args`'s exec joined them with the program (pre-Phase-7 chunk 7).
-  The order holds with the stubs and without them (their slots, 16–19, lie below the pool), and fed
-  or unfed: an unfed child stays parked in its slot, and a fed one that has already exited is still
-  a zombie holding it when the rotation first forks, because the battery's first `wait()` comes
-  after the first round's five forks. **Only the first round's slots are fixed** — which is all a
-  first-occurrence check needs: PM gives a fork the first free slot of the pool, so a later round's
-  children land wherever the reaps before it left a hole (slot 22, once the `/dev/hvc0` child has
-  been reaped). **`spawn`'s forks are after all of it and name nothing** (pre-Phase-7 chunk 8): the
-  battery forks `/bin/spawn` once the last round has been reaped, and `spawn` forks its two children
-  one at a time, so they take whichever slots are free — two at a time on top of the battery's
-  three, five of the twelve — far past every trace head, and no marker names a slot of theirs. That
-  is the reason `spawn` is a step after the rotation and not a `ROTATION` entry. **The descriptor
-  proofs' forks (slice 7.1) come after `spawn` and name nothing either**: `fd.inherit`'s child,
-  `fd.cloexec`'s, and `fds` with the one child it has alive at a time. **Each of the eleven has to
-  be inside its trace's head** (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and
-  `EXIT_TRACE_HEAD`, 7 since chunk 7, in `kernel/src/system/do_{fork,exec,exit}.rs`; past the head
-  only every 100th call is traced), and the margins differ:
+  `args` into 27 — all five before any is reaped, which is eight of the pool's 44 slots (20 to 63;
+  twelve, 20 to 31, until slice 7.2 raised `NR_SERVED_PROCS`, which moved the pool's top and not its
+  base, so no slot named here moved) held at the rotation's widest point. The common expected file
+  asserts **eleven** lines of that order: six forks (`SYS_FORK parent=i nr=10 child_nr=20`, then
+  `SYS_FORK parent=b nr=20 child_nr=` 21, 22, 23, 24 and 25), four execs (`SYS_EXEC target=20
+  name=battery`, `target=23 name=worker`, `target=26 name=fileio` and `target=27 name=args`) and one
+  exit (`SYS_EXIT … nr=23`). The last two forks and `fileio`'s exec are there for the round's shape
+  — more slots held while the first worker holds 23 — and were added when a rotation that reaped
+  each child before forking the next moved no other marker (chunk 6's mutation 4); `args`'s exec
+  joined them with the program (pre-Phase-7 chunk 7). The order holds with the stubs and without
+  them (their slots, 16–19, lie below the pool), and fed or unfed: an unfed child stays parked in
+  its slot, and a fed one that has already exited is still a zombie holding it when the rotation
+  first forks, because the battery's first `wait()` comes after the first round's five forks. **Only
+  the first round's slots are fixed** — which is all a first-occurrence check needs: PM gives a fork
+  the first free slot of the pool, so a later round's children land wherever the reaps before it
+  left a hole (slot 22, once the `/dev/hvc0` child has been reaped). **`spawn`'s forks are after all
+  of it and name nothing** (pre-Phase-7 chunk 8): the battery forks `/bin/spawn` once the last round
+  has been reaped, and `spawn` forks its two children one at a time, so they take whichever slots
+  are free — two at a time on top of the battery's three, five of the 44 — far past every trace
+  head, and no marker names a slot of theirs. That is the reason `spawn` is a step after the
+  rotation and not a `ROTATION` entry. **The descriptor proofs' forks (slice 7.1) come after `spawn`
+  and name nothing either**: `fd.inherit`'s child, `fd.cloexec`'s, and `fds` with the one child it
+  has alive at a time. **So do the identity proofs' (slice 7.2), which come last** and fork some
+  fifty times, `proc.cap`'s chain holding every slot of the pool at once. Past the heads every
+  hundredth call is traced, and — counted from the sources, not measured — a boot whose `proc.cap`
+  counts **once** makes 73 forks, fewer exits, and 94 `SYS_PRIVCTL` calls (one a fork and one a
+  successful exec): under a hundred of each, so no new `SYS_FORK`, `SYS_EXIT` or `SYS_PRIVCTL` line
+  appears. **Every second count adds about 41 of each** (the retry is under Markers, below), so a
+  boot with `attempt=2` passes the hundredth of all three and prints one sampled line more of each;
+  no file asks for such a line or forbids one. **Each of the eleven has to be inside its trace's
+  head** (`FORK_TRACE_HEAD` and `EXEC_TRACE_HEAD`, 6 each, and `EXIT_TRACE_HEAD`, 7 since chunk 7,
+  in `kernel/src/system/do_{fork,exec,exit}.rs`; past the head only every 100th call is traced), and
+  the margins differ:
   - **Forks: none.** Eight forks happen before the first round is reaped and the six asserted are
     the first six — the whole head. `fileio`'s and `args`'s are the seventh and eighth and untraced,
     which is why each one's slot is asserted by its exec. **A fork added before the first round** —
@@ -554,11 +569,73 @@ A few properties of the checker matter when you're reading its output rather tha
   descriptor a child inherits is not the child's to count** — its exit drops a reference the parent
   still holds, frees nothing and prints nothing, which is why `fd.inherit`'s child may exit without
   closing. What prints the line is the *last* holder going, so a new proof that forks with a file
-  open must make sure the parent outlives the child or closes first. `fd.cloexec`'s child, on its
-  failure path only, exits with what it opened still open and does print a `freed=` line — beside
-  the `FAIL` it has already printed. The general form: **a first-occurrence marker is owned by the
-  first process that can print it**, so a new process that can print an existing marker's text has
-  to be kept from doing so.
+  open must make sure the parent outlives the child or closes first. Slice 7.2's `orphan` is the
+  case where the parent cannot: its grandchild may still be running when the battery has closed its
+  own copy, so the grandchild **closes the inherited descriptor before anything else** — a close
+  prints nothing, whoever is last. `fd.cloexec`'s child, on its failure path only, exits with what
+  it opened still open and does print a `freed=` line — beside the `FAIL` it has already printed.
+  The general form: **a first-occurrence marker is owned by the first process that can print it**,
+  so a new process that can print an existing marker's text has to be kept from doing so.
+- **Slice 7.2's six lines, and what moves each.** Five from the battery's last five probes and one
+  from `init`, all before `kbd wait`, none needing the feeder or the dumper. Each mutation below was
+  observed on 2026-12-27, fed and not typed; the full record is above each line in
+  `tests/qemu-boot.expected` and `.forbidden`.
+
+  | Line                                   | Proves                                                                  | Mutation, and what moved                                                                                       |
+  | -------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+  | `battery: orphan ok ppid=1`            | PM names a parent by pid and rewrites it at the parent's death          | `terminate` skips `orphan` → `orphan FAIL ppid=42`; `reaped status=0xa500` missing; `proc.cap FAIL slots=42 …` |
+  | `init: reaped status=0xa500`           | the orphan's whole path: reparented, a zombie of init's, the wake, reap | init's `Reaped` arm prints nothing → this line missing, nothing else                                           |
+  | `battery: orphan.zombie ok`            | only the arrangement: a process died with a zombie child                | none moves it; the two lines below judge what PM did                                                           |
+  | `init: reaped status=0xa600` forbidden | PM did not hand the zombie to init                                      | `orphan_in` reparents the zombie → printed **on a typed boot only**; `proc.cap FAIL slots=43 …` on either      |
+  | `battery: pid.fresh ok`                | a reaped pid is not the next fork's                                     | highest-plus-one restored → `pid.fresh FAIL reused got=19`                                                     |
+  | `battery: vm.brk ok`                   | `brk` over a live mapping is `ENOMEM`, and inert                        | overlap test dropped → `vm.brk FAIL brk rc=0`                                                                  |
+  | `battery: proc.cap ok slots=44`        | the pool is 44; no slot leaked; slots come back; every table reaches 63 | VM's `client_idx` bound at 32 → `proc.cap FAIL fork rc=-22 depth=9` and `FAIL link status=0xf100`              |
+
+  Four rules ride on them. **`proc.cap top depth=<d> attempt=<n>` is not a marker and must stay
+  unlike one**: `d` is 41 or 42 by the feeder's clock. **`init: reaped` is never asserted or
+  forbidden without its status**: the bare prefix would forbid the required orphan and stub D's
+  `reaped status=0xb`. **The battery's own exit codes are pinned by a `const` assertion there, and
+  no other program's are**: the battery's pairwise distinct; slice 7.2's above every C program's
+  (`0xa3`), so each of their statuses prints as exactly four hex digits and none is another's
+  prefix; and none of them beginning with `b`, so none contains stub D's line. The C programs' side
+  of that is a host test (`no_two_children_exit_alike` reads `fds.c`, `spawn.c`, and `args`'s
+  `EXIT_ARGC_MAX` beside `spawn`'s `PROOF_ARGC`; it names every `#define` of the three sources as an
+  exit code or not, and one it does not name fails it, so **a new or renamed `#define` there is
+  added to the test's lists in the same change**) and, for `hello`, `fileio`, `bigprog` and
+  `worker`, and for any code written as a literal, reading. No child of the boot but the two orphan
+  probes' grandchildren exits `0xa5` or `0xa6`: `args` could only with an `argc` of 165 or 166, and
+  the boot execs it with 1 and with 4 and its forker reaps it. A new child whose status `init` may
+  print joins the battery's set; a new exit code in a C program is checked against it by hand.
+  **`orphan.zombie FAIL` has never been observed**: no mutation run makes a zombie answer signal 0
+  or refuses that probe's forks.
+- **`proc.cap` waits for the one holder it can name, and takes a short count again for the window
+  that leaves.** The count is `1 + p + depth`, and one process that is not the battery's child holds
+  a slot: `orphan`'s grandchild, `init`'s child by then. The `orphan` probe does not end until
+  `PM_KILL(its pid, 0)` answers `ESRCH`, so no *live* grandchild is there when the pool is counted,
+  on any host and beside any load. `ESRCH` says dead, though, not reaped. PM reaps it in the same
+  step as its exit whenever `init` is blocked in `PM_WAIT`, which is where `init` is but for the
+  moments it spends printing another stray child's `reaped` line; died in one of those, the
+  grandchild is a zombie in its slot until `init` waits again. For that window a count *short* of
+  the pool is taken again, the poll included, up to `CAP_ATTEMPTS` (5) times. A slot a zombie of
+  `init`'s holds comes back; a leaked slot never does, so a leak is short on every count and is
+  reported after the fifth, with ` attempts=5` and the last count's figures. A count over the pool,
+  a failed link and a refused step are final at once. Each count is some forty forks, waits and
+  exits, every one a `SENDREC` that blocks its sender, so the retry cannot starve `init`. **What
+  holds the wait is a pair of edited boots, not a marker** (2026-12-28): with the grandchild made to
+  send 300 more `PM_GETPID`s before it exits, the boot counts once (`proc.cap top depth=41
+  attempt=1`); with the battery's poll removed as well, three counts come out at `depth=40` before
+  `init`'s `reaped` line and the fourth passes. On an unedited local boot the poll's removal moves
+  nothing, the grandchild being long gone, and so does a middle process that hands over a pid nobody
+  has; one that hands over its own pid is `orphan FAIL pid got=<pid>`. The window the retry is left
+  for has not been produced. The general forms: **wait on the thing itself where it can be named — a
+  retry is for what is left**; and **retry only the one outcome a not-yet-finished process can
+  cause, and only where the defect gives that outcome every time.**
+- **The short stubs boot does not require `minix.rs init: reaped status=0xb`**, though that boot
+  prints it. It is PID 1's second line and came 21.9 s into a boot whose last required line comes 9
+  s in, under CI's 90 s on a runner last read at four times local. It is held by a mutation run on
+  that boot once (init's `Reaped` arm silenced: the line went missing), by the hand-run stubs-on
+  full boot, and by the default boot's `reaped status=0xa500`. Restoring it means raising the stubs
+  boot's timeout in `ci.yml` with it.
 - **Never copy a count into a marker from a plan** — recompute it from the constant. 5.8's plan said
   `n=30` for what was actually a 31-byte `ROOTFS_MOTD`.
 - **A marker must be able to fail on the thing it proves.** The script matches with `grep -F`, so a
@@ -1088,7 +1165,13 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   battery leaves the dumper waiting long after the boot's `timeout` (pre-Phase-7 chunk 8's first
   mutation outlived a ten-minute command that way). Such a boot misses the three keyboard lines and
   `minix.rs init: battery ok` by construction, so none of the four is evidence of anything: chunk 8
-  nearly recorded "`init` was killed" from the last of them.
+  nearly recorded "`init` was killed" from the last of them. **And a line `init` would print at its
+  *next* wait never comes on such a boot.** Slice 7.2's forbidden `init: reaped status=0xa600` is
+  one: a PM mutated to hand a zombie orphan to `init` wakes nobody for it — `init` is already
+  blocked in `PM_WAIT` — so `init` reaps the zombie only when its next child dies, which is the
+  battery, which exits only when typed at. Untyped, that mutation moved `proc.cap FAIL slots=43` and
+  not the forbidden line; typed, both. When the predicted marker belongs to a process that is
+  blocked, ask what unblocks it before calling the row "nothing moves".
 - **A mutation that fails to compile is indistinguishable from one that worked.** `kernel/build.rs`
   panics on the nested server build, the log holds no kernel output at all, and `check-boot-log.sh`
   reports every marker MISSING. Before recording any observation, run `grep -a 'error\[E' <log>` or
@@ -1245,6 +1328,17 @@ This runs against an **uncommitted** working tree, so the restore step has real 
   later counts. Four host tests in `servers/vfs/src/fd.rs` fail instead. The converse was recorded
   too: removing VFS's two new PM-only gates fails `vfs.pm` at boot and **no host test**, because the
   checks sit in the dispatch arms, above the helpers the host tests call.
+- **Raising a capacity can void a proof that leaned on the old one, and nothing fails.** `rotation
+  ok rounds=3 n=15` proved that fork slots are recycled only because fifteen forks could not fit a
+  pool of twelve. Slice 7.2 raised the pool to 44; the line still prints, every check still passes,
+  and it proves nothing about recycling — a PM that never freed a slot would print it. Before
+  raising a limit, grep the marker commentary and the book for proofs of the form "N things cannot
+  fit M unless …", and either re-aim the proof or name its replacement where the old claim stood
+  (`proc.cap ok slots=44` here).
+- **A predicted figure is a prediction.** 7.2's spec said a PM that skips reparenting would be one
+  slot short; it is two, because the same mutation also stops zombie orphans being freed. And it
+  said VM's table left at 32 would show as a slot count; it is a refused fork with VM's own errno,
+  nine links deep. Record what the boot printed, and correct the spec's row.
 
 Two mechanical notes from 5.11: rust-analyzer diagnostics (`dead_code`, unused imports) that appear
 mid-run are usually residue of a mutated or half-edited file — trust `cargo clippy … -D warnings` on

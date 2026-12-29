@@ -531,7 +531,9 @@ slice.
 - [x] **7.1** — the descriptor model: a filp layer in VFS, `fork` inheritance, `dup`, close-on-exec;
       a forked child writes through a descriptor its parent opened and the parent's offset moves,
       from raw IPC and from C (`/bin/fds`)
-- [ ] **7.2** — process identity and capacity: reparenting, pids, 64 process slots
+- [x] **7.2** — process identity and capacity: reparenting, pids, 64 process slots; an orphan is
+      reaped by `init`, a reaped pid stays `ESRCH` across a fork, and a chain of forks fills the
+      pool to exactly 44 slots
 - [ ] **7.3** — the line discipline and `termios`: canonical input, `isatty`, a prompt that shows
 - [ ] **7.4** — the working directory, `stat` and `getdents`
 - [ ] **7.5** — the shell, part 1: prompt, `fork`/`exec`/`wait`, builtins — **sub-milestone: a
